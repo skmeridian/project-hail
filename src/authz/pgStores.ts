@@ -1,7 +1,8 @@
 import type { JsonValue } from "../core/types.js";
 
 import type { AuditEntry, AuditFilter, AuditRow, AuditStore } from "./audit.js";
-import type { CounterStore } from "./rateLimit.js";
+import { decideSpend, windowStart } from "./rateLimit.js";
+import type { CommandSpendStore, RateDecision, SpendRequest } from "./rateLimit.js";
 import type { Role } from "./types.js";
 
 /**
@@ -15,10 +16,20 @@ export interface Queryable {
   ): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
 }
 
+/**
+ * A database that can run several statements as one transaction: the
+ * callback gets a connection bound to it, which commits when the callback
+ * resolves and rolls back when it throws.
+ */
+export interface TransactionalDb extends Queryable {
+  transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>;
+}
+
 interface AuditDbRow {
   id: string;
   at: Date;
   actor: string;
+  actor_id: string | null;
   actor_kind: AuditRow["actorKind"];
   role: Role | null;
   action: string;
@@ -53,11 +64,12 @@ export class PgAuditStore implements AuditStore {
   async append(entry: AuditEntry): Promise<void> {
     await this.db.query(
       `INSERT INTO audit
-         (actor, actor_kind, role, action, outcome, reason, forge_id, repo, pr, thread_key,
-          old_value, new_value, detail)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb)`,
+         (actor, actor_id, actor_kind, role, action, outcome, reason, forge_id, repo, pr,
+          thread_key, old_value, new_value, detail)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14::jsonb)`,
       [
         entry.actor,
+        entry.actorId ?? null,
         entry.actorKind,
         entry.role ?? null,
         entry.action,
@@ -76,7 +88,7 @@ export class PgAuditStore implements AuditStore {
 
   async list(filter: AuditFilter = {}): Promise<AuditRow[]> {
     const result = await this.db.query(
-      `SELECT id::text AS id, at, actor, actor_kind, role, action, outcome, reason, forge_id,
+      `SELECT id::text AS id, at, actor, actor_id, actor_kind, role, action, outcome, reason, forge_id,
               repo, pr, thread_key, old_value, new_value, detail
          FROM audit
         WHERE ($1::text IS NULL OR thread_key = $1)
@@ -95,6 +107,7 @@ export class PgAuditStore implements AuditStore {
       id: row.id,
       at: row.at,
       actor: row.actor,
+      actorId: row.actor_id,
       actorKind: row.actor_kind,
       role: row.role,
       action: row.action,
@@ -130,30 +143,70 @@ export class PgAuditStore implements AuditStore {
   }
 }
 
-/** Command rate-limit counters in Postgres (table `authz_counter`). */
-export class PgCounterStore implements CounterStore {
-  constructor(private readonly db: Queryable) {}
+/** Advisory-lock classes: one keyspace per kind of key, so an account never collides with a pull request. */
+const LOCK_ACTOR = 7101;
+const LOCK_PR = 7102;
 
-  /** One upsert, so concurrent workers each get a distinct count. */
-  async increment(key: string, windowStart: Date, expiresAt: Date): Promise<number> {
-    const result = await this.db.query(
-      `INSERT INTO authz_counter (key, window_start, count, expires_at)
-       VALUES ($1, $2, 1, $3)
-       ON CONFLICT (key, window_start) DO UPDATE SET count = authz_counter.count + 1
-       RETURNING count`,
-      [key, windowStart, expiresAt],
-    );
-    const count = result.rows[0]?.["count"];
-    if (typeof count !== "number") throw new Error("authz_counter upsert returned no count");
-    return count;
+/**
+ * Command spend records in Postgres (table `authz_command_spend`).
+ *
+ * Each spend is one transaction that first takes an advisory lock on the
+ * account and then on the pull request, so concurrent workers decide one
+ * after another and the limits cannot be overshot. Locks are always taken in
+ * that order, and the two kinds use separate keyspaces, so they cannot
+ * deadlock.
+ */
+export class PgCommandSpendStore implements CommandSpendStore {
+  constructor(private readonly db: TransactionalDb) {}
+
+  async spend(request: SpendRequest): Promise<RateDecision> {
+    return this.db.transaction(async (tx) => {
+      await tx.query(
+        `SELECT pg_advisory_xact_lock($1::int, hashtext($2)), pg_advisory_xact_lock($3::int, hashtext($4))`,
+        [LOCK_ACTOR, request.actorKey, LOCK_PR, request.prKey],
+      );
+      const existing = await tx.query(`SELECT 1 FROM authz_command_spend WHERE spend_id = $1`, [
+        request.spendId,
+      ]);
+      const actorTimes = await this.times(tx, "actor_key", request.actorKey, request, "perActor");
+      const prTimes = await this.times(tx, "pr_key", request.prKey, request, "perPr");
+      const decision = decideSpend(request, {
+        alreadySpent: existing.rows.length > 0,
+        actorTimes,
+        prTimes,
+      });
+      if (decision.allowed && !decision.replay) {
+        await tx.query(
+          `INSERT INTO authz_command_spend (spend_id, actor_key, pr_key, at) VALUES ($1, $2, $3, $4)`,
+          [request.spendId, request.actorKey, request.prKey, request.at],
+        );
+      }
+      return decision;
+    });
   }
 
-  async prune(now: Date, limit: number): Promise<number> {
+  private async times(
+    tx: Queryable,
+    column: "actor_key" | "pr_key",
+    key: string,
+    request: SpendRequest,
+    which: "perActor" | "perPr",
+  ): Promise<Date[]> {
+    const since = windowStart(request.at, request.limits[which]);
+    // An unusable limit is refused by decideSpend; nothing needs reading for it.
+    if (since === null) return [];
+    const result = await tx.query(
+      `SELECT at FROM authz_command_spend WHERE ${column} = $1 AND at > $2 ORDER BY at`,
+      [key, since],
+    );
+    return result.rows.map((row) => row["at"]).filter((at): at is Date => at instanceof Date);
+  }
+
+  async prune(before: Date, limit: number): Promise<number> {
     const result = await this.db.query(
-      `DELETE FROM authz_counter
-        WHERE (key, window_start) IN
-              (SELECT key, window_start FROM authz_counter WHERE expires_at < $1 LIMIT $2)`,
-      [now, clampLimit(limit, 1000, 10_000)],
+      `DELETE FROM authz_command_spend
+        WHERE spend_id IN (SELECT spend_id FROM authz_command_spend WHERE at < $1 LIMIT $2)`,
+      [before, clampLimit(limit, 1000, 10_000)],
     );
     return result.rowCount ?? 0;
   }

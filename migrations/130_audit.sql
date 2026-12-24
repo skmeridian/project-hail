@@ -1,4 +1,4 @@
--- Authorization audit trail and command rate-limit counters.
+-- Authorization audit trail and command rate-limit records.
 -- Re-runnable: every statement is idempotent.
 
 -- One row per authorization decision and per operator change. Append-only:
@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS audit (
   at timestamptz NOT NULL DEFAULT now(),
   -- A forge login, an operator name, or 'system'. Never an e-mail address.
   actor text NOT NULL,
+  -- The forge's stable account id for a forge actor; logins can be renamed or re-registered.
+  actor_id text,
   actor_kind text NOT NULL CHECK (actor_kind IN ('forge', 'operator', 'system')),
   role text,
   action text NOT NULL,
@@ -51,14 +53,19 @@ CREATE TRIGGER audit_append_only_truncate
   BEFORE TRUNCATE ON audit
   FOR EACH STATEMENT EXECUTE FUNCTION audit_append_only();
 
--- Fixed-window counters behind the per-actor and per-pull-request command
--- limits. One row per (key, window); expired rows are pruned.
-CREATE TABLE IF NOT EXISTS authz_counter (
-  key text NOT NULL,
-  window_start timestamptz NOT NULL,
-  count integer NOT NULL CHECK (count > 0),
-  expires_at timestamptz NOT NULL,
-  PRIMARY KEY (key, window_start)
+-- One row per authorized command that was counted against the rate limits.
+-- The per-account and per-pull-request limits are counts of these rows in a
+-- sliding window. spend_id is derived from the comment id, so a redelivered
+-- event finds its row and is not counted again.
+CREATE TABLE IF NOT EXISTS authz_command_spend (
+  spend_id text PRIMARY KEY,
+  -- Forge id and stable account id (never the login).
+  actor_key text NOT NULL,
+  -- Forge id and thread key.
+  pr_key text NOT NULL,
+  at timestamptz NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS authz_counter_expires_idx ON authz_counter (expires_at);
+CREATE INDEX IF NOT EXISTS authz_command_spend_actor_idx ON authz_command_spend (actor_key, at);
+CREATE INDEX IF NOT EXISTS authz_command_spend_pr_idx ON authz_command_spend (pr_key, at);
+CREATE INDEX IF NOT EXISTS authz_command_spend_at_idx ON authz_command_spend (at);
