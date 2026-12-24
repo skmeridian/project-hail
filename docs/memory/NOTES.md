@@ -12,6 +12,34 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-24: Requirements and decisions recorded
+
+### Current state of `main`
+
+- Foundation: layout, tooling, CI, licence and community files.
+- Public docs set: [`HISTORY.md`](../HISTORY.md), [`concepts.md`](../concepts.md), [`threat-model.md`](../threat-model.md), [`faq.md`](../faq.md), [`roadmap.md`](../roadmap.md), [`architecture.md`](../architecture.md).
+- Contracts for every module in `src/<module>/types.ts`, with type-level tests, and the pure helpers in `src/util` with unit tests. A CLI stub (`hail --version`, `hail --help`).
+- Decision records 0001 to 0007.
+- **Still no bot functionality.** No store, worker, adapter, handler, migration or prompt is on `main`. Several modules are being built on branches; none is described as existing until it merges.
+
+### What changed in this entry
+
+- [ADR 0006](../decisions/0006-policy-plugins-and-supervised-reload.md): hot code reload and compiled-in policy are no longer listed as "not carried over". Reload inside a running worker is replaced by supervised worker generations (optional, VM-only, `hail supervise`); organisation-specific policy is replaced by configuration and policy plugins. Both are planned, not built.
+- [ADR 0007](../decisions/0007-requirements-r1-r11.md): the eleven requirements R1 to R11 in one place: deployment shapes, cleanup, token economy, open models, budgets and exhaustion, many forges, security gate, checks and merges, observability, secret consolidation, policy plugins and supervised reload.
+- The roadmap gained rows for checks and merges, security, secret handling, observability, policy plugins and supervised reload, all "Not started". Module contracts and the `src/util` helpers are marked "Done"; the code-host interface is "In progress" because its in-memory fake is not on `main`.
+
+### Next steps
+
+- Unchanged from the Contracts entry below: stores on Postgres with fakes that pass the same suite, then the worker loop.
+- Update the roadmap status of an item in the pull request that lands its code and tests, not before.
+
+### Open questions
+
+- AGENTS.md lists the module layout without the planned `src/config`, `src/workspace`, `src/policy` and `src/supervisor` directories. It should gain each one in the pull request that creates it.
+- The open questions in the Foundation entry below all still stand.
+
+---
+
 ## 2026-12-24: Contracts
 
 ### Current state

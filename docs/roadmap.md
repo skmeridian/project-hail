@@ -16,11 +16,13 @@ Statuses are as of 2026-12-24 and change only when code lands. This page is upda
 
 ## Foundation
 
-| Item                                                                 | Status |
-| -------------------------------------------------------------------- | ------ |
-| Repository layout, tooling, licence and community files              | Done   |
-| CI: lint, tests on three Node versions, unit tests on Windows, build | Done   |
-| Decision records 0001 to 0005                                        | Done   |
+| Item                                                                        | Status |
+| --------------------------------------------------------------------------- | ------ |
+| Repository layout, tooling, licence and community files                     | Done   |
+| CI: lint, tests on three Node versions, unit tests on Windows, build        | Done   |
+| Decision records 0001 to 0007                                               | Done   |
+| Module contracts: interfaces and types for every module, no implementations | Done   |
+| Architecture document                                                       | Done   |
 
 ## v0.1: the loop on existing pull requests
 
@@ -30,7 +32,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 | Item                                                                                         | Status      |
 | -------------------------------------------------------------------------------------------- | ----------- |
-| Small pure helpers (thread key, markers, text quoting, redaction)                            | In progress |
+| Small pure helpers (thread key, markers, command tags, text quoting, redaction, durations)   | Done        |
 | Postgres schema and migrations                                                               | Not started |
 | Job queue: dedupe, claim, fenced leases, heartbeat, retry and backoff                        | Not started |
 | One job in flight per pull request, proven with concurrent workers against a real Postgres   | Not started |
@@ -42,19 +44,19 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 ### Code hosts
 
-| Item                                                                          | Status      |
-| ----------------------------------------------------------------------------- | ----------- |
-| Code-host interface with declared capabilities, and an in-memory fake         | Not started |
-| Shared conformance tests that every adapter must pass                         | Not started |
-| GitHub adapter (the reference adapter)                                        | Not started |
-| GitLab adapter (experimental until verified against a live instance)          | Not started |
-| Azure DevOps adapter (experimental until verified against a live instance)    | Not started |
-| Bitbucket Cloud adapter (experimental until verified against a live instance) | Not started |
-| Gitea/Forgejo adapter (experimental until verified against a live instance)   | Not started |
-| Many repositories and several code hosts in one installation                  | Not started |
-| Stateless webhook ingest: verify over raw bytes, deduplicate, enqueue         | Not started |
-| Polling ingest for installations that cannot receive webhooks                 | Not started |
-| Consent policies: label, reviewer, command, branch                            | Not started |
+| Item                                                                                        | Status      |
+| ------------------------------------------------------------------------------------------- | ----------- |
+| Code-host interface with declared capabilities (on `main`), and an in-memory fake (not yet) | In progress |
+| Shared conformance tests that every adapter must pass                                       | Not started |
+| GitHub adapter (the reference adapter)                                                      | Not started |
+| GitLab adapter (experimental until verified against a live instance)                        | Not started |
+| Azure DevOps adapter (experimental until verified against a live instance)                  | Not started |
+| Bitbucket Cloud adapter (experimental until verified against a live instance)               | Not started |
+| Gitea/Forgejo adapter (experimental until verified against a live instance)                 | Not started |
+| Many repositories and several code hosts in one installation                                | Not started |
+| Stateless webhook ingest: verify over raw bytes, deduplicate, enqueue                       | Not started |
+| Polling ingest for installations that cannot receive webhooks                               | Not started |
+| Consent policies: label, reviewer, command, branch                                          | Not started |
 
 ### Agents
 
@@ -82,20 +84,45 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Conflict resolution and branch update; lockfiles regenerated, never text-merged  | Not started |
 | Notices: exactly one per stop                                                    | Not started |
 | Reconcile after lost webhooks                                                    | Not started |
+| Policy plugins: deployment-supplied rules that add or tighten, never weaken      | Not started |
 | Outbound guard: secret redaction, length caps, defanging of model-written text   | Not started |
+
+### Checks and merges
+
+| Item                                                                                               | Status      |
+| -------------------------------------------------------------------------------------------------- | ----------- |
+| Typed checks model: required set, a verdict per head commit, a missing check is not a pass         | Not started |
+| Coded reactions to checks: wait with a deadline, bounded re-run, trimmed failure log for the fixer | Not started |
+| Hail's own status on the pull request, so branch protection can require it                         | Not started |
+| Merge strategies and modes: direct, native auto-merge, merge queue, manual, dry run                | Not started |
+| Merge verified by re-reading; merge windows, freezes and a kill switch                             | Not started |
+
+### Security
+
+| Item                                                                                                   | Status      |
+| ------------------------------------------------------------------------------------------------------ | ----------- |
+| Secret scan of every diff before the host pushes it, and of every head it reviews                      | Not started |
+| Vulnerability check from pluggable sources; blocks on what the pull request introduces                 | Not started |
+| Risky-change rules by path class                                                                       | Not started |
+| One secret resolver: environment, file, command and secret-manager providers; rotation without restart | Not started |
+| `hail secrets check` and `hail secrets audit`, reporting names and sources, never values               | Not started |
 
 ### Operations
 
-| Item                                                                             | Status      |
-| -------------------------------------------------------------------------------- | ----------- |
-| Workspaces: ephemeral per job, shared git object cache, host-side git operations | Not started |
-| Resource ledger: register before create, release on every exit path              | Not started |
-| Janitor (`hail gc`): orphan sweep, disk budget, retention, dry-run report        | Not started |
-| Usage ledger and `hail usage` report                                             | Not started |
-| Budgets per run, pull request, repository, runner and installation               | Not started |
-| Exhaustion policy: fail over, downgrade, pause, stop; interrupted work preserved | Not started |
-| Container image and documented topologies: VM, containers, serverless ingest     | Not started |
-| User documentation: installation, configuration, operations                      | Not started |
+| Item                                                                                                      | Status      |
+| --------------------------------------------------------------------------------------------------------- | ----------- |
+| Workspaces: ephemeral per job, shared git object cache, host-side git operations                          | Not started |
+| Resource ledger: register before create, release on every exit path                                       | Not started |
+| Janitor (`hail gc`): orphan sweep, disk budget, retention, dry-run report                                 | Not started |
+| Usage ledger and `hail usage` report                                                                      | Not started |
+| Budgets per run, pull request, repository, runner and installation                                        | Not started |
+| Exhaustion policy: fail over, downgrade, pause, stop; interrupted work preserved                          | Not started |
+| Container image and documented topologies: VM, containers, serverless ingest                              | Not started |
+| Supervised worker generations for VMs (`hail supervise`, optional): reload without killing running agents | Not started |
+| Structured logs to stdout with optional sinks                                                             | Not started |
+| Metrics registry with Prometheus, OTLP and StatsD exporters; `hail status` for no metrics stack           | Not started |
+| Optional traces; example dashboard and alert rules                                                        | Not started |
+| User documentation: installation, configuration, operations                                               | Not started |
 
 ## v0.2: issue to pull request
 
@@ -124,7 +151,8 @@ Deciding what to work on next across many pull requests and issues.
 - An IDE or desktop tool.
 - A general workflow engine.
 - A model or an agent of its own. Hail supervises agents and calls models that others build.
-- Hot code reload, and policy compiled into the core. See [HISTORY.md](HISTORY.md).
+- Swapping code inside a running worker. Hot code reload inside a running worker was replaced by supervised worker generations (optional, VM-only: `hail supervise`), listed above under Operations.
+- Rules for one organisation written into the core. Organisation-specific policy compiled into the code was replaced by configuration and policy plugins, listed above under The loop. See [ADR 0006](decisions/0006-policy-plugins-and-supervised-reload.md).
 
 ## Open questions
 
