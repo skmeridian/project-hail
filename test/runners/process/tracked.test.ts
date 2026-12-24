@@ -102,6 +102,28 @@ describe("withTrackedProcess", () => {
     assert.equal(ledger.active().length, 1, "the row stays for the janitor");
   });
 
+  it("records the generation the operating system reports, or no pid at all without one", async () => {
+    const known = setup();
+    const inspect = (pid: number) => Promise.resolve({ pid, generation: "ticks:77" });
+    await withTrackedProcess({ ...known.deps, inspect }, spec, { owner }, () => {
+      assert.equal(known.ledger.rows.get("res-1")?.generation, "ticks:77");
+      return Promise.resolve(null);
+    });
+
+    const unknown = setup();
+    for (const failing of [() => Promise.resolve(null), () => Promise.reject(new Error("no ps"))]) {
+      await withTrackedProcess({ ...unknown.deps, inspect: failing }, spec, { owner }, () =>
+        Promise.resolve(null),
+      );
+    }
+    assert.deepEqual(
+      unknown.ledger.journal,
+      ["intent:res-1", "release:res-1", "intent:res-2", "release:res-2"],
+      "an unverifiable pid is not attached; the marker stays the way to find the child",
+    );
+    assert.deepEqual(unknown.host.livePids(), []);
+  });
+
   it("passes an expiry through to the ledger", async () => {
     const { ledger, deps } = setup();
     const expiresAt = new Date("2026-01-02T00:00:00.000Z");
