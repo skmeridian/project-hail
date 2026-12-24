@@ -57,4 +57,6 @@ Hail is not built yet; this is the model the implementation is held to. The enfo
 
 **Outbound content guard.** Everything the bot posts to a code host passes through one guard that redacts secret-shaped strings, limits size, and neutralises mentions and markers that could trigger other automation or imitate a trusted ruling.
 
+**Supply chain.** A compromised dependency, action, base image or build tool would run with the bot's access, so the repository keeps that surface small and pinned: three runtime dependencies, an exact lockfile, no dependency install scripts, a cooldown before new versions are adopted, registry-only sources, actions pinned to commit SHAs with least-privilege tokens, and images pinned by digest. The rules are in [AGENTS.md](AGENTS.md#supply-chain); [docs/supply-chain.md](docs/supply-chain.md) states which of them CI enforces. If you suspect a dependency of Hail is compromised, report it privately as described above.
+
 **Fail closed.** When a consent check, hold check or review-thread check errors or is ambiguous, Hail treats consent as absent, the hold as present and the thread as unresolved, and stops with a notice.
