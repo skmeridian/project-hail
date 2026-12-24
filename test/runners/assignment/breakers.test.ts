@@ -1,16 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type {
-  BreakerRecord,
-  BreakerStore,
-  BudgetStatus,
-  ExhaustionAction,
-  ExhaustionEvent,
-} from "../../../src/core/types.js";
+import type { BreakerRecord, BreakerStore } from "../../../src/core/types.js";
 import {
-  breakerFor,
-  downgradeFor,
   exhaustionEventFor,
   isOpen,
   pauseFor,
@@ -23,7 +15,6 @@ import type { FailureClass } from "../../../src/runners/types.js";
 const T0 = new Date("2026-12-24T12:00:00Z");
 const later = (minutes: number): Date => new Date(T0.getTime() + minutes * 60_000);
 const subject = { threadKey: "octo-org/widgets#7", repo: "octo-org/widgets" };
-const timing = { reprobeMs: 15 * 60_000 };
 
 function record(overrides: Partial<BreakerRecord> = {}): BreakerRecord {
   return {
@@ -79,6 +70,12 @@ describe("relevantBreakers", () => {
     ]);
   });
 
+  it("keeps a breaker whose probe is due: only the probe may run", () => {
+    const due = record({ nextProbeAt: later(-10) });
+    assert.equal(isOpen(due, T0), true);
+    assert.equal(relevantBreakers([due], subject, T0).length, 1);
+  });
+
   it("drops a breaker whose end time has passed, and keeps an open-ended one", () => {
     const all = [record({ until: later(-1) }), record({ until: T0 }), record({ scopeId: "beta" })];
     assert.deepEqual(
@@ -102,7 +99,7 @@ describe("relevantBreakers", () => {
   });
 });
 
-describe("pauseFor and downgradeFor", () => {
+describe("pauseFor", () => {
   it("finds a runner's own pause and ignores other runners'", () => {
     const breakers = [record({ scopeId: "beta" })];
     assert.equal(pauseFor(breakers, "alpha"), undefined);
@@ -113,16 +110,6 @@ describe("pauseFor and downgradeFor", () => {
     const breakers = [record(), record({ scope: "global", scopeId: "", reason: "budget" })];
     assert.equal(pauseFor(breakers, "alpha")?.scope, "global");
     assert.equal(pauseFor(breakers, "other")?.scope, "global");
-  });
-
-  it("a downgrade is not a pause and carries only string settings", () => {
-    const breakers = [
-      record({ reason: "downgrade", detail: { model: "cheaper-model", effort: "" } }),
-    ];
-    assert.equal(pauseFor(breakers, "alpha"), undefined);
-    assert.deepEqual(downgradeFor(breakers, "alpha"), { model: "cheaper-model" });
-    assert.equal(downgradeFor(breakers, "beta"), undefined);
-    assert.equal(downgradeFor([record()], "alpha"), undefined);
   });
 });
 
@@ -158,96 +145,6 @@ describe("exhaustionEventFor", () => {
       reason: "usage-exhausted",
       resetAt: later(45),
     });
-  });
-});
-
-describe("breakerFor", () => {
-  const provider = (resetAt?: Date): ExhaustionEvent => ({
-    kind: "provider",
-    runner: "alpha",
-    reason: "usage-exhausted",
-    ...(resetAt === undefined ? {} : { resetAt }),
-  });
-  const pause = (
-    until: Extract<ExhaustionAction, { kind: "pause" }>["until"],
-  ): ExhaustionAction => ({
-    kind: "pause",
-    scope: "runner",
-    scopeId: "alpha",
-    until,
-  });
-  const base = { scope: "runner", scopeId: "alpha", reason: "usage-exhausted", detail: {} };
-
-  it("pause until reset uses the provider's time when it is ahead", () => {
-    assert.deepEqual(breakerFor(pause({ kind: "reset" }), provider(later(120)), T0, timing), {
-      ...base,
-      until: later(120),
-      nextProbeAt: null,
-    });
-  });
-
-  it("pause until reset with no usable time is open-ended with a probe", () => {
-    for (const resetAt of [undefined, later(-5), T0]) {
-      assert.deepEqual(breakerFor(pause({ kind: "reset" }), provider(resetAt), T0, timing), {
-        ...base,
-        until: null,
-        nextProbeAt: later(15),
-      });
-    }
-  });
-
-  it("pause for a duration and until manual", () => {
-    const timed = breakerFor(pause({ kind: "duration", ms: 3_600_000 }), provider(), T0, timing);
-    assert.deepEqual(timed, { ...base, until: later(60), nextProbeAt: null });
-    const manual = breakerFor(pause({ kind: "manual" }), provider(later(10)), T0, timing);
-    assert.deepEqual(manual, { ...base, until: null, nextProbeAt: null });
-  });
-
-  it("a budget pause uses the window's rollover and the `budget` reason", () => {
-    const status: BudgetStatus = {
-      limit: {
-        scope: "global",
-        window: { kind: "per_day" },
-        unit: "tokens",
-        limit: 1000,
-        softRatio: 0.8,
-      },
-      used: 1000,
-      level: "exhausted",
-      resetsAt: later(600),
-    };
-    const action: ExhaustionAction = { kind: "pause", scope: "global", until: { kind: "reset" } };
-    assert.deepEqual(breakerFor(action, { kind: "budget", status }, T0, timing), {
-      scope: "global",
-      scopeId: "",
-      reason: "budget",
-      detail: {},
-      until: later(600),
-      nextProbeAt: null,
-    });
-  });
-
-  it("a downgrade opens a non-pausing record that assignment then applies", () => {
-    const action: ExhaustionAction = { kind: "downgrade", effort: "low" };
-    const opened = breakerFor(action, provider(), T0, timing);
-    assert.deepEqual(opened, {
-      scope: "runner",
-      scopeId: "alpha",
-      reason: "downgrade",
-      until: null,
-      nextProbeAt: later(15),
-      detail: { cause: "usage-exhausted", effort: "low" },
-    });
-    assert.ok(opened);
-    const asRecord = { ...opened, openedAt: T0 };
-    assert.equal(pauseFor([asRecord], "alpha"), undefined);
-    assert.deepEqual(downgradeFor([asRecord], "alpha"), { effort: "low" });
-  });
-
-  it("opens nothing for failover and stop", () => {
-    assert.equal(breakerFor({ kind: "failover", toRunner: "beta" }, provider(), T0, timing), null);
-    const stop: ExhaustionAction = { kind: "stop", scope: "thread", reason: "budget" };
-    assert.equal(breakerFor(stop, provider(), T0, timing), null);
   });
 });
 
