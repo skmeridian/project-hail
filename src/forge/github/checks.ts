@@ -1,9 +1,10 @@
 import { HostError } from "../types.js";
-import type { RepoRef, Sha } from "../types.js";
+import type { PrRef, RepoRef, Sha } from "../types.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { optInt, optString, reqArray, reqInt, reqString } from "./json.js";
-import { mapCheckRun, mapCommitStatus } from "./map.js";
+import { at, optInt, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
+import { mapCheckRun, mapCommitStatus, mapRollupContext } from "./map.js";
+import { pullNode, pullVariables } from "./pulls.js";
 import type { GitHubCheckRun } from "./types.js";
 
 const WHAT = "GitHub response";
@@ -12,7 +13,46 @@ const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 /** The check read operations. */
 export interface GitHubChecks {
   atCommit(repo: RepoRef, sha: Sha): Promise<GitHubCheckRun[]>;
+  /**
+   * The checks at a pull request's current head, each marked with whether
+   * branch protection requires it for this pull request, plus the head they
+   * belong to. A caller that decided on another head must discard the answer.
+   */
+  atPullRequestHead(pr: PrRef): Promise<{ headSha: Sha; checks: GitHubCheckRun[] }>;
 }
+
+const ROLLUP_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              contexts(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    databaseId name status conclusion startedAt completedAt permalink
+                    isRequired(pullRequestNumber: $number)
+                    checkSuite { databaseId app { databaseId slug } workflowRun { runAttempt } }
+                  }
+                  ... on StatusContext {
+                    context state createdAt targetUrl
+                    isRequired(pullRequestNumber: $number)
+                    creator { __typename login }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
 
 /**
  * Keeps the newest check run per (App, name). A re-run creates a new check
@@ -83,6 +123,48 @@ export function createChecks(api: GitHubApi): GitHubChecks {
         ...latestCheckRuns(runs).map(mapCheckRun),
         ...current.map((status) => mapCommitStatus(status, commit)),
       ];
+    },
+
+    async atPullRequestHead(pr: PrRef): Promise<{ headSha: Sha; checks: GitHubCheckRun[] }> {
+      let headSha: string | undefined;
+      const nodes = await api.graphqlAll(
+        ROLLUP_QUERY,
+        pullVariables(pr),
+        (data) => {
+          const pull = pullNode(data);
+          const head = reqSha(pull, "headRefOid", WHAT);
+          const [last] = reqArray(pull, "commits.nodes", WHAT);
+          // The last commit and the head are read in one query; if they differ,
+          // or the head moved between pages, the answer is for no single commit.
+          if (optString(last, "commit.oid", WHAT)?.toLowerCase() !== head) {
+            throw new HostError("transient", "the head moved while its checks were read");
+          }
+          if (headSha !== undefined && headSha !== head) {
+            throw new HostError("transient", "the head moved while its checks were read");
+          }
+          headSha = head;
+          // No rollup at all means nothing has reported for this commit.
+          return (
+            at(last, "commit.statusCheckRollup.contexts") ?? {
+              nodes: [],
+              pageInfo: { hasNextPage: false },
+            }
+          );
+        },
+        { repo: pr.repo },
+      );
+      if (headSha === undefined) throw new HostError("transient", "the head could not be read");
+      const head = headSha;
+      const newest = new Map<string, GitHubCheckRun>();
+      for (const node of nodes) {
+        const check = mapRollupContext(node, head);
+        const key = `${check.origin}\u0000${check.app?.id ?? check.source ?? ""}\u0000${check.name}`;
+        const current = newest.get(key);
+        const stamp = (run: GitHubCheckRun): number =>
+          Date.parse(run.startedAt ?? run.createdAt ?? "") || 0;
+        if (current === undefined || stamp(check) >= stamp(current)) newest.set(key, check);
+      }
+      return { headSha: head, checks: [...newest.values()] };
     },
   };
 }

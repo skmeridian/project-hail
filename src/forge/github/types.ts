@@ -102,13 +102,18 @@ export interface GitHubCheckRun extends CheckRun {
 
 /**
  * A refusal by branch protection or a ruleset (required reviews, required
- * checks, a restricted branch). It is a `not_mergeable` for code that only
- * knows the shared kinds, and a distinct class for code that wants to tell
- * "protection said no" from "GitHub could not merge".
+ * checks, a restricted branch). It is a `not_mergeable` (or, for a refused
+ * branch deletion, a `forbidden`) for code that only knows the shared kinds,
+ * and a distinct class for code that wants to tell "protection said no" from
+ * "GitHub could not do it".
  */
 export class ProtectedBranchRefused extends HostError {
-  constructor(message: string, status?: number, options?: ErrorOptions) {
-    super("not_mergeable", message, status, options);
+  constructor(
+    message: string,
+    status?: number,
+    options?: ErrorOptions & { kind?: "not_mergeable" | "forbidden" },
+  ) {
+    super(options?.kind ?? "not_mergeable", message, status, options);
     this.name = "ProtectedBranchRefused";
   }
 }

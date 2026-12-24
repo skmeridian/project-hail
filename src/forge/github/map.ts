@@ -181,6 +181,8 @@ const CONCLUSIONS = [
 ] as const;
 
 function conclusion(value: string | undefined): CheckConclusion {
+  // A run that failed to start is a failure, not an unknown.
+  if (value === "startup_failure") return "failure";
   // `stale`, a missing conclusion and anything new are all "unknown", which is never success.
   return CONCLUSIONS.find((known) => known === value) ?? "unknown";
 }
@@ -240,5 +242,66 @@ export function mapCommitStatus(json: unknown, headSha: string): GitHubCheckRun 
     startedAt: undefined,
     runAttempt: undefined,
     required: undefined,
+  });
+}
+
+/**
+ * One context of a commit's status check rollup (GraphQL): a check run or a
+ * commit status, with whether branch protection requires it.
+ */
+export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun {
+  const required = optBool(node, "isRequired", WHAT);
+  if (at(node, "__typename") === "StatusContext") {
+    const state = reqString(node, "state", WHAT);
+    // EXPECTED: required but nothing has reported yet.
+    const waiting = state === "PENDING" || state === "EXPECTED";
+    return withoutUndefined<GitHubCheckRun>({
+      name: reqString(node, "context", WHAT),
+      status: state === "EXPECTED" ? "queued" : state === "PENDING" ? "in_progress" : "completed",
+      conclusion: waiting
+        ? undefined
+        : state === "SUCCESS"
+          ? "success"
+          : state === "FAILURE" || state === "ERROR"
+            ? "failure"
+            : "unknown",
+      source: graphqlActor(at(node, "creator"))?.login,
+      pipelineId: undefined,
+      url: optString(node, "targetUrl", WHAT),
+      completedAt: undefined,
+      headSha,
+      origin: "status",
+      app: undefined,
+      createdAt: optString(node, "createdAt", WHAT),
+      startedAt: undefined,
+      runAttempt: undefined,
+      required,
+    });
+  }
+  const status = checkStatus(reqString(node, "status", WHAT).toLowerCase());
+  const appId = optInt(node, "checkSuite.app.databaseId", WHAT);
+  const slug = optString(node, "checkSuite.app.slug", WHAT);
+  const suite = optInt(node, "checkSuite.databaseId", WHAT);
+  return withoutUndefined<GitHubCheckRun>({
+    name: reqString(node, "name", WHAT),
+    status,
+    conclusion:
+      status === "completed"
+        ? conclusion(optString(node, "conclusion", WHAT)?.toLowerCase())
+        : undefined,
+    source: slug ?? (appId === undefined ? undefined : `app:${String(appId)}`),
+    pipelineId: suite === undefined ? undefined : String(suite),
+    url: optString(node, "permalink", WHAT),
+    completedAt: optString(node, "completedAt", WHAT),
+    headSha,
+    origin: "check-run",
+    app:
+      appId === undefined
+        ? undefined
+        : withoutUndefined<{ id: string; slug?: string }>({ id: String(appId), slug }),
+    createdAt: undefined,
+    startedAt: optString(node, "startedAt", WHAT),
+    runAttempt: optInt(node, "checkSuite.workflowRun.runAttempt", WHAT),
+    required,
   });
 }
