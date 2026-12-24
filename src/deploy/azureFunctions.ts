@@ -17,7 +17,8 @@ import {
   resolveMaxBodyBytes,
   stripPathPrefix,
 } from "./shared.js";
-import type { HandleWebhook, WebhookResponse, WrapperOptions } from "./types.js";
+import type { HandleWebhook, WebhookResponse } from "../webhook/types.js";
+import type { WrapperOptions } from "./types.js";
 
 /**
  * The part of the v4 `HttpRequest` the wrapper reads.
@@ -40,7 +41,7 @@ export interface AzureHttpRequest {
 export interface AzureHttpResponseInit {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
-  readonly body: string | Uint8Array;
+  readonly body: string;
 }
 
 /** The handler function registered with `app.http(...)`. The context argument is unused. */

@@ -15,19 +15,21 @@ import {
   resolveMaxBodyBytes,
   stripPathPrefix,
 } from "./shared.js";
-import type { HandleWebhook, WebhookRequest, WebhookResponse, WrapperOptions } from "./types.js";
+import type { HandleWebhook, WebhookRequest, WebhookResponse } from "../webhook/types.js";
+import type { WrapperOptions } from "./types.js";
 
 /**
  * The response object Lambda expects for payload format version 2.0.
  *
  * Invariant: `statusCode` is always set, so the platform never falls back to
- * inferring a 200 from an arbitrary object.
+ * inferring a 200 from an arbitrary object. The ingest response body is text,
+ * so `isBase64Encoded` is always false.
  */
 export interface LambdaHttpResult {
   readonly statusCode: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
-  readonly isBase64Encoded: boolean;
+  readonly isBase64Encoded: false;
 }
 
 /** The handler function Lambda invokes. The event is validated, not trusted. */
@@ -129,25 +131,16 @@ export function mapLambdaEvent(event: unknown, options: WrapperOptions = {}): La
 /**
  * Maps a {@link WebhookResponse} to the Lambda response object.
  *
- * Invariant: text is sent as text and bytes are sent base64-encoded with the
- * flag set, so the client receives exactly the handler's body.
+ * Invariant: status, headers and body are passed through unchanged, and an
+ * impossible status becomes a 500 rather than reaching the platform.
  */
 export function toLambdaResult(response: WebhookResponse): LambdaHttpResult {
   const checked = checkedResponse(response);
-  const { body } = checked;
-  if (typeof body === "string") {
-    return {
-      statusCode: checked.status,
-      headers: { ...checked.headers },
-      body,
-      isBase64Encoded: false,
-    };
-  }
   return {
     statusCode: checked.status,
     headers: { ...checked.headers },
-    body: Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString("base64"),
-    isBase64Encoded: true,
+    body: checked.body,
+    isBase64Encoded: false,
   };
 }
 

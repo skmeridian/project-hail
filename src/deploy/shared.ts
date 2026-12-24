@@ -1,7 +1,8 @@
 /**
  * Pure helpers shared by the serverless wrappers. No IO.
  */
-import type { WebhookResponse, WrapperOptions } from "./types.js";
+import type { WebhookResponse } from "../webhook/types.js";
+import type { WrapperOptions } from "./types.js";
 import { DEFAULT_MAX_BODY_BYTES } from "./types.js";
 
 /**

@@ -2,7 +2,7 @@
 
 Project Hail's webhook ingest is one stateless function: verify the signature over the raw bytes, normalise the event, insert a job into Postgres, answer. [`src/deploy/awsLambda.ts`](../../src/deploy/awsLambda.ts) adapts that function to the HTTP event a Lambda function URL or an API Gateway HTTP API delivers. Only ingest runs here. Workers run elsewhere (see [`docs/deployment.md`](../../docs/deployment.md)).
 
-**Status:** the wrapper is implemented and unit-tested with invented events. The ingest function it wraps is not in the tree yet, and nothing here has been deployed to an AWS account.
+**Status:** the wrapper is implemented and unit-tested with invented events. The ingest function it wraps is not implemented yet (only its contract, `HandleWebhook` in `src/webhook/types.ts`), and nothing here has been deployed to an AWS account.
 
 ## What the wrapper does
 
@@ -17,7 +17,7 @@ Project Hail's webhook ingest is one stateless function: verify the signature ov
 | `body` with `isBase64Encoded: false`        | `rawBody`: the string encoded as UTF-8                            |
 | no `body`                                   | `rawBody`: empty                                                  |
 
-The answer is returned as `{ statusCode, headers, body, isBase64Encoded }`; a binary body is base64-encoded with the flag set. `statusCode` is always present, so the platform never infers a response.
+The answer is returned as `{ statusCode, headers, body, isBase64Encoded: false }` (the ingest response body is text). `statusCode` is always present, so the platform never infers a response.
 
 Refusals made by the wrapper itself, without calling the ingest function:
 
@@ -38,9 +38,10 @@ The deployment package contains Hail's compiled `dist/` directory, its productio
 // index.mjs  (Lambda handler setting: index.handler; runtime: a Node.js version >= 22.14)
 import { createLambdaHandler } from "./dist/deploy/awsLambda.js";
 
-// The framework-free ingest function from src/webhook, built once per
-// execution environment from environment variables. Not available yet.
-const handleWebhook = /* createIngest(process.env) */ undefined;
+// The framework-free ingest function (HandleWebhook in src/webhook/types.ts),
+// built once per execution environment from environment variables. Its
+// factory is not implemented yet.
+const handleWebhook = undefined;
 
 export const handler = createLambdaHandler(handleWebhook, {
   // stripPathPrefix: "/prod", // only when a named API stage puts a prefix in the path

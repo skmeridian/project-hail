@@ -124,15 +124,4 @@ describe("createAzureFunctionsHandler", () => {
       assert.equal(reported.length, 1);
     }
   });
-
-  it("returns a binary response body as bytes", async () => {
-    const body = Uint8Array.from([0xff, 0x00]);
-    const fake = recorder({
-      status: 200,
-      headers: { "content-type": "application/octet-stream" },
-      body,
-    });
-    const response = await createAzureFunctionsHandler(fake.handle)(request("/x", { body: "{}" }));
-    assert.equal(response.body, body);
-  });
 });
