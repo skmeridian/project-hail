@@ -111,7 +111,7 @@ describe("readSnapshot", () => {
     const log = new MemoryLogger();
     const { runner, seen } = runnerOf({
       ...FULL,
-      breaker: new TypeError("relation missing at postgres://user:pw@db.invalid/hail"),
+      breaker: new TypeError("relation missing; driver detail that must not be logged"),
     });
     const snapshot = await readSnapshot({
       runner,
