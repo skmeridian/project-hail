@@ -9,6 +9,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 - [concepts.md](concepts.md): the vocabulary (thread, head, round, consent, verdict, gate, notice and the rest).
 - [observability.md](observability.md): the metric catalogue, label rules and exporters. Vendor-neutral; the instrumented modules are still being built.
 - [faq.md](faq.md): short answers to common questions.
+- [design-notes/failure-modes.md](design-notes/failure-modes.md): failure modes a bot of this kind must be designed for, and how Hail answers each.
 - [roadmap.md](roadmap.md): what is planned for v0.1, v0.2 and v0.3, and the honest status of each item.
 
 ## Security

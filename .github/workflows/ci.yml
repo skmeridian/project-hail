@@ -114,6 +114,25 @@ jobs:
       - name: Smoke-test the built CLI
         run: node dist/cli/main.js --version
 
+  docker:
+    # Builds the container image and runs the CLI inside it. Deliberately NOT
+    # listed in the "ci" job's needs: the build pulls from public registries
+    # (base image, Debian packages, npm), and an outage there must not block
+    # every merge. Watch this job on changes to the Dockerfile.
+    name: docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: docker build --tag hail:ci .
+      - name: Smoke-test the CLI in the image
+        run: docker run --rm --read-only --cap-drop ALL hail:ci --version
+      - name: Require a non-root user
+        run: test "$(docker run --rm --entrypoint id hail:ci -u)" != "0"
+
   # The single required status check. Branch rules require only the context
   # "ci", so jobs can be added or renamed above without touching repository
   # settings. It fails unless every job it needs succeeded.
