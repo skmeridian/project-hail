@@ -1,0 +1,199 @@
+// Checks for GitHub Actions workflows and container images. Pure: no IO.
+import {
+  DIGEST,
+  PINNED_ACTION,
+  finding,
+  splitLines,
+  topLevelSections,
+  unquote,
+  yamlLines,
+} from "./shared.mjs";
+
+const grantsWrite = (value, children) =>
+  /^write-all\b/.test(value) ||
+  /:\s*write\b/.test(value) ||
+  children.some((child) => /:\s*write\b/.test(child.code));
+
+function imageFinding(file, line) {
+  const match = /^\s*(?:-\s+)?image:\s*(\S.*)$/.exec(line.code);
+  if (!match || DIGEST.test(unquote(match[1] ?? ""))) return [];
+  return [
+    finding(
+      file,
+      line.n,
+      "image-digest",
+      `image ${unquote(match[1] ?? "")} is not pinned by digest (name:tag@sha256:...)`,
+    ),
+  ];
+}
+
+/**
+ * Checks one GitHub Actions workflow: actions pinned to a commit SHA with a
+ * version comment, read-only top-level permissions, explicit per-job
+ * permissions, no `pull_request_target`, no secrets in pull-request-triggered
+ * workflows, images by digest, and frozen-lockfile installs.
+ */
+export function checkWorkflow(file, text) {
+  const out = [];
+  const lines = yamlLines(text);
+  const sections = topLevelSections(lines);
+
+  const permissions = sections.get("permissions");
+  if (!permissions) {
+    out.push(finding(file, 1, "workflow-permissions", "workflow has no top-level `permissions`"));
+  } else if (grantsWrite(permissions.value, permissions.children)) {
+    out.push(
+      finding(
+        file,
+        permissions.line,
+        "workflow-permissions",
+        "top-level `permissions` must be read-only; grant write scopes on the one job that needs them",
+      ),
+    );
+  }
+
+  const jobLines = sections.get("jobs")?.children ?? [];
+  const jobIndent = jobLines[0]?.indent ?? -1;
+  jobLines.forEach((line, index) => {
+    if (line.indent !== jobIndent) return;
+    const rest = jobLines.slice(index + 1);
+    const end = rest.findIndex((next) => next.indent <= jobIndent);
+    const body = end === -1 ? rest : rest.slice(0, end);
+    const keyIndent = body[0]?.indent ?? -1;
+    const own = body.find(
+      (next) => next.indent === keyIndent && /^\s*permissions\s*:/.test(next.code),
+    );
+    if (!own) {
+      out.push(
+        finding(
+          file,
+          line.n,
+          "job-permissions",
+          `job ${line.code.trim().replace(/:.*$/, "")} has no \`permissions\` of its own`,
+        ),
+      );
+    } else if (/:\s*write-all\b/.test(own.code)) {
+      out.push(
+        finding(
+          file,
+          own.n,
+          "job-permissions",
+          "`write-all` is not least privilege; name the scopes",
+        ),
+      );
+    }
+  });
+
+  const on = sections.get("on");
+  const triggers = on ? [on.value, ...on.children.map((child) => child.code)].join("\n") : "";
+  const prTriggered = /\bpull_request\b/.test(triggers);
+
+  for (const line of lines) {
+    const uses = /^\s*(?:-\s+)?uses:\s*(\S.*)$/.exec(line.code);
+    if (uses) {
+      const target = unquote(uses[1] ?? "");
+      if (target.startsWith("docker://")) {
+        if (!DIGEST.test(target))
+          out.push(finding(file, line.n, "action-pin", `${target} is not pinned by digest`));
+      } else if (!target.startsWith("./")) {
+        if (!PINNED_ACTION.test(target)) {
+          out.push(
+            finding(
+              file,
+              line.n,
+              "action-pin",
+              `${target} is not pinned to a full 40-character commit SHA`,
+            ),
+          );
+        } else if (!/#\s*v?\d/.test(line.raw.slice(line.code.length))) {
+          out.push(
+            finding(
+              file,
+              line.n,
+              "action-version-comment",
+              `${target} needs a trailing comment naming the version (for example \`# v1.2.3\`)`,
+            ),
+          );
+        }
+      }
+    }
+    out.push(...imageFinding(file, line));
+    if (/\bpull_request_target\b/.test(line.code)) {
+      out.push(
+        finding(file, line.n, "pull-request-target", "`pull_request_target` is not allowed"),
+      );
+    }
+    if (/\bpnpm\s+(?:install|i)\b/.test(line.code) && !line.code.includes("--frozen-lockfile")) {
+      out.push(
+        finding(
+          file,
+          line.n,
+          "frozen-lockfile",
+          "`pnpm install` in CI must use `--frozen-lockfile`",
+        ),
+      );
+    }
+    if (prTriggered) {
+      const named = [...line.code.matchAll(/\bsecrets\.(\w+)/g)].filter(
+        (match) => match[1] !== "GITHUB_TOKEN",
+      );
+      if (named.length > 0 || /^\s*secrets:\s*inherit\b/.test(line.code)) {
+        out.push(
+          finding(
+            file,
+            line.n,
+            "pr-secrets",
+            "a pull-request-triggered workflow must not read repository secrets",
+          ),
+        );
+      }
+    }
+  }
+  return out;
+}
+
+/** Checks a Compose file: every `image:` is pinned by digest. */
+export function checkCompose(file, text) {
+  return yamlLines(text).flatMap((line) => imageFinding(file, line));
+}
+
+/** Checks a Dockerfile: every external `FROM` (and `COPY --from=`) image is pinned by digest. */
+export function checkDockerfile(file, text) {
+  const out = [];
+  const stages = new Set();
+  splitLines(text).forEach((raw, index) => {
+    const from = /^\s*FROM\s+(.*)$/i.exec(raw);
+    if (from) {
+      const tokens = (from[1] ?? "")
+        .split(/\s+/)
+        .filter((token) => token !== "" && !token.startsWith("--"));
+      const image = tokens[0] ?? "";
+      const external = image.toLowerCase() !== "scratch" && !stages.has(image.toLowerCase());
+      if (external && !DIGEST.test(image)) {
+        out.push(
+          finding(
+            file,
+            index + 1,
+            "image-digest",
+            `FROM ${image} is not pinned by digest (name:tag@sha256:...)`,
+          ),
+        );
+      }
+      if (/^as$/i.test(tokens[1] ?? "") && tokens[2]) stages.add(tokens[2].toLowerCase());
+      return;
+    }
+    const copyFrom = /^\s*COPY\s.*--from=(\S+)/i.exec(raw);
+    const source = copyFrom?.[1] ?? "";
+    if (
+      source &&
+      !/^\d+$/.test(source) &&
+      !stages.has(source.toLowerCase()) &&
+      !DIGEST.test(source)
+    ) {
+      out.push(
+        finding(file, index + 1, "image-digest", `COPY --from=${source} is not pinned by digest`),
+      );
+    }
+  });
+  return out;
+}
