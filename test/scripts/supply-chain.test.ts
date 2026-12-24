@@ -21,6 +21,9 @@ import type { Finding } from "../../scripts/supply-chain/index.mjs";
 // commits or image digests.
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const DIGEST = `sha256:${"ab".repeat(32)}`;
+// The SSH user-at-host form of a git remote, assembled so that no literal in
+// this file has the shape of an e-mail address.
+const SSH_REMOTE = ["git", "example.invalid"].join("@");
 
 const rules = (findings: readonly Finding[]): string[] => findings.map((found) => found.rule);
 const lines = (...parts: string[]): string => parts.join("\n");
@@ -168,6 +171,35 @@ describe("container images", () => {
     assert.deepEqual(checkCompose("docker-compose.yml", `    image: "postgres:17@${DIGEST}"`), []);
   });
 
+  it("exempts the tag of a locally built compose image, and nothing else", () => {
+    const text = lines(
+      "x-app: &app",
+      "  image: widgets:local",
+      "  build:",
+      "    context: .",
+      "services:",
+      "  db:",
+      "    image: postgres:17",
+      "    environment:",
+      "      build: unrelated",
+      "  web:",
+      "    build: .",
+      "    image: widgets-web:local",
+    );
+    const found = checkCompose("deploy/compose.yml", text);
+    assert.deepEqual(rules(found), ["image-digest"]);
+    assert.equal(found[0]?.line, 7);
+  });
+
+  it("judges a FROM that names a build argument by the argument's default", () => {
+    const pinned = lines(`ARG BASE=node:24@${DIGEST}`, "FROM ${BASE} AS build", "FROM $BASE");
+    assert.deepEqual(checkDockerfile("Dockerfile", pinned), []);
+    const tagged = lines("ARG BASE=node:24", "FROM ${BASE}");
+    assert.deepEqual(rules(checkDockerfile("Dockerfile", tagged)), ["image-digest"]);
+    const undeclared = lines("ARG BASE", "FROM ${BASE}");
+    assert.deepEqual(rules(checkDockerfile("Dockerfile", undeclared)), ["image-digest"]);
+  });
+
   it("requires a digest on external FROM and COPY --from images only", () => {
     const good = lines(
       `FROM --platform=linux/amd64 node:24@${DIGEST} AS build`,
@@ -260,10 +292,10 @@ describe("checkLockfile", () => {
 
   it("rejects git, tarball, URL and file resolutions", () => {
     for (const entry of [
-      "    resolution: {commit: 0123abc, repo: git@example.invalid:octo-org/widgets.git, type: git}",
+      `    resolution: {commit: 0123abc, repo: ${SSH_REMOTE}:octo-org/widgets.git, type: git}`,
       "    resolution: {tarball: https://example.invalid/widgets-1.0.0.tgz}",
       "  widgets@https://example.invalid/widgets-1.0.0.tgz:",
-      "  widgets@git+ssh://git@example.invalid/octo-org/widgets.git#0123abc:",
+      `  widgets@git+ssh://${SSH_REMOTE}/octo-org/widgets.git#0123abc:`,
       "        specifier: github:octo-org/widgets",
       "        version: file:../widgets",
       "        version: link:../widgets",

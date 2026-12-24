@@ -152,22 +152,53 @@ export function checkWorkflow(file, text) {
   return out;
 }
 
-/** Checks a Compose file: every `image:` is pinned by digest. */
+/**
+ * Checks a Compose file: every pulled `image:` is pinned by digest. An image
+ * beside a `build:` key in the same mapping is the tag given to a local build,
+ * not something pulled, so it is exempt.
+ */
 export function checkCompose(file, text) {
-  return yamlLines(text).flatMap((line) => imageFinding(file, line));
+  const lines = yamlLines(text);
+  return lines.flatMap((line, index) => {
+    const found = imageFinding(file, line);
+    if (found.length === 0) return found;
+    const sameMapping = (candidates) => {
+      const end = candidates.findIndex((other) => other.indent < line.indent);
+      return end === -1 ? candidates : candidates.slice(0, end);
+    };
+    const siblings = [
+      ...sameMapping(lines.slice(0, index).reverse()),
+      ...sameMapping(lines.slice(index + 1)),
+    ];
+    const built = siblings.some(
+      (other) => other.indent === line.indent && /^\s*build\s*:/.test(other.code),
+    );
+    return built ? [] : found;
+  });
 }
 
-/** Checks a Dockerfile: every external `FROM` (and `COPY --from=`) image is pinned by digest. */
+/**
+ * Checks a Dockerfile: every external `FROM` (and `COPY --from=`) image is
+ * pinned by digest. A `FROM` that names a build argument is judged by the
+ * argument's default, so the image built without overrides is the pinned one.
+ */
 export function checkDockerfile(file, text) {
   const out = [];
   const stages = new Set();
+  const defaults = new Map();
+  const expand = (value) =>
+    value.replace(/\$\{(\w+)\}|\$(\w+)/g, (whole, braced, bare) => {
+      return defaults.get(braced ?? bare) ?? whole;
+    });
   splitLines(text).forEach((raw, index) => {
+    const arg = /^\s*ARG\s+(\w+)=(\S+)/i.exec(raw);
+    if (arg) defaults.set(arg[1], unquote(arg[2] ?? ""));
     const from = /^\s*FROM\s+(.*)$/i.exec(raw);
     if (from) {
       const tokens = (from[1] ?? "")
         .split(/\s+/)
         .filter((token) => token !== "" && !token.startsWith("--"));
-      const image = tokens[0] ?? "";
+      const image = expand(tokens[0] ?? "");
       const external = image.toLowerCase() !== "scratch" && !stages.has(image.toLowerCase());
       if (external && !DIGEST.test(image)) {
         out.push(
@@ -183,7 +214,7 @@ export function checkDockerfile(file, text) {
       return;
     }
     const copyFrom = /^\s*COPY\s.*--from=(\S+)/i.exec(raw);
-    const source = copyFrom?.[1] ?? "";
+    const source = expand(copyFrom?.[1] ?? "");
     if (
       source &&
       !/^\d+$/.test(source) &&

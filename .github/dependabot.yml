@@ -31,9 +31,9 @@ updates:
       actions:
         patterns: ["*"]
 
-  # Container images referenced from docker-compose.yml.
+  # Container images referenced from the Compose files.
   - package-ecosystem: docker-compose
-    directory: /
+    directories: ["/", "/deploy/compose"]
     schedule:
       interval: weekly
     cooldown:
@@ -43,3 +43,13 @@ updates:
     groups:
       docker-minor-and-patch:
         update-types: [minor, patch]
+
+  # The base image of the Dockerfile.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
