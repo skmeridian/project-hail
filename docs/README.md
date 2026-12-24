@@ -24,4 +24,8 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 - [../AGENTS.md](../AGENTS.md): the working rules for people and AI coding agents.
 - [../CONTRIBUTING.md](../CONTRIBUTING.md): how to contribute.
 
-User documentation (installation, configuration, operations) will be added with v0.1.
+## Using Hail
+
+- [configuration.md](configuration.md): the reference for every setting of `hail.config.yaml`, with two checked examples under [`examples/`](../examples/README.md).
+
+Installation and operations guides will be added with v0.1.

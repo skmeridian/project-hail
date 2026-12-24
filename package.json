@@ -37,6 +37,7 @@
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "test:db": "node scripts/test-db.mjs",
     "check:supply-chain": "node scripts/check-supply-chain.mjs",
+    "schema:write": "node --import tsx scripts/write-config-schema.mjs",
     "db:up": "docker compose up --detach --wait postgres",
     "db:down": "docker compose down",
     "cli": "tsx src/cli/main.ts",

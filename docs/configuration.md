@@ -7,7 +7,7 @@ Project Hail (HAIL: Human AI Loop) is configured by one YAML file, `hail.config.
 Two examples, both checked by the test suite:
 
 - [`examples/minimal.yaml`](../examples/minimal.yaml): one forge, one agent, one repository, every default.
-- [`examples/full.yaml`](../examples/full.yaml): two forges, three agents, an external reviewer, budgets, the security gate, checks and merge windows.
+- [`examples/full.yaml`](../examples/full.yaml): two forges, three agents, an external reviewer, budgets, the security gate, checks and merge windows, declared secrets, roles and permissions, observability, a policy plugin and a repository in shadow mode.
 
 A JSON Schema for editors is published at [`schema/hail.config.schema.json`](../schema/hail.config.schema.json). It describes keys, types and defaults. Rules that span several settings are enforced only by Hail itself, so a file that passes the JSON Schema can still be rejected when it is loaded.
 
@@ -33,6 +33,30 @@ Setting both `HAIL_CONFIG` and `HAIL_CONFIG_FILE` is an error; Hail does not gue
 - **Globs** match paths (`docs/**`, `*.md`) or check names (`test-*`).
 - **YAML** is read as YAML 1.2: `on`, `off`, `yes` and `no` are text, not booleans. Duplicate keys and merge keys (`<<`) are rejected.
 - **Model ids are always your configuration.** Hail has no built-in model name. The ids in the examples are placeholders.
+
+## Checking a configuration
+
+`checkConfig` (in `src/config/check.ts`) is the logic behind `hail config check`. The command itself is not wired into the CLI yet. Given the YAML text it reports:
+
+- **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
+- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
+
+The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
+
+```text
+configuration is valid
+
+installation:
+  version = 1
+  forges.main.webhook.secret = (set, not shown)
+  ...
+
+repo octo-org/gadgets:
+  mode = "live"
+  merge.strategy = "squash"
+  merge.mode = "manual"
+```
 
 ## Top-level keys
 

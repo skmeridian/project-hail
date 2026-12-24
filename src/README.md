@@ -10,7 +10,7 @@ cli, webhook        entry points: wire things together, hold no rules
 forge, runners,     adapters behind interfaces
 reviewers
       |
-    core            job queue, threads, state machine, config
+    core            job queue, threads, state machine
       |
     util            small pure helpers, no dependencies
 ```

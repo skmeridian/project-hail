@@ -10,18 +10,18 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 
 ## Components
 
-| Component     | Directory       | Responsibility                                                                                        | Contract                 | State                         |
-| ------------- | --------------- | ----------------------------------------------------------------------------------------------------- | ------------------------ | ----------------------------- |
-| Core          | `src/core`      | Job queue, threads, effects, waits, runtime configuration, resource ledger, usage and budgets, worker | `src/core/types.ts`      | contracts only                |
-| Forge         | `src/forge`     | One typed client per code host, plus webhook verification and event normalisation                     | `src/forge/types.ts`     | contracts only                |
-| Runners       | `src/runners`   | Agent adapters (CLI and in-process), process supervision, role assignment                             | `src/runners/types.ts`   | contracts only                |
-| Reviewers     | `src/reviewers` | External reviewers and how several combine                                                            | `src/reviewers/types.ts` | contracts only                |
-| Pipeline      | `src/pipeline`  | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                       | `src/pipeline/types.ts`  | contracts only                |
-| Webhook       | `src/webhook`   | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`   | contracts only                |
-| Workspace     | `src/workspace` | Checkouts and host-side git (merge base, conflict detection, push)                                    | not yet defined          | planned                       |
-| Configuration | `src/config`    | Typed configuration file with per-repository overrides                                                | not yet defined          | planned                       |
-| CLI           | `src/cli`       | The `hail` command; composes everything                                                               | none                     | `--version` and `--help` only |
-| Utilities     | `src/util`      | Thread keys, hidden markers, command tags, quoting, redaction, durations                              | the functions themselves | implemented, pure             |
+| Component     | Directory       | Responsibility                                                                                         | Contract                 | State                             |
+| ------------- | --------------- | ------------------------------------------------------------------------------------------------------ | ------------------------ | --------------------------------- |
+| Core          | `src/core`      | Job queue, threads, effects, waits, runtime configuration, resource ledger, usage and budgets, worker  | `src/core/types.ts`      | contracts only                    |
+| Forge         | `src/forge`     | One typed client per code host, plus webhook verification and event normalisation                      | `src/forge/types.ts`     | contracts only                    |
+| Runners       | `src/runners`   | Agent adapters (CLI and in-process), process supervision, role assignment                              | `src/runners/types.ts`   | contracts only                    |
+| Reviewers     | `src/reviewers` | External reviewers and how several combine                                                             | `src/reviewers/types.ts` | contracts only                    |
+| Pipeline      | `src/pipeline`  | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                        | `src/pipeline/types.ts`  | contracts only                    |
+| Webhook       | `src/webhook`   | Stateless ingest: verify, normalise, enqueue                                                           | `src/webhook/types.ts`   | contracts only                    |
+| Workspace     | `src/workspace` | Checkouts and host-side git (merge base, conflict detection, push)                                     | not yet defined          | planned                           |
+| Configuration | `src/config`    | Typed, strict configuration file with per-repository overrides; `checkConfig` reports effective values | `src/config/types.ts`    | implemented; nothing reads it yet |
+| CLI           | `src/cli`       | The `hail` command; composes everything                                                                | none                     | `--version` and `--help` only     |
+| Utilities     | `src/util`      | Thread keys, hidden markers, command tags, quoting, redaction, durations                               | the functions themselves | implemented, pure                 |
 
 Dependencies point one way: `cli` and `webhook` → `pipeline` → adapters (`forge`, `runners`, `reviewers`) → `core` → `util`. Core knows nothing about code hosts, agents or reviewers. An adapter's error tells the worker how to treat it through a structural field (`retryClass`), so core never imports an adapter.
 

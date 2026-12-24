@@ -1,7 +1,8 @@
 # Project Hail: a configuration that uses most of what the schema offers.
 #
 # Two forges, three agents (two CLI agents that rotate, one local model),
-# an external reviewer, budgets, the security gate, checks and merge windows.
+# an external reviewer, budgets, the security gate, checks and merge windows,
+# declared secrets, roles and permissions, observability and a policy plugin.
 # All values are invented placeholders, including every model id: replace
 # them with your own. Hail is pre-alpha: this file validates against the
 # schema, but the loop it describes is not runnable yet.
@@ -9,6 +10,21 @@
 # See docs/configuration.md for every setting and its default.
 
 version: 1
+
+# Every secret is declared once, here, as the place it lives. The rest of the
+# file refers to a name with ${secret:NAME}; a value never appears.
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+  operator_token:
+    source: env:HAIL_OPERATOR_TOKEN
+    ttl: 10m
+  internal_token:
+    # Any command-line secret client works; the command is an argument list, never a shell line.
+    source: exec:secret-client
+    command: [secret-client, read, hail/internal-token]
+    timeout: 10s
+  collector_token: env:HAIL_COLLECTOR_TOKEN
 
 # The forge whose thread keys carry no suffix. Required with more than one forge.
 default_forge: main
@@ -19,18 +35,20 @@ forges:
     auth:
       type: app
       app_id: ${env:HAIL_APP_ID}
-      private_key: file:/run/secrets/hail-app-key.pem
+      private_key: ${secret:app_key}
     bot_login: hail-bot[bot]
     # A human account, used only where a reviewer ignores bot accounts.
-    operator_token: ${env:HAIL_OPERATOR_TOKEN}
+    operator_token: ${secret:operator_token}
+    # Other bots on this forge: their writes never start work and are never trusted.
+    foreign_bots: ["deps-bot[bot]"]
     webhook:
-      secret: ${env:HAIL_WEBHOOK_SECRET}
+      secret: ${secret:webhook_secret}
   internal:
     kind: gitlab
     base_url: https://git.example.test/api/v4
     auth:
       type: token
-      token: ${env:HAIL_INTERNAL_TOKEN}
+      token: ${secret:internal_token}
     bot_login: hail-bot
     # No inbound webhooks here: poll instead.
     webhook: { enabled: false }
@@ -114,10 +132,65 @@ retention:
 jobs:
   concurrency: 3
 
+observability:
+  logs:
+    level: info
+    sinks:
+      - type: stdout
+      - { type: file, path: logs/hail.jsonl, max_size: 100MB, max_files: 7 }
+  metrics:
+    exporter: otlp
+    endpoint: https://collector.example.test/v1/metrics
+    headers:
+      authorization: ${secret:collector_token}
+    interval: 30s
+  traces:
+    enabled: false
+
+# Rules this deployment adds on top of the built-in ones. Paths are relative to this file.
+policy:
+  plugins:
+    - ./policy/docs-single-round.mjs
+
+# Hot reload on a long-lived host. Leave off for containers and serverless.
+supervisor:
+  enabled: true
+  version_file: current/VERSION
+  health_timeout: 3m
+
+# This instance serves these repositories; events for any other are dropped.
+routing:
+  owned_repos:
+    - octo-org/widgets
+    - octo-org/gadgets
+    - octo-group/tools/gears
+
 defaults:
   trust:
+    # Shorthand for authz.roles.maintainer.users.
     maintainers: [alice, bob]
     body_trust: last-editor
+
+  # Who may make Hail do work. Deny by default.
+  authz:
+    roles:
+      maintainer: { teams: [widget-maintainers] }
+      contributor: { users: [carol] }
+      operator: { users: [alice] }
+    blocked: [mallory]
+    permissions:
+      # Contributors may ask for a review; everything else keeps its default.
+      command.review: contributor
+    fork_policy: review-only-after-maintainer-opt-in
+    rate_limits:
+      per_actor: { max: 6, window: 1h }
+    denial_notice: once
+
+  commands:
+    retry: bot:retry
+
+  markers:
+    prefix: hail
 
   consent:
     mode: label
@@ -176,6 +249,7 @@ defaults:
     strategy: squash
     # The forge's merge queue is not used here; `queue` would turn it on.
     mode: direct
+    allow_emulated_head_guard: false
     title_template: "{title} (#{number})"
     delete_branch: true
     timezone: Europe/Amsterdam
@@ -207,8 +281,10 @@ repos:
       allow_no_checks: true
 
   # A repository on the second forge. It has no label consent or external reviewer.
+  # Shadow mode: Hail decides and logs what it would do, and writes nothing.
   octo-group/tools/gears:
     forge: internal
+    mode: shadow
     consent: { mode: reviewer }
     external_review: { reviewers: [] }
     roles:

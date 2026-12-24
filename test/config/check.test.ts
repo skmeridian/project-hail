@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  checkConfig,
+  flattenSettings,
+  formatConfigCheck,
+  HIDDEN,
+  isSecretLike,
+} from "../../src/config/check.js";
+import { minimal } from "./fixtures.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const example = (name: string): string => readFileSync(path.join(root, "examples", name), "utf8");
+
+const valueOf = (settings: readonly { path: string; value: string }[], at: string) =>
+  settings.find((setting) => setting.path === at)?.value;
+
+describe("checkConfig", () => {
+  it("reports the effective values of every repository, overrides applied", () => {
+    const check = checkConfig(example("full.yaml"));
+    assert.equal(check.ok, true);
+    assert.deepEqual(check.problems, []);
+    assert.deepEqual(Object.keys(check.effective), [
+      "octo-org/widgets",
+      "octo-org/gadgets",
+      "octo-group/tools/gears",
+    ]);
+    const widgets = check.effective["octo-org/widgets"] ?? [];
+    const gadgets = check.effective["octo-org/gadgets"] ?? [];
+    const gears = check.effective["octo-group/tools/gears"] ?? [];
+    assert.equal(valueOf(widgets, "merge.mode"), '"direct"');
+    assert.equal(valueOf(gadgets, "merge.mode"), '"manual"');
+    assert.equal(valueOf(gadgets, "merge.strategy"), '"squash"', "inherited from defaults");
+    assert.equal(valueOf(gears, "mode"), '"shadow"');
+    assert.equal(valueOf(widgets, "review.max_rounds"), "6");
+    assert.equal(valueOf(widgets, "trust.maintainers"), '["alice", "bob"]');
+    assert.equal(valueOf(widgets, 'authz.permissions["command.review"]'), '"contributor"');
+    assert.equal(valueOf(widgets, "external_review.reviewers"), '["second-opinion"]');
+    assert.equal(valueOf(gears, "external_review.reviewers"), "[]");
+    assert.equal(valueOf(check.installation, "jobs.concurrency"), "3");
+  });
+
+  it("refuses unknown keys and reports every problem without throwing", () => {
+    const check = checkConfig(minimal({ jobs: { concurency: 3 }, colour: "blue" }));
+    assert.equal(check.ok, false);
+    assert.deepEqual(check.problems.map((problem) => problem.path).sort(), [
+      "colour",
+      "jobs.concurency",
+    ]);
+    assert.deepEqual(check.effective, {});
+    assert.match(formatConfigCheck(check), /NOT valid\nproblems \(2\):/u);
+    assert.equal(checkConfig("version: [").ok, false);
+  });
+
+  it("never echoes the value of a secret-like setting", () => {
+    const check = checkConfig(example("full.yaml"));
+    assert.equal(valueOf(check.installation, "forges.main.webhook.secret"), HIDDEN);
+    assert.equal(valueOf(check.installation, "forges.main.auth.private_key"), HIDDEN);
+    assert.equal(valueOf(check.installation, "forges.main.operator_token"), HIDDEN);
+    assert.equal(valueOf(check.installation, "observability.metrics.headers"), HIDDEN);
+    assert.equal(
+      valueOf(check.installation, "secrets.app_key"),
+      '"file:/run/secrets/hail-app-key.pem"',
+      "a declaration names a source, not a value",
+    );
+    assert.equal(valueOf(check.installation, "secrets.internal_token.command"), HIDDEN);
+    const text = formatConfigCheck(check);
+    for (const name of ["collector_token}", "webhook_secret}", "internal_token}"]) {
+      assert.ok(!text.includes(`\${secret:${name}`), `a reference to ${name} was printed`);
+    }
+    assert.match(text, /^configuration is valid\n/u);
+    assert.match(text, /\nrepo octo-org\/gadgets:\n/u);
+    assert.ok(!text.includes("\r"));
+  });
+
+  it("hides by setting name, and anything shaped like a credential wherever it sits", () => {
+    assert.equal(isSecretLike(["forges", "main", "auth", "client_secret"]), true);
+    assert.equal(isSecretLike(["secrets", "providers", "aws", "access_key_id"]), true);
+    assert.equal(isSecretLike(["observability", "traces", "headers", "x-team"]), true);
+    assert.equal(isSecretLike(["security", "secret_scan", "entropy"]), false);
+    assert.equal(isSecretLike(["agents", "beta", "auth", "api_key_env"]), false);
+    const fake = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
+    assert.deepEqual(flattenSettings({ note: fake, list: [fake, "plain"], token: [1] }), [
+      { path: "note", value: HIDDEN },
+      { path: "list", value: `[${HIDDEN}, "plain"]` },
+      { path: "token", value: HIDDEN },
+    ]);
+  });
+
+  it("warns about a declared secret nothing refers to and a repository this instance does not own", () => {
+    const check = checkConfig(
+      minimal({
+        secrets: { spare: "env:HAIL_SPARE" },
+        routing: { owned_repos: [] },
+      }),
+    );
+    assert.equal(check.ok, true);
+    assert.deepEqual(
+      check.warnings.map((warning) => warning.path),
+      ["secrets.spare", 'repos["octo-org/widgets"]'],
+    );
+    assert.equal(checkConfig(example("full.yaml")).warnings.length, 0);
+    assert.equal(checkConfig(example("minimal.yaml")).warnings.length, 0);
+  });
+});

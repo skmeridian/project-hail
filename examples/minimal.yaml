@@ -5,9 +5,14 @@
 # Hail is pre-alpha: this file validates against the schema, but the loop it
 # describes is not runnable yet.
 #
-# Secrets never appear here. `${env:NAME}` and `file:<path>` point at them.
+# Secrets never appear here. The `secrets` section says where each one lives,
+# and everything else refers to it by name as `${secret:NAME}`.
 
 version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
 
 forges:
   main:
@@ -15,9 +20,9 @@ forges:
     auth:
       type: app
       app_id: ${env:HAIL_APP_ID}
-      private_key: file:/run/secrets/hail-app-key.pem
+      private_key: ${secret:app_key}
     webhook:
-      secret: ${env:HAIL_WEBHOOK_SECRET}
+      secret: ${secret:webhook_secret}
 
 agents:
   helper:
