@@ -1,15 +1,14 @@
 import { HostError, isHostError } from "../types.js";
-import type { RepoRef, Target } from "../types.js";
+import type { Comment, RepoRef, Target } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optString } from "./json.js";
 import { COMMENT_FIELDS, mapGraphqlComment, mapRestComment } from "./map.js";
-import type { GitHubComment } from "./types.js";
 
-/** The comment read operations, returning edit and visibility facts with every comment. */
-export interface GitHubCommentReads {
-  list(target: Target, options?: { since?: string }): Promise<GitHubComment[]>;
-  get(repo: RepoRef, commentId: string, target?: Target): Promise<GitHubComment | null>;
+/** The comment read operations. Every comment carries its edit state, its last editor and its visibility. */
+export interface CommentReads {
+  list(target: Target, options?: { since?: string }): Promise<Comment[]>;
+  get(repo: RepoRef, commentId: string, target?: Target): Promise<Comment | null>;
 }
 
 // One query for issues and pull requests: on GitHub both share a number space
@@ -31,16 +30,17 @@ const NODE_QUERY = `query($id: ID!) {
 /**
  * Builds the comment reads.
  *
- * Comments are read through GraphQL because only it reports who last edited
- * a comment and whether it is minimized; a command in a comment is trusted
- * only when both its author and its last editor are.
+ * Comments are read through GraphQL because only it reports whether a
+ * comment was edited, by whom, and whether it is minimized; a command in a
+ * comment is trusted only when both its author and its last editor are, and
+ * an edit by an account GitHub can no longer name makes it no command at all.
  *
  * - `list` returns every comment, oldest first, or throws `truncated`.
  * - `get` returns null only when GitHub says the comment does not exist.
  */
-export function createCommentReads(api: GitHubApi): GitHubCommentReads {
+export function createCommentReads(api: GitHubApi): CommentReads {
   return {
-    async list(target: Target, options: { since?: string } = {}): Promise<GitHubComment[]> {
+    async list(target: Target, options: { since?: string } = {}): Promise<Comment[]> {
       const since = options.since === undefined ? undefined : Date.parse(options.since);
       if (since !== undefined && Number.isNaN(since)) {
         throw new HostError("validation", "since is not a timestamp");
@@ -64,7 +64,7 @@ export function createCommentReads(api: GitHubApi): GitHubCommentReads {
       );
     },
 
-    async get(repo: RepoRef, commentId: string): Promise<GitHubComment | null> {
+    async get(repo: RepoRef, commentId: string): Promise<Comment | null> {
       if (!/^[0-9]+$/u.test(commentId)) {
         throw new HostError("validation", "a GitHub comment id is a decimal number");
       }

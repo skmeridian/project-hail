@@ -2,7 +2,7 @@ import { HostError } from "../types.js";
 import type { ApprovalRecord, ApprovalState, ApprovalSummary, PrRef, Review } from "../types.js";
 import type { GitHubApi } from "./api.js";
 import { at, optSha, optString, reqString } from "./json.js";
-import { GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
+import { ACTOR_FIELDS, GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
 import { pullNode, pullPath, pullVariables } from "./pulls.js";
 
 const WHAT = "GitHub response";
@@ -19,7 +19,7 @@ const APPROVALS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $
       reviewDecision
       latestOpinionatedReviews(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { state submittedAt author { __typename login } commit { oid } }
+        nodes { state submittedAt author { ${ACTOR_FIELDS} } commit { oid } }
       }
     }
   }

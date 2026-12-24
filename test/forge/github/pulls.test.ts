@@ -33,7 +33,7 @@ describe("GitHub pull requests: get", () => {
       requestedReviewers: [{ login: "bob", isBot: false }],
       updatedAt: "2026-01-02T00:00:00Z",
       url: "https://forge.example/octo-org/widgets/pull/7",
-      autoMerge: null,
+      autoMerge: false,
       maintainerCanModify: false,
     });
   });
@@ -51,6 +51,7 @@ describe("GitHub pull requests: get", () => {
         state: "closed",
         merged_at: "2026-01-03T00:00:00Z",
         user: null,
+        requested_reviewers: [{ login: "bob", type: "User", id: 102 }],
         head: { ref: "patch-1", sha: HEAD, repo: { full_name: "mallory/widgets" } },
         auto_merge: { merge_method: "squash", enabled_by: user("hail-bot[bot]", "Bot") },
         maintainer_can_modify: true,
@@ -62,10 +63,10 @@ describe("GitHub pull requests: get", () => {
     assert.equal(pull.mergeCommit, MERGE);
     assert.equal(pull.headIsFork, true);
     assert.deepEqual(pull.author, { login: "ghost" });
-    assert.deepEqual(pull.autoMerge, {
-      method: "squash",
-      enabledBy: { login: "hail-bot[bot]", isBot: true },
-    });
+    assert.equal(pull.autoMerge, true);
+    assert.equal(pull.autoMergeMethod, "squash");
+    // The stable account id travels with the login.
+    assert.deepEqual(pull.requestedReviewers, [{ login: "bob", id: "102", isBot: false }]);
     assert.equal(pull.maintainerCanModify, true);
   });
 
@@ -173,7 +174,7 @@ describe("GitHub pull requests: mergeability", () => {
       ["MERGEABLE", "UNSTABLE", "none", "unstable", ["checks-unstable"]],
       ["MERGEABLE", "BLOCKED", "none", "blocked", ["protection"]],
       ["MERGEABLE", "BEHIND", "none", "blocked", ["behind-base"]],
-      ["CONFLICTING", "DIRTY", "conflicting", "blocked", ["conflict"]],
+      ["CONFLICTING", "DIRTY", "conflicting", "blocked", ["conflicts"]],
       ["UNKNOWN", "UNKNOWN", "unknown", "unknown", ["unknown"]],
       ["UNKNOWN", "BLOCKED", "unknown", "unknown", ["protection", "unknown"]],
       ["MERGEABLE", "SOMETHING_NEW", "none", "unknown", ["unknown"]],
@@ -209,7 +210,7 @@ describe("GitHub pull requests: mergeability", () => {
     const result = await prs.mergeability(pr);
     assert.equal(result.headSha, HEAD);
     assert.equal(result.draft, true);
-    assert.equal(result.inQueue, true);
+    assert.equal(result.inMergeQueue, true);
     assert.equal(result.autoMerge, true);
     assert.deepEqual(result.blockedReasons, ["draft", "protection"]);
     assert.equal(transport.writes.length, 0);

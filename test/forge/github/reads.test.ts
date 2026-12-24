@@ -8,12 +8,18 @@ import { createIdentity } from "../../../src/forge/github/identity.js";
 import { createLabelReads } from "../../../src/forge/github/labels.js";
 import { createRepoReads } from "../../../src/forge/github/repo.js";
 import { createReviewReads } from "../../../src/forge/github/reviews.js";
-import { HostError, isHostError } from "../../../src/forge/types.js";
-import type { TokenProvider } from "../../../src/forge/types.js";
+import { HostError, commandAuthors, isHostError } from "../../../src/forge/types.js";
+import type { Comment, TokenProvider } from "../../../src/forge/types.js";
 import { HEAD, R, checkRunJson, commentNode, page, pr, repo, user } from "./restFixtures.js";
 import { API, StubTransport, data } from "./stubTransport.js";
 
 const target = { kind: "pr", ...pr } as const;
+
+function only(comments: readonly Comment[]): Comment {
+  const [first] = comments;
+  assert.ok(first !== undefined, "expected a comment");
+  return first;
+}
 
 function setup(): { transport: StubTransport; api: GitHubApi } {
   const transport = new StubTransport();
@@ -38,7 +44,7 @@ describe("GitHub comments", () => {
                       author: { __typename: "Bot", login: "hail-bot" },
                       lastEditedAt: "2026-01-03T00:00:00Z",
                       updatedAt: "2026-01-03T00:00:00Z",
-                      editor: { __typename: "User", login: "mallory" },
+                      editor: { __typename: "User", login: "mallory", databaseId: 103 },
                       isMinimized: true,
                     }),
                   ]),
@@ -53,18 +59,21 @@ describe("GitHub comments", () => {
       body: "bot:review",
       createdAt: "2026-01-02T00:00:00Z",
       updatedAt: "2026-01-02T00:00:00Z",
-      lastEditor: { login: "alice", isBot: false },
+      edited: false,
+      lastEditor: null,
       minimized: false,
     });
+    assert.deepEqual(commandAuthors(only(list)), [{ login: "alice", isBot: false }]);
     // An App account gets the same spelling REST and webhooks use.
     assert.deepEqual(list[1]?.author, { login: "hail-bot[bot]", isBot: true });
     assert.equal(list[1]?.id, "5000000000");
-    assert.deepEqual(list[1]?.lastEditor, { login: "mallory", isBot: false });
+    assert.equal(list[1]?.edited, true);
+    assert.deepEqual(list[1]?.lastEditor, { login: "mallory", id: "103", isBot: false });
     assert.equal(list[1]?.minimized, true);
     assert.equal(transport.writes.length, 0);
   });
 
-  it("reports an edit by a vanished account as no known editor", async () => {
+  it("reports an edit by a deleted account as edited, so it is never a command", async () => {
     const { transport, api } = setup();
     transport.onGraphql("issueOrPullRequest", () =>
       data({
@@ -75,7 +84,12 @@ describe("GitHub comments", () => {
         },
       }),
     );
-    assert.equal((await createCommentReads(api).list(target))[0]?.lastEditor, null);
+    const comment = only(await createCommentReads(api).list(target));
+    assert.equal(comment.edited, true);
+    assert.equal(comment.lastEditor, null);
+    // The fixture's timestamps are equal: only the explicit edit state stops it.
+    assert.equal(comment.updatedAt, comment.createdAt);
+    assert.equal(commandAuthors(comment), null);
   });
 
   it("filters by update time and answers not-found for a missing subject", async () => {
@@ -250,7 +264,7 @@ describe("GitHub checks", () => {
           {
             context: "deploy/preview",
             state: "pending",
-            creator: user("deployer[bot]", "Bot"),
+            creator: { login: "deployer[bot]", type: "Bot", id: 901 },
             created_at: "2026-01-02T02:00:00Z",
             updated_at: "2026-01-02T02:00:00Z",
             target_url: null,
@@ -258,7 +272,7 @@ describe("GitHub checks", () => {
           {
             context: "deploy/preview",
             state: "success",
-            creator: user("deployer[bot]", "Bot"),
+            creator: { login: "deployer[bot]", type: "Bot", id: 901 },
             created_at: "2026-01-02T01:00:00Z",
             updated_at: "2026-01-02T01:00:00Z",
           },
@@ -288,7 +302,12 @@ describe("GitHub checks", () => {
         ["license", undefined, "completed", "failure", "status"],
       ],
     );
-    assert.deepEqual(checks[0]?.app, { id: "11", slug: "widget-ci" });
+    // Results bind to a stable producer id, never to a display name.
+    assert.deepEqual(
+      checks.map((check) => check.sourceId),
+      ["app:11", "app:99", "app:11", "user:901", undefined],
+    );
+    assert.ok(checks.every((check) => check.headSha === HEAD));
     assert.equal(checks[0]?.headSha, HEAD);
     assert.equal(checks[0]?.startedAt, "2026-01-02T01:00:00Z");
     assert.equal(checks[0]?.pipelineId, "500");

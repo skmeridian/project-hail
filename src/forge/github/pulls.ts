@@ -49,7 +49,7 @@ export function pullNode(data: JsonRecord): JsonRecord {
 const MERGEABILITY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      headRefOid isDraft mergeable mergeStateStatus isInMergeQueue
+      headRefOid isDraft mergeable mergeStateStatus isInMergeQueue reviewDecision
       autoMergeRequest { enabledAt }
     }
   }
@@ -68,10 +68,16 @@ export function mapMergeability(node: unknown): GitHubMergeability {
   const conflicts =
     mergeable === "MERGEABLE" ? "none" : mergeable === "CONFLICTING" ? "conflicting" : "unknown";
   const reasons = new Set<MergeBlockedReason>();
-  if (conflicts === "conflicting" || status === "DIRTY") reasons.add("conflict");
+  if (conflicts === "conflicting" || status === "DIRTY") reasons.add("conflicts");
   if (status === "BEHIND") reasons.add("behind-base");
   if (draft || status === "DRAFT") reasons.add("draft");
-  if (status === "BLOCKED") reasons.add("protection");
+  if (status === "BLOCKED") {
+    reasons.add("protection");
+    const decision = at(node, "reviewDecision");
+    if (decision === "REVIEW_REQUIRED" || decision === "CHANGES_REQUESTED") {
+      reasons.add("review-required");
+    }
+  }
   if (status === "UNSTABLE") reasons.add("checks-unstable");
   const clean = status === "CLEAN" || status === "HAS_HOOKS";
   // Anything not recognised, and a pending computation, is "unknown".
@@ -91,7 +97,7 @@ export function mapMergeability(node: unknown): GitHubMergeability {
     raw: `${mergeable}/${status}`,
     headSha: reqSha(node, "headRefOid", WHAT),
     draft,
-    inQueue: reqBool(node, "isInMergeQueue", WHAT),
+    inMergeQueue: reqBool(node, "isInMergeQueue", WHAT),
     autoMerge: isRecord(at(node, "autoMergeRequest")),
     blockedReasons: [...reasons],
   };

@@ -15,10 +15,10 @@ export interface GitHubChecks {
 }
 
 /**
- * Keeps the newest check run per (App, name). A re-run creates a new check
+ * Keeps the newest check run per (App id, name). A re-run creates a new check
  * run with the same name; only the newest counts. Two Apps reporting the same
  * name stay two results, so a check cannot be satisfied by another App using
- * its name.
+ * its name. The App is identified by its id, never by its display name.
  */
 export function latestCheckRuns(raw: readonly unknown[]): unknown[] {
   const newest = new Map<string, { item: unknown; started: number; id: number }>();
@@ -48,7 +48,8 @@ export function latestCheckRuns(raw: readonly unknown[]): unknown[] {
  * `atCommit` takes a full commit id, never a branch name: a result read "at a
  * branch" could belong to a newer head than the one a decision was made on.
  * It returns check runs and commit statuses together, the newest per name
- * and source, or throws `truncated`. An empty list means "no checks reported"
+ * and producer, or throws `truncated`. Every result carries the commit it is
+ * for and, where GitHub names the producer, a stable `sourceId`. An empty list means "no checks reported"
  * and is for the caller's policy to judge; it is not success.
  */
 export function createChecks(api: GitHubApi): GitHubChecks {
@@ -74,9 +75,9 @@ export function createChecks(api: GitHubApi): GitHubChecks {
       const statuses = await api.paginate({ method: "GET", path: `${base}/statuses`, repo });
       const seen = new Set<string>();
       const current = statuses.filter((status) => {
-        const context = reqString(status, "context", WHAT);
-        if (seen.has(context)) return false;
-        seen.add(context);
+        const key = `${String(optInt(status, "creator.id", WHAT) ?? "")}\u0000${reqString(status, "context", WHAT)}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
         return true;
       });
       return [
