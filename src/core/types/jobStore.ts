@@ -1,0 +1,158 @@
+import type {
+  ClaimedJob,
+  EnqueueResult,
+  IngestResult,
+  Job,
+  JobKind,
+  JobState,
+  Lease,
+} from "./jobs.js";
+import type { NewDelivery, NewJob, Outcome } from "./jobs.js";
+
+/** Options for {@link JobStore.claim}. */
+export interface ClaimOptions {
+  /** Identity of the claiming worker; unique per process generation. Stored as `claimed_by`. */
+  readonly workerId: string;
+  /** Claim only these kinds. Omitted means every kind. */
+  readonly includeKinds?: readonly JobKind[];
+  /** Never claim these kinds (applied after `includeKinds`). */
+  readonly excludeKinds?: readonly JobKind[];
+  /** Threads to serve first; among equals the order is first in, first out. */
+  readonly priorityThreads?: readonly string[];
+}
+
+/** How a failed attempt ends: retried later, or failed for good. */
+export interface FailOptions {
+  /** Human-readable text for the `error` column. Never contains secrets. */
+  readonly error: string;
+  /** True re-queues the job (keeping the spent attempt); false makes the failure terminal. */
+  readonly retry: boolean;
+  /** Delay before the retry becomes claimable. Ignored when `retry` is false. */
+  readonly delaySeconds?: number;
+  /** Typed outcome stored for a terminal failure. Defaults to `{kind: "failed"}` with the error as summary. */
+  readonly outcome?: Outcome;
+}
+
+/** Options for {@link JobStore.requeueWithoutAttempt}. */
+export interface RequeueOptions {
+  /** When the job becomes claimable again. */
+  readonly availableAt: Date;
+  /** Stable lowercase reason code for logs, such as `rate-limited` or `runners-paused`. */
+  readonly reason: string;
+}
+
+/** What {@link JobStore.reap} and {@link JobStore.reapDeadHolders} did. */
+export interface ReapResult {
+  /** Jobs put back in the queue. */
+  readonly requeued: readonly string[];
+  /** Jobs ended as superseded because a queued twin already holds their dedupe key. */
+  readonly superseded: readonly string[];
+}
+
+/** Queue counters for health and `hail jobs`. Never used to make a decision. */
+export interface QueueStats {
+  readonly byState: Readonly<Record<JobState, number>>;
+  /** Queued jobs per kind (kinds with none may be absent). */
+  readonly queuedByKind: Readonly<Partial<Record<JobKind, number>>>;
+  readonly oldestQueuedAt: Date | null;
+}
+
+/** Filter for {@link JobStore.list}. All conditions are combined with AND. */
+export interface JobFilter {
+  readonly states?: readonly JobState[];
+  readonly kinds?: readonly JobKind[];
+  readonly threadKey?: string;
+  /** Maximum rows, newest first. The store applies its own cap when omitted. */
+  readonly limit?: number;
+}
+
+/**
+ * The durable job queue. All state is in the store; any number of workers on
+ * any number of hosts may call it concurrently.
+ *
+ * Invariants every implementation (Postgres and the in-memory fake) upholds:
+ *
+ * 1. A delivery id is recorded at most once; replaying a delivery enqueues nothing.
+ * 2. At most one `queued` row per dedupe key. Enqueueing an existing queued
+ *    key updates that row (newest payload wins). A `claimed` job may have one
+ *    queued twin.
+ * 3. At most one `claimed` row per `threadKey`, enforced by the store itself,
+ *    not by caller discipline.
+ * 4. Every lease-taking method applies only while the lease still matches and
+ *    returns `false` otherwise; the caller then stops and writes nothing more.
+ */
+export interface JobStore {
+  /**
+   * Records a delivery and enqueues its jobs in one transaction. Idempotent on
+   * `delivery.deliveryId`: a repeat returns `duplicate: true` and changes nothing.
+   */
+  ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult>;
+
+  /** Enqueues one job, or merges it into the queued row with the same dedupe key. */
+  enqueue(job: NewJob): Promise<EnqueueResult>;
+
+  /** Like {@link enqueue}, claimable no earlier than `availableAt`. */
+  enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult>;
+
+  /**
+   * Claims the next runnable job, or returns null when none is runnable now.
+   * Never returns a job whose thread already has a claimed job, and never
+   * returns the same job to two callers.
+   */
+  claim(options: ClaimOptions): Promise<ClaimedJob | null>;
+
+  /**
+   * Extends the lease. Pass `activityAt` when the work itself made progress
+   * (agent output), which is tracked separately from worker liveness.
+   * @returns false when the lease is lost.
+   */
+  heartbeat(lease: Lease, activityAt?: Date): Promise<boolean>;
+
+  /** Ends the job in a terminal state with a typed outcome. @returns false when the lease is lost. */
+  finish(lease: Lease, outcome: Outcome): Promise<boolean>;
+
+  /** Ends the attempt as failed, retrying or not per `options`. @returns false when the lease is lost. */
+  fail(lease: Lease, options: FailOptions): Promise<boolean>;
+
+  /**
+   * Puts the job back in the queue and refunds the attempt. Used for "not now"
+   * conditions (rate limit, paused runners) that must not consume the retry budget.
+   * @returns false when the lease is lost.
+   */
+  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<boolean>;
+
+  /**
+   * Marks a claimed job as superseded so its holder loses the lease on the
+   * next heartbeat. Supersede comes before kill: the row changes first, then
+   * the holder stops. @returns false when the job was not claimed.
+   */
+  supersede(jobId: string, reason: string): Promise<boolean>;
+
+  /**
+   * Ends queued jobs of a thread as superseded (optionally only some kinds).
+   * @returns how many rows were ended.
+   */
+  supersedeQueued(threadKey: string, reason: string, kinds?: readonly JobKind[]): Promise<number>;
+
+  /**
+   * Recovers claimed jobs whose heartbeat is older than `staleSeconds`.
+   * Idempotent and safe to run concurrently from several hosts.
+   */
+  reap(staleSeconds: number): Promise<ReapResult>;
+
+  /**
+   * Recovers claimed jobs held by workers that no longer exist. Considers only
+   * jobs whose `claimed_by` starts with `workerIdPrefix` (one host's workers)
+   * and is not in `liveWorkerIds`, so one host never reaps another host's work.
+   */
+  reapDeadHolders(workerIdPrefix: string, liveWorkerIds: readonly string[]): Promise<ReapResult>;
+
+  /** Queue counters. */
+  stats(): Promise<QueueStats>;
+
+  /** Lists jobs for operators and tests. */
+  list(filter?: JobFilter): Promise<Job[]>;
+
+  /** Reads one job, or null when the id is unknown. */
+  get(jobId: string): Promise<Job | null>;
+}
