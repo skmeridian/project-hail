@@ -106,8 +106,9 @@ export function parseThreadKey(key: string): ThreadRef | null {
  *
  * @param threadKey A thread key, or a repository slug for jobs with no thread.
  * @param kind The job kind, for example `run.fixer`.
- * @param discriminator Event id for discrete events; omit for state-shaped
- * events so the newest one wins.
+ * @param discriminator Event id for discrete events. For state-shaped events
+ * pass no event id, so the newest one wins: omit it for a pull request's
+ * head, and pass the ref for a push (the newest push to that ref wins).
  * @throws {TypeError} if a part is empty, contains whitespace, or the thread
  * key or kind contains `:`.
  */

@@ -88,9 +88,10 @@ A model may repeat something it saw; a failing command may print an environment 
 
 A commit is pushed between approval and merge.
 
-- A review binds to a commit SHA, and approval is void when the head moves, unless the move is a provably unrelated base merge.
+- A review binds to a commit SHA, and approval is void when the head moves, with one exception (carry): a clean merge of the base branch whose changed files do not overlap the pull request's, checked mechanically.
 - The merge names the head it expects. If the head moved, the merge fails or is refused.
-- Hail merges; it never rebases, amends or force-pushes.
+- Branch updates never rewrite history. When Hail brings a pull request branch up to date, or pushes a fixer's commits, it adds commits: a merge of the base into the branch, never a rebase, an amend or a force-push. What was reviewed stays in the branch as it was reviewed.
+- The final merge into the base is a different act and follows the configured strategy (`squash`, `merge`, `rebase` or `fast-forward`). With `rebase` the code host replays the reviewed commits onto the base at merge time; that happens after the gate, under the expected-head guard, and never to the pull request branch while it is under review.
 
 ### Running up cost or filling the host
 

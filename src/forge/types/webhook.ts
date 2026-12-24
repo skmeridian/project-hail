@@ -65,9 +65,10 @@ export interface NormalisedEvent {
   /** Always set: `threadKey` when there is one, otherwise the repository key. Becomes the job's `threadKey` column. */
   readonly concurrencyKey: string;
   /**
-   * `<concurrencyKey>:<kind>[:<discriminator>]`. State-shaped events (a push,
-   * a new head) carry no discriminator so the newest wins; discrete events
-   * (a comment, a review) include their id.
+   * `<concurrencyKey>:<kind>[:<discriminator>]`. State-shaped events carry
+   * no event id, so the newest wins: a new head has no discriminator, and a
+   * push is keyed by the ref it moved (`<repoKey>:push:<ref>`). Discrete
+   * events (a comment, a review) include their id.
    */
   readonly dedupeKey: string;
   readonly payload: NormalisedPayload;
