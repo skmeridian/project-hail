@@ -8,6 +8,7 @@
 
 - A wrapper maps a platform event to `{ method, path, headers, rawBody }`, calls the ingest function once and maps the answer back. It decides nothing and holds no state.
 - The body bytes reach the ingest function exactly as received, because the signature is verified over them.
+- The body size cap holds while reading, not only after: a declared oversize is refused unread, and a streamed body is cut off at the cap.
 - A wrapper-made response (unsupported event, oversize body, thrown error) carries a fixed message and never error text.
 
 | File                 | What it is                                                              |
