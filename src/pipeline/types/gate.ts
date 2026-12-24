@@ -27,6 +27,15 @@ export interface Blocker {
   readonly routeTo?: JobKind;
 }
 
+/**
+ * {@link Blocker} with the contradictory states removed: `routeTo` exists
+ * exactly when `stop` is `route`. New code produces and accepts this type;
+ * every value of it is also a valid `Blocker`.
+ */
+export type StrictBlocker =
+  | (Omit<Blocker, "stop" | "routeTo"> & { readonly stop: Exclude<StopKind, "route"> })
+  | (Omit<Blocker, "stop" | "routeTo"> & { readonly stop: "route"; readonly routeTo: JobKind });
+
 /** What a failed predicate leads to. */
 export type OnFail = Exclude<StopKind, "route"> | { readonly route: JobKind };
 
@@ -52,10 +61,58 @@ export interface GatePredicate<Config = unknown> {
   readonly recheckAtMerge?: boolean;
 }
 
+/**
+ * A predicate that guards an invariant (consent, holds, review threads,
+ * approval at head). It cannot be written to pass on an unreadable input.
+ */
+export type InvariantPredicate<Config = unknown> = GatePredicate<Config> & {
+  readonly onUnreadable: "refuse" | "wait";
+};
+
+/**
+ * A predicate that guards no invariant and may therefore proceed when its
+ * input is unreadable. `onUnreadable: "pass"` is legitimate only on this
+ * type; the explicit `advisory` flag makes that choice visible in review.
+ */
+export type AdvisoryPredicate<Config = unknown> = GatePredicate<Config> & {
+  readonly advisory: true;
+};
+
 /** The gate's decision. `pass` names the head it is valid for; a merge uses that as the expected head. */
 export type GateResult =
   | { readonly kind: "pass"; readonly head: string }
   | { readonly kind: "blocked"; readonly blockers: readonly Blocker[] };
+
+/**
+ * THE merge-eligibility predicate: one pure function from a snapshot to a
+ * gate result. The gate, reconcile, routing and re-drive all call the same
+ * instance, so they can never disagree about whether a pull request may
+ * merge. No module re-implements part of this decision.
+ */
+export type MergeEligibility = (snapshot: PrSnapshot) => GateResult;
+
+/**
+ * Why the host refused to push what an agent produced. Checked before every
+ * push; each is a stop routed to a human, never something an agent may override.
+ */
+export type PushRefusal =
+  | "not-descendant"
+  | "history-rewritten"
+  | "test-expectation-changed"
+  | "test-deleted"
+  | "guarded-path"
+  | "lockfile-without-manifest"
+  | "secret-shaped"
+  | "too-large";
+
+/**
+ * Where an opted-in open pull request stands. It is always in exactly one of
+ * these; reconcile asserts it and repairs a thread that is in none.
+ */
+export type ThreadStanding =
+  | { readonly kind: "job"; readonly jobId: string }
+  | { readonly kind: "wait"; readonly reason: string; readonly expiresAt: Date }
+  | { readonly kind: "notice"; readonly reason: string; readonly head: string };
 
 /** Whether to call a model. `run: false` always carries the rule that decided, logged as `ai.skipped`. */
 export type AiDecision = { readonly run: true } | { readonly run: false; readonly reason: string };
