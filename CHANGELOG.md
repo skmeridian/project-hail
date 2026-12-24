@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Contracts, third revision. **Breaking for implementers and callers:** `Reviews.approve` requires `expectedHead`; `ThreadStore.setHead` is compare-and-set (takes the expected previous head, returns whether it applied); `WaitStore.resume` takes the current head and drops waits decided on another; `JobStore.reapDeadHolders` takes the host's exact worker ids instead of a prefix; `CiPipelines.rerun` moved to the separate write capability `CodeHost.ciReruns`; a `head_moved` error now classifies as `replan` (a new retry class and error disposition) instead of fatal.
+- Contracts, third revision, additive: `HoldStore` (durable merge holds), `JobStore.reap` can also reap on work inactivity, `Readable` keeps a rate limit's reset time, `checkReviewerChain` validates a quorum, `RepoRef.id` and thread re-keying on rename, slug case folding per code host, `webhookAuthenticatesBody` and `checkWebhookAuth`, and payload `author`/`body` marked as hints with a test that keeps decision code from reading them.
 - Contracts: a check result that names no commit is no longer counted as current for a head; the default job payload merge removes a field the newer payload sets to `null`, and `mergePayloadDroppingHeadBound` drops head-bound fields when the head changes; `fixRounds` counts fixer runs per head instead of distinct heads.
 
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main
