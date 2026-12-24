@@ -1,5 +1,5 @@
+import { sanitiseFields } from "../core/log.js";
 import type { JsonValue, LogFields } from "../core/types.js";
-import { redactFields } from "./logging.js";
 
 /**
  * A minimal tracer with W3C Trace Context propagation, written against the
@@ -152,7 +152,7 @@ export function createTracer(options: TracerOptions): Tracer {
           if (ended) return;
           ended = true;
           if (!context.sampled) return;
-          const safeMessage = redactFields({ message })["message"];
+          const safeMessage = sanitiseFields({ message })["message"];
           try {
             options.sink.add({
               context,
@@ -161,7 +161,7 @@ export function createTracer(options: TracerOptions): Tracer {
               kind: spanOptions.kind ?? "internal",
               start,
               end: options.now(),
-              attributes: redactFields(attributes),
+              attributes: sanitiseFields(attributes),
               status,
               message: status === "error" && typeof safeMessage === "string" ? safeMessage : null,
             });
