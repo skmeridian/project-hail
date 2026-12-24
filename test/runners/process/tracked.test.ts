@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  pendingProcessLocator,
+  RUN_MARKER_ENV,
   pidOfLocator,
+  processGeneration,
   processLocator,
+  startOfGeneration,
   withTrackedProcess,
 } from "../../../src/runners/process/tracked.js";
 import type { SpawnSpec } from "../../../src/runners/types.js";
@@ -19,14 +21,21 @@ function setup() {
   const host = new FakeProcessHost();
   const ledger = new MemoryResourceTracker();
   const log = new MemoryLogger();
-  return { host, ledger, log, deps: { host, ledger, hostName: "worker-a", log } };
+  return {
+    host,
+    ledger,
+    log,
+    deps: { host, ledger, hostName: "worker-a", log, now: () => 1_700_000 },
+  };
 }
 
 describe("withTrackedProcess", () => {
   it("registers before the spawn, records the pid, and releases after the tree is gone", async () => {
     const { host, ledger, deps } = setup();
-    host.onSpawn = () => {
-      assert.deepEqual(ledger.journal, ["register:res-1"], "the row exists before the process");
+    host.onSpawn = (spawned) => {
+      assert.deepEqual(ledger.journal, ["intent:res-1"], "the row exists before the process");
+      assert.equal(spawned.spec.env[RUN_MARKER_ENV], ledger.rows.get("res-1")?.marker);
+      assert.match(spawned.spec.env[RUN_MARKER_ENV] ?? "", /^[0-9a-f-]{36}$/u);
       const pending = ledger.rows.get("res-1");
       assert.equal(pending?.kind, "process");
       assert.equal(pending.host, "worker-a");
@@ -35,11 +44,12 @@ describe("withTrackedProcess", () => {
     };
     const result = await withTrackedProcess(deps, spec, { owner }, (child) => {
       assert.equal(ledger.rows.get("res-1")?.locator, "5000");
+      assert.equal(ledger.rows.get("res-1")?.generation, "1700000");
       assert.equal(host.isAlive(5000), true);
       return Promise.resolve(`pid ${String(child.pid)}`);
     });
     assert.equal(result, "pid 5000");
-    assert.deepEqual(ledger.journal, ["register:res-1", "locator:res-1=5000", "release:res-1"]);
+    assert.deepEqual(ledger.journal, ["intent:res-1", "attach:res-1=5000", "release:res-1"]);
     assert.deepEqual(host.livePids(), [], "the process was killed even though the caller did not");
     assert.deepEqual(ledger.active(), []);
   });
@@ -67,7 +77,7 @@ describe("withTrackedProcess", () => {
 
   it("kills the child when recording its pid fails", async () => {
     const { host, ledger, deps } = setup();
-    ledger.setLocator = () => Promise.reject(new Error("connection lost"));
+    ledger.attach = () => Promise.reject(new Error("connection lost"));
     await assert.rejects(
       withTrackedProcess(deps, spec, { owner }, () => Promise.resolve(1)),
       /connection lost/u,
@@ -81,7 +91,7 @@ describe("withTrackedProcess", () => {
     host.failNextLaunch = "not found";
     const exit = await withTrackedProcess(deps, spec, { owner }, (child) => child.exited);
     assert.equal(exit.launchError, "not found");
-    assert.deepEqual(ledger.journal, ["register:res-1", "release:res-1"]);
+    assert.deepEqual(ledger.journal, ["intent:res-1", "release:res-1"]);
   });
 
   it("keeps the caller's result when the release fails, and says so in the log", async () => {
@@ -103,9 +113,11 @@ describe("withTrackedProcess", () => {
 describe("process locators", () => {
   it("round-trips a pid and rejects everything else", () => {
     assert.equal(pidOfLocator(processLocator(4242)), 4242);
-    for (const bad of [pendingProcessLocator(), "", "0", "1", "-5", "42x", "4 2", "99999999999"]) {
+    for (const bad of ["", "0", "1", "-5", "42x", "4 2", "99999999999"]) {
       assert.equal(pidOfLocator(bad), null, bad);
     }
-    assert.notEqual(pendingProcessLocator(), pendingProcessLocator());
+    assert.equal(startOfGeneration(processGeneration(1_700_000.9)), 1_700_000);
+    assert.equal(startOfGeneration(undefined), null);
+    assert.equal(startOfGeneration("marker-text"), null);
   });
 });

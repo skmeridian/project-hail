@@ -89,6 +89,7 @@ describe("node process host", () => {
     assert.deepEqual(seen.stdout, ["one", "two", "three"]);
     assert.deepEqual(seen.stderr, ["warn"]);
     assert.equal(exit.exitCode, 3);
+    assert.equal(exit.killReason, "none");
     assert.deepEqual(
       [exit.timedOut, exit.idleKilled, exit.postFinalKilled, exit.aborted, exit.stdoutTruncated],
       [false, false, false, false, false],
@@ -117,6 +118,7 @@ describe("node process host", () => {
     const grandchild = note(Number((await watch(child).line(/^grandchild:(\d+)$/u))[1]));
     const exit = await child.exited;
     assert.equal(exit.timedOut, true);
+    assert.equal(exit.killReason, "timeout");
     assert.equal(exit.idleKilled, false);
     await assertAllGone((pid) => host.isAlive(pid), [root, grandchild]);
   });
@@ -126,6 +128,7 @@ describe("node process host", () => {
     note(silent.pid);
     const silentExit = await silent.exited;
     assert.equal(silentExit.idleKilled, true);
+    assert.equal(silentExit.killReason, "idle");
     assert.equal(silentExit.timedOut, false);
 
     // Generous limits: the first line needs a whole runtime start, which is slow on a busy machine.
@@ -150,6 +153,7 @@ describe("node process host", () => {
     child.markFinal();
     const exit = await child.exited;
     assert.equal(exit.postFinalKilled, true);
+    assert.equal(exit.killReason, "post-final");
     assert.equal(exit.idleKilled, false);
     assert.equal(exit.aborted, false);
   });
@@ -177,6 +181,22 @@ describe("node process host", () => {
     assert.equal(exit.exitCode, 0, "the process itself keeps running to its end");
     assert.ok(!seen.stdout.includes("end"));
     assert.ok(seen.stdout.join("\n").length <= 8 * 1024);
+  });
+
+  it("applies the same kind of cap to stderr", async () => {
+    const child = host.spawn(
+      childSpec("flood", {
+        args: [CHILD_SCRIPT, "flood", "64", "stderr"],
+        limits: { maxStderrBytes: 8 * 1024 },
+      }),
+    );
+    note(child.pid);
+    const seen = watch(child);
+    const exit = await child.exited;
+    assert.equal(exit.stderrTruncated, true);
+    assert.equal(exit.stdoutTruncated, false);
+    assert.ok(seen.stderr.join("\n").length <= 8 * 1024);
+    assert.deepEqual(seen.stdout, ["end"]);
   });
 
   it("removes a grandchild that the root left behind when it exited by itself", async () => {

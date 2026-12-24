@@ -1,14 +1,18 @@
-import type { NewResource, ResourceRecord } from "../../src/core/types.js";
-import type { ProcessLedger } from "../../src/runners/process/tracked.js";
+import type {
+  NewResource,
+  ResourceIntent,
+  ResourceRecord,
+  TwoPhaseResourceTracker,
+} from "../../src/core/types.js";
 
 /**
- * An in-memory resource ledger, as far as creators use it. It keeps every row
+ * An in-memory resource ledger, as far as creators use it (both phases). It keeps every row
  * and a journal of calls so a test can assert "registered before created" and
  * "released at the end".
  */
-export class MemoryResourceTracker implements ProcessLedger {
+export class MemoryResourceTracker implements TwoPhaseResourceTracker {
   readonly rows = new Map<string, ResourceRecord>();
-  /** Every call in order, as `register:<id>`, `locator:<id>=<value>`, `release:<id>`, `extend:<id>`. */
+  /** Every call in order, as `register:<id>`, `intent:<id>`, `attach:<id>=<locator>`, `release:<id>`, `extend:<id>`. */
   readonly journal: string[] = [];
   /** When set, the next `register` rejects with this error. */
   failNextRegister: Error | undefined;
@@ -30,12 +34,28 @@ export class MemoryResourceTracker implements ProcessLedger {
     return Promise.resolve(record);
   }
 
-  setLocator(resourceId: string, locator: string): Promise<boolean> {
+  registerIntent(intent: ResourceIntent): Promise<ResourceRecord> {
+    const failure = this.failNextRegister;
+    this.failNextRegister = undefined;
+    if (failure !== undefined) return Promise.reject(failure);
+    const record: ResourceRecord = {
+      ...intent,
+      locator: "",
+      id: `res-${String(this.nextId++)}`,
+      state: "active",
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      releasedAt: null,
+    };
+    this.rows.set(record.id, record);
+    this.journal.push(`intent:${record.id}`);
+    return Promise.resolve(record);
+  }
+
+  attach(resourceId: string, locator: string, generation: string): Promise<void> {
     const row = this.rows.get(resourceId);
-    if (row?.state !== "active") return Promise.resolve(false);
-    this.rows.set(resourceId, { ...row, locator });
-    this.journal.push(`locator:${resourceId}=${locator}`);
-    return Promise.resolve(true);
+    if (row?.state === "active") this.rows.set(resourceId, { ...row, locator, generation });
+    this.journal.push(`attach:${resourceId}=${locator}`);
+    return Promise.resolve();
   }
 
   release(resourceId: string): Promise<void> {

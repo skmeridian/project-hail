@@ -3,7 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 
 import type { Clock, TimerHandle } from "../../core/types.js";
-import type { ProcessExit, ProcessHost, SpawnSpec, SpawnedProcess } from "../types.js";
+import type { KillReason, ProcessExit, ProcessHost, SpawnSpec, SpawnedProcess } from "../types.js";
 import { resolveCommand } from "./command.js";
 import type { CommandFs } from "./command.js";
 import { LineSplitter } from "./lineSplitter.js";
@@ -61,7 +61,7 @@ export interface NodeProcessHost extends ProcessHost {
   killAll(): Promise<void>;
 }
 
-type KillReason = "timedOut" | "idleKilled" | "postFinalKilled" | "aborted";
+type StopReason = Exclude<KillReason, "none">;
 
 const realClock: ProcessClock = {
   now: () => new Date(),
@@ -116,6 +116,8 @@ function neverStarted(exit: Partial<ProcessExit>): SpawnedProcess {
     postFinalKilled: false,
     aborted: false,
     stdoutTruncated: false,
+    stderrTruncated: false,
+    killReason: exit.aborted === true ? "aborted" : "none",
     ...exit,
   };
   return {
@@ -226,13 +228,15 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       else deliver(stderrListeners, line);
     });
 
-    let reason: KillReason | null = null;
+    let reason: StopReason | null = null;
     let exitSeen = false;
     let settled = false;
     let exitCode: number | null = null;
     let launchError: string | undefined;
     let stdoutBytes = 0;
     let stdoutTruncated = false;
+    let stderrBytes = 0;
+    let stderrTruncated = false;
     let lastOutputAt = startedAt;
     let finalArmed = false;
     let killing: Promise<unknown> | null = null;
@@ -257,7 +261,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       return rows;
     };
 
-    const stop = (why: KillReason): void => {
+    const stop = (why: StopReason): void => {
       const pid = child.pid;
       if (exitSeen || settled || pid === undefined) return;
       reason ??= why;
@@ -273,7 +277,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     };
 
     /** Fires `why` once the child has been silent for `ms`, measured from `since()`. */
-    const watchSilence = (ms: number, since: () => number, why: KillReason): void => {
+    const watchSilence = (ms: number, since: () => number, why: StopReason): void => {
       const check = (): void => {
         const quiet = clock.now().getTime() - since();
         if (quiet >= ms) stop(why);
@@ -291,18 +295,20 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       timers.clear();
       spec.signal?.removeEventListener("abort", onAbort);
       if (!stdoutTruncated) stdoutLines.flush();
-      stderrLines.flush();
+      if (!stderrTruncated) stderrLines.flush();
       child.stdout?.destroy();
       child.stderr?.destroy();
       if (child.pid !== undefined) active.delete(child.pid);
       resolveExited({
         exitCode,
         durationMs: clock.now().getTime() - startedAt,
-        timedOut: reason === "timedOut",
-        idleKilled: reason === "idleKilled",
-        postFinalKilled: reason === "postFinalKilled",
+        timedOut: reason === "timeout",
+        idleKilled: reason === "idle",
+        postFinalKilled: reason === "post-final",
         aborted: reason === "aborted",
         stdoutTruncated,
+        stderrTruncated,
+        killReason: reason ?? "none",
         ...(launchError === undefined ? {} : { launchError }),
       });
     };
@@ -359,7 +365,13 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
       lastOutputAt = clock.now().getTime();
-      if (!settled) stderrLines.push(chunk);
+      if (settled || stderrTruncated) return;
+      stderrBytes += Buffer.byteLength(chunk, "utf8");
+      if (limits.maxStderrBytes !== undefined && stderrBytes > limits.maxStderrBytes) {
+        stderrTruncated = true;
+        return;
+      }
+      stderrLines.push(chunk);
     });
 
     // A child that exits without reading its input must not crash the host with a broken pipe.
@@ -367,9 +379,9 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     child.stdin?.end(spec.stdin ?? "");
 
     if (child.pid !== undefined) {
-      if (limits.wallClockMs !== undefined) later(() => stop("timedOut"), limits.wallClockMs);
+      if (limits.wallClockMs !== undefined) later(() => stop("timeout"), limits.wallClockMs);
       if (limits.idleMs !== undefined) {
-        watchSilence(limits.idleMs, () => lastOutputAt, "idleKilled");
+        watchSilence(limits.idleMs, () => lastOutputAt, "idle");
       }
       if (trackIntervalMs > 0) later(track, trackIntervalMs);
       spec.signal?.addEventListener("abort", onAbort, { once: true });
@@ -383,7 +395,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
         if (finalArmed || limits.postFinalMs === undefined) return;
         finalArmed = true;
         const armedAt = clock.now().getTime();
-        watchSilence(limits.postFinalMs, () => Math.max(lastOutputAt, armedAt), "postFinalKilled");
+        watchSilence(limits.postFinalMs, () => Math.max(lastOutputAt, armedAt), "post-final");
       },
       kill: async () => {
         stop("aborted");

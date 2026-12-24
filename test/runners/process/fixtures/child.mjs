@@ -71,7 +71,8 @@ switch (mode) {
     break;
   case "flood": {
     const line = "x".repeat(1023);
-    for (let i = 0; i < Number(rest[0] ?? 64); i += 1) print(line);
+    const out = rest[1] === "stderr" ? process.stderr : process.stdout;
+    for (let i = 0; i < Number(rest[0] ?? 64); i += 1) out.write(`${line}\n`);
     print("end");
     break;
   }

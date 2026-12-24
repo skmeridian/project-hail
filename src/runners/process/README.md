@@ -16,7 +16,7 @@
 
 ## Rules
 
-- **Start children only through `withTrackedProcess`.** It registers the process in the resource ledger before the spawn and releases the row in `finally`, after the whole tree is gone. If the ledger cannot record the process, nothing is started.
+- **Start children only through `withTrackedProcess`.** It registers the process in the resource ledger before the spawn and releases the row in `finally`, after the whole tree is gone. If the ledger cannot record the process, nothing is started. Registration has two phases (`TwoPhaseResourceTracker`): the intent is recorded with a fresh marker, the child is started with that marker in `HAIL_RUN_MARKER`, and the pid is attached with its generation (the start time in epoch milliseconds) right after.
 - **The child's environment is exactly `SpawnSpec.env`.** Nothing is inherited from the host.
 - **Arguments stay an array.** On POSIX no shell is involved. On Windows a launcher shim that only starts a Node script is bypassed, another batch file goes through `cmd.exe` with every argument escaped, and a PowerShell script goes through `-File`. An argument that cannot be passed safely is refused as a launch error.
 - **Every stop kills the tree,** and exactly one reason is recorded: wall clock, idle, silence after the final answer, or abort (which includes an explicit `kill`).
