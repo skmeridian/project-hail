@@ -13,6 +13,6 @@ Plain SQL migrations for the Postgres schema. There is no ORM and no generated S
 
 The runner is `migrate` in [`src/core/migrate.ts`](../src/core/migrate.ts).
 
-| File            | Creates                                                                                                        |
-| --------------- | -------------------------------------------------------------------------------------------------------------- |
-| `001_queue.sql` | `delivery` (idempotent ingest per forge instance) and `job` (the queue, its dedupe and one-per-thread indexes) |
+| File            | Creates                                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `001_queue.sql` | `delivery` (idempotent ingest per forge instance), `job` (the queue, its dedupe and one-per-thread indexes) and `retry_budget` (counters per thread, head and step) |

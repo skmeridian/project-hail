@@ -22,7 +22,7 @@ after(async () => {
 });
 
 async function reset(): Promise<void> {
-  await testDb.db.query("TRUNCATE job, delivery RESTART IDENTITY");
+  await testDb.db.query("TRUNCATE job, delivery, retry_budget RESTART IDENTITY");
 }
 
 /** Shifts every stored time into the past, which is how these tests wait. */
@@ -192,7 +192,227 @@ function dropAfter(inner: Db, matches: (text: string) => boolean): Db {
   };
 }
 
+/**
+ * A database that runs `hook` right after the first statement matching
+ * `matches` has run (outside a transaction), before the caller sees its
+ * result. The hook is where another worker gets its turn; a hook that
+ * throws makes the statement's answer look lost.
+ */
+function afterQuery(inner: Db, matches: (text: string) => boolean, hook: () => Promise<void>): Db {
+  let armed = true;
+  return {
+    query: async <R extends object>(text: string, params?: readonly SqlParam[]) => {
+      const result = await inner.query<R>(text, params);
+      if (armed && matches(text)) {
+        armed = false;
+        await hook();
+      }
+      return result;
+    },
+    transaction: (fn) => inner.transaction(fn),
+    retry: (safety, fn) =>
+      withDbRetry(safety, fn, { attempts: 3, delayMs: 0, sleep: () => Promise.resolve() }),
+    close: () => Promise.resolve(),
+  };
+}
+
+function connectionLost(): Promise<never> {
+  return Promise.reject(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+}
+
+describe("PgJobStore: reaping races a live holder", () => {
+  it("keeps the lease of a holder that heartbeats between the reaper's read and its write", async () => {
+    await reset();
+    const plain = new PgJobStore(testDb.db);
+    await plain.enqueue(job(1, "run.fixer", "a"));
+    await plain.enqueue(job(2, "run.fixer", "a"));
+    const alive = await plain.claim({ workerId: "host-a:1" });
+    const dead = await plain.claim({ workerId: "host-a:2" });
+    assert.ok(alive && dead);
+    await age(400);
+    const reaper = new PgJobStore(
+      afterQuery(
+        testDb.db,
+        (text) => text.includes("SELECT id::text AS id, lease_token FROM job"),
+        async () => {
+          assert.equal(await plain.heartbeat(alive.lease), true);
+        },
+      ),
+    );
+    assert.deepEqual(await reaper.reap(300), { requeued: [dead.lease.jobId], superseded: [] });
+    assert.equal((await plain.get(alive.lease.jobId))?.state, "claimed");
+    assert.equal(await plain.heartbeat(alive.lease), true);
+    assert.equal(await plain.finish(alive.lease, { kind: "done", summary: "ok" }), true);
+  });
+
+  it("keeps the lease of work that reports activity between the read and the write", async () => {
+    await reset();
+    const plain = new PgJobStore(testDb.db);
+    await plain.enqueue(job(1, "run.fixer", "a"));
+    const claimed = await plain.claim({ workerId: "host-a:1" });
+    assert.ok(claimed);
+    await age(400);
+    const reaper = new PgJobStore(
+      afterQuery(
+        testDb.db,
+        (text) => text.includes("SELECT id::text AS id, lease_token FROM job"),
+        async () => {
+          await plain.heartbeat(claimed.lease, new Date());
+        },
+      ),
+    );
+    assert.deepEqual(await reaper.reapSilent(300, ["run.fixer"]), { requeued: [], superseded: [] });
+    assert.equal(await plain.heartbeat(claimed.lease), true);
+  });
+});
+
+describe("PgJobStore: jobs that never finish", () => {
+  it("leaves the job unfinished when its notice cannot be enqueued", async () => {
+    await reset();
+    const store = new PgJobStore(testDb.db, {
+      maxAttempts: 1,
+      // An empty thread key is refused, which fails the transaction that stops the job.
+      onExhausted: (stopped) => [
+        { kind: "comment", threadKey: "", dedupeKey: `notice:${stopped.id}`, payload: {} },
+      ],
+    });
+    const { jobId } = await store.enqueue(job(1, "run.fixer", "a"));
+    assert.ok(await store.claim({ workerId: "host-a:1" }));
+    await age(400);
+    await store.reap(300);
+    await assert.rejects(store.claim({ workerId: "host-a:1" }), /threadKey/);
+    const row = await store.get(jobId);
+    assert.notEqual(row?.state, "failed", "a stopped job without its notice must not exist");
+    assert.equal(row?.outcome, null);
+  });
+
+  it("spends the step's budget in the claim itself and gives it back on an answer", async () => {
+    await reset();
+    const store = new PgJobStore(testDb.db);
+    await store.enqueue({
+      kind: "run.fixer",
+      threadKey: "octo-org/widgets#1",
+      dedupeKey: "octo-org/widgets#1:run.fixer",
+      payload: { headSha: "aaa" },
+    });
+    const used = async (): Promise<unknown> =>
+      (
+        await testDb.db.query<{ used: number }>(
+          `SELECT used FROM retry_budget
+           WHERE thread_key = 'octo-org/widgets#1' AND head = 'aaa' AND step = 'run.fixer'
+             AND counter = 'claim'`,
+        )
+      ).rows[0]?.used;
+    const first = await store.claim({ workerId: "host-a:1" });
+    assert.ok(first);
+    // Spent before any handler could run: a worker that dies now has still paid.
+    assert.equal(await used(), 1);
+    await age(400);
+    await store.reap(300);
+    assert.equal(await used(), 1);
+    const second = await store.claim({ workerId: "host-a:1" });
+    assert.ok(second);
+    assert.equal(await used(), 2);
+    assert.equal(await store.finish(second.lease, { kind: "done", summary: "ok" }), true);
+    assert.equal(await used(), 1);
+  });
+});
+
 describe("PgJobStore: a write whose answer was lost", () => {
+  it("does not enqueue a second job when the first try landed and was claimed meanwhile", async () => {
+    await reset();
+    const plain = new PgJobStore(testDb.db);
+    const seen: { claimed: string | null } = { claimed: null };
+    const flaky = new PgJobStore(
+      afterQuery(
+        testDb.db,
+        (text) => text.includes("INSERT INTO job"),
+        async () => {
+          // The row is committed; a worker takes it before the caller hears back.
+          seen.claimed = (await plain.claim({ workerId: "host-a:1" }))?.job.id ?? null;
+          await connectionLost();
+        },
+      ),
+    );
+    const result = await flaky.enqueue(job(1, "run.fixer", "a"));
+    assert.ok(seen.claimed !== null);
+    assert.deepEqual(result, { jobId: seen.claimed, created: true });
+    assert.equal((await plain.list()).length, 1, "the work must not be queued a second time");
+  });
+
+  it("does not merge an enqueue twice when the answer to the merge was lost", async () => {
+    await reset();
+    const count = (payload: Record<string, unknown>): number =>
+      typeof payload["merges"] === "number" ? payload["merges"] : 0;
+    const options = {
+      payloadMerge: {
+        "run.merge": (queued: Record<string, unknown>) => ({ merges: count(queued) + 1 }),
+      },
+    };
+    const plain = new PgJobStore(testDb.db, options);
+    const first = await plain.enqueue(job(1, "run.merge", "a"));
+    const flaky = new PgJobStore(
+      dropAfter(testDb.db, (text) => text.includes("merge_ids =")),
+      options,
+    );
+    const merged = await flaky.enqueue(job(1, "run.merge", "a"));
+    assert.deepEqual(merged, { jobId: first.jobId, created: false });
+    assert.deepEqual((await plain.get(first.jobId))?.payload, { merges: 1 });
+  });
+
+  it("reports a deferral that ended the job as exhausted, not as requeued", async () => {
+    await reset();
+    const plain = new PgJobStore(testDb.db, { maxRequeues: 0 });
+    await plain.enqueue(job(1, "run.merge", "a"));
+    const claimed = await plain.claim({ workerId: "w" });
+    assert.ok(claimed);
+    const flaky = new PgJobStore(
+      dropAfter(testDb.db, (text) => text.includes("finished_at = now()")),
+      { maxRequeues: 0 },
+    );
+    assert.equal(
+      await flaky.requeueBounded(claimed.lease, { availableAt: new Date(), reason: "paused" }),
+      "exhausted",
+    );
+    assert.equal((await plain.get(claimed.lease.jobId))?.outcome?.reason, "requeue-limit");
+  });
+
+  it("reports a replayed deferral by what it did: requeued, or superseded by a twin", async () => {
+    await reset();
+    const plain = new PgJobStore(testDb.db);
+    await plain.enqueue(job(1, "run.merge", "a"));
+    const requeued = await plain.claim({ workerId: "w" });
+    assert.ok(requeued);
+    const lostRequeue = new PgJobStore(
+      dropAfter(testDb.db, (text) => text.includes("requeues = requeues + 1")),
+    );
+    const availableAt = new Date(Date.now() + 600_000);
+    assert.equal(
+      await lostRequeue.requeueBounded(requeued.lease, { availableAt, reason: "paused" }),
+      "requeued",
+    );
+    const row = await plain.get(requeued.lease.jobId);
+    assert.equal(row?.state, "queued");
+    assert.equal(row.attempts, 0);
+
+    await plain.enqueue(job(2, "run.merge", "a"));
+    const twinned = await plain.claim({ workerId: "w" });
+    assert.ok(twinned);
+    await plain.enqueue(job(2, "run.merge", "a"));
+    const lostEnd = new PgJobStore(
+      dropAfter(testDb.db, (text) => text.includes("finished_at = now()")),
+    );
+    assert.equal(
+      await lostEnd.requeueBounded(twinned.lease, { availableAt, reason: "paused" }),
+      "superseded",
+    );
+    // A lease that was simply lost is still reported as lost on a replay.
+    assert.equal(
+      await lostEnd.requeueBounded(twinned.lease, { availableAt, reason: "paused" }),
+      "lease-lost",
+    );
+  });
+
   it("finds the job its interrupted claim already took instead of claiming a second one", async () => {
     await reset();
     const flaky = new PgJobStore(dropAfter(testDb.db, (text) => text.includes("WITH candidate")));

@@ -3,14 +3,19 @@ import { randomUUID } from "node:crypto";
 import type { Db } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, clipError, fenceParams, isJobId, requeueLimitOutcome } from "./jobRow.js";
+import { REASON_ATTEMPTS_EXHAUSTED, REASON_CLAIMS_ABANDONED, exhaustedOutcome } from "./jobRow.js";
+import { REASON_QUEUED_TWIN, parseOutcome } from "./jobRow.js";
 import { rowToClaimed, rowToJob, supersededOutcome, terminalState, twinOutcome } from "./jobRow.js";
 import type { JobRow } from "./jobRow.js";
+import { deadHolder, recoverAbandoned, silentWork, staleHeartbeat } from "./queueReap.js";
+import type { Abandoned } from "./queueReap.js";
 import { CLAIM_BY_TOKEN_SQL, CLAIM_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
-import { QUEUED_DEDUPE_INDEX, insertJob, kindArray, recoverLeases } from "./queueSql.js";
-import { upsertJob, upsertJobs } from "./queueSql.js";
-import type { StaleLease } from "./queueSql.js";
+import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued, insertJob } from "./queueSql.js";
+import { isEnqueueReplay, kindArray, releasing, upsertJob, upsertJobs } from "./queueSql.js";
+import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes.js";
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
-import type { JobStoreExt, JobStoreOptions, RequeueResult } from "./storeTypes.js";
+import type { ExhaustedReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
+import type { RequeueResult } from "./storeTypes.js";
 import { JOB_KINDS } from "./types.js";
 import type {
   ClaimOptions,
@@ -26,12 +31,15 @@ import type { SupersedeGuard } from "./types.js";
 /** How often one claim call tries again after another claimer won the same thread. */
 const MAX_CLAIM_RACES = 12;
 
+/** How many used-up jobs one claim call stops before it reports an empty queue. */
+const MAX_STOPPED_PER_CLAIM = 16;
+
 const DEFAULT_LIST_LIMIT = 100;
 const MAX_LIST_LIMIT = 1_000;
 
 /** Options for {@link PgJobStore}. */
 export interface PgJobStoreOptions extends JobStoreOptions {
-  /** Source of lease tokens; must be unique and unguessable. Injected so tests can be deterministic. */
+  /** Source of lease tokens and enqueue ids; must be unique and unguessable. Injected so tests can be deterministic. */
   readonly newToken?: () => string;
 }
 
@@ -44,6 +52,9 @@ export interface PgJobStoreOptions extends JobStoreOptions {
 export class PgJobStore implements JobStoreExt {
   private readonly merges: PayloadMergers;
   private readonly maxRequeues: number;
+  private readonly maxAttempts: number;
+  private readonly maxAbandonedClaims: number;
+  private readonly onExhausted: OnExhausted | undefined;
   private readonly newToken: () => string;
 
   constructor(
@@ -52,6 +63,12 @@ export class PgJobStore implements JobStoreExt {
   ) {
     this.merges = options.payloadMerge ?? {};
     this.maxRequeues = Math.max(0, Math.floor(options.maxRequeues ?? DEFAULT_MAX_REQUEUES));
+    this.maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS));
+    this.maxAbandonedClaims = Math.max(
+      1,
+      Math.floor(options.maxAbandonedClaims ?? DEFAULT_MAX_ABANDONED_CLAIMS),
+    );
+    this.onExhausted = options.onExhausted;
     this.newToken = options.newToken ?? randomUUID;
   }
 
@@ -82,7 +99,7 @@ export class PgJobStore implements JobStoreExt {
         const stamped = jobs.map((job) =>
           job.deliveryId === undefined ? { ...job, deliveryId: delivery.deliveryId } : job,
         );
-        const enqueued = await upsertJobs(tx, stamped, this.merges);
+        const enqueued = await upsertJobs(tx, stamped, this.merges, this.newToken);
         return { duplicate: false, deliveryId: delivery.deliveryId, jobs: enqueued };
       }),
     );
@@ -97,17 +114,36 @@ export class PgJobStore implements JobStoreExt {
   }
 
   /**
-   * Replaying is safe: a second run merges into the row the first one queued.
+   * Every call carries a fresh enqueue id, stored on the row it creates or
+   * merges into. When the answer to an attempt is lost, the next attempt
+   * first looks that id up and returns what the earlier attempt did. Sending
+   * the enqueue again blindly would be wrong: the first row may already have
+   * been claimed, and a second insert would then run the work twice.
+   *
    * The common case (no queued twin) is one plain insert; only a merge needs
    * a transaction, to hold the queued row while the payloads are combined.
    */
   private upsert(job: NewJob, availableAt: Date | undefined): Promise<EnqueueResult> {
+    const enqueueId = this.newToken();
     return this.db.retry("replay-safe", async (attempt) => {
-      if (attempt === 1) {
-        const created = await insertJob(this.db, job, availableAt);
-        if (created !== null) return created;
+      try {
+        if (attempt === 1) {
+          const created = await insertJob(this.db, job, availableAt, enqueueId);
+          if (created !== null) return created;
+        } else {
+          const earlier = await findEnqueued(this.db, job.dedupeKey, enqueueId);
+          if (earlier !== null) return earlier;
+        }
+        return await this.db.transaction((tx) =>
+          upsertJob(tx, job, availableAt, this.merges, enqueueId),
+        );
+      } catch (err) {
+        // An earlier attempt landed while this one was on its way.
+        if (!isEnqueueReplay(err)) throw err;
+        const earlier = await findEnqueued(this.db, job.dedupeKey, enqueueId);
+        if (earlier === null) throw err;
+        return earlier;
       }
-      return this.db.transaction((tx) => upsertJob(tx, job, availableAt, this.merges));
     });
   }
 
@@ -122,6 +158,19 @@ export class PgJobStore implements JobStoreExt {
    * that token instead of claiming a second job.
    */
   async claim(options: ClaimOptions): Promise<ClaimedJob | null> {
+    for (let stopped = 0; stopped < MAX_STOPPED_PER_CLAIM; stopped += 1) {
+      const row = await this.claimRow(options);
+      if (row === null) return null;
+      const claimed = rowToClaimed(row);
+      if (claimed === null) return null;
+      const reason = this.usedUp(row);
+      if (reason === null) return claimed;
+      await this.stop(claimed, reason);
+    }
+    return null;
+  }
+
+  private async claimRow(options: ClaimOptions): Promise<JobRow | null> {
     const include = kindArray(options.includeKinds ?? JOB_KINDS);
     if (include.length === 0) return null;
     const params = [
@@ -132,7 +181,7 @@ export class PgJobStore implements JobStoreExt {
       this.newToken(),
     ] as const;
 
-    const row = await this.db.retry("replay-safe", async (attempt) => {
+    return this.db.retry("replay-safe", async (attempt) => {
       if (attempt > 1) {
         const prior = await this.db.query<JobRow>(CLAIM_BY_TOKEN_SQL, [params[4], params[0]]);
         if (prior.rows[0] !== undefined) return prior.rows[0];
@@ -147,7 +196,41 @@ export class PgJobStore implements JobStoreExt {
       }
       return null;
     });
-    return row === null ? null : rowToClaimed(row);
+  }
+
+  /**
+   * Whether a freshly claimed row may still run. The claim has already
+   * counted itself, both in `attempts` and in the step's claim budget, so a
+   * row is used up when either count is past its bound.
+   */
+  private usedUp(row: JobRow): ExhaustedReason | null {
+    if (row.attempts > this.maxAttempts) return REASON_ATTEMPTS_EXHAUSTED;
+    if ((row.claims ?? 0) > this.maxAbandonedClaims) return REASON_CLAIMS_ABANDONED;
+    return null;
+  }
+
+  /**
+   * Ends a used-up job as failed instead of handing it out, and enqueues its
+   * notice jobs in the same transaction. Fenced by the claim just made, so a
+   * replay changes nothing. If this process dies first, the claim is reaped
+   * and the next claim stops the job: the handler never runs either way.
+   */
+  private async stop(claimed: ClaimedJob, reason: ExhaustedReason): Promise<void> {
+    const fence = fenceParams(claimed.lease);
+    if (fence === null) return;
+    const limit = reason === REASON_ATTEMPTS_EXHAUSTED ? this.maxAttempts : this.maxAbandonedClaims;
+    const outcome = exhaustedOutcome(reason, limit);
+    const notices = this.onExhausted?.(claimed.job, reason) ?? [];
+    await this.db.retry("replay-safe", () =>
+      this.db.transaction(async (tx) => {
+        const ended = await countReleased(tx, STOP_SQL, [
+          ...fence,
+          JSON.stringify(outcome),
+          outcome.summary,
+        ]);
+        if (ended > 0) await upsertJobs(tx, notices, this.merges, this.newToken);
+      }),
+    );
   }
 
   /**
@@ -187,13 +270,12 @@ export class PgJobStore implements JobStoreExt {
       state === "failed" ? clipError(outcome.summary) : null,
     ] as const;
     if (followUps.length === 0) {
-      return this.settle(lease, async () => (await this.db.query(END_SQL, params)).rowCount > 0);
+      return this.settle(lease, async () => (await countReleased(this.db, END_SQL, params)) > 0);
     }
     return this.settle(lease, () =>
       this.db.transaction(async (tx) => {
-        const ended = await tx.query(END_SQL, params);
-        if (ended.rowCount === 0) return false;
-        await upsertJobs(tx, followUps, this.merges);
+        if ((await countReleased(tx, END_SQL, params)) === 0) return false;
+        await upsertJobs(tx, followUps, this.merges, this.newToken);
         return true;
       }),
     );
@@ -219,11 +301,12 @@ export class PgJobStore implements JobStoreExt {
     const delay = Math.max(0, options.delaySeconds ?? 0);
     return this.settle(lease, () =>
       this.backToQueue(lease, () =>
-        this.db.query(
-          `UPDATE job
+        countReleased(
+          this.db,
+          releasing(`UPDATE job
            SET state = 'queued', error = $4, available_at = now() + make_interval(secs => $5),
                updated_at = now()
-           WHERE ${FENCE}`,
+           WHERE ${FENCE}`),
           [...(fenceParams(lease) ?? NO_ROW), error, delay],
         ),
       ),
@@ -234,34 +317,43 @@ export class PgJobStore implements JobStoreExt {
     return (await this.requeueBounded(lease, options)) !== "lease-lost";
   }
 
+  /**
+   * The answer always describes what is in the row. When the write is sent
+   * again after a lost connection, the second run matches nothing and cannot
+   * know which branch the first one took, so it reads the row this lease
+   * released: a job the first run ended as failed is reported as
+   * `exhausted`, never as `requeued`, or its stop would go unannounced.
+   */
   async requeueBounded(lease: Lease, options: RequeueOptions): Promise<RequeueResult> {
-    const seen: { result: RequeueResult | null } = { result: null };
+    const fence = fenceParams(lease);
+    if (fence === null) return "lease-lost";
     const reason = clipError(options.reason);
-    const applied = await this.settle(lease, async () => {
+    return this.db.retry("replay-safe", async (attempt) => {
       const requeued = await this.backToQueue(lease, () =>
-        this.db.query(
-          `UPDATE job
+        countReleased(
+          this.db,
+          releasing(`UPDATE job
            SET state = 'queued', attempts = GREATEST(attempts - 1, 0), requeues = requeues + 1,
                error = $4, available_at = $5::timestamptz, updated_at = now()
-           WHERE ${FENCE} AND requeues < $6`,
-          [...(fenceParams(lease) ?? NO_ROW), reason, options.availableAt, this.maxRequeues],
+           WHERE ${FENCE} AND requeues < $6`),
+          [...fence, reason, options.availableAt, this.maxRequeues],
         ),
       );
-      if (requeued !== false) {
-        seen.result = requeued === true ? "requeued" : "superseded";
-        return true;
-      }
+      if (requeued === true) return "requeued";
+      if (requeued === "twin") return "superseded";
       // Either the lease is gone or the bound is reached; only the second
       // still matches the fence, and then the job stops here.
       const outcome = requeueLimitOutcome(options.reason, this.maxRequeues);
-      const stopped = await this.end(lease, "failed", outcome, outcome.summary);
-      if (stopped) seen.result = "exhausted";
-      return stopped;
+      if (await this.end(lease, "failed", outcome, outcome.summary)) return "exhausted";
+      if (attempt === 1) return "lease-lost";
+      const released = await this.releasedBy(fence);
+      if (released === null) return "lease-lost";
+      if (released.state === "failed") return "exhausted";
+      if (released.state === "done") {
+        return released.outcome?.reason === REASON_QUEUED_TWIN ? "superseded" : "lease-lost";
+      }
+      return "requeued";
     });
-    if (!applied) return "lease-lost";
-    // A replay that found the write already applied cannot tell which branch
-    // ran; "requeued" is the answer that makes the caller do nothing further.
-    return seen.result ?? "requeued";
   }
 
   /**
@@ -272,14 +364,15 @@ export class PgJobStore implements JobStoreExt {
     if (!isJobId(jobId)) return Promise.resolve(false);
     const outcome = supersededOutcome(reason);
     return this.db.retry("replay-safe", async () => {
-      const result = await this.db.query(
-        `UPDATE job
+      const ended = await countReleased(
+        this.db,
+        releasing(`UPDATE job
          SET state = 'done', outcome = $2::jsonb, lease_token = NULL, finished_at = now(),
              updated_at = now()
          WHERE id = $1::bigint AND state = 'claimed'
            AND ($3::int IS NULL OR attempts = $3::int)
            AND ($4::text IS NULL OR lease_token = $4::text)
-           AND ($5::text IS NULL OR claimed_by = $5::text)`,
+           AND ($5::text IS NULL OR claimed_by = $5::text)`),
         [
           jobId,
           JSON.stringify(outcome),
@@ -288,7 +381,7 @@ export class PgJobStore implements JobStoreExt {
           expected.workerId ?? null,
         ],
       );
-      return result.rowCount > 0;
+      return ended > 0;
     });
   }
 
@@ -307,34 +400,15 @@ export class PgJobStore implements JobStoreExt {
   }
 
   reap(staleSeconds: number): Promise<ReapResult> {
-    return this.recover(
-      `SELECT id::text AS id, lease_token FROM job
-       WHERE state = 'claimed' AND heartbeat_at < now() - make_interval(secs => $1)
-       ORDER BY id`,
-      [Math.max(0, staleSeconds)],
-      "lease recovered: the holder stopped heartbeating",
-    );
+    return this.recover(staleHeartbeat(staleSeconds));
   }
 
   reapDeadHolders(workerIdPrefix: string, liveWorkerIds: readonly string[]): Promise<ReapResult> {
-    return this.recover(
-      `SELECT id::text AS id, lease_token FROM job
-       WHERE state = 'claimed' AND starts_with(claimed_by, $1) AND NOT (claimed_by = ANY($2::text[]))
-       ORDER BY id`,
-      [workerIdPrefix, [...liveWorkerIds]],
-      "lease recovered: the holding worker no longer exists",
-    );
+    return this.recover(deadHolder(workerIdPrefix, liveWorkerIds));
   }
 
   reapSilent(idleSeconds: number, kinds: readonly JobKind[]): Promise<ReapResult> {
-    return this.recover(
-      `SELECT id::text AS id, lease_token FROM job
-       WHERE state = 'claimed' AND kind = ANY($2::text[])
-         AND COALESCE(last_activity_at, claimed_at) < now() - make_interval(secs => $1)
-       ORDER BY id`,
-      [Math.max(0, idleSeconds), [...kinds]],
-      "lease recovered: the work made no progress",
-    );
+    return this.recover(silentWork(idleSeconds, kinds));
   }
 
   async stats(): Promise<QueueStats> {
@@ -403,13 +477,13 @@ export class PgJobStore implements JobStoreExt {
   ): Promise<boolean> {
     const fence = fenceParams(lease);
     if (fence === null) return false;
-    const result = await this.db.query(END_SQL, [
+    const ended = await countReleased(this.db, END_SQL, [
       ...fence,
       state,
       JSON.stringify(outcome),
       state === "failed" ? error : null,
     ]);
-    return result.rowCount > 0;
+    return ended > 0;
   }
 
   /**
@@ -420,10 +494,10 @@ export class PgJobStore implements JobStoreExt {
    */
   private async backToQueue(
     lease: Lease,
-    update: () => Promise<{ readonly rowCount: number }>,
+    update: () => Promise<number>,
   ): Promise<boolean | "twin"> {
     try {
-      return (await update()).rowCount > 0;
+      return (await update()) > 0;
     } catch (err) {
       if (!isUniqueViolation(err, QUEUED_DEDUPE_INDEX)) throw err;
       const outcome = twinOutcome();
@@ -447,32 +521,39 @@ export class PgJobStore implements JobStoreExt {
     return this.db.retry("replay-safe", async (attempt) => {
       if ((await write()) !== false) return true;
       if (attempt === 1) return false;
-      const released = await this.db.query(
-        `SELECT 1 FROM job
-         WHERE id = $1::bigint AND state <> 'claimed' AND claimed_by = $2 AND lease_token = $3`,
-        fence,
-      );
-      return released.rowCount > 0;
+      return (await this.releasedBy(fence)) !== null;
     });
   }
 
-  /** Reaping is check-then-act per row, so replaying it is safe. */
-  private recover(
-    select: string,
-    params: readonly (string | number | readonly string[])[],
-    why: string,
-  ): Promise<ReapResult> {
-    return this.db.retry("replay-safe", async () => {
-      const stale = await this.db.query<StaleLease>(select, params);
-      return recoverLeases(this.db, stale.rows, why);
-    });
+  /** The row as it is now, if it was released by exactly this lease (see {@link settle}). */
+  private async releasedBy(
+    fence: readonly [string, string, string],
+  ): Promise<{ state: JobState; outcome: Outcome | null } | null> {
+    const released = await this.db.query<{ state: JobState; outcome: unknown }>(
+      `SELECT state, outcome FROM job
+       WHERE id = $1::bigint AND state <> 'claimed' AND claimed_by = $2 AND lease_token = $3`,
+      fence,
+    );
+    const row = released.rows[0];
+    return row === undefined ? null : { state: row.state, outcome: parseOutcome(row.outcome) };
+  }
+
+  /** Each lease is taken by a write that re-checks it is still abandoned, so replaying is safe. */
+  private recover(rule: Abandoned): Promise<ReapResult> {
+    return this.db.retry("replay-safe", () => recoverAbandoned(this.db, rule));
   }
 }
-
 /** Fence parameters that match no row, for a lease this store cannot honour. */
 const NO_ROW = ["0", "", ""] as const;
 
-const END_SQL = `
+const END_SQL = releasing(`
   UPDATE job
   SET state = $4, outcome = $5::jsonb, error = $6, finished_at = now(), updated_at = now()
-  WHERE ${FENCE}`;
+  WHERE ${FENCE}`);
+
+/** Ends a job that a claim found used up; the claim's own count is taken back off `attempts`. */
+const STOP_SQL = releasing(`
+  UPDATE job
+  SET state = 'failed', outcome = $4::jsonb, error = $5, attempts = GREATEST(attempts - 1, 0),
+      finished_at = now(), updated_at = now()
+  WHERE ${FENCE}`);
