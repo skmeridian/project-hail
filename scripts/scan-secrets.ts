@@ -26,10 +26,14 @@ function git(args: readonly string[]): string {
 const source: ScanSource = {
   diffAgainst: (base) =>
     git(["diff", "--no-ext-diff", "--no-color", "--unified=0", `${base}...HEAD`, "--"]),
-  trackedFiles: () =>
-    git(["ls-files", "-z"])
-      .split("\0")
-      .filter((path) => path !== ""),
+  // A path appears once per index stage during a merge, so duplicates are dropped.
+  trackedFiles: () => [
+    ...new Set(
+      git(["ls-files", "-z"])
+        .split("\0")
+        .filter((path) => path !== ""),
+    ),
+  ],
   readWorkingFile: (path) => {
     try {
       const bytes = readFileSync(path);
