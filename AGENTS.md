@@ -72,7 +72,7 @@ Dependencies point one way: `cli`/`webhook` -> `pipeline` -> adapters (`forge`, 
 
 These are the design principles from the README, stated as rules. A change that breaks one is wrong even if its tests pass.
 
-1. **Humans opt in per pull request and can stop it at any time.** Hail acts only on a pull request that carries the opt-in label and whose author is on the allowlist. Consent is re-checked before every side effect, not only at the start.
+1. **Humans opt in per pull request and can stop it at any time.** Hail acts only on a pull request that carries the opt-in label and whose author is on the allowlist. Consent is re-read immediately before every side effect, not only at the start. The guarantee is precise: a withdrawal is honoured from the next side effect on; one that races a call already in flight cannot be prevented, so it is detected by the read after the call and reported with a notice.
 2. **Verdicts come only from posted hand-offs.** Never infer a pass, a failure or an agreement from prose, silence, a timeout or an exit code.
 3. **A review binds to a commit SHA.** A verdict applies only to the commit it names. A new head commit invalidates it.
 4. **Every side effect is check-then-act and idempotent.** Re-read the fact from the source of truth immediately before acting, and make a repeated or duplicated job harmless.
@@ -100,6 +100,18 @@ These are the design principles from the README, stated as rules. A change that 
 17. **Skip the model call when a rule decides.** Do not ask an agent something the host can compute.
 18. **Hand agents pre-computed context** (the diff, the findings, the relevant files) rather than letting them rediscover it.
 19. **Measure token usage per pull request and enforce budgets.** Exceeding a budget is a stop with a notice, not a silent overrun. Minimising token use is a design goal; treat a change that increases it as a cost to justify.
+
+### Loop safety
+
+20. **A write whose outcome is unknown is not a failed write.** An effect moves `reserved` → `attempted` → `confirmed`, fenced by the caller's lease. An error after the request was sent leaves it `attempted`; before any retry the host confirms by reading the source of truth (the comment by its marker, the merge state, the branch head). Never repeat a write blind.
+21. **A fix claim is verified by running it.** The commit is on the pushed branch, the named test exists, at least one test actually ran (a filter that matches nothing exits 0 and is not a pass), and it passed at that commit. An infrastructure error (the suite did not load, a timeout) is a third outcome: the thread stays open and the fixer is neither failed nor retried.
+22. **The host applies a diff policy before every push.** The new head descends from the head the run started on; no history rewrite, no force push. Refuse, or route to a human: changed expectations of existing tests, deleted tests or assertions, edits to CI or gate configuration, to Hail's own prompts and configuration or to repository guard scripts, lockfile edits without a manifest change, secret-shaped literals, and a change over the size cap.
+23. **Retry and round budgets are per (thread, head, step), not per job row.** One automatic retry per head, then one notice; a head move resets the budget. After a configured number of fix rounds, or when findings of one family keep coming back, the thread is parked for a human. A run that failed or hung is not a round.
+24. **Every opted-in open pull request is always in exactly one of three places:** a job queued or claimed, a wait with an expiry, or a terminal notice at its current head. Reconcile asserts this and repairs it. The follow-up job is enqueued in the same transaction as the finish, the resume or the expiry that leads to it.
+25. **Trust follows provenance, not login.** Model output is never posted under an identity the trust model treats as a source of instructions, and a comment written by the bot or by the operator account on the bot's behalf never counts as a command. A command also needs a trusted last editor.
+26. **Hail's own writes never trigger work by themselves.** A label, comment or push made by the bot does not start a job on its own; no self-loop.
+27. **Never delete a branch that another open pull request targets.** If that cannot be read, do not delete.
+28. **One shared merge-eligibility predicate** is used by the gate, reconcile, routing and re-drive. No module re-implements part of that decision.
 
 ## Security rules
 
