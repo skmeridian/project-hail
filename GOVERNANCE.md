@@ -1,6 +1,6 @@
 # Governance
 
-This page describes how Hail is run today. It is deliberately short and honest.
+This page describes how Project Hail is run today. It is deliberately short and honest.
 
 ## Current model
 

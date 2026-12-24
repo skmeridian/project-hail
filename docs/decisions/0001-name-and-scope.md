@@ -9,7 +9,7 @@ The project needs a name, a one-sentence description, and a boundary, so that co
 
 ## Decision
 
-**Name.** The project is called **Hail**. HAIL stands for **Human AI Loop**: the work moves around a loop of AI coding agents, and humans hold the gates. The repository is `skmeridian/project-hail`.
+**Name.** The project is called **Project Hail**, or **Hail** for short; the command, the package and the configuration file are `hail`. HAIL stands for **Human AI Loop**: the work moves around a loop of AI coding agents, and humans hold the gates. The repository is `skmeridian/project-hail`.
 
 **What it is.** A self-hosted, configurable, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates:
 

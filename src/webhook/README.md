@@ -9,4 +9,4 @@
 - The HMAC is verified over the raw bytes before any parsing; a request that fails verification is rejected without being parsed.
 - Never runs agents and never holds state outside Postgres.
 
-Status: not implemented yet.
+Status: contracts only. The interfaces are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)); nothing is implemented yet.

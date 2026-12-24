@@ -12,6 +12,30 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-24: Contracts
+
+### Current state
+
+- Every module has its contracts in `src/<module>/types.ts` (re-exporting `src/<module>/types/*.ts`), with a doc comment on each export stating the invariant it protects. `test/contracts/*.test.ts` builds a minimal object for each main interface, so a breaking contract change fails the type check.
+- `src/util` gained `markers`, `tags`, `quote`, `redact` and `duration`; `threadKey` now accepts multi-segment slugs and an optional `@<forgeId>` suffix and formats dedupe keys.
+- `test/fakes` has a manual `FakeClock` and a `MemoryLogger`.
+- [`docs/architecture.md`](../architecture.md) describes the design the contracts encode. **Still no bot functionality:** nothing implements the interfaces yet.
+
+### Things a contract decided
+
+- Handlers return a typed `Outcome`; the worker classifies thrown errors by a structural `retryClass` field, so core never imports an adapter's error class.
+- Agent profiles are `read-only` and `workspace-write` only. No profile can push: the host pushes.
+- `AuthMode` is `subscription` or `api-key`; a local model endpoint is `api-key` with no key variable named.
+- Scheduled work is a `TickTask` run by `hail tick`, not a job kind.
+- `ConsentPolicy` is a tagged union on `mode` (`label`, `reviewer`, `command`, `branch`).
+
+### Next steps
+
+- Implement the stores on Postgres with in-memory fakes that pass the same behavioural suite, then the worker loop.
+- Contracts for `src/workspace` and `src/config` are not written yet; their modules define them.
+
+---
+
 ## 2026-12-24: Foundation commit
 
 ### Current state
