@@ -54,6 +54,8 @@ export interface SeedPr {
   readonly labels?: readonly string[];
   readonly requestedReviewers?: readonly string[];
   readonly files?: readonly ChangedFile[];
+  readonly autoMerge?: boolean;
+  readonly maintainerCanModify?: boolean;
 }
 
 /** Accepts a login or a full actor. */
