@@ -1,6 +1,6 @@
 # Support
 
-Hail is pre-alpha and maintained by a single maintainer. There is no usable release yet and no guaranteed response time.
+Project Hail is pre-alpha and maintained by a single maintainer. There is no usable release yet and no guaranteed response time.
 
 | I want to...                    | Go to                                                                                                                 |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------- |

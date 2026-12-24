@@ -1,0 +1,61 @@
+import type { JobKind } from "../../core/types.js";
+import type { PrSnapshot, SnapshotField } from "./snapshot.js";
+
+/**
+ * What the loop does when it cannot proceed. Part of the engine contract, not
+ * of each stage, so every stop is one of these and nothing else.
+ *
+ * - `skip`: nothing to do; end quietly.
+ * - `wait`: try again after a delay.
+ * - `retry`: a transient condition; retry with backoff.
+ * - `park`: wait for an event; a row in the wait store, not a sleeping process.
+ * - `refuse`: stop and post exactly one notice telling a human what to do.
+ * - `route`: hand over to another job kind.
+ */
+export type StopKind = "skip" | "wait" | "retry" | "park" | "refuse" | "route";
+
+/** Why a predicate did not pass. */
+export interface Blocker {
+  /** The id of the predicate that produced it. */
+  readonly predicate: string;
+  /** Stable lowercase code, such as `no-consent`, `hold`, `checks-red` or `unreadable`. Notices are once per (reason, head). */
+  readonly reason: string;
+  /** One plain sentence for the notice. Contains no untrusted text. */
+  readonly message: string;
+  readonly stop: StopKind;
+  /** Set exactly when `stop` is `route`. */
+  readonly routeTo?: JobKind;
+}
+
+/** What a failed predicate leads to. */
+export type OnFail = Exclude<StopKind, "route"> | { readonly route: JobKind };
+
+/**
+ * One condition of the merge gate. Predicates are pure functions over a
+ * snapshot and are evaluated in order; the first blocker decides.
+ *
+ * A predicate must state what an unreadable input means. Consent, holds and
+ * review threads fail closed (`refuse` or `wait`); `pass` is allowed only
+ * where proceeding on an unreadable input is the safe direction, and
+ * configuration may only make a predicate stricter, never looser.
+ */
+export interface GatePredicate<Config = unknown> {
+  /** Stable id, such as `consent`, `hold`, `approval-at-head` or `threads-resolved`. */
+  readonly id: string;
+  /** Snapshot fields that must be readable for `check` to run. */
+  readonly inputs: readonly SnapshotField[];
+  /** Pure. Called only when every input is readable. */
+  check(snapshot: PrSnapshot, config: Config): "pass" | Blocker;
+  readonly onUnreadable: "refuse" | "wait" | "pass";
+  readonly onFail: OnFail;
+  /** True: evaluated again, on a new snapshot, immediately before the merge is written. */
+  readonly recheckAtMerge?: boolean;
+}
+
+/** The gate's decision. `pass` names the head it is valid for; a merge uses that as the expected head. */
+export type GateResult =
+  | { readonly kind: "pass"; readonly head: string }
+  | { readonly kind: "blocked"; readonly blockers: readonly Blocker[] };
+
+/** Whether to call a model. `run: false` always carries the rule that decided, logged as `ai.skipped`. */
+export type AiDecision = { readonly run: true } | { readonly run: false; readonly reason: string };

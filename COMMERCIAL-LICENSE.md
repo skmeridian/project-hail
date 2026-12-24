@@ -1,4 +1,4 @@
-# Licensing Hail
+# Licensing Project Hail
 
 Hail is **source-available** software. It is not open source as defined by the Open Source Initiative.
 

@@ -7,7 +7,7 @@
 
 Three requirements shape the architecture enough that they must be fixed before the core is written.
 
-1. **Hail must run anywhere**: on a virtual machine, in containers, or on serverless infrastructure. Self-hosters differ, and a design that assumes one long-lived machine excludes many of them.
+1. **Project Hail must run anywhere**: on a virtual machine, in containers, or on serverless infrastructure. Self-hosters differ, and a design that assumes one long-lived machine excludes many of them.
 2. **Hail must clean up after itself.** A bot that supervises agents creates workspaces, temporary directories, transcripts, processes, containers and branches at a high rate. When jobs crash or hosts restart, whatever was not tracked is leaked. Leaked resources fill disks, leave stray processes, and clutter repositories. Cleanup that depends on the happy path does not work.
 3. **Deterministic process first, AI only for judgment.** Letting an agent drive the whole workflow is expensive and unpredictable: tokens are spent on mechanical steps that ordinary code does faster, cheaper and the same way every time.
 

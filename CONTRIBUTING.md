@@ -1,4 +1,4 @@
-# Contributing to Hail
+# Contributing to Project Hail
 
 Thank you for your interest in Hail. This page explains how to contribute and what to expect.
 
