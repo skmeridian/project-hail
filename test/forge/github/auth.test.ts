@@ -10,7 +10,7 @@ import {
 } from "../../../src/forge/github/auth.js";
 import { GITHUB_API_VERSION, createAppJwt } from "../../../src/forge/github/auth.js";
 import { createGitHubAppTokens, parseAppPrivateKey } from "../../../src/forge/github/auth.js";
-import { splitGitHubSlug } from "../../../src/forge/github/auth.js";
+import { GITHUB_TOKEN_PERMISSIONS, splitGitHubSlug } from "../../../src/forge/github/auth.js";
 import { HostError, isHostError } from "../../../src/forge/types.js";
 import type { HttpRequest, HttpResponse, HttpTransport } from "../../../src/forge/types.js";
 import { MemoryLogger } from "../../fakes/logger.js";
@@ -179,7 +179,7 @@ describe("GitHubAppTokens", () => {
       {
         method: "POST",
         path: "/app/installations/4242/access_tokens",
-        body: { repositories: ["widgets"] },
+        body: { repositories: ["widgets"], permissions: GITHUB_TOKEN_PERMISSIONS.write },
       },
     ]);
   });
@@ -188,7 +188,7 @@ describe("GitHubAppTokens", () => {
     const clock = new SteppingClock(start);
     const stub = appStub(clock);
     await new GitHubAppTokens({ app: stub.app, clock, scope: "installation" }).token({ repo });
-    assert.equal(stub.requests[1]?.body, undefined);
+    assert.deepEqual(stub.requests[1]?.body, { permissions: GITHUB_TOKEN_PERMISSIONS.write });
   });
 
   it("reuses a token until the expiry margin, then replaces it without a new lookup", async () => {
@@ -239,6 +239,82 @@ describe("GitHubAppTokens", () => {
     tokens.invalidate({ repo });
     assert.equal((await tokens.token({ repo })).value, "installation-credential-2");
     assert.equal(stub.requests.filter((request) => request.method === "GET").length, 2);
+  });
+
+  it("discards a token that was being created when the credentials were invalidated", async () => {
+    const clock = new SteppingClock(start);
+    const releases: (() => void)[] = [];
+    const lookups: number[] = [];
+    let created = 0;
+    const answer = (json: unknown): HttpResponse => ({
+      status: 200,
+      headers: {},
+      json,
+      text: "",
+      notModified: false,
+    });
+    const app: HttpTransport = {
+      request(request) {
+        if (request.method === "GET") {
+          lookups.push(lookups.length + 1);
+          return Promise.resolve(answer({ id: lookups.length }));
+        }
+        created += 1;
+        const value = `installation-credential-${String(created)} via ${request.path ?? ""}`;
+        const json = { token: value, expires_at: new Date(start.getTime() + HOUR).toISOString() };
+        // The first creation hangs until the test lets it finish.
+        if (created > 1) return Promise.resolve(answer(json));
+        return new Promise((resolve) => {
+          releases.push(() => {
+            resolve(answer(json));
+          });
+        });
+      },
+    };
+    const tokens = new GitHubAppTokens({ app, clock });
+    const early = tokens.token({ repo });
+    await new Promise((resolve) => setImmediate(resolve));
+    tokens.invalidate({ repo });
+    const late = tokens.token({ repo });
+    releases[0]?.();
+    const expected = "installation-credential-2 via /app/installations/2/access_tokens";
+    assert.equal((await late).value, expected, "a caller after the invalidation starts afresh");
+    assert.equal(
+      (await early).value,
+      expected,
+      "the caller from before never gets the stale token",
+    );
+    assert.equal((await tokens.token({ repo })).value, expected, "and it was never cached");
+    assert.equal(created, 2);
+  });
+
+  it("requests only the permissions of the use, with one token per use", async () => {
+    const clock = new SteppingClock(start);
+    const stub = appStub(clock);
+    const tokens = new GitHubAppTokens({
+      app: stub.app,
+      clock,
+      permissions: { "git-fetch": { contents: "read" } },
+    });
+    const push = await tokens.forUse("git-push").token({ repo });
+    const read = await tokens.forUse("read").token({ repo });
+    await tokens.forUse("git-fetch").token({ repo });
+    assert.equal((await tokens.forUse("git-push").token({ repo })).value, push.value);
+    assert.notEqual(read.value, push.value);
+    const bodies = stub.requests.filter((request) => request.method === "POST").map((r) => r.body);
+    assert.deepEqual(bodies, [
+      { repositories: ["widgets"], permissions: { metadata: "read", contents: "write" } },
+      { repositories: ["widgets"], permissions: GITHUB_TOKEN_PERMISSIONS.read },
+      { repositories: ["widgets"], permissions: { contents: "read" } },
+    ]);
+    for (const [use, permissions] of Object.entries(GITHUB_TOKEN_PERMISSIONS)) {
+      assert.equal("workflows" in permissions, false, `${use} can never change workflow files`);
+      if (use !== "write")
+        assert.equal(Object.values(permissions).includes("write"), use === "git-push");
+    }
+    assert.equal(Object.values(GITHUB_TOKEN_PERMISSIONS.read).includes("write"), false);
+    tokens.forUse("read").invalidate({ repo });
+    assert.notEqual((await tokens.forUse("git-push").token({ repo })).value, push.value);
   });
 
   it("does not remember a failed installation lookup", async () => {
@@ -342,7 +418,10 @@ describe("createGitHubAppTokens", () => {
     assert.equal(lookup?.url, "https://api.github.com/repos/octo-org/widgets/installation");
     assert.equal(create?.method, "POST");
     assert.equal(create?.url, "https://api.github.com/app/installations/77/access_tokens");
-    assert.equal(create?.body, '{"repositories":["widgets"]}');
+    assert.deepEqual(JSON.parse(create?.body ?? "null"), {
+      repositories: ["widgets"],
+      permissions: GITHUB_TOKEN_PERMISSIONS.write,
+    });
     for (const sent of [lookup, create]) {
       assert.equal(sent?.headers["accept"], "application/vnd.github+json");
       assert.equal(sent?.headers["x-github-api-version"], GITHUB_API_VERSION);
