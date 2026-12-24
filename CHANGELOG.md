@@ -14,5 +14,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `docs/architecture.md`.
 - Worker engine in `src/core`: claim loop with `loop`, `once` and `drain` modes, capability-based claiming, concurrency caps read at run time with a separate lane for agent jobs, heartbeats on fenced leases, typed outcome mapping, retry budgets per `(thread, head, step)`, follow-up jobs recorded with the ending, graceful shutdown and a drain request. Runs against in-memory fakes; the Postgres store is not implemented yet.
 - `TickTask` runner for `hail tick` with a `queue.reap` task, a JSON-lines logger that redacts every value, and a pure liveness assertion for reconciliation.
+- Deployment shapes: a container image (`Dockerfile`), example Compose, systemd and Kubernetes files under `deploy/`, AWS Lambda and Azure Functions wrappers for webhook ingest, a container health check, and `docs/deployment.md`. The commands the manifests run are not implemented yet.
 
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main

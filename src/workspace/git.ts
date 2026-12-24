@@ -1,0 +1,305 @@
+import type { ClassifiedError, RetryClass } from "../core/types.js";
+import type { GitCredentials } from "../forge/types.js";
+import { redact } from "../util/redact.js";
+import type { Exec } from "./exec.js";
+
+/** Name and address recorded on commits the host itself creates (base merges). */
+export interface CommitIdentity {
+  readonly name: string;
+  readonly email: string;
+}
+
+/** Credentials for one remote. They apply only to requests under the URL's own origin. */
+export interface GitAuth {
+  /** The remote's HTTPS URL, with no credentials in it. */
+  readonly url: string;
+  /** Omitted for a public or local remote: no header is sent at all. */
+  readonly credentials?: GitCredentials;
+}
+
+/** Options for one `git` invocation. */
+export interface GitRunOptions {
+  readonly cwd: string;
+  /** Present only on operations that talk to the remote. */
+  readonly auth?: GitAuth;
+  /** True for clone, fetch, push and ls-remote: a failure is then worth retrying. */
+  readonly transfer?: boolean;
+  readonly timeoutMs?: number;
+  readonly stdin?: string | Uint8Array;
+  /** Exit codes that are answers rather than failures. Defaults to `[0]`. */
+  readonly okExitCodes?: readonly number[];
+  /** Extra variables for the child, such as an alternate index file. Never a credential. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Set on operations that create a commit. */
+  readonly identity?: CommitIdentity;
+  readonly signal?: AbortSignal;
+}
+
+/** The outcome of a `git` invocation that ended with an accepted exit code. */
+export interface GitResult {
+  readonly exitCode: number;
+  /** Standard output decoded as UTF-8. */
+  readonly stdout: string;
+  /** Standard output as bytes, for patches that may hold non-UTF-8 content. */
+  readonly stdoutBytes: Buffer;
+  /** Standard error with secrets removed. */
+  readonly stderr: string;
+}
+
+/**
+ * A failed `git` invocation. The message names the subcommand only, never
+ * the arguments (they can hold untrusted branch names) and never the
+ * environment. `stderr` is redacted. Transfer failures and timeouts are
+ * transient; anything else is fatal, so a logic error cannot retry forever.
+ */
+export class GitError extends Error implements ClassifiedError {
+  readonly retryClass: RetryClass;
+  readonly subcommand: string;
+  readonly exitCode: number | null;
+  readonly stderr: string;
+  readonly timedOut: boolean;
+  constructor(
+    subcommand: string,
+    detail: { exitCode: number | null; stderr: string; timedOut: boolean; transient: boolean },
+  ) {
+    const how = detail.timedOut ? "timed out" : `exited with ${String(detail.exitCode)}`;
+    super(`git ${subcommand} ${how}`);
+    this.name = "GitError";
+    this.subcommand = subcommand;
+    this.exitCode = detail.exitCode;
+    this.stderr = detail.stderr;
+    this.timedOut = detail.timedOut;
+    this.retryClass = detail.transient ? "transient" : "fatal";
+  }
+}
+
+/** What the runner needs from its host. */
+export interface GitRunnerOptions {
+  readonly exec: Exec;
+  /**
+   * The host environment to pick allowlisted variables from. Passed in so
+   * that nothing here reads the ambient environment by itself.
+   */
+  readonly hostEnv: Readonly<Record<string, string | undefined>>;
+  /** The executable to run. Defaults to `git`, found through `PATH`. */
+  readonly gitPath?: string;
+  readonly defaultTimeoutMs?: number;
+  readonly transferTimeoutMs?: number;
+  readonly maxOutputBytes?: number;
+}
+
+// Variables a git child may inherit: how to find programs, a home and a
+// temporary directory, TLS trust and proxies. Compared case-insensitively
+// because Windows spells some of them differently.
+const INHERITED = new Set([
+  "path",
+  "pathext",
+  "home",
+  "userprofile",
+  "homedrive",
+  "homepath",
+  "systemroot",
+  "windir",
+  "comspec",
+  "temp",
+  "tmp",
+  "tmpdir",
+  "appdata",
+  "localappdata",
+  "programdata",
+  "ssl_cert_file",
+  "ssl_cert_dir",
+  "git_ssl_cainfo",
+  "git_exec_path",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "all_proxy",
+]);
+
+const BASIC_PREFIX = "Authorization: Basic ";
+
+// Git reads this spelling as "no file" on every platform, including Windows,
+// so it is used on purpose and is not a POSIX path assumption.
+const NO_FILE = "/dev/null";
+
+// Applied to every invocation. A workspace is written by an agent, so host
+// git must not run anything the workspace could have planted: no hooks, no
+// file-system monitor, no credential helper, no prompt.
+const HARDENING: readonly string[] = [
+  "-c",
+  `core.hooksPath=${NO_FILE}`,
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "credential.helper=",
+  "-c",
+  "core.autocrlf=false",
+  "-c",
+  "core.longpaths=true",
+  "-c",
+  "gc.auto=0",
+  "-c",
+  "maintenance.auto=false",
+  "-c",
+  "protocol.ext.allow=never",
+  "-c",
+  "advice.detachedHead=false",
+  "-c",
+  "commit.gpgsign=false",
+];
+
+/**
+ * Builds the complete environment for a git child: an allowlist of host
+ * variables, prompts switched off, user and system configuration ignored.
+ * Credentials travel only here, as a per-origin HTTP header, never in a URL
+ * and never in an argument, so they cannot appear in a process listing, in
+ * `.git/config` or in a log line that prints arguments.
+ */
+export function buildGitEnv(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  options: Pick<GitRunOptions, "auth" | "identity" | "env">,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(hostEnv)) {
+    if (value !== undefined && INHERITED.has(name.toLowerCase())) env[name] = value;
+  }
+  Object.assign(env, options.env ?? {});
+  env["GIT_TERMINAL_PROMPT"] = "0";
+  env["GCM_INTERACTIVE"] = "never";
+  env["GIT_CONFIG_NOSYSTEM"] = "1";
+  env["GIT_CONFIG_GLOBAL"] = NO_FILE;
+  env["GIT_OPTIONAL_LOCKS"] = "0";
+  env["LC_ALL"] = "C";
+  if (options.identity !== undefined) {
+    env["GIT_AUTHOR_NAME"] = options.identity.name;
+    env["GIT_AUTHOR_EMAIL"] = options.identity.email;
+    env["GIT_COMMITTER_NAME"] = options.identity.name;
+    env["GIT_COMMITTER_EMAIL"] = options.identity.email;
+  }
+  if (options.auth !== undefined) {
+    const header = authHeader(options.auth);
+    if (header !== null) {
+      env["GIT_CONFIG_COUNT"] = "1";
+      env["GIT_CONFIG_KEY_0"] = `http.${header.scope}.extraheader`;
+      env["GIT_CONFIG_VALUE_0"] = `${BASIC_PREFIX}${header.basic}`;
+    }
+  }
+  return env;
+}
+
+/** The header scope and value for a remote, or null when the remote is not HTTP(S). */
+function authHeader(auth: GitAuth): { scope: string; basic: string } | null {
+  if (auth.credentials === undefined) return null;
+  let url: URL;
+  try {
+    url = new URL(auth.url);
+  } catch {
+    return null; // A local path: nothing to authenticate.
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (url.username !== "" || url.password !== "") {
+    throw new TypeError("a remote URL must not contain credentials");
+  }
+  const pair = `${auth.credentials.username}:${auth.credentials.password}`;
+  return {
+    scope: `${url.protocol}//${url.host}/`,
+    basic: Buffer.from(pair, "utf8").toString("base64"),
+  };
+}
+
+/** Removes the given secrets, and anything secret-shaped, from diagnostic text. */
+function scrub(text: string, secrets: readonly string[]): string {
+  let cleaned = text;
+  for (const secret of secrets) {
+    if (secret.length > 0) cleaned = cleaned.split(secret).join("[redacted]");
+  }
+  return redact(cleaned);
+}
+
+/**
+ * Runs `git` for the host. Every invocation is an argument array (no shell),
+ * gets the hardening options and the allowlisted environment, and is bounded
+ * by a timeout that kills the whole process tree.
+ */
+export class GitRunner {
+  private readonly options: GitRunnerOptions;
+
+  constructor(options: GitRunnerOptions) {
+    this.options = options;
+  }
+
+  /**
+   * Runs one git command. Resolves for an accepted exit code and throws a
+   * {@link GitError} otherwise. When the caller's signal aborted the run,
+   * the signal's own reason is thrown so the worker classifies it.
+   */
+  async run(args: readonly string[], options: GitRunOptions): Promise<GitResult> {
+    const subcommand = args[0] ?? "";
+    const transfer = options.transfer === true;
+    const env = buildGitEnv(this.options.hostEnv, options);
+    const result = await this.options.exec.run({
+      command: this.options.gitPath ?? "git",
+      args: [...HARDENING, ...args],
+      cwd: options.cwd,
+      env,
+      timeoutMs:
+        options.timeoutMs ??
+        (transfer
+          ? (this.options.transferTimeoutMs ?? 20 * 60_000)
+          : (this.options.defaultTimeoutMs ?? 5 * 60_000)),
+      maxOutputBytes: this.options.maxOutputBytes ?? 64 * 1024 * 1024,
+      ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+
+    if (result.aborted) {
+      const reason: unknown = options.signal?.reason;
+      throw reason instanceof Error ? reason : new Error("git was aborted");
+    }
+    const header = env["GIT_CONFIG_VALUE_0"];
+    const secrets =
+      options.auth?.credentials === undefined || header === undefined
+        ? []
+        : [options.auth.credentials.password, header.slice(BASIC_PREFIX.length)];
+    const stderr = scrub(result.launchError ?? result.stderr.toString("utf8"), secrets);
+    const accepted = options.okExitCodes ?? [0];
+    if (result.exitCode === null || !accepted.includes(result.exitCode)) {
+      throw new GitError(subcommand, {
+        exitCode: result.exitCode,
+        stderr,
+        timedOut: result.timedOut,
+        // A missing executable or an output overrun will not pass on its own.
+        transient:
+          result.launchError === undefined && !result.truncated && (transfer || result.timedOut),
+      });
+    }
+    return {
+      exitCode: result.exitCode,
+      stdout: result.stdout.toString("utf8"),
+      stdoutBytes: result.stdout,
+      stderr,
+    };
+  }
+
+  /** Runs a command and returns its standard output without the trailing line ending. */
+  async text(args: readonly string[], options: GitRunOptions): Promise<string> {
+    return (await this.run(args, options)).stdout.replace(/\r?\n$/u, "");
+  }
+
+  /**
+   * Runs a command whose exit code is a yes/no answer (`0` yes, `1` no), such
+   * as `merge-base --is-ancestor`. Any other exit code is an error, so an
+   * unreadable repository is never mistaken for "no".
+   */
+  async test(args: readonly string[], options: GitRunOptions): Promise<boolean> {
+    const result = await this.run(args, { ...options, okExitCodes: [0, 1] });
+    return result.exitCode === 0;
+  }
+}
+
+/** Splits NUL-separated or line-separated git output into non-empty entries, accepting LF and CRLF. */
+export function splitOutput(text: string, separator: "nul" | "line"): string[] {
+  const parts = separator === "nul" ? text.split("\0") : text.split(/\r?\n/u);
+  return parts.filter((part) => part.length > 0);
+}

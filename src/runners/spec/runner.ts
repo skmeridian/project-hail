@@ -1,0 +1,84 @@
+/**
+ * Builds an `AgentRunner` from a declarative adapter spec. The runner is
+ * pure: it plans and parses, and never spawns, reads a credential or touches
+ * the network. The process host owns everything with a side effect.
+ */
+import type {
+  AgentRunner,
+  AuthMode,
+  CapabilityProfile,
+  Enforcement,
+  ProbeResult,
+} from "../types.js";
+import { classifyExit } from "./classify.js";
+import { createParser } from "./parser.js";
+import { planLaunch } from "./plan.js";
+import { parseAdapterSpec } from "./schema.js";
+import type { AdapterSpec } from "./schema.js";
+
+/** Per-installation settings layered over a spec. */
+export interface CliRunnerOptions {
+  /** The runner id from configuration. Several runners may share one spec. */
+  readonly id: string;
+  /** Overrides the spec's executable (a full path, or a wrapper). */
+  readonly command?: string;
+  readonly defaults?: { readonly model?: string; readonly effort?: string };
+  /**
+   * What this host really enforces, when it differs from the spec (a sandbox
+   * that cannot start on this operating system, say). Assignment compares
+   * this against a role's minimum, so it must state the truth.
+   */
+  readonly enforcement?: Readonly<Partial<Record<CapabilityProfile, Enforcement>>>;
+  /** Runs the version probe. Injected by composition code; the adapter itself never spawns. */
+  readonly probe?: (command: string, args: readonly string[]) => Promise<ProbeResult>;
+}
+
+/**
+ * Creates a CLI runner from a spec (validated here if it is not already).
+ *
+ * @throws {TypeError} when the spec is invalid, or an enforcement override
+ * names a profile the spec does not offer.
+ */
+export function createCliRunner(specInput: unknown, options: CliRunnerOptions): AgentRunner {
+  const spec: AdapterSpec = parseAdapterSpec(specInput, `adapter spec for "${options.id}"`);
+  const command = options.command ?? spec.command;
+
+  const profiles: Partial<Record<CapabilityProfile, Enforcement>> = {};
+  for (const name of ["read-only", "workspace-write"] as const) {
+    const profile = spec.profiles[name];
+    const override = options.enforcement?.[name];
+    if (profile !== undefined) profiles[name] = override ?? profile.enforcement;
+    else if (override !== undefined) {
+      throw new TypeError(`Runner "${options.id}" has no "${name}" profile to override.`);
+    }
+  }
+  const authModes = (["subscription", "api-key"] as const).filter(
+    (mode): mode is AuthMode => spec.auth[mode] !== undefined,
+  );
+  const probe = options.probe;
+  const versionArgs = spec.version_args;
+
+  return {
+    family: "cli",
+    id: options.id,
+    profiles,
+    authModes,
+    defaults: { ...options.defaults },
+    local: spec.local,
+    plan: (request) =>
+      planLaunch(spec, command, {
+        ...request,
+        ...pick("model", request.model ?? options.defaults?.model),
+        ...pick("effort", request.effort ?? options.defaults?.effort),
+      }),
+    parser: () => createParser(spec),
+    classify: (exit) => classifyExit(spec, exit),
+    ...(probe !== undefined && versionArgs !== undefined
+      ? { probe: () => probe(command, versionArgs) }
+      : {}),
+  };
+}
+
+function pick<K extends string>(key: K, value: string | undefined): Partial<Record<K, string>> {
+  return value === undefined ? {} : ({ [key]: value } as Record<K, string>);
+}
