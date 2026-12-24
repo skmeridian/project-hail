@@ -146,6 +146,8 @@ jobs:
     # (base image, Debian packages, npm), and an outage there must not block
     # every merge. Watch this job on changes to the Dockerfile.
     name: docker
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
