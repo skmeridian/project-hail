@@ -11,7 +11,17 @@ export interface ProcessLimits {
   readonly postFinalMs?: number;
   /** Stop capturing stdout past this many bytes (the process keeps running; the capture is marked truncated). */
   readonly maxStdoutBytes?: number;
+  /** The same cap for stderr; a chatty child must not exhaust memory or disk through either stream. */
+  readonly maxStderrBytes?: number;
+  /** Cap on the final answer (and on a result file) the host will read. Past it the result is rejected, not truncated into validity. */
+  readonly maxFinalMessageBytes?: number;
 }
+
+/**
+ * The one reason a child was killed, or `none` when it exited by itself.
+ * A single value, so two reasons can never be claimed at once.
+ */
+export type KillReason = "none" | "timeout" | "idle" | "post-final" | "aborted";
 
 /** What to start. */
 export interface SpawnSpec {
@@ -28,7 +38,11 @@ export interface SpawnSpec {
   readonly signal?: AbortSignal;
 }
 
-/** How a child ended. Exactly one of the kill flags explains a kill; all false means it exited by itself. */
+/**
+ * How a child ended. `killReason` is the authority; the four boolean flags
+ * are deprecated mirrors of it kept for contract v1 readers (at most one is
+ * true, and it agrees with `killReason`).
+ */
 export interface ProcessExit {
   readonly exitCode: number | null;
   readonly durationMs: number;
@@ -37,8 +51,22 @@ export interface ProcessExit {
   readonly postFinalKilled: boolean;
   readonly aborted: boolean;
   readonly stdoutTruncated: boolean;
+  readonly stderrTruncated?: boolean;
+  /** Why the tree was killed. Optional only for contract v1 hosts; see {@link killReasonOf}. */
+  readonly killReason?: KillReason;
   /** Set when the process could not be started at all. */
   readonly launchError?: string;
+}
+
+/** The kill reason of an exit, read from `killReason` or, for a v1 host, from the flags. Pure. */
+export function killReasonOf(
+  exit: Pick<ProcessExit, "killReason" | "timedOut" | "idleKilled" | "postFinalKilled" | "aborted">,
+): KillReason {
+  if (exit.killReason !== undefined) return exit.killReason;
+  if (exit.timedOut) return "timeout";
+  if (exit.idleKilled) return "idle";
+  if (exit.postFinalKilled) return "post-final";
+  return exit.aborted ? "aborted" : "none";
 }
 
 /** A running child. */
