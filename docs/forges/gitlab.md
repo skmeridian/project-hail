@@ -1,0 +1,251 @@
+# GitLab
+
+Project Hail (HAIL: Human AI Loop) can drive merge requests on gitlab.com and on self-managed GitLab instances. This page states what the GitLab adapter does, which API calls it makes, and how far it has been checked.
+
+> **Status: experimental.** Every endpoint, field, header and status code below was checked against GitLab's published documentation on **2026-12-24**. The adapter is tested with invented fixtures through a stub transport. It has **not been verified against a live GitLab instance.** Treat it as unproven until someone runs it against one.
+
+## Vocabulary
+
+| Hail                 | GitLab                                                               |
+| -------------------- | -------------------------------------------------------------------- |
+| forge instance       | gitlab.com, or a self-managed instance set with `base_url`           |
+| repository slug      | the project path with its namespace, for example `group/sub/project` |
+| pull request         | merge request; the number is the merge request's `iid`               |
+| review thread        | resolvable discussion                                                |
+| conversation comment | note in a discussion that is not resolvable                          |
+| check                | commit status: a CI job or an external status                        |
+| merge queue          | merge train                                                          |
+
+A slug may have any number of segments. It is validated (letters, digits, `_`, `-`, `.`; no `.` or `..` segment) and URL-encoded before it is placed in a request path, as the REST documentation requires for namespaced paths.
+
+## Configuration
+
+The configuration file format is not final. The adapter takes these settings:
+
+| Setting               | Meaning                                                                                            |
+| --------------------- | -------------------------------------------------------------------------------------------------- |
+| `base_url`            | Instance URL, including a relative URL root if the instance has one. Default `https://gitlab.com`. |
+| webhook secret token  | Compared with the `X-Gitlab-Token` header.                                                         |
+| webhook signing token | Used to check the `webhook-signature` header.                                                      |
+| signature tolerance   | Allowed distance between a signed request's timestamp and now. Default 300 seconds.                |
+| bot username          | Optional. Otherwise learned from `GET /user`.                                                      |
+| merge trains          | Off by default. Turn on to use merge trains as the merge queue.                                    |
+| page limit            | Pages of 100 read for one list before it counts as truncated. Default 50.                          |
+
+`base_url` must use `https`. Plain `http` is accepted only for a loopback host. A URL with embedded credentials, a query or a fragment is refused.
+
+## Authentication
+
+The adapter sends the token as `Authorization: Bearer <token>`, which GitLab accepts for personal, project and group access tokens and for OAuth access tokens.
+
+| Token                                      | Notes                                                                                                                                   |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Project access token                       | Recommended. Creates a bot user named `project_{id}_bot_{random}`. On gitlab.com it needs a paid tier; self-managed has it in any tier. |
+| Group access token                         | Same idea for every project in a group.                                                                                                 |
+| Personal access token of a service account | Works everywhere, including the gitlab.com free tier.                                                                                   |
+| OAuth access token                         | Accepted, but Hail does not refresh it. Not recommended.                                                                                |
+
+**Scopes.** `api` is needed: Hail writes notes, labels, approvals and merges. `read_api` is enough only for a read-only trial. `write_repository` is needed for `git push` over HTTPS when the fixer's commits are pushed. The scope list was not re-read from the token scopes page on the verification date; confirm it when you create the token.
+
+**Role.** The account needs at least the Developer role, and whatever role the target branch's protection requires for merging and pushing.
+
+**Git over HTTPS.** The host hands `git` the user name `oauth2` and the token as the password, through the child's environment and never in a URL. GitLab documents "any non-blank value" as the user name for project access tokens.
+
+Tokens are read at the moment of use, are never logged or placed in error messages, and are never given to an agent process.
+
+## Webhooks
+
+In the project (or group) go to **Settings > Webhooks** and add a webhook pointing at Hail's ingest URL with these triggers: **Merge request events**, **Comments**, **Pipeline events**, **Push events**.
+
+Two authentication mechanisms are supported, and every one you configure in Hail must pass:
+
+| Mechanism     | How GitLab sends it                                                                         | How Hail checks it                                                                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Secret token  | Plain text in `X-Gitlab-Token`                                                              | Constant-time comparison with the configured secret                                                                                                           |
+| Signing token | `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64>` (GitLab 19.0 and later) | HMAC-SHA256 over `<webhook-id>.<webhook-timestamp>.<raw body>`, keyed with the base64-decoded token after its `whsec_` prefix; timestamp within the tolerance |
+
+Prefer the signing token where the instance supports it: it covers the body and limits replay. The secret token only proves that the sender knows a shared string, so use it only over HTTPS. With neither configured, Hail accepts no GitLab webhook. Verification runs over the raw bytes before the body is parsed.
+
+To move from the secret token to the signing token without losing deliveries: add the signing token to the webhook in GitLab first (Hail ignores the extra headers), then add it to Hail's configuration, then remove the secret token from both.
+
+**Delivery id.** `webhook-id` or `Idempotency-Key` when the instance sends one (both stay the same when GitLab resends a request), otherwise a SHA-256 digest of the body. On a forge that is not the installation's default, the id is prefixed with the forge id.
+
+GitLab disables a webhook temporarily after four consecutive failures and permanently after forty. Hail's ingest answers quickly and does its work from the queue.
+
+### Event mapping
+
+| GitLab event (`X-Gitlab-Event`) | Condition                              | Hail job kind        | Dedupe key                                          |
+| ------------------------------- | -------------------------------------- | -------------------- | --------------------------------------------------- |
+| Merge Request Hook              | `action: open`                         | `pr.opened`          | `<thread>:pr.opened`                                |
+|                                 | `action: reopen`                       | `pr.reopened`        | `<thread>:pr.reopened`                              |
+|                                 | `action: close`                        | `pr.closed`          | `<thread>:pr.closed`                                |
+|                                 | `action: merge`                        | `pr.closed` (merged) | `<thread>:pr.closed`                                |
+|                                 | `action: update` with `oldrev`         | `pr.synchronize`     | `<thread>:pr.synchronize`                           |
+|                                 | `action: update`, a label was added    | `pr.labeled`         | `<thread>:pr.labeled`                               |
+|                                 | `action: update`, a label was removed  | `pr.unlabeled`       | `<thread>:pr.unlabeled`                             |
+|                                 | any other `update`                     | `pr.edited`          | `<thread>:pr.edited`                                |
+|                                 | `action: approval` / `unapproval`      | `review`             | `<thread>:review:<action>.<user>.<head commit>`     |
+|                                 | `action: approved` / `unapproved`      | ignored              |                                                     |
+| Note Hook                       | on a merge request, not a system note  | `comment`            | `<thread>:comment:<note id>`                        |
+| Pipeline Hook                   |                                        | `workflow_run`       | `<thread or repository>:workflow_run:<pipeline id>` |
+| Push Hook                       |                                        | `push`               | `<repository>:push:<ref>`                           |
+| anything else                   | Job Hook, Tag Push Hook, Issue Hook, … | ignored              |                                                     |
+
+`<thread>` is `<slug>#<iid>` on the default forge and `<slug>#<iid>@<forgeId>` on any other. The payload Hail keeps is a hint only; handlers re-read every fact from the API before acting.
+
+Notes on the mapping:
+
+- One `update` event can add and remove several labels. Hail records one of them as the hint and re-reads the labels.
+- A draft being marked ready arrives as an `update` and becomes `pr.edited`.
+- Notes on issues, commits and snippets are ignored. Issue numbers and merge request numbers are separate sequences on GitLab, so an issue note cannot share a merge request's thread key.
+- Job Hooks are ignored because the Pipeline Hook already reports each pipeline status change.
+
+## What each capability uses
+
+All paths are under `<base_url>/api/v4`. `:id` is the URL-encoded project path and `:iid` the merge request number.
+
+### Reads
+
+| Capability               | Request                                                                         | Notes                                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Get a merge request      | `GET /projects/:id/merge_requests/:iid`                                         | `sha` is the head. A merge request with no head commit is an error. `locked` reads as open. Fork: `source_project_id` differs from `target_project_id`. |
+| List merge requests      | `GET /projects/:id/merge_requests`                                              | `state`, `source_branch`, `target_branch`, `labels`, `updated_after`, `order_by=updated_at`, `sort=asc`                                                 |
+| Mergeability             | the same, with `include_diverged_commits_count=true`                            | From `has_conflicts`, `detailed_merge_status`, `diverged_commits_count`. While GitLab is still checking, conflicts are `unknown`.                       |
+| Size                     | `changes_count` of the merge request                                            | Additions and deletions are not reported. A capped count such as `1000+` is a `truncated` error.                                                        |
+| Changed files            | `GET …/merge_requests/:iid/diffs`                                               | Compared with `changes_count`; fewer diffs than files is `truncated`. A diff marked `too_large` or `collapsed` has no patch text.                       |
+| Diff                     | `GET …/merge_requests/:iid/raw_diffs`                                           | Subject to GitLab's diff limits.                                                                                                                        |
+| Comments (merge request) | `GET …/merge_requests/:iid/discussions`                                         | Notes of non-resolvable discussions, without system notes. There is no server-side "since" filter; it is applied after the read.                        |
+| Comments (issue)         | `GET /projects/:id/issues/:iid/notes?sort=asc&order_by=created_at`              |                                                                                                                                                         |
+| One comment              | `GET …/merge_requests/:iid/notes/:note_id`                                      | GitLab addresses a note through its merge request or issue, so the target is required.                                                                  |
+| Review threads           | `GET …/merge_requests/:iid/discussions`                                         | Discussions whose first note is `resolvable`. Resolved only when every resolvable note is resolved. Path and line come from `position`.                 |
+| Approvals                | `GET …/merge_requests/:iid/approvals` and `GET …/merge_requests/:iid/reviewers` | See [Approvals](#approvals).                                                                                                                            |
+| Checks at a commit       | `GET /projects/:id/repository/commits/:sha/statuses`                            | Latest status per name. See [Checks](#checks).                                                                                                          |
+| Default branch           | `GET /projects/:id`                                                             | `default_branch`                                                                                                                                        |
+| Branch head              | `GET /projects/:id/repository/branches/:branch`                                 | `commit.id`; a 404 reads as "no such branch".                                                                                                           |
+| Who am I                 | `GET /user`                                                                     | `username`, `bot`                                                                                                                                       |
+| Request budget           | `RateLimit-*` response headers                                                  | See [Rate limits](#rate-limits).                                                                                                                        |
+
+A merge request's head can be fetched with the refspec `refs/merge-requests/<iid>/head`. GitLab removes that ref 14 days after the merge request is closed or merged.
+
+### Writes
+
+Every write is made by the host. Agents never receive a GitLab credential.
+
+| Capability            | Request                                                                               | Notes                                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Merge                 | `PUT …/merge_requests/:iid/merge` with `sha`, `squash`, `should_remove_source_branch` | `sha` is always sent. See [Merging](#merging).                                                                                  |
+| Create merge request  | `POST /projects/:id/merge_requests`                                                   | `source_branch`, `target_branch`, `title`, `description`. A draft is created with a `Draft:` title prefix.                      |
+| Update merge request  | `PUT …/merge_requests/:iid`                                                           | `title`, `description`, `target_branch`                                                                                         |
+| Draft / ready         | `GET` then `PUT …/merge_requests/:iid` with `title`                                   | Draft state is carried by the title prefix (`Draft:`, `[Draft]`, `(Draft)`). Written only when the state differs.               |
+| Post a comment        | `POST …/merge_requests/:iid/notes` (or `…/issues/:iid/notes`)                         | `body`                                                                                                                          |
+| Add / remove labels   | `PUT …/merge_requests/:iid` with `add_labels` / `remove_labels`                       | Other labels are left alone. Both are idempotent.                                                                               |
+| Ensure a label exists | `GET /projects/:id/labels/:name`, then `POST /projects/:id/labels`                    | `color` is sent with a leading `#`. A 409 on create reads as "exists" (the status for a duplicate is not in the documentation). |
+| Approve               | `GET …/approvals`, then `POST …/merge_requests/:iid/approve` with `sha`               | Skipped when `user_has_approved` is already true. A 409 means the head moved. A non-empty body is posted as a note afterwards.  |
+| Request a review      | `GET /users?username=…`, then `PUT …/merge_requests/:iid` with `reviewer_ids`         | New reviewers are added to the current ones. More than one reviewer needs a paid tier.                                          |
+| Reply in a thread     | `POST …/merge_requests/:iid/discussions/:discussion_id/notes`                         | `body`                                                                                                                          |
+| Resolve a thread      | `PUT …/merge_requests/:iid/discussions/:discussion_id` with `resolved`                | Needs the Developer role or authorship of the change.                                                                           |
+| Delete a branch       | `DELETE /projects/:id/repository/branches/:branch`                                    | A branch that is already gone is success. GitLab refuses to delete a protected or default branch.                               |
+
+### Optional services
+
+| Service                   | Requests                                                                                                                                                                                 | Notes                                                                 |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Merge trains              | `GET /projects/:id` (`merge_trains_enabled`), `GET` and `POST /projects/:id/merge_trains/merge_requests/:iid`, `POST …/merge_requests/:iid/cancel_auto_merge`                            | See [Merge trains](#merge-trains).                                    |
+| CI pipelines              | `GET /projects/:id/pipelines`, `GET /projects/:id/pipelines/:pipeline_id/jobs?scope[]=failed`, `GET /projects/:id/jobs/:job_id/trace`, `POST /projects/:id/pipelines/:pipeline_id/retry` | Failed-job logs are cut to a size limit, keeping the end.             |
+| Server-side branch update | none                                                                                                                                                                                     | GitLab only offers a rebase. Hail merges the base locally and pushes. |
+
+## Capabilities
+
+| Capability        | Value                              | What it means here                                                                                               |
+| ----------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `labels`          | yes                                | Merge request labels; `label` consent works.                                                                     |
+| `hiddenMarkers`   | yes                                | HTML comments in notes. **Not confirmed from the documentation**; Hail's state lives in its database either way. |
+| `threadResolve`   | yes                                | Resolvable discussions.                                                                                          |
+| `drafts`          | title prefix                       | Read from the `draft` field, changed through the title.                                                          |
+| `mergeHeadGuard`  | native                             | The `sha` parameter of the merge call.                                                                           |
+| `mergeQueue`      | only when merge trains are enabled | Paid tiers.                                                                                                      |
+| `checks`          | yes                                | Commit statuses.                                                                                                 |
+| `approvals`       | unbound                            | The approvals answer does not say which commit an approval was given on.                                         |
+| `webhookAuth`     | token header, or HMAC-SHA256       | HMAC when a signing token is configured.                                                                         |
+| `editHistory`     | no                                 | Not implemented. Body trust falls back to the stricter rule.                                                     |
+| `reviewerRequest` | yes                                | Reviewers; `reviewer` consent works.                                                                             |
+| `branchSync`      | no                                 | See above.                                                                                                       |
+
+## Merging
+
+- The expected head commit is sent as `sha` on every merge. GitLab answers `409` when it does not match the head of the source branch, and the adapter reports `head_moved`.
+- `405` (cannot be merged) and `422` (the merge failed) are reported as `not_mergeable`; `401` as `forbidden`.
+- `squash` and `merge` are supported. Whether a merge commit is created, or the merge is a fast-forward, is the **project's** merge method setting and cannot be chosen per call.
+- `rebase` is refused. On GitLab a rebase rewrites the source branch, and Hail never rewrites history.
+- After the call Hail re-reads the merge request to confirm that it merged at the expected commit. `merge_commit_sha` is empty for a fast-forward merge.
+- If the project uses merge trains, a direct merge call bypasses the train. Configure Hail to use the merge queue for such projects.
+
+## Merge trains
+
+Merge trains need a paid GitLab tier, merge request pipelines and merged results pipelines.
+
+- Enqueue: `POST /projects/:id/merge_trains/merge_requests/:iid` with `sha` set to the expected head.
+- Entry: the train statuses `idle` and `stale` read as queued, `fresh` as awaiting checks, `merging` as locked. `merged` and `skip_merged`, and a 404, mean "not queued".
+- Dequeue: `POST …/cancel_auto_merge`, which is the documented way to leave a train. A `409` there means the merge request was not set to merge.
+- GitLab drops a merge request from a train when its pipeline fails, it gets a conflict, its source branch changes, or it becomes a draft. GitLab records the reason only as a system note; Hail sees the eviction when the entry disappears.
+
+Not confirmed from the documentation: the status codes of a refused enqueue. The adapter treats `409` as a moved head and `405`/`422` as "cannot be merged", by analogy with the merge call.
+
+## Approvals
+
+- The verdict comes from `GET …/approvals`. On editions with approval rules, `approved: true` can mean "no rule applies" with nobody having approved; Hail reports that as `none`, not as approved. `approved` needs at least one approver.
+- `approvals_left` greater than zero reads as `review_required`.
+- A reviewer in state `requested_changes` (from `GET …/reviewers`) makes the verdict `changes_requested`, whatever the approvals say.
+- Approvals carry no commit. GitLab can reset approvals when commits are pushed (a project setting, on by default); Hail does not rely on it and binds its own review verdicts to a commit in its database.
+- GitLab has no review objects in this API. The review list is derived from approvals and reviewer states, with synthetic ids.
+- The approval rules endpoints (`approval_state`) are paid-tier and are not used.
+
+## Checks
+
+`GET /projects/:id/repository/commits/:sha/statuses` returns the latest status per name for CI jobs and for statuses set by external systems. If a name appears more than once (the same job in a branch pipeline and a merge request pipeline), the newest wins.
+
+| GitLab status                                                          | Hail                       |
+| ---------------------------------------------------------------------- | -------------------------- |
+| `created`, `pending`, `waiting_for_resource`, `preparing`, `scheduled` | queued                     |
+| `running`, `canceling`, `waiting_for_callback`                         | in progress                |
+| `success`                                                              | completed, success         |
+| `failed`                                                               | completed, failure         |
+| `failed` with `allow_failure`                                          | completed, neutral         |
+| `canceled`                                                             | completed, cancelled       |
+| `skipped`                                                              | completed, skipped         |
+| `manual`                                                               | completed, action required |
+| anything else                                                          | completed, unknown         |
+
+`unknown` is never treated as success.
+
+## Rate limits
+
+GitLab reports `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (a Unix time) and `RateLimit-Name` on responses; the adapter keeps the latest values as the request budget. A throttled request gets `429`, with `Retry-After` in seconds. The adapter's helper turns that into "not now" with a reset time: `Retry-After` first, then `RateLimit-Reset`, then one minute. The headers describe only the most restrictive request-level limit, so a `429` can arrive while the headers still show budget left (for example a limit on creating notes); that case is reported as a secondary limit.
+
+## Pagination
+
+Lists are read 100 items at a time. The adapter follows the `Link` header's `rel="next"` URL, as GitLab recommends, but only when it points under this instance's `/api/v4`; otherwise it uses `x-next-page`. A list longer than the page limit is a `truncated` error. A partial list is never returned, because a missing review thread or check would be read as "nothing there".
+
+## Not supported, and known gaps
+
+- **Not run against a live instance.** See the status at the top.
+- Issues (needed only by the planned issue-to-merge-request builder) are not implemented, apart from reading and posting issue notes.
+- Who last edited a description, and when a label was added, are not read.
+- Commit-graph questions (behind-by, ancestry) are answered by the host with local `git`, not by the API.
+- Forks: Hail reads a merge request from a fork but never pushes to one.
+- Approval rules, code owners and security policies are visible only through `detailed_merge_status`, which Hail treats as advisory.
+- Older self-managed versions may lack `detailed_merge_status`, `…/reviewers`, `raw_diffs` or `approved_at`. A missing field or endpoint is an error, not a guess. The minimum supported GitLab version has not been established.
+- The username pattern for group access token bot users (`group_{id}_bot_{random}`) is assumed by analogy with the documented project pattern.
+
+## Sources
+
+Read on 2026-12-24, all under `https://docs.gitlab.com`:
+
+- `/api/rest/` and `/api/rest/authentication/`
+- `/api/merge_requests/`, `/api/merge_request_approvals/`, `/api/discussions/`, `/api/notes/`
+- `/api/commits/`, `/api/pipelines/`, `/api/jobs/`, `/api/branches/`, `/api/labels/`, `/api/projects/`, `/api/users/`
+- `/api/merge_trains/` and `/ci/pipelines/merge_trains/`
+- `/user/project/integrations/webhooks/` and `/user/project/integrations/webhook_events/`
+- `/administration/settings/user_and_ip_rate_limits/`
+- `/user/project/settings/project_access_tokens/`
+- `/user/project/merge_requests/drafts/`
