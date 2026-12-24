@@ -13,5 +13,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Pure helpers in `src/util`: multi-forge thread keys, hidden markers, command tags, untrusted-text quoting, secret redaction, durations.
 - `docs/architecture.md`.
 - Observability foundation (`src/observability`): the `hail_*` metric catalogue, an in-process metrics registry with a label cardinality guard, and a framework-free Prometheus `/metrics` handler, OTLP/HTTP JSON and StatsD/DogStatsD exporters, a redacting JSON-lines logger with file and OTLP sinks, and a minimal W3C trace-context tracer. Documented in `docs/observability.md`. Nothing records metrics or spans yet.
+- Deployment shapes: a container image (`Dockerfile`), example Compose, systemd and Kubernetes files under `deploy/`, AWS Lambda and Azure Functions wrappers for webhook ingest, a container health check, and `docs/deployment.md`. The commands the manifests run are not implemented yet.
 
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main

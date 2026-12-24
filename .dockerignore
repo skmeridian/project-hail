@@ -1,0 +1,13 @@
+# Allowlist: nothing enters the build context unless it is named here, so a
+# local .env, key file or checkout of something else can never be copied in.
+*
+
+!package.json
+!pnpm-lock.yaml
+!tsconfig.json
+!tsconfig.build.json
+!src/
+!migrations/
+!prompts/
+!LICENSE
+!COMMERCIAL-LICENSE.md
