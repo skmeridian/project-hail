@@ -5,7 +5,7 @@
 
 ## Context
 
-Hail is a clean-room, generic redesign of the review, fix and merge loop. The implementation is written from scratch. Experience with bots of this kind shows a recurring set of structural problems: state kept in comments and labels drifts from reality; shelling out to a code-host command-line tool is slow, hard to test and hard to make idempotent; running agents inside the process that receives webhooks couples availability to agent runtime; behaviour controlled by many loosely typed runtime settings is hard to reason about; and copies of derived facts go stale.
+Project Hail is a clean-room, generic redesign of the review, fix and merge loop. The implementation is written from scratch. Experience with bots of this kind shows a recurring set of structural problems: state kept in comments and labels drifts from reality; shelling out to a code-host command-line tool is slow, hard to test and hard to make idempotent; running agents inside the process that receives webhooks couples availability to agent runtime; behaviour controlled by many loosely typed runtime settings is hard to reason about; and copies of derived facts go stale.
 
 The redesign fixes those structural choices at the start, and separately fixes a small set of names and formats that operators, logs and other tooling will come to depend on.
 

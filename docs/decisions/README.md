@@ -1,6 +1,6 @@
 # Architecture decision records
 
-This directory is the project's long-term memory: the decisions that shape Hail and the reasons for them. People and AI coding agents read it before proposing a change in direction.
+This directory is the project's long-term memory: the decisions that shape Project Hail and the reasons for them. People and AI coding agents read it before proposing a change in direction.
 
 ## How ADRs work here
 
