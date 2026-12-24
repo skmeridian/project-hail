@@ -9,4 +9,4 @@
 - State transitions are pure functions (`state + event -> state + effects`); SQL and clocks sit behind interfaces.
 - Anything touching claim or lease SQL has an integration test against real Postgres (`*.dbtest.ts`).
 
-Status: not implemented yet.
+Status: contracts only. The interfaces are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)); nothing is implemented yet.

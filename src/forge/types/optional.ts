@@ -1,0 +1,83 @@
+import type {
+  Actor,
+  ChangedFile,
+  CheckConclusion,
+  CheckStatus,
+  PrRef,
+  RepoRef,
+  Sha,
+  Target,
+} from "./domain.js";
+
+/** Server-side branch update. Absent: the host merges the base locally and pushes. */
+export interface BranchSync {
+  /**
+   * Merges the base into the pull request branch (merge, never rebase) only
+   * if the head is still `expectedHead`. Throws `head_moved` or `conflict`.
+   */
+  updateFromBase(pr: PrRef, expectedHead: Sha): Promise<void>;
+}
+
+/** Commit-graph questions answered by the forge. Absent: the host answers them with local git. */
+export interface RepoGraph {
+  behindBy(repo: RepoRef, base: string, head: string): Promise<{ behindBy: number; baseSha: Sha }>;
+  isAncestor(repo: RepoRef, ancestor: Sha, descendant: string): Promise<boolean>;
+  commit(repo: RepoRef, sha: Sha): Promise<{ parents: readonly Sha[]; committedAt: string }>;
+  changedFiles(repo: RepoRef, base: string, head: string): Promise<ChangedFile[]>;
+}
+
+/** A CI run (workflow run, pipeline, build). */
+export interface PipelineRun {
+  readonly id: string;
+  /** A name configuration can match on. */
+  readonly key: string;
+  readonly ref: string;
+  readonly headSha: Sha;
+  readonly status: CheckStatus;
+  readonly conclusion?: CheckConclusion;
+  readonly url?: string;
+}
+
+/**
+ * Reading and driving a CI system. Separate from `Checks` on purpose: reading
+ * results is portable, driving CI is not. Hail runs the repository's
+ * configured checks on the host; this is only for reading failure output.
+ */
+export interface CiPipelines {
+  list(
+    repo: RepoRef,
+    filter: { headSha?: Sha; ref?: string; key?: string },
+  ): Promise<PipelineRun[]>;
+  /** Log text of the failed part of a run, already bounded in size by the adapter. */
+  failedLog(repo: RepoRef, runId: string, maxBytes: number): Promise<string>;
+  rerun(repo: RepoRef, runId: string, options?: { failedOnly?: boolean }): Promise<void>;
+}
+
+/** A pull request's place in a merge queue. */
+export interface MergeQueueEntry {
+  readonly pr: PrRef;
+  readonly headSha: Sha;
+  readonly state: "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked" | "unknown";
+  readonly enqueuedAt?: string;
+}
+
+/** A forge-side merge queue (or merge train). */
+export interface MergeQueue {
+  enabledFor(repo: RepoRef, baseBranch: string): Promise<boolean>;
+  /** The entry, or null when the pull request is not queued. */
+  entry(pr: PrRef): Promise<MergeQueueEntry | null>;
+  /** Enqueues only if the head is still `expectedHead`; throws `head_moved` otherwise. */
+  enqueue(pr: PrRef, expectedHead: Sha): Promise<void>;
+  dequeue(pr: PrRef): Promise<void>;
+}
+
+/**
+ * Who last edited a body or title. Body trust depends on it: a body counts as
+ * instruction only if its last editor is trusted. Absent: trust falls back to
+ * the stricter rule configured for the forge.
+ */
+export interface EditHistory {
+  lastEditors(target: Target): Promise<{ body: Actor | null; title: Actor | null }>;
+  /** When the label was last added, or null when unknown. */
+  labelAddedAt(target: Target, label: string): Promise<string | null>;
+}

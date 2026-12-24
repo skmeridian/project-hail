@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { formatThreadKey, parseThreadKey } from "../../src/util/threadKey.js";
+import {
+  formatDedupeKey,
+  formatThreadKey,
+  isValidForgeId,
+  isValidRepoSlug,
+  parseThreadKey,
+} from "../../src/util/threadKey.js";
 
 describe("formatThreadKey", () => {
   it("formats owner/name#number", () => {
@@ -13,8 +19,34 @@ describe("formatThreadKey", () => {
     assert.equal(formatThreadKey("my.org/my_repo-2", 42), "my.org/my_repo-2#42");
   });
 
-  it("rejects repositories that are not exactly owner/name", () => {
-    for (const repo of ["", "widgets", "/widgets", "octo-org/", "a/b/c", "a//b", "a/b#1"]) {
+  it("accepts multi-segment slugs", () => {
+    assert.equal(formatThreadKey("group/sub/project", 7), "group/sub/project#7");
+    assert.equal(formatThreadKey("org/project/repo", 3, "ado"), "org/project/repo#3@ado");
+  });
+
+  it("appends the forge id only when one is given", () => {
+    assert.equal(
+      formatThreadKey("octo-org/widgets", 5, "gitlab-main"),
+      "octo-org/widgets#5@gitlab-main",
+    );
+    for (const id of ["", "-x", ".x", "a b", "a@b", "a:b", "a/b", "a#b"]) {
+      assert.throws(() => formatThreadKey("a/b", 1, id), TypeError, JSON.stringify(id));
+    }
+  });
+
+  it("rejects malformed slugs", () => {
+    for (const repo of [
+      "",
+      "widgets",
+      "/widgets",
+      "octo-org/",
+      "a//b",
+      "a/b#1",
+      "a/b/",
+      "a:b/c",
+      "a/b@c",
+      "a/b:c",
+    ]) {
       assert.throws(() => formatThreadKey(repo, 1), TypeError, `repo ${JSON.stringify(repo)}`);
     }
   });
@@ -52,8 +84,43 @@ describe("parseThreadKey", () => {
     }
   });
 
-  it("requires exactly one slash in the repository part", () => {
-    for (const key of ["widgets#1", "a/b/c#1", "a//b#1", "/b#1", "a/#1", "/#1"]) {
+  it("parses multi-segment slugs and forge suffixes", () => {
+    assert.deepEqual(parseThreadKey("group/sub/project#7"), {
+      repo: "group/sub/project",
+      number: 7,
+    });
+    assert.deepEqual(parseThreadKey("org/project/repo#3@ado"), {
+      repo: "org/project/repo",
+      number: 3,
+      forgeId: "ado",
+    });
+    const plain = parseThreadKey("a/b#1");
+    assert.ok(plain !== null && !("forgeId" in plain));
+    assert.deepEqual(parseThreadKey(formatThreadKey("a/b", 9, "gl.self_1")), {
+      repo: "a/b",
+      number: 9,
+      forgeId: "gl.self_1",
+    });
+  });
+
+  it("rejects malformed forge suffixes and delimiter characters in slugs", () => {
+    for (const key of [
+      "a/b#1@",
+      "a/b#1@-x",
+      "a/b#1@x@y",
+      "a/b#1@x y",
+      "a/b#1@x:y",
+      "a@x/b#1",
+      "a:x/b#1",
+      "a/b:c#1",
+      "a/b@c#1",
+    ]) {
+      assert.equal(parseThreadKey(key), null, key);
+    }
+  });
+
+  it("requires at least two non-empty slug segments", () => {
+    for (const key of ["widgets#1", "a//b#1", "/b#1", "a/#1", "/#1", "a/b/#1"]) {
       assert.equal(parseThreadKey(key), null, key);
     }
   });
@@ -94,5 +161,47 @@ describe("parseThreadKey", () => {
 
   it("does not accept non-ASCII digits", () => {
     assert.equal(parseThreadKey("a/b#\u0661\u0662"), null);
+  });
+});
+
+describe("isValidRepoSlug and isValidForgeId", () => {
+  it("agree with the key grammar", () => {
+    assert.equal(isValidRepoSlug("octo-org/widgets"), true);
+    assert.equal(isValidRepoSlug("group/sub/project"), true);
+    assert.equal(isValidRepoSlug("widgets"), false);
+    assert.equal(isValidRepoSlug("a/b\n"), false);
+    assert.equal(isValidForgeId("github"), true);
+    assert.equal(isValidForgeId("gl-2.self_hosted"), true);
+    assert.equal(isValidForgeId("_x"), false);
+    assert.equal(isValidForgeId("x\n"), false);
+  });
+});
+
+describe("formatDedupeKey", () => {
+  it("joins thread key, kind and optional discriminator", () => {
+    assert.equal(
+      formatDedupeKey("octo-org/widgets#4", "pr.synchronize"),
+      "octo-org/widgets#4:pr.synchronize",
+    );
+    assert.equal(formatDedupeKey("a/b#4@gl", "comment", "9001"), "a/b#4@gl:comment:9001");
+    assert.equal(
+      formatDedupeKey("octo-org/widgets", "reconcile.repo"),
+      "octo-org/widgets:reconcile.repo",
+    );
+  });
+
+  it("keeps the thread key as the prefix before the first colon", () => {
+    const key = formatDedupeKey("a/b#4", "push", "refs/heads/x:y");
+    assert.equal(key.slice(0, key.indexOf(":")), "a/b#4");
+  });
+
+  it("rejects parts that would make the key ambiguous", () => {
+    assert.throws(() => formatDedupeKey("a:b/c#1", "push"), TypeError);
+    assert.throws(() => formatDedupeKey("", "push"), TypeError);
+    assert.throws(() => formatDedupeKey("a/b#1", ""), TypeError);
+    assert.throws(() => formatDedupeKey("a/b#1", "run:fixer"), TypeError);
+    assert.throws(() => formatDedupeKey("a/b#1", "push", ""), TypeError);
+    assert.throws(() => formatDedupeKey("a/b#1", "push", "x y"), TypeError);
+    assert.throws(() => formatDedupeKey("a/b#1 ", "push"), TypeError);
   });
 });

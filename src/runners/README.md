@@ -10,4 +10,4 @@
 - Process spawning, `.cmd` shim handling and process-tree kill are abstracted so the same code runs on Linux, macOS and Windows.
 - Every process and workspace is registered in the resource ledger before it is created and released in `finally`.
 
-Status: not implemented yet.
+Status: contracts only. The interfaces are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)); nothing is implemented yet.

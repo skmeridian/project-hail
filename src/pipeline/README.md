@@ -10,4 +10,4 @@
 - Rules decide first. A model is called only for judgment (reviewing a diff, writing a fix, resolving a real conflict), and the call is skipped when a rule already decides.
 - Every stop posts exactly one clear notice.
 
-Status: not implemented yet.
+Status: contracts only. The interfaces are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)); nothing is implemented yet.

@@ -8,4 +8,4 @@
 
 - A verdict is read only from an explicit posted hand-off bound to a commit SHA; silence or a timeout is never a pass.
 
-Status: not implemented yet.
+Status: contracts only. The interfaces are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)); nothing is implemented yet.

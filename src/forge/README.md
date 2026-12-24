@@ -10,4 +10,4 @@
 - No provider-specific type leaks through the interface.
 - An in-memory fake of the interface lives under `test/fakes`.
 
-Status: not implemented yet.
+Status: contracts only. The interfaces are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)); nothing is implemented yet.
