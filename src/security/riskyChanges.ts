@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import { matchesPath, normalisePath } from "./pathMatch.js";
 
 /** What a risky change leads to. */
@@ -17,6 +15,8 @@ export type RiskRule =
       readonly kind: "paths";
       readonly paths: readonly string[];
       readonly action: RiskAction;
+      /** Severity of the finding raised when `action` is `finding`. Default `MAJOR`. */
+      readonly severity?: RiskSeverity;
     }
   | {
       readonly id: string;
@@ -24,27 +24,14 @@ export type RiskRule =
       readonly lockfiles: readonly string[];
       readonly manifests: readonly string[];
       readonly action: RiskAction;
+      readonly severity?: RiskSeverity;
     };
 
-const id = z.string().regex(/^[a-z][a-z0-9-]*$/u);
-const action = z.enum(["require-human-approval", "finding"]);
-const globs = z.array(z.string().min(1)).min(1);
+/** Review severities a risky-change finding can carry. */
+export type RiskSeverity = "BLOCKER" | "MAJOR" | "MINOR";
 
-/** Schema of the risky-change rules in configuration. Unknown keys are rejected. */
-export const riskRulesSchema = z.array(
-  z.discriminatedUnion("kind", [
-    z.strictObject({ id, kind: z.literal("paths"), paths: globs, action }),
-    z.strictObject({
-      id,
-      kind: z.literal("lockfile-only"),
-      lockfiles: globs,
-      manifests: globs,
-      action,
-    }),
-  ]),
-);
-
-const MANIFESTS = [
+/** File names of dependency manifests across common ecosystems. */
+export const DEPENDENCY_MANIFESTS: readonly string[] = [
   "package.json",
   "pnpm-workspace.yaml",
   "Cargo.toml",
@@ -57,7 +44,8 @@ const MANIFESTS = [
   "build.gradle*",
   "*.csproj",
 ];
-const LOCKFILES = [
+/** File names of dependency lockfiles across common ecosystems. */
+export const DEPENDENCY_LOCKFILES: readonly string[] = [
   "package-lock.json",
   "npm-shrinkwrap.json",
   "pnpm-lock.yaml",
@@ -97,17 +85,18 @@ export const DEFAULT_RISK_RULES: readonly RiskRule[] = [
   {
     id: "lockfile-only",
     kind: "lockfile-only",
-    lockfiles: LOCKFILES,
-    manifests: MANIFESTS,
+    lockfiles: DEPENDENCY_LOCKFILES,
+    manifests: DEPENDENCY_MANIFESTS,
     action: "finding",
   },
-  { id: "dependency-manifest", kind: "paths", paths: MANIFESTS, action: "finding" },
+  { id: "dependency-manifest", kind: "paths", paths: DEPENDENCY_MANIFESTS, action: "finding" },
 ];
 
 /** One rule that a pull request tripped, with the files that tripped it. */
 export interface RiskyChange {
   readonly ruleId: string;
   readonly action: RiskAction;
+  readonly severity: RiskSeverity;
   /** Matching changed paths, sorted. Untrusted text: sanitise before posting. */
   readonly paths: readonly string[];
 }
@@ -133,7 +122,8 @@ export function evaluateRiskyChanges(
     } else {
       paths = matching(rule.manifests).length > 0 ? [] : matching(rule.lockfiles);
     }
-    if (paths.length > 0) out.push({ ruleId: rule.id, action: rule.action, paths });
+    if (paths.length > 0)
+      out.push({ ruleId: rule.id, action: rule.action, severity: rule.severity ?? "MAJOR", paths });
   }
   return out;
 }

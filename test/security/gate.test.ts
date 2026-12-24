@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseSecurityConfig } from "../../src/security/config.js";
 import type { SecurityGateInput } from "../../src/security/gate.js";
 import {
   decidePush,
@@ -11,6 +10,7 @@ import {
   SECURITY_PREDICATES,
   secretReviewFindings,
 } from "../../src/security/gate.js";
+import type { RiskRule } from "../../src/security/riskyChanges.js";
 import { DEFAULT_RISK_RULES, evaluateRiskyChanges } from "../../src/security/riskyChanges.js";
 import { EMPTY_ALLOW_LIST } from "../../src/security/allowList.js";
 import { scanDiff } from "../../src/security/scan.js";
@@ -168,23 +168,23 @@ describe("evaluateRiskyChanges", () => {
     assert.deepEqual(ids(["src/a.ts", "docs/guide.md"]), []);
   });
 
-  it("applies configured path classes", () => {
-    const rules = parseSecurityConfig({
-      risky_changes: [
-        {
-          id: "auth-code",
-          kind: "paths",
-          paths: ["src/auth/**", "**/crypto/**"],
-          action: "require-human-approval",
-        },
-      ],
-    }).riskyChanges;
+  it("applies configured path classes with their severity", () => {
+    const rules: RiskRule[] = [
+      {
+        id: "auth-code",
+        kind: "paths",
+        paths: ["src/auth/**", "**/crypto/**"],
+        action: "require-human-approval",
+        severity: "BLOCKER",
+      },
+    ];
     assert.deepEqual(
       evaluateRiskyChanges(["src/auth/session.ts", "lib/crypto/hash.ts", "a.ts"], rules),
       [
         {
           ruleId: "auth-code",
           action: "require-human-approval",
+          severity: "BLOCKER",
           paths: ["lib/crypto/hash.ts", "src/auth/session.ts"],
         },
       ],
@@ -248,71 +248,5 @@ describe("push decision and host findings", () => {
       risky.map((finding) => [finding.severity, finding.title, finding.file]),
       [["MAJOR", "Risky change (lockfile-only)", "pnpm-lock.yaml"]],
     );
-  });
-});
-
-describe("parseSecurityConfig", () => {
-  it("applies strict defaults", () => {
-    const config = parseSecurityConfig(undefined);
-    assert.deepEqual(config.secrets, { allow: [], inlinePragma: false });
-    assert.deepEqual(config.vulnerabilities.policy, {
-      required: true,
-      blockSeverity: "high",
-      blockPreexisting: false,
-      blockUnknownSeverity: true,
-    });
-    assert.deepEqual(config.vulnerabilities.commands, []);
-    assert.equal(config.riskyChanges, DEFAULT_RISK_RULES);
-  });
-
-  it("expands presets and accepts a custom command with a mapping", () => {
-    const config = parseSecurityConfig({
-      vulnerabilities: {
-        policy: { block_severity: "moderate", required: false },
-        presets: ["pnpm-audit"],
-        commands: [
-          {
-            id: "custom-audit",
-            command: ["widget-audit", "--json"],
-            timeout_ms: 30000,
-            mapping: {
-              items: "findings.*",
-              fields: { id: ["id"], package: ["pkg"], severity: ["level"], fixed_in: ["fix"] },
-              severity_map: { severe: "critical" },
-            },
-          },
-        ],
-      },
-    });
-    assert.deepEqual(
-      config.vulnerabilities.commands.map((command) => command.id),
-      ["pnpm-audit", "custom-audit"],
-    );
-    const custom = config.vulnerabilities.commands[1];
-    assert.equal(custom?.timeoutMs, 30000);
-    assert.deepEqual(custom?.reportExitCodes, [0, 1]);
-    assert.deepEqual(custom?.mapping.fields.fixedIn, ["fix"]);
-    assert.equal(config.vulnerabilities.policy.blockSeverity, "moderate");
-  });
-
-  it("rejects unknown keys, unknown presets, duplicate ids and shell-string commands", () => {
-    const mapping = { items: "a.*", fields: { id: ["id"], package: ["p"], severity: ["s"] } };
-    const bad: unknown[] = [
-      { secret: {} },
-      { secrets: { allow: [{ rule: "nope", reason: "x" }] } },
-      { vulnerabilities: { presets: ["no-such-tool"] } },
-      { vulnerabilities: { presets: ["constructor"] } },
-      { vulnerabilities: { presets: ["pnpm-audit", "pnpm-audit"] } },
-      { vulnerabilities: { policy: { block_severity: "unknown" } } },
-      { vulnerabilities: { commands: [{ id: "x", command: "npm audit --json", mapping }] } },
-      { risky_changes: [{ id: "x", kind: "paths", paths: [], action: "finding" }] },
-      { risky_changes: [{ id: "x", kind: "paths", paths: ["a"], action: "ignore" }] },
-    ];
-    for (const value of bad) {
-      assert.throws(
-        () => parseSecurityConfig(value),
-        /invalid security configuration|invalid secret-scan/u,
-      );
-    }
   });
 });

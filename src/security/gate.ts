@@ -220,7 +220,7 @@ export function decidePush(scan: SecretScanResult): PushDecision {
 
 /** A review finding raised by the host, shaped like the pipeline's `Finding` without its id. */
 export interface HostFinding {
-  readonly severity: "BLOCKER" | "MAJOR";
+  readonly severity: "BLOCKER" | "MAJOR" | "MINOR";
   readonly category: "security";
   readonly title: string;
   readonly body: string;
@@ -240,12 +240,12 @@ export function secretReviewFindings(scan: SecretScanResult): HostFinding[] {
   }));
 }
 
-/** Risky changes whose action is `finding` become MAJOR findings for the review. */
+/** Risky changes whose action is `finding` become review findings with the rule's severity. */
 export function riskyChangeFindings(changes: readonly RiskyChange[]): HostFinding[] {
   return changes
     .filter((change) => change.action === "finding")
     .map((change) => ({
-      severity: "MAJOR",
+      severity: change.severity,
       category: "security",
       title: `Risky change (${change.ruleId})`,
       body: `${plural(change.paths.length, "changed file")} matched the rule \`${change.ruleId}\`; check that the change is intended.`,

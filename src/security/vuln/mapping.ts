@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import type { Vulnerability, VulnSeverity } from "./types.js";
 
 /**
@@ -16,6 +14,7 @@ export interface OutputMapping {
   readonly items: string;
   readonly fields: {
     readonly id: readonly string[];
+    /** May be empty when the tool does not name a package; the package is then reported as `unknown`. */
     readonly package: readonly string[];
     readonly severity: readonly string[];
     readonly version?: readonly string[] | undefined;
@@ -26,29 +25,6 @@ export interface OutputMapping {
   /** Extra tool-specific severity words, lower-case, mapped to Hail's scale. */
   readonly severityMap?: Readonly<Record<string, VulnSeverity>> | undefined;
 }
-
-const severity = z.enum(["unknown", "low", "moderate", "high", "critical"]);
-const paths = z.array(z.string().min(1)).min(1);
-
-/** Schema of an {@link OutputMapping} in configuration. Unknown keys are rejected. */
-export const outputMappingSchema = z
-  .strictObject({
-    items: z.string().min(1),
-    fields: z.strictObject({
-      id: paths,
-      package: paths,
-      severity: paths,
-      version: paths.optional(),
-      fixed_in: paths.optional(),
-      url: paths.optional(),
-      aliases: paths.optional(),
-    }),
-    severity_map: z.record(z.string(), severity).optional(),
-  })
-  .transform((raw): OutputMapping => {
-    const { fixed_in: fixedIn, ...fields } = raw.fields;
-    return { items: raw.items, fields: { ...fields, fixedIn }, severityMap: raw.severity_map };
-  });
 
 const SEVERITY_WORDS: Readonly<Record<string, VulnSeverity>> = {
   info: "low",
@@ -203,7 +179,8 @@ export function mapAuditOutput(
   for (const item of visitItems(root, mapping.items)) {
     if (!isObject(item.value)) continue;
     const id = pickText(item, mapping.fields.id);
-    const pkg = pickText(item, mapping.fields.package);
+    const mapped = pickText(item, mapping.fields.package);
+    const pkg = mapping.fields.package.length === 0 ? "unknown" : mapped;
     if (id === undefined || pkg === undefined) {
       throw new Error("an audit item has no id or no package under the mapped fields");
     }

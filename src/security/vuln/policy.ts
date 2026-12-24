@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import type { Vulnerability, VulnScanOutcome, VulnSeverity } from "./types.js";
 import { SEVERITY_ORDER } from "./types.js";
 
@@ -15,23 +13,13 @@ export interface VulnPolicy {
   readonly blockUnknownSeverity: boolean;
 }
 
-/** Schema of the policy in configuration. Unknown keys are rejected. */
-export const vulnPolicySchema = z
-  .strictObject({
-    required: z.boolean().default(true),
-    block_severity: z.enum(["low", "moderate", "high", "critical"]).default("high"),
-    block_preexisting: z.boolean().default(false),
-    block_unknown_severity: z.boolean().default(true),
-  })
-  .transform((raw): VulnPolicy => ({
-    required: raw.required,
-    blockSeverity: raw.block_severity,
-    blockPreexisting: raw.block_preexisting,
-    blockUnknownSeverity: raw.block_unknown_severity,
-  }));
-
 /** The policy used when configuration says nothing. */
-export const DEFAULT_VULN_POLICY: VulnPolicy = vulnPolicySchema.parse({});
+export const DEFAULT_VULN_POLICY: VulnPolicy = {
+  required: true,
+  blockSeverity: "high",
+  blockPreexisting: false,
+  blockUnknownSeverity: true,
+};
 
 /** What one source reported for a pull request. */
 export interface SourceReport {

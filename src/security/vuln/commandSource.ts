@@ -1,7 +1,5 @@
-import { z } from "zod";
-
 import type { OutputMapping } from "./mapping.js";
-import { mapAuditOutput, outputMappingSchema } from "./mapping.js";
+import { mapAuditOutput } from "./mapping.js";
 import type { VulnScanOutcome, VulnScanTarget, VulnSource } from "./types.js";
 
 /** An audit command the host runs in a checkout, and how to read its output. */
@@ -14,23 +12,6 @@ export interface AuditCommandSpec {
   readonly reportExitCodes: readonly number[];
   readonly mapping: OutputMapping;
 }
-
-/** Schema of an {@link AuditCommandSpec} in configuration. */
-export const auditCommandSchema = z
-  .strictObject({
-    id: z.string().regex(/^[a-z][a-z0-9-]*$/u),
-    command: z.array(z.string().min(1)).min(1),
-    timeout_ms: z.number().int().positive().max(600_000).default(120_000),
-    report_exit_codes: z.array(z.number().int().min(0).max(255)).min(1).default([0, 1]),
-    mapping: outputMappingSchema,
-  })
-  .transform((raw): AuditCommandSpec => ({
-    id: raw.id,
-    command: raw.command,
-    timeoutMs: raw.timeout_ms,
-    reportExitCodes: raw.report_exit_codes,
-    mapping: raw.mapping,
-  }));
 
 /** What came back from running a command. */
 export interface AuditCommandResult {

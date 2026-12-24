@@ -72,6 +72,17 @@ describe("bundled output mappings", () => {
     assert.deepEqual(mapAuditOutput('{"results":[]}', preset("osv-scanner").mapping, "s"), []);
   });
 
+  it("reports the package as unknown when the mapping names no package field", () => {
+    const mapping = {
+      items: "findings.*",
+      fields: { id: ["id"], severity: ["level"], package: [] },
+    };
+    const output = JSON.stringify({ findings: [{ id: "ADV-1", level: "high" }] });
+    assert.deepEqual(mapAuditOutput(output, mapping, "s"), [
+      { id: "ADV-1", package: "unknown", severity: "high", aliases: [], source: "s" },
+    ]);
+  });
+
   it("fails closed on output that does not fit, without quoting it", () => {
     const mapping = preset("pnpm-audit").mapping;
     const marker = "MARKER-do-not-echo";
