@@ -73,8 +73,8 @@ function mergedResult(pull: PullRequest): { mergeCommit?: Sha } {
  * immediately before the call, the expected commit is sent with it, and the
  * pull request is re-read afterwards to confirm it merged at that commit.
  * A failed or cut-off call is settled by reading, never by sending the merge
- * again. A pull request already merged at the expected commit is a success,
- * which makes a duplicated job harmless.
+ * again. A pull request that is already merged or closed is refused before
+ * anything is sent, so a duplicated job cannot merge twice.
  */
 async function merge(
   context: GiteaContext,
@@ -86,8 +86,10 @@ async function merge(
   if (before.headSha !== expected) {
     throw new HostError("head_moved", "the pull request head is not the expected commit");
   }
-  if (before.state === "merged") return mergedResult(before);
-  if (before.state !== "open") throw new HostError("not_mergeable", "the pull request is closed");
+  if (before.state !== "open") {
+    // Also when it is already merged: this call did not merge it, so it does not report a merge.
+    throw new HostError("not_mergeable", `the pull request is already ${before.state}`);
+  }
 
   let failure: Error | undefined;
   try {

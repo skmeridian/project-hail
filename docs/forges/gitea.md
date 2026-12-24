@@ -143,7 +143,7 @@ All paths are relative to `<base_url>/api/v1/repos/{owner}/{repo}` unless they s
 | Delete branch       | `DELETE /branches/{branch}`                         | `404` counts as done                                                            |
 | Publish a status    | `POST /statuses/{sha}`                              | `context`, `state`, `description`, `target_url`                                 |
 
-Every write reads what it depends on first and sends only the difference, so a repeated job is harmless: adding a present label, removing an absent one, drafting a draft and merging a pull request already merged at the expected commit all send nothing.
+Every write reads what it depends on first and sends only the difference, so a repeated job is harmless: adding a present label, removing an absent one and drafting a draft send nothing, and a pull request that is already merged is refused as `not_mergeable` before any merge is sent.
 
 ### Merge
 
@@ -151,7 +151,7 @@ Merge styles map directly: `merge`, `squash`, `rebase`.
 
 Both references list a `head_commit_id` field on the merge body, but neither describes it or says how a mismatch is answered. The head guard therefore does not rest on it alone:
 
-1. The pull request is re-read immediately before the call; a head other than the expected commit is `head_moved` and nothing is sent.
+1. The pull request is re-read immediately before the call; a head other than the expected commit is `head_moved` and nothing is sent. A pull request that is not open (closed, or already merged) is `not_mergeable` and nothing is sent.
 2. The merge is sent with `head_commit_id` set to the expected commit.
 3. The pull request is re-read after the call, whether it succeeded or failed. Merged at the expected commit is success; any other head is `head_moved`; a `405` or `409` with the head unchanged is `not_mergeable`. A successful call that leaves the pull request open is reported as a transient error, never as a merge.
 
@@ -202,6 +202,8 @@ The adapter sends the documented key for the configured flavor and otherwise use
 - Team reviewers.
 
 ## Verification status
+
+The adapter passes the shared `CodeHost` conformance suite (`test/forge/conformance.ts`) for both flavors, over an in-memory stand-in for an instance that speaks the documented wire format. That proves the adapter keeps the contract against the documentation as read; it proves nothing about a real instance.
 
 | Area                                    | Checked against published docs (2026-12-24) | Checked against a live instance |
 | --------------------------------------- | ------------------------------------------- | ------------------------------- |

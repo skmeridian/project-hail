@@ -74,17 +74,17 @@ describe("gitea merge", () => {
     assert.deepEqual(posts(transport.calls()), []);
   });
 
-  it("treats a pull request already merged at the expected head as done", async () => {
+  it("refuses a pull request that is already merged, without sending a second merge", async () => {
     const { context, transport } = stubContext();
     transport.on("GET", `${R}/pulls/7`, { json: merged });
     const writes = createPullWrites(context);
-    assert.deepEqual(await writes.merge(pr, { method: "merge", expectedHead: HEAD }), {
-      mergeCommit: MERGED,
-    });
-    assert.deepEqual(posts(transport.calls()), []);
+    await assert.rejects(writes.merge(pr, { method: "merge", expectedHead: HEAD }), (err) =>
+      isHostError(err, "not_mergeable"),
+    );
     await assert.rejects(writes.merge(pr, { method: "merge", expectedHead: OTHER }), (err) =>
       isHostError(err, "head_moved"),
     );
+    assert.deepEqual(posts(transport.calls()), []);
   });
 
   it("settles a failed merge call by reading: merged after all", async () => {
