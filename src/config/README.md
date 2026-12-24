@@ -1,0 +1,27 @@
+# config
+
+**Responsibility:** the typed configuration of an installation: the schema of `hail.config.yaml`, loading it from a file or entirely from the environment, applying defaults, and the resolved per-repository view.
+
+**Allowed dependencies:** `src/util` and third-party libraries (`zod`, `yaml`). Configuration imports no other module of this repository, and no other module imports configuration: composition code (the CLI) loads it once and hands each module plain options.
+
+| File                                | Holds                                                                                              |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `types.ts`                          | The contract: `HailConfig`, `RepoConfig` and the section types                                     |
+| `schema/`                           | The zod schema, one file per group of sections; `schema/root.ts` assembles the document            |
+| `parse.ts`                          | YAML text or plain data in, validated and frozen `HailConfig` out (pure)                           |
+| `resolve.ts`, `merge.ts`, `checks/` | Layering `repos.<slug>` over `defaults`, and the rules that span several settings (pure)           |
+| `load.ts`                           | Choosing the source (explicit path, `HAIL_CONFIG`, `HAIL_CONFIG_FILE`, default file), `readSecret` |
+| `nodeFiles.ts`                      | The only file-system access, behind the `ConfigFiles` interface                                    |
+
+**Rules:**
+
+- **Strict.** Every object rejects unknown keys, and the error names the path. A typo never becomes a silently ignored setting.
+- **No transforms.** What the schema accepts is what the loader returns: durations and sizes stay strings (`parseDuration`, `tryParseSize`), keys stay spelled as in the file.
+- **Secrets only by reference** (`${env:NAME}` or `file:<path>`). A value that looks like a credential is refused wherever it appears.
+- **Errors never echo values.** A `ConfigError` names settings, positions and environment variable names only, so it is always safe to log.
+- **No default for the maintainer allowlist.** A repository without `trust.maintainers` fails to load.
+- **Configuration can only make safety rules stricter.** Role profiles are fixed, gate predicates cannot be removed, an unreadable gate input cannot be set to pass, and the secret scan of the bot's own pushes has no off switch.
+- **Repositories are an explicit list.** `configFor` returns `undefined` for anything not listed, and callers treat that as "ignore".
+- Model ids are configuration. No model name appears in this module.
+
+Status: schema, loader and per-repository resolution are implemented and tested. Nothing consumes the configuration yet; the mappers from configuration to each module's options come with those modules.
