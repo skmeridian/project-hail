@@ -41,16 +41,23 @@ describe("nodeSecretFileReader", () => {
 });
 
 describe("nodeSecretExecRunner", () => {
-  it("passes arguments verbatim and exactly the given environment", async () => {
-    const script =
-      "process.stdout.write(JSON.stringify({arg: process.argv.at(-1), v: process.env.HAIL_INVENTED, n: Object.keys(process.env).filter((k) => k === 'HOME' || k === 'USERPROFILE').length}))";
-    const result = await nodeSecretExecRunner.run(spec(script));
-    assert.equal(result.exitCode, 0);
-    assert.deepEqual(JSON.parse(result.stdout), {
-      arg: "an argument; with $shell `characters`",
-      v: value,
-      n: 0,
-    });
+  it("passes arguments verbatim and does not inherit the parent environment", async () => {
+    // The operating system may add variables of its own to any child, so the
+    // test plants a marker in this process and checks that it is not inherited.
+    const marker = "HAIL_TEST_PARENT_ONLY";
+    const script = `process.stdout.write(JSON.stringify({arg: process.argv.at(-1), v: process.env.HAIL_INVENTED, inherited: process.env.${marker} !== undefined}))`;
+    process.env[marker] = "1";
+    try {
+      const result = await nodeSecretExecRunner.run(spec(script));
+      assert.equal(result.exitCode, 0);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        arg: "an argument; with $shell `characters`",
+        v: value,
+        inherited: false,
+      });
+    } finally {
+      delete process.env[marker];
+    }
   });
 
   it("reports a non-zero exit without returning output", async () => {
