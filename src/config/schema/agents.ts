@@ -1,0 +1,121 @@
+import { z } from "zod";
+import { argv, count, duration, envName, httpUrl, positiveInt, text } from "./primitives.js";
+
+/** How strongly a runner enforces a capability profile. Mirrors `Enforcement` in the runner contract. */
+export const ENFORCEMENT_LEVELS = ["sandboxed", "tool-policy", "prompt-only"] as const;
+
+/** The shared effort ladder; adapters map it to their own settings. */
+export const EFFORT_LEVELS = ["low", "medium", "high", "max"] as const;
+
+/**
+ * How a runner pays for model calls. `subscription` is a vendor CLI's own
+ * signed-in session; `api-key` passes the named variables through. With
+ * `api-key` and no variable named the runner gets no credential at all, which
+ * is the normal case for a local endpoint. Only names appear here.
+ */
+const agentAuth = z.strictObject({
+  mode: z.enum(["subscription", "api-key"]),
+  api_key_env: z.array(envName).optional(),
+  /** The variable that points a CLI at its configuration home, when it has one. */
+  config_home_env: envName.optional(),
+});
+
+const common = {
+  effort: z.enum(EFFORT_LEVELS).optional(),
+  /** Wall-clock limit for one run. */
+  timeout: duration.default("30m"),
+  /** Kill a run after this long without output. */
+  idle_timeout: duration.default("10m"),
+  /** Other variables the runner may inherit (a proxy, a certificate bundle). Never a code-host credential. */
+  env_passthrough: z.array(envName).default([]),
+  /** True for a local endpoint: no usage breaker applies and "not loaded" is a transient condition. */
+  local: z.boolean().default(false),
+  max_output_tokens: positiveInt.optional(),
+};
+
+/** A command-line agent driven through a declarative adapter. */
+const cliAgent = z.strictObject({
+  type: z.literal("cli"),
+  /** The adapter: the id of a bundled adapter specification, or a path to one. */
+  adapter: text,
+  /** The executable, when it is not the adapter's default. */
+  command: text.optional(),
+  /** Extra arguments appended to the adapter's own. */
+  extra_args: z.array(z.string()).default([]),
+  /** A model id. Always configuration: no model name is built into Hail. */
+  model: text.optional(),
+  /** Stated explicitly for every CLI agent, because it decides who is billed. */
+  auth: agentAuth,
+  ...common,
+});
+
+/** Tools the host executes for a `tool-loop` run. The model never gets a shell of its own. */
+const tools = z
+  .strictObject({
+    /** Commands the model may ask the host to run, each as an argument-array prefix. */
+    commands: z.array(argv).default([]),
+    max_turns: positiveInt.default(20),
+  })
+  .prefault({});
+
+/**
+ * A runner that calls a model API in-process, with no CLI. This is what makes
+ * open and self-hosted models first-class: any endpoint that speaks one of
+ * the two protocols works.
+ */
+const directAgent = z.strictObject({
+  type: z.literal("direct"),
+  api: z.enum(["openai-compatible", "anthropic-messages"]),
+  /** The endpoint. Required for `openai-compatible`; optional otherwise. */
+  base_url: httpUrl.optional(),
+  model: text,
+  /** `single-shot`: the host supplies all context. `tool-loop`: a bounded, host-executed tool set. */
+  mode: z.enum(["single-shot", "tool-loop"]).default("single-shot"),
+  auth: agentAuth.default({ mode: "api-key" }),
+  tools,
+  /** Use the provider's structured-output feature when it has one. The delimited result block is always required. */
+  structured_output: z.boolean().default(false),
+  /** Bounded repair turns when the result block is missing or invalid. */
+  repair_turns: count.max(2).default(1),
+  ...common,
+});
+
+/** One configured agent (runner). */
+export const agent = z.discriminatedUnion("type", [cliAgent, directAgent]);
+
+/** How one role is staffed. */
+const role = z.strictObject({
+  /** Agent ids in order of preference; rotation walks this list. */
+  agents: z.array(text).min(1),
+  /** Move to the next agent every N rounds. 0: no rotation. */
+  rotate_every_rounds: count.default(0),
+  /** Always use this agent (rotation off). */
+  pinned: text.optional(),
+  /** Agents to try, in order, when the chosen one is paused or out of budget. */
+  failover: z.array(text).default([]),
+  /** The weakest enforcement the role accepts. */
+  min_enforcement: z.enum(ENFORCEMENT_LEVELS).optional(),
+  /** Per-role overrides of the agent's own settings. */
+  model: text.optional(),
+  effort: z.enum(EFFORT_LEVELS).optional(),
+  /**
+   * Whether an exhaustion policy may downgrade this role's model or effort.
+   * Omitted: no for `review` (a weaker review is not the review that was
+   * asked for; the role pauses instead), yes for the others.
+   */
+  allow_downgrade: z.boolean().optional(),
+});
+
+/**
+ * Who does what. The capability profile of each role is fixed, not
+ * configurable: `review` is always read-only, `fix` and `resolve` always
+ * write only inside the workspace. No role can push or reach the code host.
+ */
+export const roles = z
+  .strictObject({
+    review: role.optional(),
+    fix: role.optional(),
+    /** Resolves real content conflicts. Omitted: the `fix` assignment is used. */
+    resolve: role.optional(),
+  })
+  .prefault({});
