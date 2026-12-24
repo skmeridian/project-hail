@@ -1,3 +1,4 @@
+import type { JobKind } from "./jobs.js";
 import type { JsonObject, JsonValue } from "./json.js";
 
 /**
@@ -16,7 +17,12 @@ export interface Thread {
   readonly repo: string;
   /** Pull request number. */
   readonly pr: number;
-  /** Review/fix round counter. Starts at 0 and only grows. */
+  /**
+   * Review/fix round counter. Starts at 0 and only grows. A round is counted
+   * only when a verdict was recorded or a run handed back through the
+   * compare-and-set in {@link ThreadStore.beginCycle}; a run that failed or
+   * hung produced nothing and is not a round (see {@link fixRounds}).
+   */
   readonly cycle: number;
   readonly phase: ThreadPhase;
   /** The last head commit the bot acted on, or null before the first read. */
@@ -78,6 +84,12 @@ export type AgentRunState = "starting" | "running" | "exited" | "killed" | "lost
  * One agent run, recorded apart from the job that asked for it so a worker
  * restart does not lose track of the process and another supervisor can
  * re-attach or clean up.
+ *
+ * `host`, `pid`, `resultPath` and `transcriptPath` are diagnostic hints
+ * local to one machine. Recovery never depends on them: when the host is
+ * gone the run is `lost` and the step is re-run from database state. A pid or
+ * a path may be reused by something else, so cleanup matches on the resource
+ * ledger's `generation`, never on the pid or path alone.
  */
 export interface AgentRunRecord {
   readonly id: string;
@@ -137,38 +149,6 @@ export interface AgentRunStore {
   listActive(host?: string): Promise<AgentRunRecord[]>;
 }
 
-/** Result of {@link EffectStore.once}. */
-export type OnceResult<T> = { readonly ran: true; readonly value: T } | { readonly ran: false };
-
-/**
- * Durable idempotency for side effects, keyed by `(threadKey, kind, key)`.
- * This table, not a comment marker on the pull request, is the record that a
- * side effect happened; a duplicated or repeated job therefore cannot post a
- * second notice, summon a reviewer twice or merge twice.
- */
-export interface EffectStore {
-  /**
-   * Runs `fn` at most once per key across all workers. The key is reserved
-   * atomically before `fn` runs. If `fn` throws, the reservation is released
-   * so a retry can run it, and the error propagates.
-   */
-  once<T>(
-    threadKey: string,
-    kind: string,
-    key: string,
-    fn: () => Promise<T>,
-  ): Promise<OnceResult<T>>;
-
-  /** True when the effect is recorded as done. */
-  has(threadKey: string, kind: string, key: string): Promise<boolean>;
-
-  /**
-   * Records an effect that happened outside {@link once} (for example one
-   * recovered from a marker). @returns true when newly recorded, false when it already existed.
-   */
-  record(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<boolean>;
-}
-
 /**
  * Events that can wake a parked thread. Kept deliberately small; a wait names
  * the events it cares about and ignores the rest.
@@ -184,7 +164,18 @@ export type WaitTrigger =
   | "runner-resumed"
   | "budget-reset"
   | "manual"
-  | "timer";
+  | "timer"
+  /** A trusted human command (for example a retry) addressed to the bot. */
+  | "command"
+  /** A trusted human ruling on a disputed finding or a parked decision. */
+  | "ruling";
+
+/**
+ * What happens when a wait reaches `expiresAt` without its event.
+ * `resume` re-drives the thread; `notice` posts the one stop notice and leaves
+ * the thread for a human. A wait never simply disappears.
+ */
+export type WaitExpiryAction = "resume" | "notice";
 
 /** A parked thread: why it waits, at which head, and what resumes it. */
 export interface WaitRecord {
@@ -195,8 +186,35 @@ export interface WaitRecord {
   readonly reason: string;
   readonly resumeOn: readonly WaitTrigger[];
   readonly createdAt: Date;
-  /** When the wait resumes on its own through the `timer` trigger, if ever. */
+  /**
+   * When the wait ends on its own. Every wait should carry one: a wait on an
+   * event that never comes is otherwise a silently stuck thread. Null is
+   * deprecated and kept only for records written by contract v1.
+   */
   readonly expiresAt: Date | null;
+  /** What expiry does. Absent means `resume` (the v1 behaviour). */
+  readonly onExpiry?: WaitExpiryAction;
+  /** The job to enqueue when the wait resumes or expires. */
+  readonly followUp?: WaitFollowUp;
+}
+
+/**
+ * The job a wait hands over to. Parking and naming the follow-up are one
+ * write, and the store enqueues it in the SAME transaction that removes the
+ * wait (on resume and on expiry), so a crash between "woke up" and "enqueued"
+ * cannot strand the thread.
+ */
+export interface WaitFollowUp {
+  readonly kind: JobKind;
+  readonly payload: JsonObject;
+  /** Defaults to `<threadKey>:<kind>`. */
+  readonly dedupeKey?: string;
+}
+
+/** Options for {@link WaitStore.wait}. */
+export interface WaitOptions {
+  readonly onExpiry?: WaitExpiryAction;
+  readonly followUp?: WaitFollowUp;
 }
 
 /**
@@ -211,18 +229,24 @@ export interface WaitStore {
     reason: string,
     resumeOn: readonly WaitTrigger[],
     expiresAt?: Date,
+    options?: WaitOptions,
   ): Promise<void>;
 
   /**
    * Removes and returns the thread's waits that listen for `trigger`. Atomic:
-   * each wait is returned to exactly one caller.
+   * each wait is returned to exactly one caller, and each wait's `followUp`
+   * job is enqueued in the same transaction.
    */
   resume(threadKey: string, trigger: WaitTrigger): Promise<WaitRecord[]>;
 
   /** Current waits of a thread. */
   list(threadKey: string): Promise<WaitRecord[]>;
 
-  /** Removes and returns waits whose `expiresAt` has passed, in bounded batches. */
+  /**
+   * Removes and returns waits whose `expiresAt` has passed, in bounded
+   * batches. A wait with `onExpiry: "resume"` (or none) has its `followUp`
+   * enqueued in the same transaction; with `"notice"` the caller posts the notice.
+   */
   takeExpired(now: Date, limit: number): Promise<WaitRecord[]>;
 
   /** Drops every wait of a thread (the pull request closed or consent was withdrawn). */
@@ -256,32 +280,4 @@ export interface RuntimeConfigStore {
   clear(key: string, actor: string): Promise<boolean>;
   /** Audit rows, newest first, optionally for one key. */
   audit(key?: string, limit?: number): Promise<RuntimeConfigAudit[]>;
-}
-
-/**
- * A verdict the host accepted and stored. Pull request state is host-owned:
- * this row, not a comment, says "this source judged this commit".
- */
-export interface VerdictRecord {
-  readonly threadKey: string;
-  /** The commit the verdict applies to. It says nothing about any other commit. */
-  readonly headSha: string;
-  /** `internal` for the internal reviewer, otherwise an external reviewer id. */
-  readonly source: string;
-  readonly verdict: "pass" | "changes";
-  /** The thread's cycle when the verdict was recorded. */
-  readonly cycle: number;
-  readonly recordedAt: Date;
-  /** Structured findings or evidence, already validated by the pipeline. */
-  readonly detail: JsonObject;
-}
-
-/** Store for {@link VerdictRecord} rows. Only parsed, validated results are ever recorded. */
-export interface VerdictStore {
-  /** Records a verdict. Idempotent per `(threadKey, headSha, source)`: the latest write wins. */
-  record(verdict: Omit<VerdictRecord, "recordedAt">): Promise<void>;
-  /** Verdicts recorded for exactly this head. */
-  atHead(threadKey: string, headSha: string): Promise<VerdictRecord[]>;
-  /** The newest verdict of one source at any head, or null. */
-  latest(threadKey: string, source: string): Promise<VerdictRecord | null>;
 }

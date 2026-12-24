@@ -1,0 +1,156 @@
+/**
+ * Role assignment: which runner does a role's next run use. One pure function
+ * over configuration, the round counter and the open breakers, so the same
+ * inputs always give the same answer on every host and the whole rule set can
+ * be table-tested.
+ *
+ * Invariants:
+ * - A runner whose enforcement is below the role's minimum is never chosen,
+ *   not as first choice and not as failover. Weakening confinement to keep
+ *   work flowing is not an option; the role halts instead, loudly.
+ * - A paused runner is never chosen. When nothing can run now the answer is
+ *   `paused`, which re-queues the job without spending an attempt.
+ * - The excluded runner (the author of the change under review, say) is
+ *   never chosen.
+ */
+import { satisfiesEnforcement } from "./types.js";
+import type { AssignmentDecision, AssignmentInput, Breaker, RoleAssignment } from "./types.js";
+import { downgradeFor, pauseFor } from "./breakers.js";
+
+/**
+ * The first-choice order for a round, before breakers and enforcement.
+ *
+ * A pinned runner is the only first choice. Otherwise rotation starts at
+ * `runners[block mod n]`, where `block = floor((round - 1) / rotateEveryRounds)`,
+ * and continues through the list; without rotation the list is used as written.
+ * Rounds below 1 count as round 1.
+ */
+export function preferenceOrder(assignment: RoleAssignment, round: number): string[] {
+  if (assignment.pinned !== undefined) return [assignment.pinned];
+  const runners = [...new Set(assignment.runners)];
+  const every = assignment.rotateEveryRounds ?? 0;
+  if (runners.length === 0 || !Number.isInteger(every) || every <= 0) return runners;
+  const safeRound = Number.isFinite(round) ? Math.max(1, Math.floor(round)) : 1;
+  const start = Math.floor((safeRound - 1) / every) % runners.length;
+  return [...runners.slice(start), ...runners.slice(0, start)];
+}
+
+function earliest(dates: readonly (Date | null)[]): Date | undefined {
+  const times = dates.filter((date): date is Date => date !== null).map((date) => date.getTime());
+  return times.length === 0 ? undefined : new Date(Math.min(...times));
+}
+
+function retryTime(breaker: Breaker): Date | null {
+  return breaker.until ?? breaker.nextProbeAt;
+}
+
+/**
+ * Decides the runner for one run.
+ *
+ * 1. Candidates are the first-choice order, then the failover list, without
+ *    duplicates and without the excluded runner.
+ * 2. Candidates the role cannot use are dropped: not offering the profile, or
+ *    enforcing it below `minEnforcement`. None left: `halt`.
+ * 3. A breaker wider than one runner (global, repository, thread) pauses all: `paused`.
+ * 4. The first remaining candidate that is not paused runs. Among first
+ *    choices only the leading usable one is considered; a pause moves on to
+ *    the failover list, not to the next rotation member, so rotation stays
+ *    what the operator configured.
+ * 5. All paused: `paused`, with the earliest time any of them may resume.
+ *
+ * `failoverFrom` names the configured first choice whenever another runner
+ * runs. The role's model override is dropped on such a swap (a model id
+ * belongs to one runner; the substitute uses its own default); the effort
+ * tier is kept because the ladder is shared. A downgrade in force for the
+ * chosen runner replaces both.
+ */
+export function assign(input: AssignmentInput): AssignmentDecision {
+  const { assignment, breakers, enforcement } = input;
+  const role = assignment.role;
+  const usable = (runner: string): boolean => {
+    const offered = enforcement[runner];
+    if (offered === undefined) return false;
+    return (
+      assignment.minEnforcement === undefined ||
+      satisfiesEnforcement(offered, assignment.minEnforcement)
+    );
+  };
+  const allowed = (runner: string): boolean => runner !== input.exclude;
+
+  const preferred = preferenceOrder(assignment, input.round);
+  const configuredFirst = preferred[0];
+  const first = preferred.filter(allowed).find(usable);
+  const failover = [...new Set(assignment.failover)].filter(
+    (runner) => allowed(runner) && usable(runner) && runner !== first,
+  );
+  const candidates = first === undefined ? failover : [first, ...failover];
+
+  if (configuredFirst === undefined && candidates.length === 0) {
+    return { kind: "halt", reason: `No runner is configured for role "${role}".` };
+  }
+  if (candidates.length === 0) {
+    const need =
+      assignment.minEnforcement === undefined
+        ? `offers the "${assignment.profile}" profile`
+        : `enforces the "${assignment.profile}" profile at "${assignment.minEnforcement}" or stronger`;
+    const excluded = input.exclude === undefined ? "" : ` (excluding "${input.exclude}")`;
+    return {
+      kind: "halt",
+      reason: `No configured runner${excluded} ${need} for role "${role}".`,
+    };
+  }
+
+  const blocked: Breaker[] = [];
+  for (const runner of candidates) {
+    const pause = pauseFor(breakers, runner);
+    if (pause !== undefined) {
+      blocked.push(pause);
+      if (pause.scope !== "runner") break;
+      continue;
+    }
+    const swapped = runner !== configuredFirst;
+    const downgrade = downgradeFor(breakers, runner);
+    const model = downgrade?.model ?? (swapped ? undefined : assignment.model);
+    const effort = downgrade?.effort ?? assignment.effort;
+    return {
+      kind: "run",
+      runnerId: runner,
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
+      ...(swapped && configuredFirst !== undefined ? { failoverFrom: configuredFirst } : {}),
+    };
+  }
+
+  const wide = blocked.find((breaker) => breaker.scope !== "runner");
+  const retryAt = earliest(wide === undefined ? blocked.map(retryTime) : [retryTime(wide)]);
+  const what =
+    wide === undefined
+      ? `Every runner for role "${role}" is paused (${blocked
+          .map((breaker) => `${breaker.scopeId}: ${breaker.reason}`)
+          .join(", ")}).`
+      : `Agent work is paused at ${wide.scope} scope (${wide.reason}).`;
+  return { kind: "paused", reason: what, ...(retryAt === undefined ? {} : { retryAt }) };
+}
+
+/**
+ * The log event for a decision, or `null` when the first choice runs as
+ * configured. Event names are a stable contract: `assignment.failover` when
+ * another runner stands in, `assignment.paused` and `assignment.halt` otherwise.
+ */
+export function assignmentLogEvent(
+  role: string,
+  decision: AssignmentDecision,
+): { readonly event: string; readonly fields: Readonly<Record<string, string>> } | null {
+  if (decision.kind === "run") {
+    if (decision.failoverFrom === undefined) return null;
+    return {
+      event: "assignment.failover",
+      fields: { role, from: decision.failoverFrom, to: decision.runnerId },
+    };
+  }
+  const fields: Record<string, string> = { role, reason: decision.reason };
+  if (decision.kind === "paused" && decision.retryAt !== undefined) {
+    fields["retry_at"] = decision.retryAt.toISOString();
+  }
+  return { event: decision.kind === "paused" ? "assignment.paused" : "assignment.halt", fields };
+}
