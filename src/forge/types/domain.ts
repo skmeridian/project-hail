@@ -174,8 +174,9 @@ export interface Comment {
   /**
    * Whether the text was changed after it was posted. This is the edit state;
    * `lastEditor` only names who. Undefined: the forge does not report it, and
-   * the state is then inferred from the timestamps (`updatedAt` differing
-   * from `createdAt` means edited).
+   * the state is then inferred from the timestamps (`updatedAt` equal to
+   * `createdAt` means unedited). With neither, the state is unknown and the
+   * comment is never a command.
    */
   readonly edited?: boolean;
   /**
@@ -193,9 +194,10 @@ export interface Comment {
 /**
  * The accounts that must ALL be trusted for a comment to count as a command:
  * its author and, when it was edited, its last editor. Returns null when the
- * comment cannot be a command at all: it is minimized, or it was edited and
- * the forge names no editor (the editor's account was deleted, or the forge
- * does not report editors).
+ * comment cannot be a command at all: it is minimized, it was edited and the
+ * forge names no editor (the editor's account was deleted, or the forge does
+ * not report editors), or the forge reports neither `edited` nor `updatedAt`
+ * so nobody can tell whether it was edited.
  *
  * Fail closed: the edit state comes from `edited` when the forge reports it
  * and from the timestamps otherwise, never from the absence of an editor. A
@@ -208,10 +210,14 @@ export function commandAuthors(comment: Comment): readonly Actor[] | null {
   if (editor !== undefined && editor !== null) {
     return sameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
   }
-  // No editor is named. Only a comment known to be unedited can be a command.
-  const edited =
-    comment.edited ?? (comment.updatedAt !== undefined && comment.updatedAt !== comment.createdAt);
-  return edited ? null : [comment.author];
+  // No editor is named. Only a comment KNOWN to be unedited can be a command:
+  // the forge says so, or it reports both timestamps and they agree. When it
+  // reports neither, the edit state is unknown and unknown is not "unedited".
+  const unedited =
+    comment.edited === undefined
+      ? comment.updatedAt !== undefined && comment.updatedAt === comment.createdAt
+      : !comment.edited;
+  return unedited ? [comment.author] : null;
 }
 
 /** A submitted review. */
@@ -300,13 +306,14 @@ export interface CheckRun {
 
 /**
  * Reduces check results to the ones that count: for each `(sourceId, name)`
- * only the newest attempt, and only results for `head`. Results that do not
- * state their commit are kept (the caller asked the forge for `head`). Pure.
+ * only the newest attempt, and only results that state they are for `head`.
+ * A result that does not name its commit is NOT current: it cannot be bound
+ * to the head, so it can neither satisfy nor fail a requirement. Pure.
  */
 export function currentChecks(checks: readonly CheckRun[], head: Sha): CheckRun[] {
   const newest = new Map<string, CheckRun>();
   for (const check of checks) {
-    if (check.headSha !== undefined && check.headSha !== head) continue;
+    if (check.headSha !== head) continue;
     const key = `${check.sourceId ?? ""}\u0000${check.name}`;
     const seen = newest.get(key);
     if (seen === undefined || isNewerCheck(check, seen)) newest.set(key, check);

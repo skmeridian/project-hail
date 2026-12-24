@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { commandAuthors, sameAccount } from "../../src/forge/types.js";
-import type { Actor, Comment } from "../../src/forge/types.js";
+import { commandAuthors, currentChecks, sameAccount } from "../../src/forge/types.js";
+import type { Actor, CheckRun, Comment } from "../../src/forge/types.js";
 
 const alice: Actor = { login: "alice", id: "1" };
 const bob: Actor = { login: "bob", id: "2" };
@@ -45,6 +45,40 @@ describe("commandAuthors: edit state", () => {
 
   it("refuses a minimized comment whatever its edit state", () => {
     assert.equal(commandAuthors({ ...base, edited: false, minimized: true }), null);
+  });
+});
+
+describe("commandAuthors: unknown edit state", () => {
+  const bare: Comment = { id: "9002", author: alice, body: "bot:fix", createdAt: base.createdAt };
+
+  it("refuses a comment when the forge reports neither an edit flag nor an update time", () => {
+    assert.equal(commandAuthors(bare), null);
+    assert.equal(commandAuthors({ ...bare, lastEditor: null }), null);
+  });
+
+  it("accepts it once either fact says it is unedited", () => {
+    assert.deepEqual(commandAuthors({ ...bare, edited: false }), [alice]);
+    assert.deepEqual(commandAuthors({ ...bare, updatedAt: bare.createdAt }), [alice]);
+  });
+});
+
+describe("currentChecks", () => {
+  const head = "a".repeat(40);
+  const check = (partial: Partial<CheckRun>): CheckRun => ({
+    name: "ci",
+    status: "completed",
+    conclusion: "success",
+    ...partial,
+  });
+
+  it("does not count a check that names no commit", () => {
+    assert.deepEqual(currentChecks([check({ sourceId: "app:1" })], head), []);
+  });
+
+  it("counts only checks that name the head", () => {
+    const atHead = check({ sourceId: "app:1", headSha: head });
+    const stale = check({ sourceId: "app:2", headSha: "b".repeat(40) });
+    assert.deepEqual(currentChecks([atHead, stale, check({ sourceId: "app:3" })], head), [atHead]);
   });
 });
 

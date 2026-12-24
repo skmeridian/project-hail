@@ -205,8 +205,10 @@ describe("contracts v2: forge", () => {
   };
 
   it("needs every editor of a command comment to be trusted, and fails closed", () => {
-    assert.deepEqual(commandAuthors(base), [alice]);
-    assert.deepEqual(commandAuthors({ ...base, lastEditor: null }), [alice]);
+    // Neither `edited` nor `updatedAt`: the edit state is unknown, so no command.
+    assert.equal(commandAuthors(base), null);
+    assert.equal(commandAuthors({ ...base, lastEditor: null }), null);
+    assert.deepEqual(commandAuthors({ ...base, edited: false }), [alice]);
     assert.deepEqual(commandAuthors({ ...base, lastEditor: alice }), [alice]);
     assert.deepEqual(commandAuthors({ ...base, lastEditor: bob }), [alice, bob]);
     assert.equal(commandAuthors({ ...base, minimized: true }), null);
@@ -227,12 +229,18 @@ describe("contracts v2: forge", () => {
         check({ sourceId: "app-1", headSha: head, runAttempt: 2, conclusion: "failure" }),
         check({ sourceId: "app-1", headSha: older, runAttempt: 9 }),
         check({ sourceId: "app-2", headSha: head, required: false }),
+        // No commit named: it cannot be bound to the head, so it is not current.
+        check({ sourceId: "app-3" }),
       ],
       head,
     );
     assert.equal(current.length, 2);
     assert.equal(current.find((c) => c.sourceId === "app-1")?.conclusion, "failure");
     assert.equal(current.find((c) => c.sourceId === "app-2")?.conclusion, "success");
+    assert.equal(
+      current.some((c) => c.sourceId === "app-3"),
+      false,
+    );
   });
 
   it("adds optional facts and a typed protected-branch refusal", () => {

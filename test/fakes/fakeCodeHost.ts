@@ -179,6 +179,8 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(author),
       body,
       createdAt: this.world.now(),
+      // Known unedited: a comment whose edit state is unknown is never a command.
+      edited: false,
     };
     this.world.commentsOf(target).push(comment);
     return copy(comment);

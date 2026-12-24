@@ -20,6 +20,8 @@ export function fakeComments(world: World): Comments {
         author: world.actor(options?.as),
         body,
         createdAt: world.now(),
+        // Known unedited: a comment whose edit state is unknown is never a command.
+        edited: false,
       };
       world.commentsOf(target).push(comment);
       return Promise.resolve(copy(comment));
