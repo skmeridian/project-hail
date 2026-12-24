@@ -239,7 +239,7 @@ describe("evaluateRule and decideBudget", () => {
   });
 
   it("continues with no lines, warns on soft, stops on any hard line", () => {
-    assert.deepEqual(decideBudget([]), { kind: "continue", warnings: [] });
+    assert.deepEqual(decideBudget([]), { kind: "continue", warnings: [], clear: [] });
     const soft = evaluateRule(rule(), SUBJECT, used({ tokens: 850 }), NO_ESTIMATE, NOW);
     const hardGlobal = evaluateRule(
       rule({ id: "day", scope: "global", window: { kind: "per_day" } }),
@@ -320,6 +320,7 @@ describe("createBudgetPolicy", () => {
       headSha: "aaa111",
       estimatedTokens: tokens,
       at: NOW,
+      expiresAt: new Date("2027-01-01T00:00:00Z"),
       ...over,
     });
 
@@ -333,10 +334,8 @@ describe("createBudgetPolicy", () => {
     const ledger = new FakeUsageLedger();
     const policy = createBudgetPolicy(rules, ledger);
     const estimate = { tokens: 300, startsRound: true };
-    assert.deepEqual(await policy.check(SUBJECT, estimate, NOW), {
-      kind: "continue",
-      warnings: [],
-    });
+    const first = await policy.check(SUBJECT, estimate, NOW);
+    assert.deepEqual([first.kind, first.warnings, first.clear.length], ["continue", [], 3]);
     await reserve(ledger, "r1", 600);
     const second = await policy.check(SUBJECT, { tokens: 300 }, NOW);
     assert.equal(second.kind, "continue");

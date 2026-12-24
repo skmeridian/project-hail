@@ -1,0 +1,182 @@
+/**
+ * Preserved work: the patch captured from an interrupted agent run.
+ *
+ * Invariant protected here: paid work is never lost and never misapplied. A
+ * patch is stored with the head it was made on, the base it applies to and a
+ * digest of its bytes; it is offered to a later run only when the digest
+ * still matches and the pull request has not moved away from that head; and
+ * it is handed to exactly one later run.
+ *
+ * Capturing the patch from a workspace is the workspace module's job. This
+ * file is the record, the store interface and its Postgres implementation.
+ */
+import { createHash } from "node:crypto";
+
+import type { PreservedWork } from "./types.js";
+import type { Queryable } from "./usageStore.js";
+
+/** A stored patch: the public record plus what is needed to apply it safely. */
+export interface PreservedWorkEntry extends PreservedWork {
+  /** The commit the patch applies to. */
+  readonly baseSha: string;
+  /** SHA-256 of the patch bytes, lowercase hex. */
+  readonly sha256: string;
+  /** When a later run took the patch; `null` while it is still on offer. */
+  readonly takenAt: Date | null;
+  /** The run that took it. */
+  readonly takenBy: string | null;
+}
+
+/** What the host supplies when it captures a patch. */
+export interface NewPreservedWork {
+  readonly id: string;
+  readonly threadKey: string;
+  readonly headSha: string;
+  readonly baseSha: string;
+  readonly runId: string;
+  readonly patch: Uint8Array;
+  readonly createdAt: Date;
+}
+
+/** Largest patch that is stored, in bytes, unless configured otherwise. */
+export const DEFAULT_MAX_PATCH_BYTES = 5 * 1024 * 1024;
+
+/** SHA-256 of some bytes, lowercase hex. */
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/**
+ * Store of preserved work.
+ *
+ * Invariants every implementation keeps:
+ * - `save` is idempotent per run: a second save for the same run changes
+ *   nothing and returns the entry already stored.
+ * - `take` hands an entry to exactly one run, however many ask at once.
+ * - `read` returns the patch only when its digest matches; a damaged patch
+ *   is reported as absent, never returned.
+ */
+export interface ArtifactStore {
+  /** Stores a patch. Returns the stored entry (the earlier one if the run already saved). */
+  save(work: NewPreservedWork): Promise<PreservedWorkEntry>;
+  /** The newest patch of a thread that no run has taken yet, or `null`. */
+  latestOpen(threadKey: string): Promise<PreservedWorkEntry | null>;
+  /** The patch bytes, or `null` when the entry is missing or fails its digest check. */
+  read(id: string): Promise<Uint8Array | null>;
+  /** Marks an entry as taken by a run. Returns `false` if it was already taken or is missing. */
+  take(id: string, runId: string, at: Date): Promise<boolean>;
+  /** Deletes entries created before `before` (retention). Returns how many, at most `limit`. */
+  prune(before: Date, limit: number): Promise<number>;
+}
+
+/** Whether a preserved patch may be offered to a run, and why not. */
+export type PreservedWorkCheck =
+  | { readonly usable: true }
+  | { readonly usable: false; readonly reason: "taken" | "head-moved" | "too-large" };
+
+/**
+ * Decides whether a preserved patch may be offered to the next run. It must
+ * not have been taken, must not exceed the size cap, and the pull request's
+ * head must still be the head the patch was made on, or a descendant of it.
+ * Unknown ancestry counts as moved: a patch is never applied on a guess.
+ */
+export function checkPreservedWork(
+  work: PreservedWorkEntry,
+  current: { readonly headSha: string; readonly descendsFromWorkHead: boolean | undefined },
+  maxBytes: number = DEFAULT_MAX_PATCH_BYTES,
+): PreservedWorkCheck {
+  if (work.takenAt !== null) return { usable: false, reason: "taken" };
+  if (work.bytes > maxBytes) return { usable: false, reason: "too-large" };
+  if (current.headSha !== work.headSha && current.descendsFromWorkHead !== true) {
+    return { usable: false, reason: "head-moved" };
+  }
+  return { usable: true };
+}
+
+const COLUMNS =
+  "id, thread_key, head_sha, base_sha, run_id, bytes::float8 AS bytes, sha256, created_at, taken_at, taken_by";
+
+function toEntry(row: Record<string, unknown>): PreservedWorkEntry {
+  const date = (value: unknown): Date | null => (value instanceof Date ? value : null);
+  return {
+    id: String(row["id"]),
+    threadKey: String(row["thread_key"]),
+    headSha: String(row["head_sha"]),
+    baseSha: String(row["base_sha"]),
+    runId: String(row["run_id"]),
+    bytes: Number(row["bytes"]),
+    sha256: String(row["sha256"]),
+    createdAt: date(row["created_at"]) ?? new Date(0),
+    takenAt: date(row["taken_at"]),
+    takenBy: typeof row["taken_by"] === "string" ? row["taken_by"] : null,
+  };
+}
+
+/** Builds the preserved-work store over a database connection. Requires `migrations/112_artifacts.sql`. */
+export function createArtifactStore(db: Queryable): ArtifactStore {
+  return {
+    async save(work: NewPreservedWork): Promise<PreservedWorkEntry> {
+      await db.query(
+        `INSERT INTO preserved_work
+           (id, thread_key, head_sha, base_sha, run_id, bytes, sha256, patch, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT DO NOTHING`,
+        [
+          work.id,
+          work.threadKey,
+          work.headSha,
+          work.baseSha,
+          work.runId,
+          work.patch.byteLength,
+          sha256Hex(work.patch),
+          Buffer.from(work.patch),
+          work.createdAt,
+        ],
+      );
+      const stored = await db.query(`SELECT ${COLUMNS} FROM preserved_work WHERE run_id = $1`, [
+        work.runId,
+      ]);
+      const row = stored.rows[0];
+      if (row === undefined) throw new Error(`preserved work ${work.id} could not be stored`);
+      return toEntry(row);
+    },
+
+    async latestOpen(threadKey: string): Promise<PreservedWorkEntry | null> {
+      const result = await db.query(
+        `SELECT ${COLUMNS} FROM preserved_work
+          WHERE thread_key = $1 AND taken_at IS NULL
+          ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [threadKey],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toEntry(row);
+    },
+
+    async read(id: string): Promise<Uint8Array | null> {
+      const result = await db.query(`SELECT patch, sha256 FROM preserved_work WHERE id = $1`, [id]);
+      const row = result.rows[0];
+      const patch = row?.["patch"];
+      if (!(patch instanceof Uint8Array)) return null;
+      return sha256Hex(patch) === row?.["sha256"] ? new Uint8Array(patch) : null;
+    },
+
+    async take(id: string, runId: string, at: Date): Promise<boolean> {
+      const result = await db.query(
+        `UPDATE preserved_work SET taken_at = $3, taken_by = $2
+          WHERE id = $1 AND taken_at IS NULL`,
+        [id, runId, at],
+      );
+      return result.rowCount === 1;
+    },
+
+    async prune(before: Date, limit: number): Promise<number> {
+      const result = await db.query(
+        `DELETE FROM preserved_work
+          WHERE id IN (SELECT id FROM preserved_work WHERE created_at < $1
+                        ORDER BY created_at LIMIT $2)`,
+        [before, Math.max(0, Math.floor(limit))],
+      );
+      return result.rowCount ?? 0;
+    },
+  };
+}

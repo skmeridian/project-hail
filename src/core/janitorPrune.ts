@@ -9,24 +9,38 @@ import path from "node:path";
 import { isInside, isInsideOrEqual } from "../util/fsRemove.js";
 import type { Planning } from "./janitorPlanning.js";
 import { evictOldest } from "./janitorPlanning.js";
-import type { RootEntry, RootListing } from "./janitorTypes.js";
+import type { PruneLimits, RootEntry, RootListing, StoreLimits } from "./janitorTypes.js";
 import { ROOT_MARKER } from "./janitorTypes.js";
-import { LEASED_OWNER_KINDS, PATH_KINDS } from "./resources.js";
+import type { ResourceRecord } from "./resources.js";
+import { LEASED_OWNER_KINDS, PATH_KINDS, SHARED_STORE_KINDS } from "./resources.js";
 
-export function pruneCache(plan: Planning): void {
-  const limits = plan.input.policy.cache;
-  const caches = plan.local.filter((row) => row.kind === "cache");
+/** Applies the idle limit and the quota of each shared store (git cache, dependency store). */
+export function pruneStores(plan: Planning): void {
+  // The dependency store is whatever shared-store row lives under a `deps` root.
+  const depsRoots = plan.input.roots.filter((root) => root.role === "deps");
+  const inDeps = (row: ResourceRecord): boolean =>
+    row.locator !== "" && depsRoots.some((root) => isInside(root.path, row.locator));
+  const stores = plan.local.filter((row) => SHARED_STORE_KINDS.has(row.kind));
+  pruneStore(
+    plan,
+    stores.filter((row) => !inDeps(row)),
+    plan.input.policy.cache,
+  );
+  pruneStore(plan, stores.filter(inDeps), plan.input.policy.depStore);
+}
+
+function pruneStore(plan: Planning, caches: readonly ResourceRecord[], limits: StoreLimits): void {
   if (limits.maxIdleMs !== null) {
     for (const row of caches) {
       if (plan.evictable(row) && plan.now - row.lastUsedAt.getTime() >= limits.maxIdleMs) {
-        plan.selected.set(row.id, "cache-idle");
+        plan.selected.set(row.id, "store-idle");
       }
     }
   }
   if (limits.maxTotalBytes === null) return;
   const staying = caches.filter((row) => !plan.leaving(row.id));
   const total = staying.reduce((sum, row) => sum + (plan.bytesOf(row) ?? 0), 0);
-  evictOldest(plan, staying, total - limits.maxTotalBytes, "cache-size");
+  evictOldest(plan, staying, total - limits.maxTotalBytes, "store-quota");
 }
 
 interface Prunable {
@@ -34,19 +48,17 @@ interface Prunable {
   readonly timeMs: number;
   /** False for an item that counts toward the total but must not be removed. */
   readonly removable: boolean;
-  remove(reason: "prune-age" | "prune-size"): void;
+  remove(reason: "prune-age" | "prune-size" | "prune-oversize"): void;
 }
 
 /** Age first, then oldest-first until the category fits its size limit. */
-function pruneCategory(
-  now: number,
-  items: readonly Prunable[],
-  limits: { maxAgeMs: number | null; maxTotalBytes: number | null },
-): void {
+function pruneCategory(now: number, items: readonly Prunable[], limits: PruneLimits): void {
   const kept: Prunable[] = [];
   for (const item of items) {
     if (item.removable && limits.maxAgeMs !== null && now - item.timeMs >= limits.maxAgeMs) {
       item.remove("prune-age");
+    } else if (item.removable && limits.maxFileBytes !== null && item.bytes > limits.maxFileBytes) {
+      item.remove("prune-oversize");
     } else {
       kept.push(item);
     }
@@ -62,7 +74,10 @@ function pruneCategory(
 }
 
 function trackedPaths(plan: Planning): string[] {
-  return plan.local.filter((row) => PATH_KINDS.has(row.kind)).map((row) => row.locator);
+  // An intent has no locator yet; an empty path must never be compared.
+  return plan.local
+    .filter((row) => PATH_KINDS.has(row.kind) && row.locator !== "")
+    .map((row) => row.locator);
 }
 
 /** A listing the janitor may delete untracked things from; warns once if not. */
@@ -140,7 +155,7 @@ export function pruneFiles(plan: Planning, sweepableRoots: readonly RootListing[
 export function sweepOrphans(plan: Planning, sweepableRoots: readonly RootListing[]): void {
   const tracked = trackedPaths(plan);
   for (const listing of sweepableRoots) {
-    if (listing.role !== "work" && listing.role !== "cache") continue;
+    if (listing.role === "transcripts" || listing.role === "logs") continue;
     for (const entry of untracked(listing, tracked)) {
       // An entry we could not read fully may hide a recent write: leave it.
       if (!entry.complete) continue;
@@ -175,15 +190,17 @@ export function relieveDiskPressure(plan: Planning, usedBytes: number | null): v
   if (excess <= 0) return;
 
   // Kept checkouts first (each is rebuilt from the cache in seconds), and only
-  // then the cache itself, which every later clone would have to refill.
+  // then the shared stores, which every later job would have to refill.
   const idle = plan.local.filter(
     (row) =>
-      PATH_KINDS.has(row.kind) && row.kind !== "cache" && !LEASED_OWNER_KINDS.has(row.owner.kind),
+      PATH_KINDS.has(row.kind) &&
+      !SHARED_STORE_KINDS.has(row.kind) &&
+      !LEASED_OWNER_KINDS.has(row.owner.kind),
   );
   excess = evictOldest(plan, idle, excess, "disk-pressure");
   excess = evictOldest(
     plan,
-    plan.local.filter((row) => row.kind === "cache"),
+    plan.local.filter((row) => SHARED_STORE_KINDS.has(row.kind)),
     excess,
     "disk-pressure",
   );
