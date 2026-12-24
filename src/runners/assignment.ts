@@ -14,8 +14,10 @@
  *   never chosen.
  */
 import { satisfiesEnforcement } from "./types.js";
+import type { BreakerStore } from "../core/types.js";
+import { pauseFor, readBreakers } from "./breakers.js";
+import type { ThreadSubject } from "./breakers.js";
 import type { AssignmentDecision, AssignmentInput, Breaker, RoleAssignment } from "./types.js";
-import { downgradeFor, pauseFor } from "./breakers.js";
 
 /**
  * The first-choice order for a round, before breakers and enforcement.
@@ -61,8 +63,7 @@ function retryTime(breaker: Breaker): Date | null {
  * `failoverFrom` names the configured first choice whenever another runner
  * runs. The role's model override is dropped on such a swap (a model id
  * belongs to one runner; the substitute uses its own default); the effort
- * tier is kept because the ladder is shared. A downgrade in force for the
- * chosen runner replaces both.
+ * tier is kept because the ladder is shared.
  */
 export function assign(input: AssignmentInput): AssignmentDecision {
   const { assignment, breakers, enforcement } = input;
@@ -109,9 +110,8 @@ export function assign(input: AssignmentInput): AssignmentDecision {
       continue;
     }
     const swapped = runner !== configuredFirst;
-    const downgrade = downgradeFor(breakers, runner);
-    const model = downgrade?.model ?? (swapped ? undefined : assignment.model);
-    const effort = downgrade?.effort ?? assignment.effort;
+    const model = swapped ? undefined : assignment.model;
+    const effort = assignment.effort;
     return {
       kind: "run",
       runnerId: runner,
@@ -130,6 +130,55 @@ export function assign(input: AssignmentInput): AssignmentDecision {
           .join(", ")}).`
       : `Agent work is paused at ${wide.scope} scope (${wide.reason}).`;
   return { kind: "paused", reason: what, ...(retryAt === undefined ? {} : { retryAt }) };
+}
+
+/** Cheaper settings chosen by the exhaustion policy's `downgrade` action. */
+export interface Downgrade {
+  readonly model?: string;
+  readonly effort?: string;
+}
+
+/**
+ * Applies a downgrade to a decision: same runner, cheaper settings. Only a
+ * `run` decision changes, and only the settings the downgrade names. A model
+ * downgrade is skipped after a failover, because the model id was chosen for
+ * the runner that is no longer running the role.
+ */
+export function applyDowngrade(
+  decision: AssignmentDecision,
+  downgrade: Downgrade | undefined,
+): AssignmentDecision {
+  if (decision.kind !== "run" || downgrade === undefined) return decision;
+  const model = decision.failoverFrom === undefined ? downgrade.model : undefined;
+  return {
+    ...decision,
+    ...(model === undefined ? {} : { model }),
+    ...(downgrade.effort === undefined ? {} : { effort: downgrade.effort }),
+  };
+}
+
+/**
+ * Reads the breakers fresh and decides. The thin IO shell around
+ * {@link assign}. Fails closed: when the breakers cannot be read nobody knows
+ * what is paused, so the answer is `paused` and the job is re-queued without
+ * spending an attempt, rather than run on a runner that may be exhausted.
+ */
+export async function assignFromStore(
+  store: BreakerStore,
+  subject: ThreadSubject,
+  now: Date,
+  input: Omit<AssignmentInput, "breakers">,
+): Promise<AssignmentDecision> {
+  let breakers: Breaker[];
+  try {
+    breakers = await readBreakers(store, subject, now);
+  } catch {
+    return {
+      kind: "paused",
+      reason: "The breaker state could not be read, so agent work is treated as paused.",
+    };
+  }
+  return assign({ ...input, breakers });
 }
 
 /**

@@ -19,7 +19,7 @@ export const BUDGET_UNITS: readonly BudgetUnit[] = [
 ];
 
 /** How a ledger row came to hold its numbers. */
-export type UsageState = "reserved" | "settled" | "abandoned";
+export type UsageState = "reserved" | "settled" | "expired";
 
 /**
  * A reservation written before an agent run starts. The estimate counts as
@@ -47,6 +47,11 @@ export interface UsageReservation {
   readonly estimatedTokens: number;
   /** When the run starts. */
   readonly at: Date;
+  /**
+   * After this time an unsettled reservation stops holding budget, so a run
+   * that crashed without settling cannot block a thread for ever.
+   */
+  readonly expiresAt: Date;
 }
 
 /** Numbers a runner reported for a finished run. Absent fields were not reported. */
@@ -71,6 +76,7 @@ export interface LedgerEntry extends UsageRecord {
   readonly state: UsageState;
   readonly round: number | null;
   readonly headSha: string | null;
+  readonly expiresAt: Date;
   readonly settledAt: Date | null;
 }
 
@@ -96,7 +102,7 @@ export interface UsageTotals {
   readonly outputTokens: number;
   /** Sum of reported cost. Rows without a reported cost contribute nothing. */
   readonly costUsd: number;
-  /** Number of agent runs (reserved, settled and abandoned). */
+  /** Number of agent runs (reserved, settled and expired). */
   readonly agentRuns: number;
   /**
    * Number of distinct rounds among the rows. An upper bound: a run that
@@ -123,7 +129,7 @@ export interface UsageRollup extends UsageTotals {
  * Invariants every implementation keeps:
  * - `reserve` is idempotent per `runId`: a duplicated job cannot double-count.
  * - `settle` affects only a row that is still `reserved`; settling twice, or
- *   settling an abandoned run, changes nothing and returns `false`.
+ *   settling an expired or released run, changes nothing and returns `false`.
  * - A reservation counts as spend in `totals` until it is settled.
  */
 export interface UsageLedger {
@@ -132,11 +138,18 @@ export interface UsageLedger {
   /** Replaces the estimate with actual numbers. Returns `false` if there was nothing to settle. */
   settle(runId: string, settlement: UsageSettlement, settledAt: Date): Promise<boolean>;
   /**
-   * Marks reservations older than `startedBefore` as abandoned (their run died
-   * without settling). The estimate stays counted: accounting is conservative.
-   * Returns the number of rows changed.
+   * Drops the reservation of a run that never started. Returns `false` when
+   * there was no unsettled reservation; a settled run is never dropped.
    */
-  abandonStale(startedBefore: Date, now: Date): Promise<number>;
+  release(runId: string): Promise<boolean>;
+  /**
+   * Expires unsettled reservations whose `expiresAt` has passed: the held
+   * estimate is given back, and the row stays as a run with unknown usage.
+   * Returns the number of rows changed. Safe to run late, twice or concurrently.
+   */
+  expireReservations(now: Date): Promise<number>;
+  /** The ledger row of a run, or `null`. */
+  get(runId: string): Promise<LedgerEntry | null>;
   /** Adds up the rows matching the filter. */
   totals(filter: UsageFilter): Promise<UsageTotals>;
   /** Per-day (UTC) totals for rows matching the filter, oldest day first. */
@@ -290,7 +303,7 @@ export function settledEntry(
   settlement: UsageSettlement,
   settledAt: Date,
 ): LedgerEntry {
-  const { runId, threadKey, repo, role, runner, round, headSha, at } = entry;
+  const { runId, threadKey, repo, role, runner, round, headSha, at, expiresAt } = entry;
   return {
     runId,
     threadKey,
@@ -300,10 +313,16 @@ export function settledEntry(
     round,
     headSha,
     at,
+    expiresAt,
     ...settlement.usage,
     model: settlement.model ?? entry.model,
     durationMs: Math.max(0, Math.round(settlement.durationMs)),
     state: "settled",
     settledAt,
   };
+}
+
+/** The ledger row after its reservation expired: the hold is given back, the run stays on record. */
+export function expiredEntry(entry: LedgerEntry, now: Date): LedgerEntry {
+  return { ...entry, state: "expired", inputTokens: 0, outputTokens: 0, settledAt: now };
 }

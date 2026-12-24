@@ -1,0 +1,100 @@
+import { z } from "zod";
+import { count, duration, positiveInt, size, text } from "./primitives.js";
+
+/**
+ * Where agent work happens on disk. Local disk is cache and scratch only:
+ * everything here may vanish between jobs and the system still converges.
+ */
+export const workspace = z
+  .strictObject({
+    /** The work root. Omitted: a `hail` directory under the operating system's temporary directory. */
+    root: text.optional(),
+    /** `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`. */
+    mode: z.enum(["ephemeral", "per-thread"]).default("ephemeral"),
+    ttl: duration.default("24h"),
+    /** The most disk the work root may use. The janitor enforces it. */
+    max_disk: size.default("20GB"),
+    /** Below this much free disk, no agent job is claimed. */
+    min_free_disk: size.default("2GB"),
+    /** The shared git object cache that makes ephemeral checkouts fast. */
+    cache: z
+      .strictObject({
+        enabled: z.boolean().default(true),
+        max_size: size.default("5GB"),
+      })
+      .prefault({}),
+  })
+  .prefault({});
+
+/** What the janitor removes and when. */
+export const cleanup = z
+  .strictObject({
+    on_worker_start: z.boolean().default(true),
+    /** Anything under the work root that the ledger does not know is removed once it is this old. */
+    orphan_grace: duration.default("1h"),
+    transcripts: z
+      .strictObject({
+        /** The most one transcript may grow to; beyond it the middle is dropped and marked. */
+        max_file_size: size.default("20MB"),
+        max_age: duration.default("14d"),
+        max_total_size: size.default("1GB"),
+      })
+      .prefault({}),
+    /** Delete branches the bot itself created once their pull request is merged. Never a branch an open pull request targets. */
+    delete_merged_branches: z.boolean().default(false),
+    /** Rows or resources handled per pass, so one run stays short. */
+    batch_size: positiveInt.default(500),
+  })
+  .prefault({});
+
+/** How long finished rows are kept in the database. */
+export const retention = z
+  .strictObject({
+    deliveries: duration.default("14d"),
+    jobs: duration.default("30d"),
+    agent_runs: duration.default("30d"),
+    effects: duration.default("90d"),
+    audit: duration.default("365d"),
+    usage: duration.default("400d"),
+  })
+  .prefault({});
+
+/** Queue and worker settings. */
+export const jobs = z
+  .strictObject({
+    /** Agent jobs one worker runs at a time. */
+    concurrency: positiveInt.default(2),
+    /** Short jobs (routing, gate, merge, notices) one worker runs at a time. */
+    short_concurrency: positiveInt.default(4),
+    /** A claimed job with no heartbeat for this long is reaped. */
+    lease: duration.default("5m"),
+    heartbeat: duration.default("30s"),
+    /** Attempts for a transient failure before the job fails with one notice. */
+    max_attempts: positiveInt.default(6),
+    /** Re-queues that spend no attempt (rate limit, paused runners) before the job stops with one notice. */
+    max_deferrals: positiveInt.default(200),
+    backoff_base: duration.default("45s"),
+    backoff_max: duration.default("5m"),
+  })
+  .prefault({});
+
+/** Recovery from lost events: re-derive what should be queued. */
+export const reconcile = z
+  .strictObject({
+    enabled: z.boolean().default(true),
+    lookback: duration.default("24h"),
+    /** Leave a pull request alone for this long after its last event. */
+    settle: duration.default("2m"),
+  })
+  .prefault({});
+
+/** Limits on what the bot posts. Everything outbound also passes the redactor. */
+export const notices = z
+  .strictObject({
+    max_size: size.default("48KB"),
+    /** The most untrusted text quoted into one notice. */
+    quote_limit: size.default("4KB"),
+    /** Retries when a notice could not be posted. */
+    post_attempts: count.default(3),
+  })
+  .prefault({});
