@@ -1,0 +1,163 @@
+import { z } from "zod";
+
+/**
+ * Zod schemas for the JSON object inside a result block, one per role.
+ *
+ * The schemas are strict about meaning and lenient about form: text is
+ * trimmed, severities and commit ids are case-folded, omitted lists are
+ * empty, and unknown keys are dropped. Every string and list is bounded, so
+ * a runaway answer is invalid instead of flooding a comment or a prompt.
+ */
+
+/** Longest accepted finding or thread-reply body, summary, reason or note. */
+export const MAX_TEXT_CHARS = 4_000;
+/** Longest accepted title, command or one-line field. */
+export const MAX_LINE_CHARS = 300;
+/** Most findings, dispositions, replies, commits, evidence entries or files in one result. */
+export const MAX_ITEMS = 50;
+
+const line = z.string().trim().min(1).max(MAX_LINE_CHARS);
+const text = z.string().trim().min(1).max(MAX_TEXT_CHARS);
+
+/** A full commit id: 40 (SHA-1) or 64 (SHA-256) hex digits, folded to lower case. */
+const fullSha = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u, "expected a full commit id (40 or 64 hex digits)");
+
+/** A commit id the host will look up in the workspace: 7 to 64 hex digits. */
+const anySha = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[0-9a-f]{7,64}$/u, "expected a commit id (7 to 64 hex digits)");
+
+/** True for a repository-relative path that cannot point outside the repository. */
+function isSafeRelativePath(path: string): boolean {
+  if (path === "" || path.length > 400) return false;
+  // Control characters, absolute paths, drive letters and parent segments.
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
+  if (/[\u0000-\u001f\u007f]/u.test(path)) return false;
+  if (/^[\\/]/u.test(path) || /^[A-Za-z]:/u.test(path)) return false;
+  return !path.split(/[\\/]/u).includes("..");
+}
+
+const relativePath = z
+  .string()
+  .trim()
+  .refine(isSafeRelativePath, "expected a path relative to the repository root");
+
+const findingId = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/u, "expected an id such as F1");
+
+const severity = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .pipe(z.enum(["BLOCKER", "MAJOR", "MINOR"]));
+
+const finding = z.object({
+  id: findingId,
+  severity,
+  title: line,
+  body: text,
+  file: relativePath.optional(),
+  line: z.number().int().positive().optional(),
+  category: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z][a-z0-9-]{0,39}$/u, "expected a short lowercase category such as security")
+    .optional(),
+});
+
+function duplicates(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const value of values) (seen.has(value) ? twice : seen).add(value);
+  return [...twice];
+}
+
+/** The reviewer's result object. Finding ids are unique within one review. */
+export const reviewSchema = z
+  .object({
+    verdict: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .pipe(z.enum(["pass", "changes"])),
+    head: fullSha,
+    summary: text,
+    findings: z.array(finding).max(MAX_ITEMS).default([]),
+  })
+  .superRefine((value, ctx) => {
+    for (const id of duplicates(value.findings.map((item) => item.id))) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["findings"],
+        message: `finding id ${id} is used twice`,
+      });
+    }
+  });
+
+const disposition = z.discriminatedUnion("kind", [
+  z.object({ finding: findingId, kind: z.literal("fixed"), sha: anySha, test: line.optional() }),
+  z.object({ finding: findingId, kind: z.literal("declined"), reason: text, specRef: line }),
+  z.object({ finding: findingId, kind: z.literal("deferred"), note: text, tracking: line }),
+]);
+
+/**
+ * The fixer's result object. At most one disposition per finding. `startHead`
+ * is the commit the fixer started from, so the host can tell a run planned on
+ * a head that has since moved. A `deferred` disposition must carry a
+ * `tracking` reference: a deferral nobody can find again is a dropped finding.
+ */
+export const fixSchema = z
+  .object({
+    summary: text,
+    startHead: fullSha,
+    commits: z.array(anySha).max(MAX_ITEMS).default([]),
+    dispositions: z.array(disposition).max(MAX_ITEMS).default([]),
+    evidence: z
+      .array(z.object({ command: line, outcome: text }))
+      .max(MAX_ITEMS)
+      .default([]),
+    threadReplies: z
+      .array(z.object({ threadId: line, body: text, resolves: z.boolean().default(false) }))
+      .max(MAX_ITEMS)
+      .default([]),
+  })
+  .superRefine((value, ctx) => {
+    for (const id of duplicates(value.dispositions.map((item) => item.finding))) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["dispositions"],
+        message: `finding ${id} has more than one disposition`,
+      });
+    }
+  });
+
+/** The conflict resolver's result object. `resolved` needs a commit; not resolved needs a reason. */
+export const resolveSchema = z
+  .object({
+    resolved: z.boolean(),
+    summary: text,
+    commit: anySha.optional(),
+    files: z.array(relativePath).max(MAX_ITEMS).default([]),
+    reason: text.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.resolved && value.commit === undefined) {
+      ctx.addIssue({ code: "custom", path: ["commit"], message: "required when resolved is true" });
+    }
+    if (!value.resolved && value.reason === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["reason"],
+        message: "required when resolved is false",
+      });
+    }
+  });

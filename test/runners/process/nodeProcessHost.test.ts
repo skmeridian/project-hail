@@ -8,6 +8,8 @@ import { createTreeKiller } from "../../../src/runners/process/tree.js";
 import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv, tempDir, watch } from "./support.js";
 
 const windows = process.platform === "win32";
+/** Time allowed for a child to print its first line; Windows adds the job launcher's start. */
+const SLOW_START_MS = windows ? 10_000 : 1_000;
 const killer = createTreeKiller({ termGraceMs: 300 });
 const host = createNodeProcessHost({ killer, trackIntervalMs: 100 });
 const work = tempDir("hail-process-host-");
@@ -87,6 +89,7 @@ describe("node process host", () => {
     assert.deepEqual(seen.stdout, ["one", "two", "three"]);
     assert.deepEqual(seen.stderr, ["warn"]);
     assert.equal(exit.exitCode, 3);
+    assert.equal(exit.killReason, "none");
     assert.deepEqual(
       [exit.timedOut, exit.idleKilled, exit.postFinalKilled, exit.aborted, exit.stdoutTruncated],
       [false, false, false, false, false],
@@ -110,11 +113,12 @@ describe("node process host", () => {
   });
 
   it("kills the whole tree at the wall-clock limit", async () => {
-    const child = host.spawn(childSpec("tree", { limits: { wallClockMs: 4_000 } }));
+    const child = host.spawn(childSpec("tree", { limits: { wallClockMs: SLOW_START_MS + 3_000 } }));
     const root = note(child.pid);
     const grandchild = note(Number((await watch(child).line(/^grandchild:(\d+)$/u))[1]));
     const exit = await child.exited;
     assert.equal(exit.timedOut, true);
+    assert.equal(exit.killReason, "timeout");
     assert.equal(exit.idleKilled, false);
     await assertAllGone((pid) => host.isAlive(pid), [root, grandchild]);
   });
@@ -124,11 +128,14 @@ describe("node process host", () => {
     note(silent.pid);
     const silentExit = await silent.exited;
     assert.equal(silentExit.idleKilled, true);
+    assert.equal(silentExit.killReason, "idle");
     assert.equal(silentExit.timedOut, false);
 
     // Generous limits: the first line needs a whole runtime start, which is slow on a busy machine.
     const chatty = host.spawn(
-      childSpec("chatty", { limits: { idleMs: 3_000, wallClockMs: 5_000 } }),
+      childSpec("chatty", {
+        limits: { idleMs: SLOW_START_MS + 2_000, wallClockMs: SLOW_START_MS + 4_000 },
+      }),
     );
     note(chatty.pid);
     const chattyExit = await chatty.exited;
@@ -146,6 +153,7 @@ describe("node process host", () => {
     child.markFinal();
     const exit = await child.exited;
     assert.equal(exit.postFinalKilled, true);
+    assert.equal(exit.killReason, "post-final");
     assert.equal(exit.idleKilled, false);
     assert.equal(exit.aborted, false);
   });
@@ -173,6 +181,22 @@ describe("node process host", () => {
     assert.equal(exit.exitCode, 0, "the process itself keeps running to its end");
     assert.ok(!seen.stdout.includes("end"));
     assert.ok(seen.stdout.join("\n").length <= 8 * 1024);
+  });
+
+  it("applies the same kind of cap to stderr", async () => {
+    const child = host.spawn(
+      childSpec("flood", {
+        args: [CHILD_SCRIPT, "flood", "64", "stderr"],
+        limits: { maxStderrBytes: 8 * 1024 },
+      }),
+    );
+    note(child.pid);
+    const seen = watch(child);
+    const exit = await child.exited;
+    assert.equal(exit.stderrTruncated, true);
+    assert.equal(exit.stdoutTruncated, false);
+    assert.ok(seen.stderr.join("\n").length <= 8 * 1024);
+    assert.deepEqual(seen.stdout, ["end"]);
   });
 
   it("removes a grandchild that the root left behind when it exited by itself", async () => {
@@ -211,6 +235,27 @@ describe("node process host", () => {
     await child.exited;
     await assertAllGone((pid) => host.isAlive(pid), [root, grandchild]);
     assert.deepEqual(sweeping.activePids(), []);
+  });
+
+  it("removes a leaf whose parent chain is already gone when the tree is killed", async () => {
+    // Neither a process-group signal nor a walk of the tree can reach this leaf: its parent
+    // exited and it detached. Windows: the job object. POSIX: the working-directory sweep.
+    const sweeping = createNodeProcessHost({
+      killer,
+      trackIntervalMs: 0,
+      sweepCwdUnder: [work.dir],
+    });
+    const jobDir = path.join(work.dir, "job-2");
+    mkdirSync(jobDir);
+    const child = sweeping.spawn(childSpec("deep", { cwd: jobDir }));
+    const root = note(child.pid);
+    const seen = watch(child);
+    const middle = note(Number((await seen.line(/^middle:(\d+)$/u))[1]));
+    const leaf = note(Number((await seen.line(/^grandchild:(\d+)$/u))[1]));
+    await assertAllGone((pid) => host.isAlive(pid), [middle]);
+    assert.equal(host.isAlive(leaf), true, "the leaf outlived its parent");
+    await child.kill();
+    await assertAllGone((pid) => host.isAlive(pid), [root, leaf]);
   });
 
   it("escalates to a forced kill when the child ignores the polite signal", async () => {

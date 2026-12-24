@@ -4,12 +4,14 @@ In-memory fakes for IO interfaces (code host, job store, clock, process spawner,
 
 A fake implements the same interface as the real adapter and stays deliberately simple; where behaviour matters (ordering, idempotency, failure modes) the fake models it and has its own tests.
 
-| File                 | Fakes             | Notes                                                         |
-| -------------------- | ----------------- | ------------------------------------------------------------- |
-| `clock.ts`           | `Clock`           | Manual time; timers fire only on `advance`.                   |
-| `logger.ts`          | `Logger`          | Records events in memory; `child` shares the same log.        |
-| `processHost.ts`     | `ProcessHost`     | Scripted children: the test prints their lines and ends them. |
-| `resourceTracker.ts` | `ResourceTracker` | Keeps rows and a call journal; can replace a locator.         |
-| `scratchFs.ts`       | `ScratchFs`       | Files in a map; records directories and removals.             |
+| File                     | Fakes                                                    | Notes                                                                                    |
+| ------------------------ | -------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `clock.ts`               | `Clock`                                                  | Manual time; timers fire only on `advance`.                                              |
+| `logger.ts`              | `Logger`                                                 | Records events in memory; `child` shares the same log.                                   |
+| `commandConsentStore.ts` | `CommandConsentStore`                                    | Stale-until-set behaviour; `failNext` rejects one call.                                  |
+| `secrets.ts`             | `SecretProvider`, `SecretFileReader`, `SecretExecRunner` | Scripted answers; also `inventedValue` for run-time test values.                         |
+| `secretFetch.ts`         | `SecretFetch`, `TokenSource`                             | A scripted HTTP boundary for the secret providers; an unexpected request fails the test. |
 
-Fakes for the stores, the code host and the process host are added by the modules that implement those interfaces.
+`fakeCodeHost.ts` is the fake `CodeHost` (its services live in `codeHost/`). Seed it with the `add…` and `set…` methods, run the code under test against the `CodeHost` members, then assert on `calls`, `writes()` or the `peek…` methods. `fail` and `rateLimit` make any operation, every read or every write fail. It passes the shared conformance suite in [`test/forge`](../forge/README.md), so what a test learns from it holds for a real adapter.
+
+Fakes for the stores and the process host are added by the modules that implement those interfaces.

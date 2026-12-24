@@ -108,7 +108,7 @@ export function nodeScriptOfShim(content: string): string | null {
 }
 
 /** Quotes one argument by the C runtime's rules, so the program receives it unchanged. */
-function quoteArgument(arg: string): string {
+export function quoteArgument(arg: string): string {
   const escaped = arg.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\*)$/u, "$1$1");
   return `"${escaped}"`;
 }

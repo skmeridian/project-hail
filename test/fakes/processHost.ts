@@ -1,3 +1,4 @@
+import { killReasonOf } from "../../src/runners/types.js";
 import type {
   ProcessExit,
   ProcessHost,
@@ -74,7 +75,8 @@ export class FakeProcess implements SpawnedProcess {
   end(exit: Partial<ProcessExit> = {}): void {
     if (this.ended) return;
     this.ended = true;
-    this.resolveExited({ ...QUIET_EXIT, ...exit });
+    const merged = { ...QUIET_EXIT, ...exit };
+    this.resolveExited({ ...merged, killReason: killReasonOf(merged) });
   }
 }
 

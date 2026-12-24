@@ -11,6 +11,7 @@
 | `tree.ts`            | Process-tree kill (process group and SIGTERM then SIGKILL; `taskkill /T /F`) and the process table      |
 | `strays.ts`          | Pure: remembers descendants across looks at the process table; working-directory sweep helpers          |
 | `lineSplitter.ts`    | Pure: chunks to lines, LF and CRLF, bounded memory                                                      |
+| `windowsJob.ts`      | Windows: the launcher that runs a child inside a kill-on-close job object, without native code          |
 | `tracked.ts`         | `withTrackedProcess`: the ledger row is written before the spawn and released after the tree is gone    |
 | `envPolicy.ts`       | Pure: the child environment as an allowlist, credential-starved, with per-job home, temp and cache dirs |
 | `transcript.ts`      | The human-readable record of a run: timestamped, redacted, size-capped                                  |
@@ -23,7 +24,7 @@
 
 ## Rules
 
-- **Start children only through `withTrackedProcess`.** It registers the process in the resource ledger before the spawn and releases the row in `finally`, after the whole tree is gone. If the ledger cannot record the process, nothing is started.
+- **Start children only through `withTrackedProcess`.** It registers the process in the resource ledger before the spawn and releases the row in `finally`, after the whole tree is gone. If the ledger cannot record the process, nothing is started. Registration has two phases (`TwoPhaseResourceTracker`): the intent is recorded with a fresh marker, the child is started with that marker in `HAIL_RUN_MARKER`, and the pid is attached with its generation (the start time in epoch milliseconds) right after.
 - **The child's environment is exactly `SpawnSpec.env`.** Nothing is inherited from the host.
 - **Arguments stay an array.** On POSIX no shell is involved. On Windows a launcher shim that only starts a Node script is bypassed, another batch file goes through `cmd.exe` with every argument escaped, and a PowerShell script goes through `-File`. An argument that cannot be passed safely is refused as a launch error.
 - **Every stop kills the tree,** and exactly one reason is recorded: wall clock, idle, silence after the final answer, or abort (which includes an explicit `kill`).
@@ -43,10 +44,20 @@
 - **Paid work is offered back.** After a run is cut short (timeout, idle, abort, loop) or its provider's allowance ran out, `deps.preserveWork` is called once the process tree is gone, and its record is returned as `RunResult.preservedWork`.
 - **Usage is always present.** Each `usage` event is a running total per field (the latest value wins); anything a runner did not report is estimated and the amount is marked `estimated`.
 
-## Limits worth knowing
+## What is guaranteed on each platform
 
-- Windows has no process groups and this module uses no native code, so there is no job object. The descendant log is the equivalent: it finds descendants through parent ids, which Windows keeps after a parent exits. A descendant that starts and detaches between two looks, while its own parent exits in the same interval, can be missed on Windows; on Linux and macOS the working-directory sweep still catches it when a per-job work root is configured.
-- Reading another process's working directory uses `/proc` on Linux and `lsof` on other POSIX systems. Windows offers no equivalent without native code.
+**Windows.** Every child is started through a small launcher (`windowsJob.ts`) that uses only what ships with Windows: PowerShell and the .NET runtime it runs on. The launcher creates a job object with kill-on-close, puts itself in it, and then starts the command with the inherited standard handles. There is no native dependency.
+
+- Guaranteed: every process the command starts is a member of the job from its first instruction, however deep and however detached, because job membership is inherited and this job does not allow breaking away. Windows kills all members when the launcher ends: after the command exited by itself, and after a tree kill (`taskkill /T /F` on the launcher). A worker that dies without killing its children leaves the launcher running; the orphan sweep then kills the launcher by its ledger row, and the job takes the rest.
+- Guaranteed: the command sees exactly the environment it was given. Variables the launcher needs for itself (`SystemRoot`, a temporary directory) are lent from the host only when missing and removed again before the command starts.
+- Not guaranteed: on a host that restricts what PowerShell may call (a constrained language mode, or an application-control policy), no job can be created. The launcher then runs the command without one and the host is told through `onJobUnavailable`. The fallback is the descendant log described above, which can miss a descendant whose parent exited between two looks.
+- Not guaranteed: a process that the command asks another, already running service to start (a scheduled task, a service call) was never a descendant and is not in the job.
+- Cost: one PowerShell start per child. The launcher uses no cmdlet and compiles nothing, so this is a fraction of a second on an idle machine and more on a busy one. An agent run lasts minutes; do not use this host for sub-second helper commands.
+- `windowsJob: false` turns the launcher off (for a host without PowerShell). Then only the fallback applies.
+
+**Linux.** A tree is a process group; a kill is SIGTERM, a grace period, then SIGKILL, and the rest of the group is removed when the root exits by itself. A descendant that started its own session escapes the group; it is caught by the descendant log while its parent chain is visible, and, inside a configured per-job work root (`sweepCwdUnder`), by the working-directory sweep (`/proc`) even after the chain is gone. Without a per-job work root, a descendant that detached AND lost its parent chain between two looks can survive; configure `sweepCwdUnder` for agent work.
+
+**macOS and other POSIX.** As Linux, with working directories read through `lsof`. This path has unit tests for its parser but is not exercised by CI.
 
 ## Tests
 
