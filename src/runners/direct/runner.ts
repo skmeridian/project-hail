@@ -10,6 +10,7 @@ import type {
 } from "../types.js";
 import { createAnthropicClient, type AnthropicOptions } from "./anthropic.js";
 import { classifyDirectError, MissingCredentialError } from "./errors.js";
+import { fetchThroughModelClient } from "./hostTransport.js";
 import { isLoopbackUrl } from "./http.js";
 import { createOpenAiCompatibleClient, type OpenAiCompatibleOptions } from "./openai.js";
 import {
@@ -112,7 +113,9 @@ export interface DirectRun {
  * Resolves the model and the credential and opens the session. It throws
  * before any network call when the request cannot be served: an auth mode
  * this family does not offer, no model configured, or a named key variable
- * that is not set. Only the ONE variable the request names is read.
+ * that is not set. When the host supplies its mediated model client, that is
+ * the only network door used and no secret is read at all; otherwise only
+ * the ONE variable the request names is read.
  */
 export function openDirectRun(
   options: DirectRunnerOptions,
@@ -127,7 +130,13 @@ export function openDirectRun(
   if (model === undefined || model === "") {
     throw new Error(`runner ${options.id}: no model is configured`);
   }
-  const keyVariable = request.auth.apiKeyEnv?.[0];
+  // Contract v2: the host mediates the network and attaches the credential, so
+  // this code reads no secret. The raw `fetch` and `secret` are the v1 fallback.
+  const mediated =
+    context.model === undefined
+      ? undefined
+      : fetchThroughModelClient(context.model, providerBaseUrl(options.provider));
+  const keyVariable = mediated === undefined ? request.auth.apiKeyEnv?.[0] : undefined;
   let apiKey: string | undefined;
   if (keyVariable !== undefined) {
     apiKey = context.secret(keyVariable);
@@ -149,6 +158,7 @@ export function openDirectRun(
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       ...(effort === undefined ? {} : { effort }),
       ...(apiKey === undefined ? {} : { apiKey }),
+      ...(mediated === undefined ? {} : { fetch: mediated }),
       ...(options.now === undefined ? {} : { now: options.now }),
     }),
     settle: {

@@ -39,7 +39,13 @@ export {
   createWorkspaceToolHost,
   DEFAULT_TOOL_LIMITS,
   workspaceToolHostFactory,
-  type AllowedCommand,
   type WorkspaceToolLimits,
   type WorkspaceToolOptions,
 } from "./workspaceToolHost.js";
+export {
+  describeCommand,
+  runAllowedCommand,
+  type AllowedCommand,
+  type CommandRunSettings,
+} from "./commands.js";
+export { fetchThroughModelClient } from "./hostTransport.js";

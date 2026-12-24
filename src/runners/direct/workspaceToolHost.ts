@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import type { ProcessHost } from "../types.js";
+import { describeCommand, runAllowedCommand, type AllowedCommand } from "./commands.js";
 import { isInside, isVcsSegment, resolveWorkspacePath, type WorkspacePath } from "./paths.js";
 import {
   ToolError,
@@ -12,14 +13,6 @@ import {
   type ToolHost,
   type ToolHostFactory,
 } from "./toolHost.js";
-
-/** One allow-list entry: a command and the arguments its invocation must start with. */
-export interface AllowedCommand {
-  /** The exact command name the model must give, such as `git`. */
-  readonly command: string;
-  /** Leading arguments that must match exactly, such as `["commit"]`. Empty: any arguments. */
-  readonly args?: readonly string[];
-}
 
 /** Caps of the workspace tool host. Every one has a default. */
 export interface WorkspaceToolLimits {
@@ -78,11 +71,6 @@ function splitLines(text: string): string[] {
   // A trailing line ending does not start another line.
   if (lines.length > 1 && lines.at(-1) === "") lines.pop();
   return lines;
-}
-
-/** Renders an allow-list entry for the tool description. */
-function describe(entry: AllowedCommand): string {
-  return [entry.command, ...(entry.args ?? [])].join(" ");
 }
 
 /**
@@ -174,7 +162,7 @@ export function createWorkspaceToolHost(
 
   return {
     canWrite,
-    commands: allowed.map(describe),
+    commands: allowed.map(describeCommand),
 
     async readFile(input): Promise<ReadFileResult> {
       const target = await checked(input.path);
@@ -379,64 +367,14 @@ export function createWorkspaceToolHost(
 
     async runCommand(input, signal): Promise<CommandResult> {
       requireWrite("running commands");
-      const processHost = options.processHost;
-      const args = input.args;
-      if (
-        typeof input.command !== "string" ||
-        !Array.isArray(args) ||
-        args.some((arg) => typeof arg !== "string" || arg.includes("\0"))
-      ) {
-        throw new ToolError(
-          "invalid-input",
-          "command must be a string and args an array of strings",
-        );
-      }
-      const entry = allowed.find(
-        (candidate) =>
-          candidate.command === input.command &&
-          (candidate.args ?? []).every((arg, index) => args[index] === arg),
-      );
-      if (processHost === undefined || entry === undefined) {
-        throw new ToolError(
-          "not-allowed",
-          allowed.length === 0
-            ? "no commands are available in this run"
-            : `that command is not allowed; allowed: ${allowed.map(describe).join("; ")}`,
-        );
-      }
-      const child = processHost.spawn({
-        command: entry.command,
-        args: [...args],
+      return runAllowedCommand(input, signal, {
+        allowed,
+        processHost: options.processHost,
         cwd: await realRoot(),
         env: options.commandEnv ?? {},
-        limits: {
-          wallClockMs: limits.commandTimeoutMs,
-          maxStdoutBytes: limits.maxOutputChars * 4,
-        },
-        signal,
+        timeoutMs: limits.commandTimeoutMs,
+        maxOutputChars: limits.maxOutputChars,
       });
-      let output = "";
-      let truncated = false;
-      const collect = (line: string): void => {
-        if (output.length + line.length + 1 > limits.maxOutputChars) {
-          truncated = true;
-          return;
-        }
-        output += `${line}\n`;
-      };
-      child.onStdoutLine(collect);
-      child.onStderrLine(collect);
-      const exit = await child.exited;
-      signal.throwIfAborted();
-      if (exit.launchError !== undefined) {
-        throw new ToolError("failed", `the command could not be started: ${entry.command}`);
-      }
-      return {
-        exitCode: exit.exitCode,
-        output,
-        truncated: truncated || exit.stdoutTruncated,
-        timedOut: exit.timedOut,
-      };
     },
   };
 }
