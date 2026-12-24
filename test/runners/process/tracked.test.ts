@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  pendingProcessLocator,
+  pidOfLocator,
+  processLocator,
+  withTrackedProcess,
+} from "../../../src/runners/process/tracked.js";
+import type { SpawnSpec } from "../../../src/runners/types.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { FakeProcessHost } from "../../fakes/processHost.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
+
+const spec: SpawnSpec = { command: "widget-agent", args: [], cwd: "workspace", env: {} };
+const owner = { kind: "run", id: "run-1" } as const;
+
+function setup() {
+  const host = new FakeProcessHost();
+  const ledger = new MemoryResourceTracker();
+  const log = new MemoryLogger();
+  return { host, ledger, log, deps: { host, ledger, hostName: "worker-a", log } };
+}
+
+describe("withTrackedProcess", () => {
+  it("registers before the spawn, records the pid, and releases after the tree is gone", async () => {
+    const { host, ledger, deps } = setup();
+    host.onSpawn = () => {
+      assert.deepEqual(ledger.journal, ["register:res-1"], "the row exists before the process");
+      const pending = ledger.rows.get("res-1");
+      assert.equal(pending?.kind, "process");
+      assert.equal(pending.host, "worker-a");
+      assert.deepEqual(pending.owner, owner);
+      assert.equal(pidOfLocator(pending.locator), null);
+    };
+    const result = await withTrackedProcess(deps, spec, { owner }, (child) => {
+      assert.equal(ledger.rows.get("res-1")?.locator, "5000");
+      assert.equal(host.isAlive(5000), true);
+      return Promise.resolve(`pid ${String(child.pid)}`);
+    });
+    assert.equal(result, "pid 5000");
+    assert.deepEqual(ledger.journal, ["register:res-1", "locator:res-1=5000", "release:res-1"]);
+    assert.deepEqual(host.livePids(), [], "the process was killed even though the caller did not");
+    assert.deepEqual(ledger.active(), []);
+  });
+
+  it("kills the tree and releases the row when the caller throws", async () => {
+    const { host, ledger, deps } = setup();
+    await assert.rejects(
+      withTrackedProcess(deps, spec, { owner }, () => Promise.reject(new Error("handler failed"))),
+      /handler failed/u,
+    );
+    assert.equal(host.spawned[0]?.killCalls, 1);
+    assert.deepEqual(host.livePids(), []);
+    assert.deepEqual(ledger.active(), []);
+  });
+
+  it("starts nothing when the ledger cannot record the process", async () => {
+    const { host, ledger, deps } = setup();
+    ledger.failNextRegister = new Error("database unavailable");
+    await assert.rejects(
+      withTrackedProcess(deps, spec, { owner }, () => Promise.resolve(1)),
+      /database unavailable/u,
+    );
+    assert.equal(host.spawned.length, 0);
+  });
+
+  it("kills the child when recording its pid fails", async () => {
+    const { host, ledger, deps } = setup();
+    ledger.setLocator = () => Promise.reject(new Error("connection lost"));
+    await assert.rejects(
+      withTrackedProcess(deps, spec, { owner }, () => Promise.resolve(1)),
+      /connection lost/u,
+    );
+    assert.deepEqual(host.livePids(), []);
+    assert.deepEqual(ledger.active(), []);
+  });
+
+  it("releases the row of a process that never launched", async () => {
+    const { host, ledger, deps } = setup();
+    host.failNextLaunch = "not found";
+    const exit = await withTrackedProcess(deps, spec, { owner }, (child) => child.exited);
+    assert.equal(exit.launchError, "not found");
+    assert.deepEqual(ledger.journal, ["register:res-1", "release:res-1"]);
+  });
+
+  it("keeps the caller's result when the release fails, and says so in the log", async () => {
+    const { ledger, log, deps } = setup();
+    ledger.release = () => Promise.reject(new Error("connection lost"));
+    assert.equal(await withTrackedProcess(deps, spec, { owner }, () => Promise.resolve(7)), 7);
+    assert.deepEqual(log.names(), ["process.release-failed"]);
+    assert.equal(ledger.active().length, 1, "the row stays for the janitor");
+  });
+
+  it("passes an expiry through to the ledger", async () => {
+    const { ledger, deps } = setup();
+    const expiresAt = new Date("2026-01-02T00:00:00.000Z");
+    await withTrackedProcess(deps, spec, { owner, expiresAt }, () => Promise.resolve(null));
+    assert.deepEqual(ledger.rows.get("res-1")?.expiresAt, expiresAt);
+  });
+});
+
+describe("process locators", () => {
+  it("round-trips a pid and rejects everything else", () => {
+    assert.equal(pidOfLocator(processLocator(4242)), 4242);
+    for (const bad of [pendingProcessLocator(), "", "0", "1", "-5", "42x", "4 2", "99999999999"]) {
+      assert.equal(pidOfLocator(bad), null, bad);
+    }
+    assert.notEqual(pendingProcessLocator(), pendingProcessLocator());
+  });
+});

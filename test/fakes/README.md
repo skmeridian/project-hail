@@ -4,9 +4,11 @@ In-memory fakes for IO interfaces (code host, job store, clock, process spawner,
 
 A fake implements the same interface as the real adapter and stays deliberately simple; where behaviour matters (ordering, idempotency, failure modes) the fake models it and has its own tests.
 
-| File        | Fakes    | Notes                                                  |
-| ----------- | -------- | ------------------------------------------------------ |
-| `clock.ts`  | `Clock`  | Manual time; timers fire only on `advance`.            |
-| `logger.ts` | `Logger` | Records events in memory; `child` shares the same log. |
+| File                 | Fakes             | Notes                                                         |
+| -------------------- | ----------------- | ------------------------------------------------------------- |
+| `clock.ts`           | `Clock`           | Manual time; timers fire only on `advance`.                   |
+| `logger.ts`          | `Logger`          | Records events in memory; `child` shares the same log.        |
+| `processHost.ts`     | `ProcessHost`     | Scripted children: the test prints their lines and ends them. |
+| `resourceTracker.ts` | `ResourceTracker` | Keeps rows and a call journal; can replace a locator.         |
 
 Fakes for the stores, the code host and the process host are added by the modules that implement those interfaces.
