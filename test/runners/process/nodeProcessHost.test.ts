@@ -47,14 +47,15 @@ async function echo(
   return JSON.parse(seen.stdout.join("")) as Echo;
 }
 
-describe("node process host", () => {
-  after(async () => {
-    await host.killAll();
-    assert.deepEqual(host.activePids(), []);
-    await assertAllGone((pid) => host.isAlive(pid), everStarted);
-    work.remove();
-  });
+// The proof that this file left nothing running: every pid it ever started is gone.
+after(async () => {
+  await host.killAll();
+  assert.deepEqual(host.activePids(), []);
+  await assertAllGone((pid) => host.isAlive(pid), everStarted);
+  work.remove();
+});
 
+describe("node process host", () => {
   it("passes arguments as an array, delivers stdin and then closes it", async () => {
     const tricky = ["two words", 'quo"te', "$(id) `id` ; rm -rf x", "&& echo no", "%PATH%"];
     const out = await echo(process.execPath, [CHILD_SCRIPT, "echo", ...tricky], {
