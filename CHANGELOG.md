@@ -13,5 +13,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Pure helpers in `src/util`: multi-forge thread keys, hidden markers, command tags, untrusted-text quoting, secret redaction, durations.
 - `docs/architecture.md`.
 - Secret scanner (`src/security`): rule table with stable ids, diff and file scanning, base-branch allow-list, findings that never carry the matched value; `scripts/scan-secrets.ts` and a `secret-scan` CI job scan this repository with it.
+- Security gate logic (`src/security`): pluggable vulnerability sources with a declarative audit-output mapping and presets for `pnpm audit`, `npm audit` and `osv-scanner`; an introduced-versus-pre-existing policy; risky-change path rules; the gate predicates `secrets-clean`, `vulns-within-policy` and `risky-changes-approved`. Not yet wired into a pipeline. See `docs/security-gate.md`.
 
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main
