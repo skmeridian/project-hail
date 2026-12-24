@@ -80,10 +80,8 @@ The project is called Project Hail. The command, the package and the configurati
 
 **Licence.** Hail is source-available under the PolyForm Small Business License: free for individuals and small companies, with paid commercial licences for larger organisations. The aim is that the people who can least afford it pay nothing, and that organisations which benefit most help fund the work. Permissive and copyleft licences were considered and do not do that. The cost is that Hail is not open source and must not be described as such. See [ADR 0002](decisions/0002-license.md).
 
-**Deliberately not carried over.** Some parts of the earlier system solved problems that belong to one installation, or were conveniences that cost more than they gave:
+**Deliberately not carried over.** Some parts of the earlier system belonged to one installation, or were conveniences that cost more than they gave. Among them:
 
-- scheduling of self-run continuous integration;
-- capacity management tied to a specific cloud provider;
 - hot code reload (an upgrade is a new worker generation while the old one drains);
 - policy compiled into the core.
 

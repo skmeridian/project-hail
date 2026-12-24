@@ -111,19 +111,22 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 
 Everything in this table is **planned**. Nothing is implemented yet.
 
-| Area               | Target                                             | Status             |
-| ------------------ | -------------------------------------------------- | ------------------ |
-| Code hosts         | GitHub                                             | Planned, first     |
-| Code hosts         | GitLab, Gitea, Bitbucket                           | Planned, later     |
-| Agents             | Claude Code                                        | Planned            |
-| Agents             | Codex CLI                                          | Planned            |
-| Agents             | Gemini CLI                                         | Planned            |
-| Agents             | Any other agent CLI, through a declarative adapter | Planned            |
-| External reviewers | Pluggable adapters for second-opinion reviewers    | Planned            |
-| Database           | Postgres 17 or newer                               | Planned            |
-| Runtime            | Node.js 22.14 or newer on Linux, macOS and Windows | CI runs 22, 24, 26 |
+| Area                  | Target                                                                                                  | Status                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Code hosts            | GitHub                                                                                                  | Planned, first (the reference adapter)                       |
+| Code hosts            | GitLab, Azure DevOps, Bitbucket, Gitea/Forgejo                                                          | Planned, experimental until verified against a live instance |
+| Code hosts            | Many repositories across several code hosts in one installation                                         | Planned                                                      |
+| Runners               | Vendor agent command-line tools                                                                         | Planned                                                      |
+| Runners               | Any other agent command-line tool, through a declarative adapter                                        | Planned                                                      |
+| Runners               | Direct runner for OpenAI-compatible endpoints, including self-hosted and open-weight models             | Planned                                                      |
+| Runners               | Direct runner for the Anthropic API                                                                     | Planned                                                      |
+| Runner authentication | A signed-in subscription or an API key, chosen per runner                                               | Planned                                                      |
+| Budgets               | Limits on tokens, cost, runs and rounds, with an exhaustion policy: fail over, downgrade, pause or stop | Planned                                                      |
+| External reviewers    | Pluggable adapters for second-opinion reviewers                                                         | Planned                                                      |
+| Database              | Postgres 17 or newer                                                                                    | Planned                                                      |
+| Runtime               | Node.js 22.14 or newer on Linux, macOS and Windows                                                      | CI runs 22, 24, 26                                           |
 
-Code hosts sit behind a provider interface, and any agent can be configured per role (reviewer, fixer), so the reviewer and the fixer do not have to come from the same vendor.
+Code hosts sit behind a provider interface, and any runner can be configured per role (reviewer, fixer), so the reviewer and the fixer do not have to come from the same vendor. No model name is built into the code.
 
 ## Roadmap
 

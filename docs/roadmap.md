@@ -124,7 +124,7 @@ Deciding what to work on next across many pull requests and issues.
 - An IDE or desktop tool.
 - A general workflow engine.
 - A model or an agent of its own. Hail supervises agents and calls models that others build.
-- Scheduling of continuous-integration runners, cloud capacity management, and hot code reload. See [HISTORY.md](HISTORY.md).
+- Hot code reload, and policy compiled into the core. See [HISTORY.md](HISTORY.md).
 
 ## Open questions
 
