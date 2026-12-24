@@ -1,8 +1,26 @@
 import type { JobKind, JsonObject, NewDelivery, NewJob } from "../../core/types.js";
 import type { RepoRef } from "./domain.js";
 
-/** Request headers with lower-case names. */
+/**
+ * Request headers with lower-case names. A header sent more than once is
+ * never collapsed to its first or last value: the host adapter joins the
+ * values with `, ` in arrival order (the standard combined form), so a
+ * duplicated signature or delivery header stays visible and
+ * {@link singleHeader} refuses it.
+ */
 export type WebhookHeaders = Readonly<Record<string, string | undefined>>;
+
+/**
+ * Reads a header that must occur exactly once (a signature, a delivery id, an
+ * event name). Returns null when it is absent, empty or was sent more than
+ * once. Fail closed: with two signature headers there is no safe choice of
+ * which one to verify.
+ */
+export function singleHeader(headers: WebhookHeaders, name: string): string | null {
+  const value = headers[name.toLowerCase()];
+  if (value === undefined || value === "" || value.includes(",")) return null;
+  return value;
+}
 
 /**
  * The small set of fields kept from an event. Deliberately not the raw
@@ -72,7 +90,7 @@ export interface WebhookSource {
   parse(rawBody: Uint8Array, headers: WebhookHeaders): NormalisedEvent | null;
 }
 
-/** The delivery row for an event. */
+/** The delivery row for an event. Keeps the forge id: delivery identity is `(forgeId, deliveryId)`. */
 export function deliveryOf(event: NormalisedEvent): NewDelivery {
   return {
     deliveryId: event.deliveryId,
@@ -80,6 +98,7 @@ export function deliveryOf(event: NormalisedEvent): NewDelivery {
     action: event.action,
     repo: event.repo.slug,
     payload: payloadOf(event),
+    forgeId: event.repo.forgeId,
   };
 }
 
