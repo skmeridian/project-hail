@@ -49,6 +49,12 @@ describe("formatDuration", () => {
     assert.equal(formatDuration(0), "0ms");
   });
 
+  it("formats zero for display only: the parsers reject it", () => {
+    assert.equal(formatDuration(0), "0ms");
+    assert.equal(tryParseDuration(formatDuration(0)), null);
+    assert.throws(() => parseDuration(formatDuration(0)), TypeError);
+  });
+
   it("round-trips with parseDuration", () => {
     for (const ms of [1, 999, 1_000, 45_000, 60_000, 3_600_000, 86_400_000, 90_061_001]) {
       assert.equal(parseDuration(formatDuration(ms)), ms);

@@ -1,8 +1,8 @@
 # Runners
 
-Project Hail runs every AI role (review, fix, resolve) through a **runner**. A runner is either an agent CLI described by a declarative **adapter spec**, or an in-process runner that calls a model API directly (see the roadmap). This page covers CLI adapters: the spec format, how to describe any CLI, and what a spec can and cannot express.
+Project Hail runs every AI role (review, fix, resolve) through a **runner**. A runner is either an agent CLI described by a declarative **adapter spec**, or an in-process runner that calls a model API directly (see the roadmap). This page covers CLI adapters (the spec format, the bundled adapters and what was verified about each, and how to describe any other CLI) and how a role is assigned to a runner.
 
-Hail is pre-alpha. The spec format and its interpreter are in the tree; the process host that starts the CLI is a separate module.
+Hail is pre-alpha. The spec format, its interpreter, the bundled adapters, the registry and assignment are in the tree. The process host that starts a CLI is a separate module; until it lands nothing here launches an agent.
 
 ## How a CLI adapter works
 
@@ -157,6 +157,58 @@ Rules are tried in order for a run that was not ok; the first match decides.
 
 Keep patterns narrow. A wrong `usage-exhausted` pauses a healthy runner; a missed one costs one retry. Only the last 64 KiB of each stream is scanned.
 
+## Bundled adapters
+
+Five specs ship with Hail, in `src/runners/adapters/`. None names a model: set the model per runner or per role in configuration, or leave it out and the CLI uses its own default.
+
+| Adapter       | CLI                    | Status        | `read-only`                          | `workspace-write`                       | Output      |
+| ------------- | ---------------------- | ------------- | ------------------------------------ | --------------------------------------- | ----------- |
+| `claude-code` | Claude Code (`claude`) | Flags checked | `tool-policy`: only read tools exist | `tool-policy`: edits, `git` except push | JSON events |
+| `codex`       | Codex CLI (`codex`)    | Flags checked | `sandboxed`: read-only sandbox       | `sandboxed`: workspace-write sandbox    | JSON events |
+| `gemini`      | Gemini CLI (`gemini`)  | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                | JSON events |
+| `opencode`    | opencode               | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                | JSON events |
+| `aider`       | aider                  | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                | Plain text  |
+
+"Experimental" means the spec was written from documentation without the CLI at hand. Such an adapter declares `prompt-only` for both profiles even where its flags are meant to confine the agent, because nobody observed them doing so. A role with a stronger minimum will not use it until you check the CLI on your host and raise the level with the runner's `enforcement` override.
+
+`opencode` and `aider` work with many model providers, including local endpoints, so any role can run on an open or self-hosted model through them. Give such a runner the `api-key` mode with no key variable when the endpoint needs none.
+
+### Auth modes per adapter
+
+| Adapter       | `subscription`                                                                                                                                                               | `api-key`                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `claude-code` | The signed-in session. `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN` pass through; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped. Runs with `--safe-mode`. | Name `ANTHROPIC_API_KEY`. Runs with `--bare` and a throwaway `CLAUDE_CONFIG_DIR`.                            |
+| `codex`       | The signed-in session. `CODEX_HOME` passes through; `OPENAI_API_KEY` and `CODEX_API_KEY` are stripped.                                                                       | Name `CODEX_API_KEY` or `OPENAI_API_KEY`. Throwaway `CODEX_HOME`.                                            |
+| `gemini`      | The signed-in session. `GEMINI_CLI_HOME` passes through; `GEMINI_API_KEY` and `GOOGLE_API_KEY` are stripped.                                                                 | Name `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Throwaway `GEMINI_CLI_HOME`.                                      |
+| `opencode`    | Credentials the CLI stored itself. Common provider key variables are stripped.                                                                                               | Name the provider's key variable. Its per-user configuration, data and state directories point into scratch. |
+| `aider`       | Keys from the operator's own aider configuration. Common provider key variables are stripped.                                                                                | Name the provider's key variable. Configuration and `.env` are read from empty files in scratch.             |
+
+A variable is passed through only when it is set on the host. For a base URL or a proxy, list the variable in the runner's pass-through names.
+
+### What was verified, and how
+
+Checked on 2026-12-24. "Help" means the installed CLI's own `--help` output was read (no session was started and no credential file was read). "Docs" means the vendor's or project's official documentation. "Assumed" means neither confirmed it: treat it as a starting point and correct the spec for your version.
+
+| Adapter       | Verified                                                                                                                                                                                                                                                                                                                                                                                                                       | Source                                        | Assumed                                                                                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | `--print`, `--output-format stream-json`, `--verbose`, `--no-session-persistence`, `--strict-mcp-config`, `--permission-prompts none`, `--model`, `--effort` (`low` to `max`), `--tools`, `--allowedTools`, `--disallowedTools`, `--permission-mode acceptEdits`, `--safe-mode`, `--bare`, `--version`                                                                                                                         | Help, version 2.1.358                         | That `stream-json` needs `--verbose` in print mode; the event shapes; the usage field names; all failure wording; the names of the environment variables                      |
+| `codex`       | `exec`, reading the prompt from stdin with `-`, `--json`, `--color never`, `--ephemeral`, `--ignore-user-config` (sign-in still read from `CODEX_HOME`), `--cd`, `--output-last-message`, `--model`, `--effort`, `--sandbox read-only` and `workspace-write`, `--version`                                                                                                                                                      | Help, version 0.180.0                         | The JSONL event shapes; the accepted effort values (the top tier is clamped to `high`); `CODEX_API_KEY`; all failure wording; whether the write sandbox lets the agent commit |
+| `gemini`      | `--output-format stream-json`, `--model`, `--approval-mode` (`default`, `auto_edit`, `yolo`, `plan`), piped stdin as the prompt, headless mode without a terminal, the event type names, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_CLI_HOME`                                                                                                                                                                                 | Docs (CLI reference, headless, configuration) | Event field names; that a tool call needing approval is refused when headless; all failure wording                                                                            |
+| `opencode`    | `run` with a positional message, `--format json`, `--model` (`provider/model`), `--agent`, `--file`, `--auto`                                                                                                                                                                                                                                                                                                                  | Docs (CLI commands)                           | Event shapes; that the `plan` agent does not edit; that the CLI honours the `XDG_*` directories; `--version`; all failure wording                                             |
+| `aider`       | `--message-file`, `--yes-always`, `--no-stream`, `--no-pretty`, `--no-check-update`, `--analytics-disable`, `--no-show-model-warnings`, `--no-suggest-shell-commands`, `--no-detect-urls`, `--no-gitignore`, `--no-restore-chat-history`, `--chat-history-file`, `--input-history-file`, `--model`, `--reasoning-effort`, `--chat-mode`, `--dry-run`, `--auto-commits`, `--config`, `--env-file`, `--version`, `AIDER_API_KEY` | Docs (options reference)                      | That `--config` replaces the search for a repository configuration file; the error wording; the accepted effort values                                                        |
+
+Known limits:
+
+- **Committing.** The `codex` write sandbox and the `gemini` `auto_edit` mode may not let the agent run `git commit`. The host must be ready to find the agent's work uncommitted in the working tree.
+- **Reset times.** No bundled adapter reads a reset time, because the CLIs state it as prose. A usage pause falls back to re-probing.
+- **Repository-controlled configuration.** `aider` reads `.aider.conf.yml` and `.env` from the repository root, and a pull request controls those files. In `api-key` mode the adapter points both at empty files. In `subscription` mode it cannot, because the operator's keys come from the same mechanism; prefer `api-key` mode for `aider` on repositories that accept outside contributions.
+- **Result file.** A read-only profile that removes every write tool (`claude-code`) cannot write a result file. For such a run the structured result is read from the final answer.
+- **Usage events.** `opencode` reports usage per step, the other JSON adapters once per run. The host adds usage events up.
+
+### Correcting or replacing a bundled adapter
+
+A runner uses a bundled adapter by name, or carries a whole spec of its own. To correct one flag, copy the bundled spec from `src/runners/adapters/`, change it, and use it as the runner's inline spec. Several runners can share one adapter with different models, commands or enforcement overrides. `createRunnerRegistry` validates every spec at start-up, so a broken adapter stops the process before any job is claimed.
+
 ## What a spec cannot express
 
 | Need                                          | What to do                                                                   |
@@ -165,3 +217,19 @@ Keep patterns narrow. A wrong `usage-exhausted` pauses a healthy runner; a misse
 | A reset time given as prose ("resets at 7am") | Not parsed; the pause falls back to a re-probe interval                      |
 | Calling a model API with no CLI               | An in-process runner, not a CLI adapter                                      |
 | Resuming a session across runs                | Not supported; every run is a fresh session                                  |
+
+## Assignment
+
+`assign` in `src/runners/assignment.ts` picks the runner for a role's next run. It is a pure function of the role's configuration, the pull request's round counter and the open breakers, so every worker decides the same way.
+
+1. **First choice.** The pinned runner if there is one. Otherwise the role's ordered list, rotated every N rounds: rounds 1 to N use the first runner, the next N the second, and so on, wrapping.
+2. **Enforcement.** A runner that does not offer the role's profile, or enforces it below the role's minimum, is never used, as first choice or as failover. The next runner in the list that satisfies the minimum takes its place.
+3. **Exclusion.** The caller can exclude one runner, for example the one that wrote the change under review.
+4. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
+5. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.
+
+When another runner stands in, the role's model override is dropped, since a model id belongs to one runner, and the effort tier is kept. A `downgrade` chosen by the exhaustion policy is applied on top with `applyDowngrade`: same runner, cheaper settings.
+
+Breakers are read fresh from the store before every decision (`assignFromStore`). If they cannot be read, the answer is `paused`: running on a runner that may be exhausted is worse than waiting. A local runner never produces a usage breaker, and `capacity` failures never pause a runner; they are retried.
+
+Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.

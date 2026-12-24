@@ -48,7 +48,13 @@ export function parseDuration(text: string): number {
 /**
  * Formats milliseconds using the largest unit that divides the value exactly,
  * so `parseDuration(formatDuration(ms)) === ms` for every positive safe
- * integer. Zero formats as `0ms`.
+ * integer.
+ *
+ * Zero is the one value that does not round-trip, on purpose: it formats as
+ * `0ms` for display, and the parsers reject `0ms` because a configured
+ * duration of zero is always a mistake (a wait that never waits, a timeout
+ * that always fires). Do not feed formatted output back into configuration
+ * without handling zero.
  *
  * @throws {TypeError} if `ms` is negative or not a safe integer.
  */

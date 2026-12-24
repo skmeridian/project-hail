@@ -36,3 +36,51 @@ export {
 } from "./providers/exec.js";
 export type { SecretExecResult, SecretExecRunner, SecretExecSpec } from "./providers/exec.js";
 export { nodeSecretExecRunner, nodeSecretFileReader } from "./node.js";
+export {
+  cachedTokenSource,
+  codeForStatus,
+  DEFAULT_SECRET_HTTP_TIMEOUT_MS,
+  MAX_SECRET_RESPONSE_CHARS,
+  secretTokenSource,
+} from "./providers/http.js";
+export type {
+  CredentialSource,
+  IssuedToken,
+  SecretFetch,
+  SecretLookup,
+  TokenCacheOptions,
+  TokenSource,
+} from "./providers/http.js";
+export { createVaultProvider, parseVaultLocator } from "./providers/vault.js";
+export type { VaultLocator, VaultProviderOptions } from "./providers/vault.js";
+export { awsUriEncode, signAwsRequest } from "./providers/awsSigV4.js";
+export type { AwsCredentials, AwsSigningInput } from "./providers/awsSigV4.js";
+export {
+  awsCredentialsFromSecrets,
+  awsErrorType,
+  createAwsParameterStoreProvider,
+  createAwsSecretsManagerProvider,
+} from "./providers/aws.js";
+export type { AwsProviderOptions } from "./providers/aws.js";
+export {
+  AZURE_KEY_VAULT_API_VERSION,
+  azureClientCredentialsToken,
+  azureManagedIdentityToken,
+  createAzureKeyVaultProvider,
+} from "./providers/azure.js";
+export type {
+  AzureClientCredentialsOptions,
+  AzureKeyVaultProviderOptions,
+  AzureManagedIdentityOptions,
+} from "./providers/azure.js";
+export {
+  crc32c,
+  createGoogleSecretManagerProvider,
+  googleMetadataToken,
+  googleServiceAccountToken,
+} from "./providers/google.js";
+export type {
+  GoogleMetadataTokenOptions,
+  GoogleSecretManagerProviderOptions,
+  GoogleServiceAccountTokenOptions,
+} from "./providers/google.js";
