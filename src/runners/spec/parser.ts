@@ -98,22 +98,26 @@ export function parseJsonLine(spec: AdapterSpec, line: string, state: ParseState
   }
   if (typeof event !== "object" || event === null) return raw;
 
-  const events: AgentEvent[] = [];
+  // Elements of one array keep their order in the event even when different
+  // rules pick them up, so text and tool calls stay in the sequence they happened.
+  const found: { readonly position: number; readonly event: AgentEvent }[] = [];
   let matched = false;
   for (const rule of spec.output.events) {
     if (!matchesConditions(event, rule.when)) continue;
-    let sources: unknown[] = [event];
+    let sources: (readonly [number, unknown])[] = [[Number.MAX_SAFE_INTEGER, event]];
     if (rule.each !== undefined) {
       const list = readPath(event, rule.each);
-      sources = Array.isArray(list) ? (list as unknown[]) : [];
-      sources = sources.filter((item) => matchesConditions(item, rule.item));
+      sources = (Array.isArray(list) ? (list as unknown[]) : [])
+        .map((item, index) => [index, item] as const)
+        .filter(([, item]) => matchesConditions(item, rule.item));
     }
-    for (const source of sources) {
+    for (const [position, source] of sources) {
       matched = true;
       const built = build(rule, source, state);
-      if (built !== null) events.push(built);
+      if (built !== null) found.push({ position, event: built });
     }
   }
+  const events = found.sort((a, b) => a.position - b.position).map((entry) => entry.event);
   return matched ? events : raw;
 }
 

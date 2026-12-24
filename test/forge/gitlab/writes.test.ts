@@ -200,7 +200,7 @@ describe("gitlab approvals and threads", () => {
       `${MR}/approvals`,
       ok({ user_has_approved: true }),
     );
-    await service(transport).approve(pr, "");
+    await service(transport).approve(pr, "", { expectedHead: SHA_A });
     assert.equal(transport.requests.length, 1);
   });
 
@@ -217,7 +217,10 @@ describe("gitlab approvals and threads", () => {
       `${MR}/approvals`,
       new HostError("transient", "", 502),
     );
-    await assert.rejects(service(broken).approve(pr, ""), kind("transient"));
+    await assert.rejects(
+      service(broken).approve(pr, "", { expectedHead: SHA_A }),
+      kind("transient"),
+    );
     assert.equal(broken.requests.length, 1);
   });
 

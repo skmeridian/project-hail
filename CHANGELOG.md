@@ -6,9 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Command tags: a tag inside text that renders as code is no longer read as a command. A closing code fence indented four or more columns does not close the block, an indented line is never a command, and tags inside list-item fences, multi-line inline code, continued quotes and HTML comments are ignored. **Behaviour change:** a tag indented four or more columns (or by a tab) used to count and no longer does.
+- Container health check: the time limit is now a total deadline for the whole probe, so a peer that keeps sending bytes cannot hold the check open.
+- Azure Functions ingest wrapper: a body sent without a declared length is read in chunks and cut off at the size cap instead of being buffered whole first.
+
 ### Added
 
 - Project foundation: repository layout, tooling, continuous integration, licence and community files, architecture decision records. No bot functionality yet.
+- Observability foundation (`src/observability`): the `hail_*` metric catalogue, an in-process metrics registry with a label cardinality guard, and a framework-free Prometheus `/metrics` handler, OTLP/HTTP JSON and StatsD/DogStatsD exporters, rotating-file and OTLP sinks for the core logger, and a minimal W3C trace-context tracer. Documented in `docs/observability.md`. Nothing records metrics or spans yet.
+- Observability foundation (`src/observability`): the `hail_*` metric catalogue, an in-process metrics registry with a label cardinality guard, and a framework-free Prometheus `/metrics` handler. Documented in `docs/observability.md`. Nothing records metrics yet.
 - Contracts for every module (`src/*/types.ts`): job queue with fenced leases, code-host interface with capabilities, agent runners with subscription and API-key authentication, external reviewers, gate predicates, result shapes and the framework-free webhook handler. Interfaces only; no implementation yet.
 - Pure helpers in `src/util`: multi-forge thread keys, hidden markers, command tags, untrusted-text quoting, secret redaction, durations.
 - `docs/architecture.md`.
@@ -19,5 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Configuration reference (`docs/configuration.md`), example configurations (`examples/minimal.yaml`, `examples/full.yaml`) and a JSON Schema for editors (`schema/hail.config.schema.json`).
 - Configuration, second part: a `secrets` section with `${secret:NAME}` references accepted wherever a secret reference is, `observability` (log sinks, a metrics exporter, traces), `policy.plugins`, `markers`, `merge.allow_emulated_head_guard`, a per-repository `mode` (`live`, `shadow`, `off`), `routing.owned_repos`, `supervisor`, and the `retry` and `approve` command words. Changed before any release: `forges.<id>.automation_logins` is now `foreign_bots`, and `commands.marker_namespace` and `commands.read_namespaces` are now `markers.prefix` and `markers.read_prefixes`.
 - Configuration: a per-repository `authz` section (roles from explicit logins, forge teams and the forge's permission levels; a permission matrix with safe defaults; fork policy; command rate limits). `trust.maintainers` and `trust.command_authors` remain as shorthand and are folded into the roles. A repository now needs at least one source of maintainers, which no longer has to be `trust.maintainers`.
+
+### Changed
+
+- Contracts, third revision. **Breaking for implementers and callers:** `Reviews.approve` requires `expectedHead`; `ThreadStore.setHead` is compare-and-set (takes the expected previous head, returns whether it applied); `WaitStore.resume` takes the current head and drops waits decided on another; `JobStore.reapDeadHolders` takes the host's exact worker ids instead of a prefix; `CiPipelines.rerun` moved to the separate write capability `CodeHost.ciReruns`; a `head_moved` error now classifies as `replan` (a new retry class and error disposition) instead of fatal.
+- Contracts, third revision, additive: `HoldStore` (durable merge holds), `JobStore.reap` can also reap on work inactivity, `Readable` keeps a rate limit's reset time, `checkReviewerChain` validates a quorum, `RepoRef.id` and thread re-keying on rename, slug case folding per code host, `webhookAuthenticatesBody` and `checkWebhookAuth`, and payload `author`/`body` marked as hints with a test that keeps decision code from reading them.
+- Contracts: a check result that names no commit is no longer counted as current for a head; the default job payload merge removes a field the newer payload sets to `null`, and `mergePayloadDroppingHeadBound` drops head-bound fields when the head changes; `fixRounds` counts fixer runs per head instead of distinct heads.
 
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main
