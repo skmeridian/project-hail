@@ -20,7 +20,7 @@ In both modes the answer must end with the delimited result block (see [protocol
 
 ## Running fully on local models
 
-The examples use the agent settings of the configuration file. A complete sketch is in [`examples/open-models.yaml`](../examples/open-models.yaml). Model ids are placeholders: Hail has no built-in model name, and a run with no model configured fails before any request is sent.
+The examples use the agent settings of the configuration file. A complete configuration is in [`examples/open-models.yaml`](../examples/open-models.yaml), and every setting is described in [configuration.md](configuration.md). Model ids are placeholders: Hail has no built-in model name, and a run with no model configured fails before any request is sent.
 
 A local endpoint needs no key. Leave `api_key_env` out and no credential is read or sent.
 
@@ -96,13 +96,14 @@ agents:
 Mixing is normal and is the point of per-role assignment: review rounds, which happen many times per pull request, run on a local model; fixes, which need to edit code correctly, run on a stronger one.
 
 ```yaml
-roles:
-  review:
-    agents: [local-review]
-    failover: [hosted-review]
-  fix:
-    agents: [hosted-fix]
-    min_enforcement: tool-policy
+defaults:
+  roles:
+    review:
+      agents: [local-review]
+      failover: [hosted-review]
+    fix:
+      agents: [hosted-fix]
+      min_enforcement: tool-policy
 ```
 
 A local endpoint that is down or still loading its model is reported as `capacity`: transient, retried with backoff, and a reason to fail over when a failover is configured. It never trips a usage breaker.
