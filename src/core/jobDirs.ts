@@ -64,7 +64,7 @@ export function jobDirEnv(
 }
 
 /**
- * Runs `fn` with a tracked per-job directory (kind `jobhome`) containing
+ * Runs `fn` with a tracked per-job directory (kind `job-home`) containing
  * `home`, `tmp` and `cache`, and removes all of it afterwards, on success and
  * on failure. If the process dies first, the janitor removes it.
  */
@@ -73,7 +73,7 @@ export async function withJobDirs<T>(
   options: TempDirOptions & { readonly sharedCaches?: Readonly<Record<string, string>> },
   fn: (dirs: JobDirs) => Promise<T>,
 ): Promise<T> {
-  return withTrackedDir(deps, "jobhome", { prefix: "job", ...options }, async (root) => {
+  return withTrackedDir(deps, "job-home", { prefix: "job", ...options }, async (root) => {
     const dirs = jobDirEnv(root, options.sharedCaches);
     for (const directory of [dirs.home, dirs.tmp, dirs.cache]) {
       await nodeFs.mkdir(directory, { recursive: true });

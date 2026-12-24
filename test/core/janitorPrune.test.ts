@@ -6,6 +6,7 @@ import { planJanitor } from "../../src/core/janitor.js";
 import {
   CACHE,
   DAY,
+  DEPS,
   HOUR,
   LOGS,
   MB,
@@ -345,12 +346,22 @@ describe("planJanitor: disk pressure", () => {
 describe("planJanitor: dependency store and removal order", () => {
   it("keeps the shared dependency store under its own quota, least recently used first", () => {
     const entry = (id: string, usedAgo: number) =>
-      row({ id, kind: "depstore", owner: THIS_HOST, lastUsedAt: ago(usedAgo) });
+      row({
+        id,
+        kind: "cache",
+        locator: path.join(DEPS, `store-${id}`),
+        owner: THIS_HOST,
+        lastUsedAt: ago(usedAgo),
+      });
     const plan = planJanitor(
       input({
         resources: [entry("1", DAY), entry("2", 3 * DAY), entry("3", 2 * DAY)],
         measured: new Map(["1", "2", "3"].map((id) => [id, facts(100 * MB)])),
-        policy: policy({ depStore: { maxIdleMs: null, maxTotalBytes: 150 * MB } }),
+        roots: [listing("deps", [], { managed: true })],
+        policy: policy({
+          cache: { maxIdleMs: null, maxTotalBytes: 10 * MB },
+          depStore: { maxIdleMs: null, maxTotalBytes: 150 * MB },
+        }),
       }),
     );
     assert.deepEqual(releases(plan), ["2:store-quota", "3:store-quota"]);
@@ -362,9 +373,9 @@ describe("planJanitor: dependency store and removal order", () => {
       input({
         resources: [
           row({ id: "1", kind: "workspace", owner: dead }),
-          row({ id: "2", kind: "credfile", owner: dead }),
+          row({ id: "2", kind: "credential-file", owner: dead }),
           row({ id: "3", kind: "process", locator: "4242", owner: dead }),
-          row({ id: "4", kind: "lockfile", owner: dead }),
+          row({ id: "4", kind: "git-lock", owner: dead }),
         ],
       }),
     );

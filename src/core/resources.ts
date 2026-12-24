@@ -23,13 +23,11 @@ export const RESOURCE_KINDS = [
   "worktree",
   "cache",
   // A per-job directory that a child process's HOME, temp and cache variables point at.
-  "jobhome",
-  // A shared, quota-bounded store of downloaded dependencies.
-  "depstore",
+  "job-home",
   // A lock file (a git index lock, for example) that a killed process would leave behind.
-  "lockfile",
+  "git-lock",
   // A short-lived credential or helper file. Removed first, kept shortest.
-  "credfile",
+  "credential-file",
   // A review the bot started on the code host and has not published yet.
   "pending-review",
 ] as const;
@@ -44,21 +42,18 @@ export const PATH_KINDS: ReadonlySet<ResourceKind> = new Set<ResourceKind>([
   "transcript",
   "worktree",
   "cache",
-  "jobhome",
-  "depstore",
-  "lockfile",
-  "credfile",
+  "job-home",
+  "git-lock",
+  "credential-file",
 ]);
 
 /**
- * Shared stores that many jobs borrow from. They are bounded by a quota and
+ * Shared stores that many jobs borrow from (git object mirrors, and the
+ * dependency store, which is the `cache` kind under the `deps` root). They are bounded by a quota and
  * an idle limit, evicted least recently used first, and never while a live
  * resource depends on them.
  */
-export const SHARED_STORE_KINDS: ReadonlySet<ResourceKind> = new Set<ResourceKind>([
-  "cache",
-  "depstore",
-]);
+export const SHARED_STORE_KINDS: ReadonlySet<ResourceKind> = new Set<ResourceKind>(["cache"]);
 
 /**
  * Kinds that live outside any one machine (a branch or an unpublished review
@@ -157,8 +152,41 @@ export interface ResourceRecord {
   readonly attempts: number;
   /** Why the last removal attempt failed; for humans. */
   readonly error: string | null;
-  /** Small kind-specific facts (for a process: its start time). Never secrets. */
+  /** Small kind-specific facts. Never secrets. */
   readonly meta: Readonly<Record<string, unknown>>;
+  /**
+   * Tells this resource from an earlier or later one with the same locator:
+   * a process start time for a process id, a random value written into a
+   * directory. A remover acts only when the generation it finds matches, so
+   * a reused process id or path is never mistaken for the registered one.
+   */
+  readonly generation?: string;
+  /**
+   * Set for a resource registered as an intent. The creator stamps the same
+   * value on the thing itself (an environment tag on a child process, a
+   * marker file in a directory), so the janitor can find it even when the
+   * creator died before it could record a locator.
+   */
+  readonly marker?: string;
+}
+
+/** The file inside a tracked directory that holds its generation or marker. */
+export const RESOURCE_MARKER_FILE = ".hail-resource";
+
+/**
+ * A resource that is about to exist but has no locator yet (a process has no
+ * id before it is spawned). The intent is recorded first; the locator is
+ * attached after creation.
+ */
+export interface ResourceIntent {
+  readonly kind: ResourceKind;
+  readonly host: string;
+  readonly owner: OwnerRef;
+  readonly expiresAt?: Date;
+  /** See {@link ResourceRecord.marker}. */
+  readonly marker: string;
+  readonly dependsOn?: string;
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 /** What a caller supplies to register a resource. */
@@ -174,6 +202,8 @@ export interface NewResource {
   readonly expiresAt?: Date;
   readonly dependsOn?: string;
   readonly meta?: Readonly<Record<string, unknown>>;
+  /** See {@link ResourceRecord.generation}. */
+  readonly generation?: string;
 }
 
 const HOUR_MS = 60 * 60_000;
@@ -191,10 +221,9 @@ export const DEFAULT_TTL_MS: Readonly<Record<ResourceKind, number>> = {
   transcript: 30 * 24 * HOUR_MS,
   branch: 30 * 24 * HOUR_MS,
   cache: 90 * 24 * HOUR_MS,
-  jobhome: 24 * HOUR_MS,
-  depstore: 90 * 24 * HOUR_MS,
-  lockfile: HOUR_MS,
-  credfile: HOUR_MS,
+  "job-home": 24 * HOUR_MS,
+  "git-lock": HOUR_MS,
+  "credential-file": HOUR_MS,
   "pending-review": 24 * HOUR_MS,
 };
 
@@ -225,11 +254,23 @@ export class ResourceUnavailableError extends Error {
  *
  * @throws {TypeError} for an invalid registration.
  */
-export function validateNewResource(resource: NewResource): void {
-  if (resource.locator.trim() === "") throw new TypeError("resource locator must not be empty");
+export function validateNewResource(
+  resource: Omit<NewResource, "locator"> & { locator?: string; marker?: string },
+): void {
+  if (resource.locator === undefined) {
+    if ((resource.marker ?? "").trim() === "") {
+      throw new TypeError("a resource intent needs a marker to be found by");
+    }
+  } else if (resource.locator.trim() === "") {
+    throw new TypeError("resource locator must not be empty");
+  }
   if (resource.host.trim() === "") throw new TypeError("resource host must not be empty");
   if (resource.owner.id.trim() === "") throw new TypeError("resource owner id must not be empty");
-  if (PATH_KINDS.has(resource.kind) && !path.isAbsolute(resource.locator)) {
+  if (
+    resource.locator !== undefined &&
+    PATH_KINDS.has(resource.kind) &&
+    !path.isAbsolute(resource.locator)
+  ) {
     throw new TypeError(`${resource.kind} locator must be an absolute path`);
   }
 }
@@ -268,6 +309,20 @@ export interface ResourceStore {
    * is not `active`: nothing may start borrowing from something on its way out.
    */
   register(resource: NewResource): Promise<ResourceRecord>;
+
+  /**
+   * Records the intent to create something whose locator is not known yet.
+   * The returned row has an empty locator and the marker. Nothing may be
+   * spawned without one: an intent row is what lets the janitor find a child
+   * whose creator died before {@link attach}.
+   */
+  registerIntent(intent: ResourceIntent): Promise<ResourceRecord>;
+
+  /**
+   * Attaches the locator and generation to an intent once they are known.
+   * Idempotent; a no-op for a row that is no longer `active`.
+   */
+  attach(id: string, locator: string, generation: string): Promise<void>;
 
   /**
    * Marks a resource released after its creator removed it. Idempotent, and

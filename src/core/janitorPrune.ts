@@ -11,17 +11,25 @@ import type { Planning } from "./janitorPlanning.js";
 import { evictOldest } from "./janitorPlanning.js";
 import type { PruneLimits, RootEntry, RootListing, StoreLimits } from "./janitorTypes.js";
 import { ROOT_MARKER } from "./janitorTypes.js";
-import type { ResourceKind } from "./resources.js";
+import type { ResourceRecord } from "./resources.js";
 import { LEASED_OWNER_KINDS, PATH_KINDS, SHARED_STORE_KINDS } from "./resources.js";
 
 /** Applies the idle limit and the quota of each shared store (git cache, dependency store). */
 export function pruneStores(plan: Planning): void {
-  pruneStore(plan, "cache", plan.input.policy.cache);
-  pruneStore(plan, "depstore", plan.input.policy.depStore);
+  // The dependency store is whatever shared-store row lives under a `deps` root.
+  const depsRoots = plan.input.roots.filter((root) => root.role === "deps");
+  const inDeps = (row: ResourceRecord): boolean =>
+    row.locator !== "" && depsRoots.some((root) => isInside(root.path, row.locator));
+  const stores = plan.local.filter((row) => SHARED_STORE_KINDS.has(row.kind));
+  pruneStore(
+    plan,
+    stores.filter((row) => !inDeps(row)),
+    plan.input.policy.cache,
+  );
+  pruneStore(plan, stores.filter(inDeps), plan.input.policy.depStore);
 }
 
-function pruneStore(plan: Planning, kind: ResourceKind, limits: StoreLimits): void {
-  const caches = plan.local.filter((row) => row.kind === kind);
+function pruneStore(plan: Planning, caches: readonly ResourceRecord[], limits: StoreLimits): void {
   if (limits.maxIdleMs !== null) {
     for (const row of caches) {
       if (plan.evictable(row) && plan.now - row.lastUsedAt.getTime() >= limits.maxIdleMs) {
@@ -66,7 +74,10 @@ function pruneCategory(now: number, items: readonly Prunable[], limits: PruneLim
 }
 
 function trackedPaths(plan: Planning): string[] {
-  return plan.local.filter((row) => PATH_KINDS.has(row.kind)).map((row) => row.locator);
+  // An intent has no locator yet; an empty path must never be compared.
+  return plan.local
+    .filter((row) => PATH_KINDS.has(row.kind) && row.locator !== "")
+    .map((row) => row.locator);
 }
 
 /** A listing the janitor may delete untracked things from; warns once if not. */

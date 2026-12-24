@@ -34,6 +34,8 @@ describe("toResourceRecord", () => {
     id: "12",
     kind: "workspace",
     locator: path.resolve("/srv/hail/work/ws"),
+    generation: null,
+    marker: null,
     host: "worker-a",
     owner_kind: "job",
     owner_id: "41",

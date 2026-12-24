@@ -3,6 +3,7 @@ import type {
   NewResource,
   OwnerRef,
   ResourceFilter,
+  ResourceIntent,
   ResourceRecord,
   ResourceStore,
 } from "../../src/core/resources.js";
@@ -56,9 +57,25 @@ export class MemoryResourceStore implements ResourceStore {
   }
 
   register(resource: NewResource): Promise<ResourceRecord> {
+    return this.insert(resource, resource.locator, undefined);
+  }
+
+  registerIntent(intent: ResourceIntent): Promise<ResourceRecord> {
+    return this.insert(intent, undefined, intent.marker);
+  }
+
+  private insert(
+    resource: Omit<NewResource, "locator">,
+    locator: string | undefined,
+    marker: string | undefined,
+  ): Promise<ResourceRecord> {
     try {
-      validateNewResource(resource);
-      this.assertLocatorFree(resource.host, resource.kind, resource.locator);
+      validateNewResource({
+        ...resource,
+        ...(locator === undefined ? {} : { locator }),
+        ...(marker === undefined ? {} : { marker }),
+      });
+      if (locator !== undefined) this.assertLocatorFree(resource.host, resource.kind, locator);
       const now = this.now();
       if (resource.dependsOn !== undefined) {
         const needed = this.update(
@@ -74,7 +91,7 @@ export class MemoryResourceStore implements ResourceStore {
       const record: ResourceRecord = {
         id,
         kind: resource.kind,
-        locator: resource.locator,
+        locator: locator ?? "",
         host: resource.host,
         owner: resource.owner,
         holder: null,
@@ -90,9 +107,29 @@ export class MemoryResourceStore implements ResourceStore {
         attempts: 0,
         error: null,
         meta: resource.meta ?? {},
+        ...(resource.generation === undefined ? {} : { generation: resource.generation }),
+        ...(marker === undefined ? {} : { marker }),
       };
       this.rows.set(id, record);
       return Promise.resolve(record);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  attach(id: string, locator: string, generation: string): Promise<void> {
+    try {
+      if (locator.trim() === "") throw new TypeError("resource locator must not be empty");
+      const row = this.rows.get(id);
+      if (row === undefined || row.state !== "active") return Promise.resolve();
+      if (row.locator === locator && row.generation === generation) return Promise.resolve();
+      this.assertLocatorFree(row.host, row.kind, locator, id);
+      this.update(
+        id,
+        () => true,
+        () => ({ locator, generation }),
+      );
+      return Promise.resolve();
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }

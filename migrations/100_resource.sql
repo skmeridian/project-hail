@@ -10,10 +10,17 @@ CREATE TABLE IF NOT EXISTS resource (
   kind          text        NOT NULL
                 CHECK (kind IN ('workspace', 'tempdir', 'transcript', 'process',
                                 'container', 'branch', 'worktree', 'cache',
-                                'jobhome', 'depstore', 'lockfile', 'credfile',
+                                'job-home', 'git-lock', 'credential-file',
                                 'pending-review')),
-  -- Absolute path, process id, container id or "repo:branch", by kind.
-  locator       text        NOT NULL CHECK (locator <> ''),
+  -- Absolute path, process id, container id or "repo:branch", by kind. Empty
+  -- for an intent: something about to be created whose locator is not known yet.
+  locator       text        NOT NULL,
+  -- Tells this resource from another with the same locator (a process start
+  -- time, a random value written into a directory).
+  generation    text,
+  -- Stamped on the thing itself by its creator, so an intent that never got a
+  -- locator can still be found.
+  marker        text,
   -- The machine that created it. Local kinds are only ever removed there.
   host          text        NOT NULL CHECK (host <> ''),
   -- Who answers for it. job and run owners hold a lease; thread and host do not.
@@ -41,6 +48,7 @@ CREATE TABLE IF NOT EXISTS resource (
   attempts      integer     NOT NULL DEFAULT 0,
   error         text,
   meta          jsonb       NOT NULL DEFAULT '{}'::jsonb,
+  CONSTRAINT resource_locator_or_marker CHECK (locator <> '' OR marker IS NOT NULL),
   CONSTRAINT resource_holder_complete CHECK ((holder_kind IS NULL) = (holder_id IS NULL)),
   CONSTRAINT resource_released_stamp CHECK ((state = 'released') = (released_at IS NOT NULL))
 );
@@ -48,7 +56,7 @@ CREATE TABLE IF NOT EXISTS resource (
 -- Two live resources never share a locator: removing one would remove the other.
 CREATE UNIQUE INDEX IF NOT EXISTS resource_live_locator_key
   ON resource (host, kind, locator)
-  WHERE state <> 'released';
+  WHERE state <> 'released' AND locator <> '';
 
 -- The janitor reads every live row on each run.
 CREATE INDEX IF NOT EXISTS resource_live_idx

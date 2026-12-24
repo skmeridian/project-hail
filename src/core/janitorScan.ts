@@ -207,7 +207,13 @@ export async function scanRoot(
 /** Locators of this host's live path resources. */
 export function localPathLocators(resources: readonly ResourceRecord[], host: string): string[] {
   return resources
-    .filter((row) => row.host === host && row.state !== "released" && PATH_KINDS.has(row.kind))
+    .filter(
+      (row) =>
+        row.host === host &&
+        row.state !== "released" &&
+        PATH_KINDS.has(row.kind) &&
+        row.locator !== "",
+    )
     .map((row) => row.locator);
 }
 
@@ -227,6 +233,7 @@ export async function measureResources(
   const facts = new Map<string, PathFacts>();
   for (const row of resources) {
     if (row.host !== host || row.state === "released" || !PATH_KINDS.has(row.kind)) continue;
+    if (row.locator === "") continue; // an intent: nothing to measure yet
     const known = scanned.get(path.resolve(row.locator));
     if (known !== undefined) {
       facts.set(row.id, known);

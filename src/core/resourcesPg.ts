@@ -12,6 +12,7 @@ import type {
   OwnerKind,
   OwnerRef,
   ResourceFilter,
+  ResourceIntent,
   ResourceKind,
   ResourceRecord,
   ResourceState,
@@ -37,7 +38,7 @@ export interface Queryable {
   ): Promise<{ rows: unknown[]; rowCount?: number | null | undefined }>;
 }
 
-const COLUMNS = `id, kind, locator, host, owner_kind, owner_id, owner_lease,
+const COLUMNS = `id, kind, locator, generation, marker, host, owner_kind, owner_id, owner_lease,
   holder_kind, holder_id, holder_lease, depends_on, state, version, size_bytes,
   created_at, expires_at, last_used_at, updated_at, released_at, attempts, error, meta`;
 
@@ -89,6 +90,8 @@ export function toResourceRecord(row: unknown): ResourceRecord {
   const size = optionalText(row, "size_bytes");
   const meta = field(row, "meta");
   const released = field(row, "released_at");
+  const generation = optionalText(row, "generation");
+  const marker = optionalText(row, "marker");
   return {
     id: text(row, "id"),
     kind: oneOf<ResourceKind>(row, "kind", RESOURCE_KINDS),
@@ -111,6 +114,8 @@ export function toResourceRecord(row: unknown): ResourceRecord {
       typeof meta === "object" && meta !== null && !Array.isArray(meta)
         ? (meta as Record<string, unknown>)
         : {},
+    ...(generation === null ? {} : { generation }),
+    ...(marker === null ? {} : { marker }),
   };
 }
 
@@ -143,8 +148,24 @@ export class PgResourceStore implements ResourceStore {
     return (result.rowCount ?? result.rows.length) > 0;
   }
 
-  async register(resource: NewResource): Promise<ResourceRecord> {
-    validateNewResource(resource);
+  register(resource: NewResource): Promise<ResourceRecord> {
+    return this.insert(resource, resource.locator, undefined);
+  }
+
+  registerIntent(intent: ResourceIntent): Promise<ResourceRecord> {
+    return this.insert(intent, undefined, intent.marker);
+  }
+
+  private async insert(
+    resource: Omit<NewResource, "locator">,
+    locator: string | undefined,
+    marker: string | undefined,
+  ): Promise<ResourceRecord> {
+    validateNewResource({
+      ...resource,
+      ...(locator === undefined ? {} : { locator }),
+      ...(marker === undefined ? {} : { marker }),
+    });
     if (resource.dependsOn !== undefined && !isId(resource.dependsOn)) {
       throw new ResourceUnavailableError(`resource ${resource.dependsOn} does not exist`);
     }
@@ -161,9 +182,11 @@ export class PgResourceStore implements ResourceStore {
         RETURNING id
       )
       INSERT INTO resource (kind, locator, host, owner_kind, owner_id, owner_lease,
-                            depends_on, created_at, expires_at, last_used_at, updated_at, meta)
+                            depends_on, created_at, expires_at, last_used_at, updated_at, meta,
+                            generation, marker)
       SELECT $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, (SELECT id FROM needed),
-             $1::timestamptz, $9::timestamptz, $1::timestamptz, $1::timestamptz, $10::jsonb
+             $1::timestamptz, $9::timestamptz, $1::timestamptz, $1::timestamptz, $10::jsonb,
+             $11::text, $12::text
       WHERE $2::bigint IS NULL OR EXISTS (SELECT 1 FROM needed)
       RETURNING ${COLUMNS}`;
     let result;
@@ -172,13 +195,15 @@ export class PgResourceStore implements ResourceStore {
         now,
         resource.dependsOn ?? null,
         resource.kind,
-        resource.locator,
+        locator ?? "",
         resource.host,
         resource.owner.kind,
         resource.owner.id,
         resource.owner.lease ?? null,
         expiresAt,
         JSON.stringify(resource.meta ?? {}),
+        resource.generation ?? null,
+        marker ?? null,
       ]);
     } catch (error) {
       if (errorCode(error) === UNIQUE_VIOLATION) {
@@ -195,6 +220,24 @@ export class PgResourceStore implements ResourceStore {
       );
     }
     return toResourceRecord(row);
+  }
+
+  async attach(id: string, locator: string, generation: string): Promise<void> {
+    if (locator.trim() === "") throw new TypeError("resource locator must not be empty");
+    if (!isId(id)) return;
+    try {
+      await this.db.query(
+        `UPDATE resource SET locator = $2, generation = $3, updated_at = $4, version = version + 1
+         WHERE id = $1::bigint AND state = 'active'
+           AND (locator, generation) IS DISTINCT FROM ($2::text, $3::text)`,
+        [id, locator, generation, this.now()],
+      );
+    } catch (error) {
+      if (errorCode(error) === UNIQUE_VIOLATION) {
+        throw new ResourceConflictError("a live resource already uses this locator");
+      }
+      throw error;
+    }
   }
 
   async release(id: string): Promise<void> {

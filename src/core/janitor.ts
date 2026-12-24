@@ -122,7 +122,7 @@ function keepWhatIsNeeded(plan: Planning): void {
  */
 function kindRank(row: ResourceRecord): number {
   if (row.kind === "process" || row.kind === "container") return 0;
-  return row.kind === "credfile" ? 1 : 2;
+  return row.kind === "credential-file" ? 1 : 2;
 }
 
 /** Orders releases so that a resource always precedes the one it depends on. */

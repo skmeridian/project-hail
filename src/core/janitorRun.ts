@@ -155,6 +155,7 @@ async function removeUntracked(
   const claimed = live.some(
     (row) =>
       PATH_KINDS.has(row.kind) &&
+      row.locator !== "" &&
       (isInsideOrEqual(row.locator, action.path) || isInside(action.path, row.locator)),
   );
   if (claimed) return { status: "skipped", bytes: 0, detail: "registered since the scan" };

@@ -326,6 +326,78 @@ export function resourceStoreSuite(name: string, factory: StoreFactory): void {
       assert.deepEqual(await store.list(), []);
     });
 
+    it("records an intent with no locator, then attaches the locator and generation", async () => {
+      const intent = await store.registerIntent({
+        kind: "process",
+        host: HOST,
+        owner: JOB,
+        marker: "run-7f3a",
+      });
+      assert.equal(intent.locator, "");
+      assert.equal(intent.marker, "run-7f3a");
+      assert.equal(intent.generation, undefined);
+      assert.equal(intent.state, "active");
+      assert.deepEqual(
+        (await store.list()).map((row) => row.id),
+        [intent.id],
+        "the janitor sees an intent before anything was spawned",
+      );
+
+      await store.attach(intent.id, "4242", "started-100");
+      const attached = await store.get(intent.id);
+      assert.equal(attached?.locator, "4242");
+      assert.equal(attached?.generation, "started-100");
+      assert.equal(attached?.marker, "run-7f3a");
+
+      await store.attach(intent.id, "4242", "started-100");
+      assert.equal(
+        (await store.get(intent.id))?.version,
+        attached?.version,
+        "attach is idempotent",
+      );
+    });
+
+    it("lets many intents wait without a locator, and requires a marker", async () => {
+      const a = await store.registerIntent({
+        kind: "process",
+        host: HOST,
+        owner: JOB,
+        marker: "m1",
+      });
+      const b = await store.registerIntent({
+        kind: "process",
+        host: HOST,
+        owner: JOB,
+        marker: "m2",
+      });
+      assert.notEqual(a.id, b.id);
+      await assert.rejects(
+        store.registerIntent({ kind: "process", host: HOST, owner: JOB, marker: " " }),
+        TypeError,
+      );
+      await store.attach(a.id, "100", "g");
+      await assert.rejects(store.attach(b.id, "100", "g"), ResourceConflictError);
+      await assert.rejects(store.attach(b.id, "", "g"), TypeError);
+    });
+
+    it("does not attach to a row that is being removed", async () => {
+      const intent = await store.registerIntent({
+        kind: "process",
+        host: HOST,
+        owner: JOB,
+        marker: "m",
+      });
+      await store.beginRelease(intent.id, { staleAfterMs: MINUTE });
+      await store.attach(intent.id, "4242", "g");
+      assert.equal((await store.get(intent.id))?.locator, "");
+    });
+
+    it("stores the generation given at registration", async () => {
+      const row = await store.register(workspace({ generation: "marker-abc" }));
+      assert.equal((await store.get(row.id))?.generation, "marker-abc");
+      assert.equal((await store.register(workspace())).generation, undefined);
+    });
+
     it("tracks when each host's janitor last ran", async () => {
       await store.heartbeatHost("worker-b");
       clock.advance(MINUTE);

@@ -12,7 +12,7 @@ import * as nodeFs from "node:fs/promises";
 import path from "node:path";
 
 import type { RemoveTreeOptions } from "../util/fsRemove.js";
-import { isInside, removeTree } from "../util/fsRemove.js";
+import { errorCode, isInside, removeTree } from "../util/fsRemove.js";
 import type {
   NewResource,
   OwnerRef,
@@ -20,7 +20,7 @@ import type {
   ResourceRecord,
   ResourceStore,
 } from "./resources.js";
-import { PATH_KINDS } from "./resources.js";
+import { PATH_KINDS, RESOURCE_MARKER_FILE } from "./resources.js";
 
 /** Structured events from the cleanup code; a core `Logger` satisfies it. */
 export interface CleanupLog {
@@ -45,20 +45,87 @@ export type ResourceRemover = (resource: ResourceRecord) => Promise<RemoveOutcom
 export type Removers = Partial<Record<ResourceKind, ResourceRemover>>;
 
 /**
+ * The generation of a file: its inode and creation time. A creator records
+ * it at registration (after creating the file) so that a different file
+ * later written at the same path is not removed in its place.
+ */
+export async function fileGeneration(target: string): Promise<string> {
+  const stat = await nodeFs.lstat(target);
+  return `${String(stat.ino)}:${String(Math.floor(stat.birthtimeMs))}`;
+}
+
+/** Reads the marker file of a tracked directory; null when there is none. */
+async function readMarker(directory: string): Promise<string | null> {
+  const file = path.join(directory, RESOURCE_MARKER_FILE);
+  try {
+    const stat = await nodeFs.lstat(file);
+    if (!stat.isFile() || stat.size > 512) return null;
+    return (await nodeFs.readFile(file, "utf8")).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is the thing at `locator` still the resource that was registered?
+ * `absent` and `ours` may be removed; `other` must be left alone.
+ */
+async function identify(locator: string, generation: string): Promise<"absent" | "ours" | "other"> {
+  let stat;
+  try {
+    stat = await nodeFs.lstat(locator);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return "absent";
+    throw error;
+  }
+  if (stat.isSymbolicLink()) return "other";
+  if (!stat.isDirectory()) return (await fileGeneration(locator)) === generation ? "ours" : "other";
+  const marker = await readMarker(locator);
+  if (marker !== null) return marker === generation ? "ours" : "other";
+  // No marker: ours only if the creator died between mkdir and writing it,
+  // in which case the directory is still empty.
+  return (await nodeFs.readdir(locator)).length === 0 ? "ours" : "other";
+}
+
+/** Directories under the roots (two levels deep) whose marker file holds `marker`. */
+async function findByMarker(roots: readonly string[], marker: string): Promise<string[]> {
+  const found: string[] = [];
+  const visit = async (directory: string, depth: number): Promise<void> => {
+    let names: string[];
+    try {
+      names = await nodeFs.readdir(directory);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const child = path.join(directory, name);
+      const stat = await nodeFs.lstat(child).catch(() => null);
+      if (stat === null || !stat.isDirectory() || stat.isSymbolicLink()) continue;
+      if ((await readMarker(child)) === marker) found.push(child);
+      else if (depth < 2) await visit(child, depth + 1);
+    }
+  };
+  for (const root of roots) await visit(root, 1);
+  return found;
+}
+
+/**
  * A remover for path resources, confined to the managed roots: a locator
  * outside every root is refused, never deleted, whatever the ledger says.
  * A ledger row is data, and data must not be able to aim a recursive delete.
+ *
+ * When the row carries a generation, the path is removed only if it still is
+ * the registered resource (its marker file, or for a file its identity,
+ * matches). A path that was reused by something else is left in place and
+ * the row is closed with a note. An intent that never got a locator is found
+ * by its marker.
  */
 export function pathRemover(
   roots: readonly string[],
   options: Omit<RemoveTreeOptions, "root"> = {},
 ): ResourceRemover {
-  return async (resource) => {
-    const root = roots.find((candidate) => isInside(candidate, resource.locator));
-    if (root === undefined) {
-      return { removed: false, error: "locator is outside every managed root; refusing to delete" };
-    }
-    const result = await removeTree(resource.locator, { ...options, root });
+  const remove = async (root: string, target: string): Promise<RemoveOutcome> => {
+    const result = await removeTree(target, { ...options, root });
     if (result.removed) return { removed: true, bytes: result.bytes };
     const first = result.failures[0];
     const detail = first === undefined ? "unknown" : `${first.code} at ${first.path}`;
@@ -66,6 +133,34 @@ export function pathRemover(
       removed: false,
       error: `${String(result.failureCount)} entries could not be removed (first: ${detail})`,
     };
+  };
+  return async (resource) => {
+    if (resource.locator === "") {
+      if (resource.marker === undefined) return { removed: true, note: "nothing to find" };
+      let bytes = 0;
+      for (const target of await findByMarker(roots, resource.marker)) {
+        const root = roots.find((candidate) => isInside(candidate, target));
+        if (root === undefined) continue;
+        const outcome = await remove(root, target);
+        if (!outcome.removed) return outcome;
+        bytes += outcome.bytes ?? 0;
+      }
+      return { removed: true, bytes, note: "found by marker" };
+    }
+    const root = roots.find((candidate) => isInside(candidate, resource.locator));
+    if (root === undefined) {
+      return { removed: false, error: "locator is outside every managed root; refusing to delete" };
+    }
+    if (resource.generation !== undefined) {
+      const identity = await identify(resource.locator, resource.generation);
+      if (identity === "other") {
+        return {
+          removed: true,
+          note: "left in place: the path now holds something else (generation mismatch)",
+        };
+      }
+    }
+    return remove(root, resource.locator);
   };
 }
 
@@ -218,18 +313,22 @@ export interface TempDirOptions {
  */
 export async function withTrackedDir<T>(
   deps: ReleaseDeps,
-  kind: Extract<ResourceKind, "tempdir" | "jobhome">,
+  kind: Extract<ResourceKind, "tempdir" | "job-home">,
   options: TempDirOptions,
   fn: (directory: string) => Promise<T>,
 ): Promise<T> {
   const prefix = (options.prefix ?? "tmp").replace(/[^A-Za-z0-9_-]/gu, "_").slice(0, 40);
   const directory = path.join(path.resolve(options.root), `${prefix}-${randomUUID()}`);
   const now = (options.now ?? (() => new Date()))();
+  // Written into the directory, so that a different directory later created
+  // at the same path is never removed in its place.
+  const generation = randomUUID();
   return withResource(
     deps,
     {
       kind,
       locator: directory,
+      generation,
       host: options.host,
       owner: options.owner,
       ...(options.ttlMs === undefined
@@ -238,6 +337,7 @@ export async function withTrackedDir<T>(
     },
     async () => {
       await nodeFs.mkdir(directory, { recursive: true });
+      await nodeFs.writeFile(path.join(directory, RESOURCE_MARKER_FILE), generation);
     },
     () => fn(directory),
   );

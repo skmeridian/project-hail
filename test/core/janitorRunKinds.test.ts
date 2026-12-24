@@ -102,19 +102,19 @@ describe("runJanitor: processes, branches and other non-path kinds", () => {
 
   it("removes per-job homes, lock files and credential files of a dead job", async () => {
     const world = await makeWorld(temp);
-    const make = async (kind: "jobhome" | "lockfile" | "credfile", name: string) => {
+    const make = async (kind: "job-home" | "git-lock" | "credential-file", name: string) => {
       const locator = path.join(world.work, name);
       await world.store.register({ kind, locator, host: HOST, owner: job("41") });
       await writeFile(
-        kind === "jobhome" ? path.join(locator, "home", ".cache", "blob") : locator,
+        kind === "job-home" ? path.join(locator, "home", ".cache", "blob") : locator,
         20,
       );
       return locator;
     };
     const paths = [
-      await make("jobhome", "job-home"),
-      await make("lockfile", "index.lock"),
-      await make("credfile", "askpass-helper"),
+      await make("job-home", "job-home"),
+      await make("git-lock", "index.lock"),
+      await make("credential-file", "askpass-helper"),
     ];
     world.advance(HOUR);
 
@@ -123,7 +123,7 @@ describe("runJanitor: processes, branches and other non-path kinds", () => {
     assert.equal(report.counts["done"], 3);
     assert.equal(
       report.items[0]?.action.type === "release" && report.items[0].action.kind,
-      "credfile",
+      "credential-file",
     );
     for (const target of paths) assert.equal(await exists(target), false, target);
     await world.destroy();
