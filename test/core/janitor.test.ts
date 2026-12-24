@@ -106,6 +106,7 @@ describe("planJanitor: leases and expiry", () => {
         kind: "process",
         locator: "4242",
         reason: "owner-gone",
+        version: 1,
         bytes: null,
       },
     ]);
