@@ -12,5 +12,5 @@
 - [ ] Every behaviour change ships with a test that fails without it.
 - [ ] `pnpm lint`, `pnpm format:check`, `pnpm typecheck` and `pnpm test` pass locally.
 - [ ] Documentation is updated (README, `docs/`, the module README, an ADR if a decision changed).
-- [ ] The change contains no private data: no real names, logins, e-mail addresses, tokens or internal identifiers, and all fixtures are invented.
+- [ ] The change follows [Confidentiality and public-repo hygiene](../AGENTS.md#confidentiality-and-public-repo-hygiene): no organisation-internal details, personal data or secret-shaped values, and all fixtures are invented.
 - [ ] I have read [CLA.md](../CLA.md) and I agree to it for this contribution.
