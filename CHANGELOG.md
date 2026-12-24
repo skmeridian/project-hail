@@ -25,4 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Configuration (`src/config`): a strict schema for `hail.config.yaml` covering several forges and repositories with per-repository overrides, consent modes, CLI and direct agents with subscription or API-key authentication, budgets and the exhaustion policy, workspace and cleanup, the security gate, checks and merge settings; loading from a file or entirely from the environment (`HAIL_CONFIG`, inline or base64). Nothing consumes it yet.
 - Configuration reference (`docs/configuration.md`), example configurations (`examples/minimal.yaml`, `examples/full.yaml`) and a JSON Schema for editors (`schema/hail.config.schema.json`).
 
+### Changed
+
+- Contracts: a check result that names no commit is no longer counted as current for a head; the default job payload merge removes a field the newer payload sets to `null`, and `mergePayloadDroppingHeadBound` drops head-bound fields when the head changes; `fixRounds` counts fixer runs per head instead of distinct heads.
+
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main
