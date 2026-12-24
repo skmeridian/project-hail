@@ -1,8 +1,7 @@
 import { claimableKinds } from "./handlers.js";
 import { DEFAULT_HEARTBEAT_MS, runJob } from "./jobRunner.js";
-import type { OutboxJobStore } from "./followUps.js";
-import type { JobRunnerDeps } from "./jobRunner.js";
-import type { RetryBudgetStore, RetryScopeOf } from "./retryBudget.js";
+import type { FailureNoticeOf, JobRunnerDeps } from "./jobRunner.js";
+import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
 import type { RetryPolicy } from "./retry.js";
 import type {
@@ -76,12 +75,14 @@ export function workerIdPrefix(host: string): string {
 
 /** Dependencies of {@link startWorker}. Every IO boundary is passed in. */
 export interface WorkerDeps {
-  /** A store that also offers `finishWithFollowUps` gets atomic follow-up enqueues. */
-  readonly store: JobStore & Partial<OutboxJobStore>;
+  /** Must declare `transactionalFollowUps`; {@link startWorker} refuses any other store. */
+  readonly store: JobStore;
   readonly registry: HandlerRegistry;
   readonly clock: Clock;
   readonly log: Logger;
-  /** Called once per durably failed job so the pipeline can post one notice. */
+  /** Builds the notice job stored with a failure; see `JobRunnerDeps.failureNotice`. */
+  readonly failureNotice?: FailureNoticeOf;
+  /** Called once per durably failed job, for metrics and logs; the notice is a job, not this hook. */
   readonly onJobError?: JobErrorHook;
   /** When given, the caps are re-read from it before every claim. */
   readonly runtimeConfig?: Pick<RuntimeConfigStore, "get">;
@@ -95,8 +96,8 @@ export interface WorkerDeps {
   readonly drainRequested?: () => boolean | Promise<boolean>;
   /** Counts retries per `(thread, head, step)`; see `RetryBudgetStore`. */
   readonly retryBudget?: RetryBudgetStore;
-  /** Maps a job to its retry scope. */
-  readonly retryScope?: RetryScopeOf;
+  /** Reads a thread's head from the host's snapshot, for the retry scope. */
+  readonly headReader?: HeadReader;
   /** May end a job before its handler runs; see `JobRunnerDeps.preflight`. */
   readonly preflight?: JobRunnerDeps["preflight"];
   /** Worker ids alive on this host, for start-up reaping of jobs held by dead processes. */
@@ -154,6 +155,23 @@ export interface Worker {
   requestDrain(): void;
 }
 
+/**
+ * Narrows a job store to one that stores follow-ups with the ending, or
+ * throws. Checked at start-up so the refusal is loud and immediate rather
+ * than a thread found stuck days later.
+ */
+export function requireTransactionalStore<S extends JobStore>(
+  store: S,
+): S & { readonly transactionalFollowUps: true } {
+  if (store.transactionalFollowUps !== true) {
+    throw new Error(
+      "this job store does not store follow-up jobs in the same transaction as the ending " +
+        "(transactionalFollowUps); the worker does not start without it",
+    );
+  }
+  return store as S & { readonly transactionalFollowUps: true };
+}
+
 function reapCounts(result: ReapResult): { requeued: number; superseded: number } {
   return { requeued: result.requeued.length, superseded: result.superseded.length };
 }
@@ -164,6 +182,10 @@ function reapCounts(result: ReapResult): { requeued: number; superseded: number 
  * nothing is runnable (`drain`).
  *
  * Invariants:
+ * - It refuses to start on a store that does not store follow-ups with the
+ *   ending in one transaction: without that a finished or failed job can
+ *   leave its thread with nothing queued, or a superseded job can leave its
+ *   follow-ups behind.
  * - It claims only kinds that have a handler AND that its capabilities can
  *   run; starting with nothing claimable is an error, not a silent idle loop.
  * - It keeps no state between jobs and assumes no long-lived process: every
@@ -174,7 +196,8 @@ function reapCounts(result: ReapResult): { requeued: number; superseded: number 
  *   only an explicit request or the grace period aborts them.
  */
 export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Promise<Worker> {
-  const { store, clock } = deps;
+  const { clock } = deps;
+  const store = requireTransactionalStore(deps.store);
   const log = deps.log.child({ worker_id: options.workerId });
   const includeKinds = claimableKinds(deps.registry, options.capabilities);
   if (includeKinds.length === 0) {
@@ -223,7 +246,8 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
             ...(deps.onJobError === undefined ? {} : { onJobError: deps.onJobError }),
             ...(options.retryPolicy === undefined ? {} : { retryPolicy: options.retryPolicy }),
             ...(deps.retryBudget === undefined ? {} : { retryBudget: deps.retryBudget }),
-            ...(deps.retryScope === undefined ? {} : { retryScope: deps.retryScope }),
+            ...(deps.headReader === undefined ? {} : { headReader: deps.headReader }),
+            ...(deps.failureNotice === undefined ? {} : { failureNotice: deps.failureNotice }),
             ...(deps.preflight === undefined ? {} : { preflight: deps.preflight }),
           },
           claimed,

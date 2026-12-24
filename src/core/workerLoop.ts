@@ -216,8 +216,10 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
         try {
           hold = deps.holdClaims?.(inFlight.size) ?? hold;
         } catch (err) {
-          // Overload protection must never become an outage: a broken gate does not hold.
+          // A broken gate fails closed for a busy worker and never holds an idle one,
+          // so overload protection cannot be skipped and cannot become an outage.
           log.event("worker.claim.gate.error", { error: errorText(err) });
+          hold = { hold: true, reason: "gate-error" };
         }
         if (hold.hold) {
           noteHold(hold.reason);

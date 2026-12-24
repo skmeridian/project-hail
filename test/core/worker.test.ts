@@ -85,6 +85,19 @@ describe("startWorker", () => {
     await assert.rejects(r.start(), /can claim nothing/u);
   });
 
+  it("refuses to start on a store that does not store follow-ups with the ending", async () => {
+    const r = rig();
+    r.registry.register("comment", done);
+    // A contract-v1 store: it accepts the extra arguments and silently drops them.
+    const v1 = Object.assign(Object.create(r.store) as MemoryJobStore, {
+      transactionalFollowUps: undefined,
+    });
+    await r.store.enqueue(newJob("comment", 1));
+    await assert.rejects(r.start({}, { store: v1 }), /transactionalFollowUps/u);
+    assert.equal((await r.store.stats()).byState.queued, 1, "nothing was claimed");
+    assert.deepEqual(r.log.names(), [], "it failed before doing anything");
+  });
+
   it("reaps stale leases and this host's dead holders before the first claim", async () => {
     const r = rig();
     r.registry.register("comment", done);

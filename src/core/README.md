@@ -11,17 +11,17 @@
 
 Status: the interfaces are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)). Implemented so far:
 
-| File                         | What it does                                                                                                      |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | Starts a worker in `loop`, `once` or `drain` mode: start-up reap, capability-based claiming, graceful shutdown.   |
-| `workerLoop.ts`              | The claim loop: caps read before every claim, a separate long lane, overload hold, drain request, claim deadline. |
-| `jobRunner.ts`               | Runs one claimed job: heartbeat, handler dispatch, and exactly one lease-fenced write for the result.             |
-| `followUps.ts`               | Follow-up jobs returned with an outcome, recorded together with the ending (`finishWithFollowUps`).               |
-| `retry.ts`, `retryBudget.ts` | Pure retry decision by error class; budgets counted per `(thread, head, step)`.                                   |
-| `tick.ts`                    | Runs `TickTask`s once for `hail tick`; includes the `queue.reap` task.                                            |
-| `coverage.ts`                | Pure liveness assertion: every opted-in open pull request has a job, a wait with an expiry, or a terminal notice. |
-| `selfEvents.ts`              | Ends events caused by the bot's own writes before any handler runs.                                               |
-| `handlers.ts`, `log.ts`      | Handler registry; JSON-lines logger that redacts every value.                                                     |
-| `memoryGate.ts`              | Pure overload decision from a memory sample.                                                                      |
+| File                         | What it does                                                                                                                                                                           |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worker.ts`                  | Starts a worker in `loop`, `once` or `drain` mode: start-up reap, capability-based claiming, graceful shutdown.                                                                        |
+| `workerLoop.ts`              | The claim loop: caps read before every claim, a separate long lane, overload hold, drain request, claim deadline.                                                                      |
+| `jobRunner.ts`               | Runs one claimed job: heartbeat, handler dispatch, and exactly one lease-fenced write for the result. A failure and the `run.notice` job that reports it are one write.                |
+| `followUps.ts`               | Follow-up jobs returned with an outcome, stored by `finish` in the same transaction as the ending.                                                                                     |
+| `retry.ts`, `retryBudget.ts` | Pure retry decision by error class (an agent step gets one retry per head); budgets counted per `(thread, head, step)`, the head read from the snapshot, spent after the fenced write. |
+| `tick.ts`                    | Runs `TickTask`s once for `hail tick`; includes the `queue.reap` task.                                                                                                                 |
+| `coverage.ts`                | Pure liveness assertion: every opted-in open pull request has a job, a wait with an expiry, or a terminal notice.                                                                      |
+| `selfEvents.ts`              | Ends events caused by the bot's own writes before any handler runs.                                                                                                                    |
+| `handlers.ts`, `log.ts`      | Handler registry; JSON-lines logger that redacts every value.                                                                                                                          |
+| `memoryGate.ts`              | Pure overload decision from a memory sample; an unreadable sample holds a busy worker.                                                                                                 |
 
-The Postgres stores are not implemented yet; the worker is tested against in-memory fakes.
+The worker refuses to start on a job store that does not declare `transactionalFollowUps`. The Postgres job store is not implemented yet; the worker is tested against the in-memory fake, which passes the shared conformance suite in `test/core/jobStoreConformance.ts` that the Postgres store must pass too.

@@ -1,5 +1,5 @@
 import { isJobKind } from "./types.js";
-import type { Lease, NewJob, Outcome } from "./types.js";
+import type { NewJob, Outcome } from "./types.js";
 
 /**
  * A handler's outcome together with the jobs that continue the thread. The
@@ -8,20 +8,6 @@ import type { Lease, NewJob, Outcome } from "./types.js";
  */
 export interface OutcomeWithFollowUps extends Outcome {
   readonly followUps?: readonly NewJob[];
-}
-
-/**
- * The store call that ends a job and enqueues its follow-ups in ONE
- * transaction (an outbox). Either both happen or neither does. A store that
- * offers it is used; see {@link JobLeaseStore} for what happens otherwise.
- */
-export interface OutboxJobStore {
-  /** Like `JobStore.finish`, plus the enqueues. @returns false when the lease is lost; nothing is enqueued then. */
-  finishWithFollowUps(
-    lease: Lease,
-    outcome: Outcome,
-    followUps: readonly NewJob[],
-  ): Promise<boolean>;
 }
 
 const OUTCOME_KINDS: readonly string[] = ["done", "failed", "superseded", "ignored"];

@@ -1,4 +1,6 @@
-import type { OutboxJobStore } from "../../src/core/followUps.js";
+import { randomUUID } from "node:crypto";
+
+import { mergePayloadKeepingMissing } from "../../src/core/types.js";
 import type {
   ClaimedJob,
   ClaimOptions,
@@ -14,45 +16,86 @@ import type {
   NewDelivery,
   NewJob,
   Outcome,
+  PayloadMergers,
   QueueStats,
   ReapResult,
   RequeueOptions,
+  SupersedeGuard,
 } from "../../src/core/types.js";
 
-type Row = { -readonly [K in keyof Job]: Job[K] };
+type Row = { -readonly [K in keyof Job]: Job[K] } & {
+  /** The token of the current claim; null while the row is not claimed. */
+  token: string | null;
+};
+
+function strip(row: Row): Job {
+  const job: Job & { token?: string | null } = { ...row };
+  delete job.token;
+  return job;
+}
 
 /**
- * A minimal in-memory `JobStore` for the worker tests. It models the four
- * store invariants the worker relies on (delivery idempotency, one queued row
- * per dedupe key, one claimed row per thread, fenced leases) and nothing more:
- * it is single-process and makes no claim about locking. The Postgres store
- * and its shared behavioural suite are the authority; when a fuller fake
- * arrives with them it replaces this one.
+ * An in-memory `JobStore` at contract v2. It passes the shared conformance
+ * suite (`test/core/jobStoreConformance.ts`), which the Postgres store runs
+ * too, so what a test learns from it holds for the real store: delivery
+ * idempotency, one queued row per dedupe key merged per kind, one claimed row
+ * per thread, leases fenced by a fresh token per claim, guarded supersede,
+ * clamped activity, and follow-ups stored with the ending or not at all.
+ * It is single-process and makes no claim about locking.
  */
-export class MemoryJobStore implements JobStore, OutboxJobStore {
-  private readonly rows: Row[] = [];
+export class MemoryJobStore implements JobStore {
+  readonly transactionalFollowUps = true as const;
+  private rows: Row[] = [];
   private readonly deliveries = new Set<string>();
   private nextId = 1;
 
-  constructor(private readonly clock: { now(): Date }) {}
+  constructor(
+    private readonly clock: { now(): Date },
+    private readonly mergers: PayloadMergers = {},
+  ) {}
+
+  /** Runs `change` on the rows; when it throws, every row is as it was before. */
+  private atomically<T>(change: () => T): T {
+    const before = this.rows.map((row) => ({ ...row }));
+    const nextId = this.nextId;
+    try {
+      return change();
+    } catch (err) {
+      this.rows = before;
+      this.nextId = nextId;
+      throw err;
+    }
+  }
+
+  private settle<T>(change: () => T): Promise<T> {
+    try {
+      return Promise.resolve(this.atomically(change));
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error("job store write failed"));
+    }
+  }
 
   ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult> {
-    if (this.deliveries.has(delivery.deliveryId)) {
+    // Delivery identity is (forge, delivery id).
+    const key = JSON.stringify([delivery.forgeId ?? null, delivery.deliveryId]);
+    if (this.deliveries.has(key)) {
       return Promise.resolve({ duplicate: true, deliveryId: delivery.deliveryId, jobs: [] });
     }
-    this.deliveries.add(delivery.deliveryId);
-    const results = jobs.map((job) =>
-      this.insert({ ...job, deliveryId: job.deliveryId ?? delivery.deliveryId }),
-    );
-    return Promise.resolve({ duplicate: false, deliveryId: delivery.deliveryId, jobs: results });
+    return this.settle(() => {
+      const results = jobs.map((job) =>
+        this.insert({ ...job, deliveryId: job.deliveryId ?? delivery.deliveryId }),
+      );
+      this.deliveries.add(key);
+      return { duplicate: false, deliveryId: delivery.deliveryId, jobs: results };
+    });
   }
 
   enqueue(job: NewJob): Promise<EnqueueResult> {
-    return Promise.resolve(this.insert(job));
+    return this.settle(() => this.insert(job));
   }
 
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult> {
-    return Promise.resolve(this.insert({ ...job, availableAt }));
+    return this.settle(() => this.insert({ ...job, availableAt }));
   }
 
   claim(options: ClaimOptions): Promise<ClaimedJob | null> {
@@ -80,52 +123,61 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
     row.claimedBy = options.workerId;
     row.claimedAt = now;
     row.heartbeatAt = now;
+    row.lastActivityAt = null;
+    row.token = randomUUID();
     return Promise.resolve({
-      job: { ...row },
-      lease: { jobId: row.id, workerId: options.workerId, attempt: row.attempts },
+      job: strip(row),
+      lease: {
+        jobId: row.id,
+        workerId: options.workerId,
+        attempt: row.attempts,
+        token: row.token,
+      },
     });
   }
 
   heartbeat(lease: Lease, activityAt?: Date): Promise<boolean> {
     const row = this.held(lease);
     if (row === undefined) return Promise.resolve(false);
-    row.heartbeatAt = this.clock.now();
-    if (activityAt !== undefined) row.lastActivityAt = activityAt;
+    const now = this.clock.now();
+    row.heartbeatAt = now;
+    if (activityAt !== undefined && !Number.isNaN(activityAt.getTime())) {
+      // The caller's clock is not trusted: clamp to [claim time, now], and never move backwards.
+      const floor = Math.max(
+        (row.claimedAt ?? now).getTime(),
+        row.lastActivityAt?.getTime() ?? Number.NEGATIVE_INFINITY,
+      );
+      const clamped = Math.min(Math.max(activityAt.getTime(), floor), now.getTime());
+      row.lastActivityAt = new Date(clamped);
+    }
     return Promise.resolve(true);
   }
 
-  finish(lease: Lease, outcome: Outcome): Promise<boolean> {
-    const row = this.held(lease);
-    if (row === undefined) return Promise.resolve(false);
-    this.end(row, outcome.kind === "failed" ? "failed" : "done", outcome, null);
-    return Promise.resolve(true);
-  }
-
-  /** Ends the job and enqueues its follow-ups as one step; nothing is enqueued when the lease is lost. */
-  finishWithFollowUps(
-    lease: Lease,
-    outcome: Outcome,
-    followUps: readonly NewJob[],
-  ): Promise<boolean> {
-    const row = this.held(lease);
-    if (row === undefined) return Promise.resolve(false);
-    this.end(row, outcome.kind === "failed" ? "failed" : "done", outcome, null);
-    for (const followUp of followUps) this.insert(followUp);
-    return Promise.resolve(true);
+  finish(lease: Lease, outcome: Outcome, followUps: readonly NewJob[] = []): Promise<boolean> {
+    return this.settle(() => {
+      const row = this.held(lease);
+      if (row === undefined) return false;
+      this.end(row, outcome.kind === "failed" ? "failed" : "done", outcome, null);
+      for (const followUp of followUps) this.insert(followUp);
+      return true;
+    });
   }
 
   fail(lease: Lease, options: FailOptions): Promise<boolean> {
-    const row = this.held(lease);
-    if (row === undefined) return Promise.resolve(false);
-    if (options.retry) {
-      const delayMs = (options.delaySeconds ?? 0) * 1000;
-      this.requeue(row, new Date(this.clock.now().getTime() + delayMs));
-      row.error = options.error;
-    } else {
+    return this.settle(() => {
+      const row = this.held(lease);
+      if (row === undefined) return false;
+      if (options.retry) {
+        const delayMs = (options.delaySeconds ?? 0) * 1000;
+        this.requeue(row, new Date(this.clock.now().getTime() + delayMs));
+        row.error = options.error;
+        return true;
+      }
       const outcome = options.outcome ?? { kind: "failed", summary: options.error };
       this.end(row, "failed", outcome, options.error);
-    }
-    return Promise.resolve(true);
+      for (const followUp of options.followUps ?? []) this.insert(followUp);
+      return true;
+    });
   }
 
   requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<boolean> {
@@ -136,9 +188,18 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
     return Promise.resolve(true);
   }
 
-  supersede(jobId: string, reason: string): Promise<boolean> {
+  supersede(jobId: string, reason: string, expected: SupersedeGuard = {}): Promise<boolean> {
     const row = this.rows.find((entry) => entry.id === jobId);
     if (row?.state !== "claimed") return Promise.resolve(false);
+    if (expected.attempt !== undefined && expected.attempt !== row.attempts) {
+      return Promise.resolve(false);
+    }
+    if (expected.token !== undefined && expected.token !== row.token) {
+      return Promise.resolve(false);
+    }
+    if (expected.workerId !== undefined && expected.workerId !== row.claimedBy) {
+      return Promise.resolve(false);
+    }
     this.end(row, "done", { kind: "superseded", summary: reason, reason: "superseded" }, null);
     return Promise.resolve(true);
   }
@@ -190,7 +251,7 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
         (filter.kinds === undefined || filter.kinds.includes(row.kind)) &&
         (filter.threadKey === undefined || filter.threadKey === row.threadKey),
     );
-    const newestFirst = matches.reverse().map((row) => ({ ...row }));
+    const newestFirst = matches.reverse().map(strip);
     return Promise.resolve(
       filter.limit === undefined ? newestFirst : newestFirst.slice(0, filter.limit),
     );
@@ -198,7 +259,7 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
 
   get(jobId: string): Promise<Job | null> {
     const row = this.rows.find((entry) => entry.id === jobId);
-    return Promise.resolve(row === undefined ? null : { ...row });
+    return Promise.resolve(row === undefined ? null : strip(row));
   }
 
   private insert(job: NewJob): EnqueueResult {
@@ -207,7 +268,9 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
       (row) => row.state === "queued" && row.dedupeKey === job.dedupeKey,
     );
     if (queued !== undefined) {
-      queued.payload = job.payload;
+      // Per-kind merge: a field the newer payload lacks is never dropped by accident.
+      const merge = this.mergers[job.kind] ?? mergePayloadKeepingMissing;
+      queued.payload = merge(queued.payload, job.payload);
       if (job.availableAt !== undefined) queued.availableAt = job.availableAt;
       return { jobId: queued.id, created: false };
     }
@@ -231,6 +294,7 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
       outcome: null,
       deliveryId: job.deliveryId ?? null,
       createdAt: now,
+      token: null,
     });
     return { jobId: id, created: true };
   }
@@ -242,7 +306,10 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
         row.id === lease.jobId &&
         row.state === "claimed" &&
         row.claimedBy === lease.workerId &&
-        row.attempts === lease.attempt,
+        row.attempts === lease.attempt &&
+        // A lease without a token is never honoured: the attempt number repeats after a refund.
+        lease.token !== undefined &&
+        row.token === lease.token,
     );
   }
 
@@ -252,6 +319,7 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
     row.claimedBy = null;
     row.claimedAt = null;
     row.heartbeatAt = null;
+    row.token = null;
   }
 
   private end(row: Row, state: "done" | "failed", outcome: Outcome, error: string | null): void {
@@ -260,6 +328,7 @@ export class MemoryJobStore implements JobStore, OutboxJobStore {
     row.error = error;
     row.finishedAt = this.clock.now();
     row.claimedBy = null;
+    row.token = null;
   }
 
   private recover(isAbandoned: (row: Row) => boolean): ReapResult {

@@ -1,10 +1,9 @@
 import { splitOutcome } from "./followUps.js";
-import type { OutboxJobStore } from "./followUps.js";
 import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
-import { defaultRetryScope } from "./retryBudget.js";
-import type { RetryBudgetStore, RetryScopeOf } from "./retryBudget.js";
-import { classifyError, LeaseLostError } from "./types.js";
+import { resolveRetryScope } from "./retryBudget.js";
+import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
+import { classifyError, LeaseLostError, LONG_KINDS } from "./types.js";
 import type {
   ClaimedJob,
   Clock,
@@ -23,16 +22,52 @@ export const DEFAULT_HEARTBEAT_MS = 15_000;
 
 /**
  * The slice of the job store a running job writes to. Every ending is
- * lease-fenced. Without `finishWithFollowUps` the worker enqueues the
- * follow-ups FIRST and finishes second: enqueueing is idempotent on the
- * dedupe key, so a crash in between re-runs the job rather than losing the
- * follow-up.
+ * lease-fenced, and the store must declare `transactionalFollowUps`: the
+ * follow-ups of a finish and the notice job of a failure are stored in the
+ * same transaction as the ending. There is no enqueue-then-finish fallback,
+ * because it leaves the follow-ups of a superseded job queued.
  */
 export type JobLeaseStore = Pick<
   JobStore,
-  "heartbeat" | "finish" | "fail" | "requeueWithoutAttempt" | "enqueue"
-> &
-  Partial<OutboxJobStore>;
+  "heartbeat" | "finish" | "fail" | "requeueWithoutAttempt"
+> & { readonly transactionalFollowUps: true };
+
+/**
+ * Builds the job that posts the one notice for a job that ended as failed,
+ * or returns null when no notice is due. The worker stores it in the same
+ * transaction as the failure.
+ */
+export type FailureNoticeOf = (claimed: ClaimedJob, outcome: Outcome) => NewJob | null;
+
+/** The reason code a failure-notice job carries in its payload. */
+export const JOB_FAILED_NOTICE = "job-failed";
+
+/**
+ * The default {@link FailureNoticeOf}: a `run.notice` job on the failed
+ * job's thread.
+ *
+ * Invariants:
+ * - The dedupe key names the failed kind and the failure reason, so a step
+ *   that fails again while its notice is still queued yields one notice.
+ * - The payload carries identifiers and stable codes only, never error text:
+ *   the notice handler reads the failed row and guards what it posts.
+ * - A failed notice job gets no notice of its own, so notices cannot loop.
+ */
+export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) => {
+  if (job.kind === "run.notice") return null;
+  const reason = outcome.reason ?? "failed";
+  return {
+    kind: "run.notice",
+    threadKey: job.threadKey,
+    dedupeKey: `${job.threadKey}:run.notice:${JOB_FAILED_NOTICE}:${job.kind}:${reason}`,
+    payload: {
+      notice: JOB_FAILED_NOTICE,
+      failedJobId: job.id,
+      failedKind: job.kind,
+      reason,
+    },
+  };
+};
 
 /** Dependencies of {@link runJob}. */
 export interface JobRunnerDeps {
@@ -40,17 +75,28 @@ export interface JobRunnerDeps {
   readonly registry: HandlerRegistry;
   readonly clock: Clock;
   readonly log: Logger;
-  /** Called once after a job was durably recorded as failed, so one notice can be posted. */
+  /**
+   * Builds the notice job stored with a failure; defaults to
+   * {@link defaultFailureNotice}. The notice is a job in the failure's own
+   * transaction, never a call made afterwards.
+   */
+  readonly failureNotice?: FailureNoticeOf;
+  /**
+   * Called once after a job and its notice job were durably recorded as
+   * failed. For metrics and logs only: nothing a thread depends on may hang
+   * on this call, because a crash right after the failure skips it.
+   */
   readonly onJobError?: JobErrorHook;
   readonly heartbeatMs?: number;
   readonly retryPolicy?: RetryPolicy;
   /**
-   * Counts retries per `(thread, head, step)` instead of per job row. Without
-   * it the lease's attempt number is the only budget.
+   * Counts retries per `(thread, head, step)` instead of per job row. Used
+   * only together with `headReader`; without both, the lease's attempt
+   * number is the only budget.
    */
   readonly retryBudget?: RetryBudgetStore;
-  /** Maps a job to its retry scope; defaults to `defaultRetryScope`. */
-  readonly retryScope?: RetryScopeOf;
+  /** Reads a thread's head from the host's snapshot; the retry scope is never taken from a payload. */
+  readonly headReader?: HeadReader;
   /**
    * A rule that may end the job before its handler runs (for example an
    * event caused by the bot's own write). Returning an outcome skips the
@@ -92,8 +138,9 @@ type Settled =
  * Invariants:
  * - The promise never rejects; a failure of any kind is a returned result.
  * - Once the lease is lost, nothing more is written and no hook runs.
- * - The failure hook runs only after the store confirmed the failed state
- *   (check, then act), and at most once.
+ * - A failure and the job that posts its notice are one store write. The
+ *   failure hook runs only after the store confirmed that write, at most once.
+ * - Retry budget is spent only after the lease-fenced write was applied.
  * - An error is classified by its declared class only (`decideAfterError`).
  * - Follow-up jobs are recorded with the ending, never after it.
  * - A preflight outcome ends the job without calling the handler.
@@ -225,11 +272,22 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
     error: string,
     cause: unknown,
   ): Promise<JobRunResult> => {
-    const written = await write(() => store.fail(lease, { error, retry: false, outcome }));
+    let notice: NewJob | null = null;
+    try {
+      notice = (deps.failureNotice ?? defaultFailureNotice)(claimed, outcome);
+    } catch (err) {
+      log.event("job.notice.build-failed", { error: errorText(err) });
+    }
+    const followUps = notice === null ? [] : [notice];
+    // One write: the failed state and the job that tells a person about it.
+    const written = await write(() =>
+      store.fail(lease, { error, retry: false, outcome, followUps }),
+    );
     if (written !== "ok") return written;
     log.event("job.failed", {
       reason: outcome.reason,
       summary: outcome.summary,
+      notice_queued: notice !== null,
       duration_ms: elapsed(),
     });
     if (deps.onJobError !== undefined) {
@@ -254,50 +312,55 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
       if (followUps.length > 0) log.event("job.followups.dropped", { count: followUps.length });
       return recordFailure(outcome, outcome.summary, undefined);
     }
-    const atomic = followUps.length === 0 || store.finishWithFollowUps !== undefined;
-    const written = await write(async () => {
-      if (followUps.length === 0) return store.finish(lease, outcome);
-      if (store.finishWithFollowUps !== undefined) {
-        return store.finishWithFollowUps(lease, outcome, followUps);
-      }
-      // No outbox: check the lease, enqueue (idempotent on the dedupe key), then finish.
-      if (!(await store.heartbeat(lease))) return false;
-      for (const followUp of followUps) await store.enqueue(followUp);
-      return store.finish(lease, outcome);
-    });
+    // One write: the ending and its follow-ups, or neither.
+    const written = await write(() => store.finish(lease, outcome, followUps));
     if (written !== "ok") return written;
     log.event(outcome.kind === "superseded" ? "job.superseded" : "job.done", {
       outcome: outcome.kind,
       reason: outcome.reason,
       summary: outcome.summary,
       follow_ups: followUps.length,
-      ...(atomic ? {} : { follow_ups_atomic: false }),
       duration_ms: elapsed(),
     });
     return outcome.kind;
   }
 
   // Budgets are per (thread, head, step): a new job row at the same head gets no fresh budget.
+  // The count is READ here to decide and SPENT only after the fenced write below was applied.
   let attempt = lease.attempt;
   let notNowCount: number | undefined;
+  let scope: RetryScope | null = null;
+  let counter: RetryCounter | null = null;
   const retryClass = classifyError(settled.error).retryClass;
-  if (deps.retryBudget !== undefined) {
-    const scope = (deps.retryScope ?? defaultRetryScope)(job);
-    try {
-      if (retryClass === "transient") {
-        attempt = Math.max(attempt, await deps.retryBudget.spend(scope, "attempt"));
-      } else if (retryClass === "rate-limited" || retryClass === "paused") {
-        notNowCount = await deps.retryBudget.spend(scope, "not-now");
+  if (retryClass === "transient") counter = "attempt";
+  else if (retryClass === "rate-limited" || retryClass === "paused") counter = "not-now";
+  if (deps.retryBudget !== undefined && deps.headReader !== undefined && counter !== null) {
+    scope = await resolveRetryScope(job, deps.headReader);
+    if (scope !== null) {
+      try {
+        const spent = (await deps.retryBudget.read(scope, counter)) + 1;
+        if (counter === "attempt") attempt = Math.max(attempt, spent);
+        else notNowCount = spent;
+      } catch (err) {
+        // The ledger is unreadable: fall back to the lease's own count, which is still a bound.
+        log.event("job.retry-budget.error", { error: errorText(err) });
+        scope = null;
       }
-    } catch (err) {
-      // The ledger is unreadable: fall back to the lease's own count, which is still a bound.
-      log.event("job.retry-budget.error", { error: errorText(err) });
     }
   }
+  const spend = async (written: "ok" | "lease-lost" | "write-error"): Promise<void> => {
+    if (written !== "ok" || scope === null || counter === null) return;
+    try {
+      await deps.retryBudget?.spend(scope, counter);
+    } catch (err) {
+      log.event("job.retry-budget.error", { error: errorText(err) });
+    }
+  };
   let disposition: ErrorDisposition = decideAfterError(
     settled.error,
     {
       attempt,
+      agentStep: LONG_KINDS.has(job.kind),
       createdAt: job.createdAt,
       now: clock.now(),
       ...(notNowCount === undefined ? {} : { notNowCount }),
@@ -333,6 +396,7 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
     case "retry": {
       const { delaySeconds, error } = disposition;
       const written = await write(() => store.fail(lease, { error, retry: true, delaySeconds }));
+      await spend(written);
       if (written !== "ok") return written;
       log.event("job.retry", { delay_s: delaySeconds, error, duration_ms: elapsed() });
       return "retry";
@@ -343,6 +407,8 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
       const written = await write(() =>
         store.requeueWithoutAttempt(lease, { availableAt, reason }),
       );
+      // A shutdown re-queue is nobody's "not now": it spends nothing.
+      if (reason !== "worker-shutdown") await spend(written);
       if (written !== "ok") return written;
       log.event("job.requeued", {
         reason,
@@ -353,7 +419,11 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
       return "requeued";
     }
 
-    case "fail":
-      return recordFailure(disposition.outcome, disposition.error, settled.error);
+    case "fail": {
+      const result = await recordFailure(disposition.outcome, disposition.error, settled.error);
+      // The last attempt was spent too, so a new job row at this head starts exhausted.
+      await spend(result === "failed" ? "ok" : "lease-lost");
+      return result;
+    }
   }
 }

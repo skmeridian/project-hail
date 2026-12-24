@@ -223,6 +223,30 @@ describe("claim loop holds, drains and failures", () => {
     await r.loop.done;
   });
 
+  it("fails closed when the gate throws: a busy worker holds, an idle one still claims", async () => {
+    let broken = true;
+    const r = rig("loop", [claimedJob("1", "comment", 1), claimedJob("2", "comment", 2)], {
+      holdClaims: () => {
+        if (broken) throw new Error("probe crashed");
+        return { hold: false };
+      },
+    });
+    await flush();
+    assert.deepEqual([...r.running.keys()], ["1"], "an idle worker claims despite the broken gate");
+    r.clock.advance(POLL * 2);
+    await flush();
+    assert.equal(r.running.size, 1, "a busy worker does not claim past a gate it cannot read");
+    assert.ok(r.log.names().includes("worker.claim.gate.error"));
+    broken = false;
+    r.clock.advance(POLL);
+    await flush();
+    assert.equal(r.running.size, 2);
+    r.loop.stop();
+    await r.finish("1");
+    await r.finish("2");
+    await r.loop.done;
+  });
+
   it("passes hot-read excluded kinds to the claim", async () => {
     const r = rig("once", [claimedJob("1", "run.fixer"), claimedJob("2", "comment", 2)], {
       excludeKinds: () => ["run.fixer"],

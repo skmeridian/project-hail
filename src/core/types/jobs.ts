@@ -25,6 +25,7 @@ export const JOB_KINDS = [
   "run.update-branch",
   "run.cleanup-workspace",
   "reconcile.repo",
+  "run.notice",
 ] as const;
 
 /** One of {@link JOB_KINDS}. */
@@ -76,6 +77,8 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.update-branch": ["workspace"],
   "run.cleanup-workspace": ["workspace"],
   "reconcile.repo": [],
+  // Posting the one notice of a stop needs only the store and the code host.
+  "run.notice": [],
 };
 
 /**

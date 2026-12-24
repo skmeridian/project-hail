@@ -54,11 +54,16 @@ function rig(handler: Handler, kind: JobKind = "comment"): Rig {
     }),
     async claim(claimKind = kind, payload = {}) {
       await store.enqueue(newJob(claimKind, 1, payload));
-      const claimed = await store.claim({ workerId: WORKER });
+      const claimed = await store.claim({ workerId: WORKER, includeKinds: [claimKind] });
       assert.ok(claimed !== null);
       return claimed;
     },
   };
+}
+
+/** The queued notice jobs: what a person will be told. */
+async function notices(r: Rig) {
+  return r.store.list({ states: ["queued"], kinds: ["run.notice"] });
 }
 
 async function row(r: Rig, id: string) {
@@ -95,6 +100,65 @@ describe("runJob outcome mapping", () => {
     assert.equal(job.state, "failed");
     assert.equal(job.outcome?.reason, "gate");
     assert.deepEqual(r.hookCalls, [`${claimed.job.id}:gate`]);
+  });
+
+  it("stores the notice job in the same store write as the failure", async () => {
+    const r = rig(() => Promise.reject(new Error("boom")));
+    const claimed = await r.claim();
+    const writes: string[] = [];
+    const spy = Object.assign(Object.create(r.store) as MemoryJobStore, {
+      fail: (...args: Parameters<MemoryJobStore["fail"]>) => {
+        writes.push(`fail+${(args[1].followUps ?? []).map((job) => job.kind).join(",")}`);
+        return r.store.fail(...args);
+      },
+      enqueue: () => {
+        writes.push("enqueue");
+        return Promise.reject(new Error("the notice must not be a separate enqueue"));
+      },
+    });
+    // The hook throws: a notice that depended on it would be lost.
+    const onJobError = () => Promise.reject(new Error("hook down"));
+    assert.equal(await runJob(r.deps({ store: spy, onJobError }), claimed), "failed");
+    assert.deepEqual(writes, ["fail+run.notice"]);
+    const queued = await notices(r);
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0]?.threadKey, claimed.job.threadKey);
+    assert.deepEqual(queued[0]?.payload, {
+      notice: "job-failed",
+      failedJobId: claimed.job.id,
+      failedKind: "comment",
+      reason: "handler-error",
+    });
+  });
+
+  it("queues one notice when the same step fails again before the notice was posted", async () => {
+    const r = rig(() => Promise.resolve({ kind: "failed", summary: "nope", reason: "gate" }));
+    assert.equal(await runJob(r.deps(), await r.claim()), "failed");
+    assert.equal(await runJob(r.deps(), await r.claim()), "failed");
+    assert.equal((await notices(r)).length, 1);
+  });
+
+  it("gives a failed notice job no notice of its own", async () => {
+    const r = rig(() => Promise.reject(new Error("cannot post")), "run.notice");
+    const claimed = await r.claim();
+    assert.equal(await runJob(r.deps(), claimed), "failed");
+    assert.deepEqual(await notices(r), []);
+    const logged = r.log.events.find((entry) => entry.name === "job.failed");
+    assert.equal(logged?.fields["notice_queued"], false);
+  });
+
+  it("uses the injected notice builder, and fails the job even when the builder throws", async () => {
+    const r = rig(() => Promise.reject(new Error("boom")));
+    const custom = newJob("run.notice", 1, { custom: true }, ":custom");
+    assert.equal(await runJob(r.deps({ failureNotice: () => custom }), await r.claim()), "failed");
+    assert.deepEqual((await notices(r))[0]?.payload, { custom: true });
+    const broken = () => {
+      throw new Error("builder bug");
+    };
+    const claimed = await r.claim();
+    assert.equal(await runJob(r.deps({ failureNotice: broken }), claimed), "failed");
+    assert.equal((await row(r, claimed.job.id)).state, "failed");
+    assert.ok(r.log.names().includes("job.notice.build-failed"));
   });
 
   it("treats a return value that is not an outcome as a failure, never as success", async () => {
@@ -244,6 +308,7 @@ describe("runJob leases and heartbeats", () => {
     const claimed = await r.claim();
     assert.equal(await runJob(r.deps(), claimed), "lease-lost");
     assert.deepEqual(r.hookCalls, []);
+    assert.deepEqual(await notices(r), [], "a lost lease queues no notice either");
   });
 
   it("survives a store that throws on the final write, and a hook that throws", async () => {
@@ -290,10 +355,17 @@ describe("runJob leases and heartbeats", () => {
 
 describe("runJob retry budget per (thread, head, step)", () => {
   const failing: Handler = () => Promise.reject(new TransientError("db busy"));
+  const at = (head: string | null) => ({ headOf: () => Promise.resolve(head) });
+  const scope = (head: string, step = "comment") => ({
+    threadKey: "octo-org/widgets#1",
+    head,
+    step,
+  });
 
-  async function spendOn(r: Rig, budget: MemoryRetryBudget, head: string) {
-    const claimed = await r.claim("comment", { headSha: head });
-    const result = await runJob(r.deps({ retryBudget: budget }), claimed);
+  async function spendOn(r: Rig, budget: MemoryRetryBudget, head: string | null, kind?: JobKind) {
+    // The payload names another head on purpose: it must not be what selects the budget.
+    const claimed = await r.claim(kind, { headSha: "payload-head" });
+    const result = await runJob(r.deps({ retryBudget: budget, headReader: at(head) }), claimed);
     // Make the next enqueue a new row, as a fresh event for the same head would.
     if (result === "retry") await r.store.supersedeQueued(claimed.job.threadKey, "test");
     return result;
@@ -309,11 +381,87 @@ describe("runJob retry budget per (thread, head, step)", () => {
     assert.equal(await spendOn(r, budget, "bbb222"), "retry");
   });
 
+  it("takes the head from the snapshot reader, never from the payload", async () => {
+    const r = rig(failing);
+    const budget = new MemoryRetryBudget();
+    await spendOn(r, budget, "aaa111");
+    await spendOn(r, budget, "bbb222");
+    assert.equal(await budget.read(scope("aaa111"), "attempt"), 1);
+    assert.equal(await budget.read(scope("bbb222"), "attempt"), 1);
+    assert.equal(await budget.read(scope("payload-head"), "attempt"), 0);
+    assert.equal(await budget.read(scope(""), "attempt"), 0);
+  });
+
+  it("gives jobs with no known head no shared budget: each is bound by its own lease", async () => {
+    const r = rig(failing);
+    const budget = new MemoryRetryBudget();
+    // Five other failures with no head must not use up this job's attempts.
+    for (let i = 0; i < 6; i += 1) assert.equal(await spendOn(r, budget, null), "retry");
+    assert.equal(await budget.read(scope(""), "attempt"), 0);
+    const throwing = { headOf: () => Promise.reject(new Error("snapshot down")) };
+    const claimed = await r.claim();
+    assert.equal(
+      await runJob(r.deps({ retryBudget: budget, headReader: throwing }), claimed),
+      "retry",
+    );
+  });
+
+  it("spends only after the fenced write was applied", async () => {
+    const budget = new MemoryRetryBudget();
+    const order: string[] = [];
+    const r = rig(failing);
+    const claimed = await r.claim();
+    const spy = Object.assign(Object.create(r.store) as MemoryJobStore, {
+      fail: async (...args: Parameters<MemoryJobStore["fail"]>) => {
+        order.push(`fail:${String(await budget.read(scope("aaa111"), "attempt"))}`);
+        return r.store.fail(...args);
+      },
+    });
+    const deps = r.deps({ store: spy, retryBudget: budget, headReader: at("aaa111") });
+    assert.equal(await runJob(deps, claimed), "retry");
+    assert.deepEqual(order, ["fail:0"], "nothing was spent before the write");
+    assert.equal(await budget.read(scope("aaa111"), "attempt"), 1);
+
+    // A worker that lost its lease spends nothing: the store recorded no attempt.
+    const lost = rig(async (ctx) => {
+      await lost.store.supersede(ctx.job.id, "newer head");
+      throw new TransientError("db busy");
+    });
+    const lostClaim = await lost.claim();
+    const lostDeps = lost.deps({ retryBudget: budget, headReader: at("ccc333") });
+    assert.equal(await runJob(lostDeps, lostClaim), "lease-lost");
+    assert.equal(await budget.read(scope("ccc333"), "attempt"), 0);
+  });
+
+  it("retries an agent step once per head, then fails with one notice", async () => {
+    const r = rig(failing, "run.fixer");
+    const budget = new MemoryRetryBudget();
+    const results: string[] = [];
+    for (let i = 0; i < 2; i += 1) results.push(await spendOn(r, budget, "aaa111", "run.fixer"));
+    assert.deepEqual(results, ["retry", "failed"]);
+    assert.equal((await notices(r)).length, 1);
+    // A third job row at the same head starts exhausted; a new head gets its one retry.
+    assert.equal(await spendOn(r, budget, "aaa111", "run.fixer"), "failed");
+    assert.equal(await spendOn(r, budget, "bbb222", "run.fixer"), "retry");
+    assert.equal(await budget.read(scope("aaa111", "run.fixer"), "attempt"), 3);
+  });
+
+  it("bounds an agent step by its lease attempts when no ledger is configured", async () => {
+    const r = rig(failing, "run.fixer");
+    const claimed = await r.claim("run.fixer");
+    assert.equal(await runJob(r.deps(), claimed), "retry");
+    r.clock.advance(60_000);
+    const again = await r.store.claim({ workerId: WORKER, includeKinds: ["run.fixer"] });
+    assert.ok(again !== null);
+    assert.equal(await runJob(r.deps(), again), "failed");
+  });
+
   it("bounds refunded re-queues by count", async () => {
     const r = rig(() => Promise.reject(new RunnersPausedError("paused")));
     const budget = new MemoryRetryBudget();
     const policy = {
       maxAttempts: 6,
+      maxAgentAttempts: 2,
       backoffStepSeconds: 45,
       backoffCapSeconds: 300,
       pausedDelaySeconds: 60,
@@ -323,7 +471,7 @@ describe("runJob retry budget per (thread, head, step)", () => {
       maxNotNowRequeues: 2,
     };
     const claimed = await r.claim();
-    const deps = r.deps({ retryBudget: budget, retryPolicy: policy });
+    const deps = r.deps({ retryBudget: budget, headReader: at("aaa111"), retryPolicy: policy });
     assert.equal(await runJob(deps, claimed), "requeued");
     const results: string[] = [];
     for (let i = 0; i < 2; i += 1) {
@@ -339,8 +487,12 @@ describe("runJob retry budget per (thread, head, step)", () => {
   it("falls back to the lease's attempt count when the ledger is unreadable", async () => {
     const r = rig(failing);
     const claimed = await r.claim();
-    const broken = { spend: () => Promise.reject(new Error("ledger down")) };
-    assert.equal(await runJob(r.deps({ retryBudget: broken }), claimed), "retry");
+    const broken = {
+      read: () => Promise.reject(new Error("ledger down")),
+      spend: () => Promise.reject(new Error("ledger down")),
+    };
+    const deps = r.deps({ retryBudget: broken, headReader: at("aaa111") });
+    assert.equal(await runJob(deps, claimed), "retry");
     assert.ok(r.log.names().includes("job.retry-budget.error"));
   });
 });
@@ -372,27 +524,24 @@ describe("runJob follow-ups and preflight", () => {
     assert.deepEqual(await r.store.list({ states: ["queued"] }), []);
   });
 
-  it("without an outbox, enqueues before finishing and only while the lease holds", async () => {
+  it("hands the follow-ups to the one finish call and never enqueues them separately", async () => {
     const r = rig(() =>
       Promise.resolve({ kind: "done", summary: "passed", followUps: [followUp] }),
     );
     const order: string[] = [];
-    const plain = {
-      heartbeat: r.store.heartbeat.bind(r.store),
-      fail: r.store.fail.bind(r.store),
-      requeueWithoutAttempt: r.store.requeueWithoutAttempt.bind(r.store),
-      enqueue: (job: Parameters<MemoryJobStore["enqueue"]>[0]) => {
+    const spy = Object.assign(Object.create(r.store) as MemoryJobStore, {
+      enqueue: () => {
         order.push("enqueue");
-        return r.store.enqueue(job);
+        return Promise.reject(new Error("follow-ups must not be a separate enqueue"));
       },
       finish: (...args: Parameters<MemoryJobStore["finish"]>) => {
-        order.push("finish");
+        order.push(`finish+${String((args[2] ?? []).length)}`);
         return r.store.finish(...args);
       },
-    };
+    });
     const claimed = await r.claim();
-    assert.equal(await runJob(r.deps({ store: plain }), claimed), "done");
-    assert.deepEqual(order, ["enqueue", "finish"]);
+    assert.equal(await runJob(r.deps({ store: spy }), claimed), "done");
+    assert.deepEqual(order, ["finish+1"]);
   });
 
   it("rejects malformed follow-ups as a handler error", () => {
