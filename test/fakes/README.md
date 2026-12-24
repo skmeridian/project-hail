@@ -8,5 +8,6 @@ A fake implements the same interface as the real adapter and stays deliberately 
 | ----------- | -------- | ------------------------------------------------------ |
 | `clock.ts`  | `Clock`  | Manual time; timers fire only on `advance`.            |
 | `logger.ts` | `Logger` | Records events in memory; `child` shares the same log. |
+| `jobStore.ts` | `JobStore` | Same rules as the Postgres store; runs the same suite (`test/core/suites/jobStore.suite.ts`). |
 
 Fakes for the stores, the code host and the process host are added by the modules that implement those interfaces.
