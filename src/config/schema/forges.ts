@@ -1,0 +1,76 @@
+import { z } from "zod";
+import { count, duration, httpUrl, positiveInt, secretRef, text } from "./primitives.js";
+
+/** The code-host products a forge entry may name. Mirrors `ForgeKind` in the forge contract. */
+export const FORGE_KINDS = ["github", "gitlab", "azure-devops", "bitbucket", "gitea"] as const;
+
+/**
+ * How Hail proves its identity to one forge. Every credential is a secret
+ * reference; the token itself never appears in configuration.
+ *
+ * - `app`: an installed application with a private key (short-lived tokens).
+ * - `token`: an access token of a bot account (personal, project, group,
+ *   workspace or repository token, or an app password with `username`).
+ * - `service-principal`: a directory application with a client secret.
+ */
+const forgeAuth = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("app"),
+    app_id: z.union([positiveInt, secretRef]),
+    private_key: secretRef,
+    installation_id: z.union([positiveInt, secretRef]).optional(),
+  }),
+  z.strictObject({
+    type: z.literal("token"),
+    token: secretRef,
+    username: text.optional(),
+  }),
+  z.strictObject({
+    type: z.literal("service-principal"),
+    tenant_id: z.union([text, secretRef]),
+    client_id: z.union([text, secretRef]),
+    client_secret: secretRef,
+  }),
+]);
+
+/** Inbound webhooks for one forge. A secret is mandatory while they are enabled: an unverifiable request is never parsed. */
+const webhook = z
+  .strictObject({
+    enabled: z.boolean().default(true),
+    secret: secretRef.optional(),
+  })
+  .prefault({});
+
+/** The polling ingest: the forge-neutral baseline where inbound webhooks cannot be received. */
+const polling = z
+  .strictObject({
+    enabled: z.boolean().default(false),
+    interval: duration.default("2m"),
+    lookback: duration.default("1h"),
+  })
+  .prefault({});
+
+/** Pacing of calls to the forge, so the bot stays inside the forge's limits. */
+const pacing = z
+  .strictObject({
+    /** Minimum gap between two writes. */
+    write_spacing: duration.default("1s"),
+    /** Stop spending the rate limit on optional reads below this many remaining calls. */
+    min_remaining: count.default(100),
+  })
+  .prefault({});
+
+/** One forge instance. One installation may serve several, cloud or self-hosted. */
+export const forge = z.strictObject({
+  kind: z.enum(FORGE_KINDS),
+  /** The API base URL of a self-hosted instance. Omitted: the vendor's cloud. */
+  base_url: httpUrl.optional(),
+  auth: forgeAuth,
+  /** The bot account's login, needed to recognise its own activity and for `reviewer` consent. */
+  bot_login: text.optional(),
+  /** A human account's token, used only where a forge or an external reviewer ignores bot accounts. */
+  operator_token: secretRef.optional(),
+  webhook,
+  polling,
+  pacing,
+});

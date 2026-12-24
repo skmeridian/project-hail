@@ -1,0 +1,148 @@
+import { z } from "zod";
+import { argv, count, duration, glob, globs, namedCommand, size, text } from "./primitives.js";
+
+/** Check names Hail publishes on a pull request, so branch protection can require them. */
+const publish = z
+  .strictObject({
+    enabled: z.boolean().default(true),
+    review: text.default("hail/review"),
+    gate: text.default("hail/gate"),
+  })
+  .prefault({});
+
+/** Automatic re-runs of failed checks, decided by rule. */
+const rerun = z
+  .strictObject({
+    /** Re-runs of a check that failed for an infrastructure reason, was cancelled or timed out. */
+    infrastructure: count.default(2),
+    /** Checks known to be flaky; each is re-run once before it counts as a failure. */
+    flaky: globs.default([]),
+  })
+  .prefault({});
+
+/**
+ * Checks: which must be green, how long to wait, and what the host runs
+ * itself. A required check that never reported is missing, and missing is
+ * not green.
+ */
+export const checks = z
+  .strictObject({
+    /** Check names or globs required in addition to the forge's own required checks. */
+    required: globs.default([]),
+    /** Checks that never block, even when the forge requires them. */
+    ignore: globs.default([]),
+    /** Read the forge's branch protection for its required checks, where it can be read. */
+    use_branch_protection: z.boolean().default(true),
+    /** Treat a head with no required check at all as green. Off by default. */
+    allow_no_checks: z.boolean().default(false),
+    /** How long a thread waits for pending checks before it stops with one notice. */
+    wait_timeout: duration.default("1h"),
+    rerun,
+    /** The most log text of a failing check handed to the fixer. */
+    failure_log_limit: size.default("32KB"),
+    publish,
+    /** Commands the host runs once in a fresh workspace, such as installing dependencies. */
+    setup: z.array(namedCommand).default([]),
+    /** Commands the host runs to verify a fix before pushing, such as lint and tests. */
+    commands: z.array(namedCommand).default([]),
+  })
+  .prefault({});
+
+/** How the merge is written. */
+export const MERGE_STRATEGIES = ["squash", "merge", "rebase", "fast-forward"] as const;
+
+/** Who performs the merge and how. */
+export const MERGE_MODES = ["direct", "auto-merge", "queue", "manual", "dry-run"] as const;
+
+/** Placeholders a commit template may use. */
+export const MERGE_TEMPLATE_FIELDS = ["number", "repo", "title", "author", "head_sha"] as const;
+
+const template = z
+  .string()
+  .min(1)
+  .refine(
+    (value) =>
+      [...value.matchAll(/\{([^{}]*)\}/gu)].every((match) =>
+        (MERGE_TEMPLATE_FIELDS as readonly string[]).includes(match[1] ?? ""),
+      ),
+    `may only use the placeholders ${MERGE_TEMPLATE_FIELDS.map((name) => `{${name}}`).join(", ")}`,
+  );
+
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+const clockTime = z
+  .string()
+  .regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u, 'must be a time such as "09:30"');
+
+/** A weekly period in which merging is allowed. `to` earlier than `from` runs past midnight. */
+const window = z.strictObject({
+  days: z.array(z.enum(DAYS)).min(1),
+  from: clockTime,
+  to: clockTime,
+});
+
+/** A period in which nothing merges. */
+const freeze = z
+  .strictObject({
+    from: z.iso.datetime({ offset: true }),
+    to: z.iso.datetime({ offset: true }),
+    reason: text,
+  })
+  .refine((value) => Date.parse(value.from) < Date.parse(value.to), {
+    message: "from must be before to",
+  });
+
+/** The merge: the single most guarded side effect. */
+export const merge = z
+  .strictObject({
+    strategy: z.enum(MERGE_STRATEGIES).default("squash"),
+    /**
+     * `direct`: merge through the API with the expected head. `auto-merge`:
+     * arm the forge's own auto-merge. `queue`: use the forge's merge queue.
+     * `manual`: only mark the pull request ready; a human merges. `dry-run`:
+     * log what would happen.
+     */
+    mode: z.enum(MERGE_MODES).default("direct"),
+    /** Commit title and body. Omitted: the forge's default. */
+    title_template: template.optional(),
+    body_template: template.optional(),
+    co_author_trailers: z.boolean().default(true),
+    /** Delete the head branch after the merge. Never a branch another open pull request targets. */
+    delete_branch: z.boolean().default(false),
+    /** Label that marks a pull request ready in `manual` mode. */
+    ready_label: text.optional(),
+    /** When merging is allowed. Empty: always. */
+    windows: z.array(window).default([]),
+    /** IANA time zone the windows are in. */
+    timezone: text.default("UTC"),
+    freeze: z.array(freeze).default([]),
+    /** Close issues the pull request says it resolves. */
+    close_linked_issues: z.boolean().default(false),
+    /** Post one notice when the default branch goes red after a merge. Hail never reverts by itself. */
+    notify_on_red_default_branch: z.boolean().default(false),
+  })
+  .prefault({});
+
+/** A lockfile is regenerated by a command, never merged as text. */
+const lockfile = z.strictObject({
+  path: glob,
+  regenerate: argv,
+  timeout: duration.default("10m"),
+});
+
+/**
+ * Base drift. An update is always a merge of the base into the head: never a
+ * rebase, never a force-push.
+ */
+export const sync = z
+  .strictObject({
+    /** `merge-base`: the host updates the branch. `require-human`: one notice asks a human. `never`: leave it. */
+    policy: z.enum(["merge-base", "require-human", "never"]).default("merge-base"),
+    /** The head must contain the base tip before a merge. */
+    require_up_to_date: z.boolean().default(false),
+    /** Hand a real content conflict to the `resolve` role. */
+    resolve_conflicts: z.boolean().default(true),
+    max_attempts: count.default(3),
+    backoff: duration.default("10m"),
+    lockfiles: z.array(lockfile).default([]),
+  })
+  .prefault({});
