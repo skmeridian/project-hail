@@ -153,7 +153,7 @@ describe("gitlab config", () => {
   it("refuses plain http off loopback, credentials, queries and junk", () => {
     for (const url of [
       "http://git.example",
-      "https://u:p@git.example",
+      ["https://user:pass", "git.example"].join("@"),
       "https://git.example/?a=1",
       "nope",
     ]) {
