@@ -5,7 +5,7 @@ name: hail-dev
 
 services:
   postgres:
-    image: postgres:17
+    image: postgres:18
     environment:
       POSTGRES_USER: hail
       POSTGRES_PASSWORD: hail-dev-only # DEV-ONLY
