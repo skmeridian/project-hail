@@ -20,6 +20,14 @@ export interface GitAuth {
 /** Options for one `git` invocation. */
 export interface GitRunOptions {
   readonly cwd: string;
+  /**
+   * The repository to operate on, named explicitly. When set, git does not
+   * discover a repository from `cwd`, so a `.git` an agent left in a working
+   * tree is never opened by the host.
+   */
+  readonly gitDir?: string;
+  /** The working tree that goes with `gitDir`. */
+  readonly workTree?: string;
   /** Present only on operations that talk to the remote. */
   readonly auth?: GitAuth;
   /** True for clone, fetch, push and ls-remote: a failure is then worth retrying. */
@@ -147,6 +155,10 @@ const HARDENING: readonly string[] = [
   "advice.detachedHead=false",
   "-c",
   "commit.gpgsign=false",
+  "-c",
+  "http.sslVerify=true",
+  "-c",
+  `core.attributesFile=${NO_FILE}`,
 ];
 
 /**
@@ -158,13 +170,15 @@ const HARDENING: readonly string[] = [
  */
 export function buildGitEnv(
   hostEnv: Readonly<Record<string, string | undefined>>,
-  options: Pick<GitRunOptions, "auth" | "identity" | "env">,
+  options: Pick<GitRunOptions, "auth" | "identity" | "env" | "gitDir" | "workTree">,
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(hostEnv)) {
     if (value !== undefined && INHERITED.has(name.toLowerCase())) env[name] = value;
   }
   Object.assign(env, options.env ?? {});
+  if (options.gitDir !== undefined) env["GIT_DIR"] = options.gitDir;
+  if (options.workTree !== undefined) env["GIT_WORK_TREE"] = options.workTree;
   env["GIT_TERMINAL_PROMPT"] = "0";
   env["GCM_INTERACTIVE"] = "never";
   env["GIT_CONFIG_NOSYSTEM"] = "1";

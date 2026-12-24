@@ -3,6 +3,7 @@ import { copyFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 import type { Clock } from "../core/types.js";
+import { assertSealed, readAgentHead } from "./agentRepo.js";
 import type { GitRunner } from "./git.js";
 import type {
   ApplyOutcome,
@@ -27,9 +28,11 @@ export interface CaptureOptions {
  * uncommitted, untracked and not ignored) becomes one patch against the
  * commit the run started on.
  *
- * The capture does not disturb the workspace. It stages into a scratch
- * index in the job's temporary directory, so the real index, the working
- * tree and the branch stay exactly as the agent left them.
+ * The capture does not disturb the workspace. It reads the working tree
+ * through the host's git directory and stages into a scratch index in the
+ * job's temporary directory, so the working tree and the agent's own
+ * repository stay exactly as the agent left them. The agent's repository is
+ * not opened with git.
  */
 export async function captureWork(
   options: CaptureOptions,
@@ -39,14 +42,17 @@ export async function captureWork(
 ): Promise<CaptureOutcome> {
   const { git } = options;
   const index = path.join(workspace.tempDir, `capture-${randomBytes(6).toString("hex")}.index`);
+  await assertSealed(workspace.gitDir, workspace.gitDirSeal);
   const local = {
-    cwd: workspace.path,
+    cwd: workspace.container,
+    gitDir: workspace.gitDir,
+    workTree: workspace.path,
     env: { GIT_INDEX_FILE: index },
     ...(signal === undefined ? {} : { signal }),
   };
   try {
     // Starting from the real index means only changed files are hashed again.
-    await copyFile(path.join(workspace.path, ".git", "index"), index).catch(() => undefined);
+    await copyFile(path.join(workspace.gitDir, "index"), index).catch(() => undefined);
     await git.run(["add", "--all"], local);
     const tree = await git.text(["write-tree"], local);
     const patch = (
@@ -70,9 +76,7 @@ export async function captureWork(
     const saved = await options.artifacts.savePreservedWork({
       threadKey: workspace.threadKey,
       baseSha: workspace.headSha,
-      localHead: await git.text(["rev-parse", "--verify", "HEAD^{commit}"], {
-        cwd: workspace.path,
-      }),
+      localHead: (await readAgentHead(workspace.path)).sha ?? workspace.headSha,
       patch,
       reason,
       createdAt: options.clock.now(),
@@ -96,10 +100,20 @@ export async function applyPreservedWork(
   work: Pick<PreservedWork, "baseSha" | "patch">,
   signal?: AbortSignal,
 ): Promise<ApplyOutcome> {
-  const local = { cwd: workspace.path, ...(signal === undefined ? {} : { signal }) };
+  await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+  // The working tree is the current directory because `git apply` edits
+  // files relative to it; the repository is still named explicitly.
+  const local = {
+    cwd: workspace.path,
+    gitDir: workspace.gitDir,
+    workTree: workspace.path,
+    ...(signal === undefined ? {} : { signal }),
+  };
   const head = await git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
+  const agentHead = (await readAgentHead(workspace.path)).sha;
   const dirty = (await git.run(["status", "--porcelain"], local)).stdout.length > 0;
-  if (head !== work.baseSha || dirty) return { kind: "base-mismatch" };
+  if (head !== work.baseSha || agentHead !== work.baseSha || dirty)
+    return { kind: "base-mismatch" };
   const apply = ["apply", "--whitespace=nowarn", "--binary"];
   // Any refusal, including a damaged patch, means "do not apply"; nothing was changed yet.
   const check = await git.run([...apply, "--check", "-"], {

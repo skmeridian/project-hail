@@ -19,6 +19,7 @@ const file = (path: string, overrides: Partial<PushedFile> = {}): PushedFile => 
   path,
   status: "modified",
   mode: "100644",
+  oldMode: "100644",
   bytes: 10,
   addedLines: 1,
   deletedLines: 0,
@@ -33,9 +34,9 @@ const facts = (overrides: Partial<PushFacts> = {}): PushFacts => ({
   descendsFromRemote: true,
   branch: "topic",
   expectedBranch: "topic",
-  gitDirChanged: false,
   files: [file("src/widget.ts")],
   secrets: [],
+  disableMarkers: [],
   ...overrides,
 });
 
@@ -52,12 +53,11 @@ describe("evaluatePushPolicy", () => {
     );
   });
 
-  it("refuses rewritten history, a wrong branch and a changed git directory", () => {
+  it("refuses rewritten history and a wrong branch", () => {
     assert.deepEqual(rules(facts({ descendsFromStart: false })), ["history-rewritten:refuse"]);
     assert.deepEqual(rules(facts({ descendsFromRemote: false })), ["history-rewritten:refuse"]);
     assert.deepEqual(rules(facts({ branch: "other" })), ["wrong-branch:refuse"]);
     assert.deepEqual(rules(facts({ branch: null })), ["wrong-branch:refuse"]);
-    assert.deepEqual(rules(facts({ gitDirChanged: true })), ["git-dir-changed:refuse"]);
   });
 
   it("refuses a secret-shaped literal and reports where, never what", () => {
@@ -117,12 +117,36 @@ describe("evaluatePushPolicy", () => {
     assert.deepEqual(rules(facts({ files: [file("vendor/.GIT/config")] })), [
       "git-internal-path:refuse",
     ]);
-    assert.deepEqual(rules(facts({ files: [file("link", { mode: "120000" })] })), [
+    const added = { status: "added", oldMode: null } as const;
+    assert.deepEqual(rules(facts({ files: [file("link", { ...added, mode: "120000" })] })), [
       "special-file:needs-human",
     ]);
-    assert.deepEqual(rules(facts({ files: [file("vendor/lib", { mode: "160000" })] })), [
+    assert.deepEqual(rules(facts({ files: [file("vendor/lib", { ...added, mode: "160000" })] })), [
       "special-file:needs-human",
     ]);
+  });
+
+  it("routes added skip markers and early returns in tests to a human", () => {
+    const marker = { path: "test/a.test.ts", line: 4 };
+    assert.deepEqual(rules(facts({ files: [file("test/a.test.ts")], disableMarkers: [marker] })), [
+      "test-disabled:needs-human",
+    ]);
+    // The same text outside the test paths is ordinary code.
+    assert.deepEqual(rules(facts({ disableMarkers: [{ path: "src/widget.ts", line: 4 }] })), []);
+  });
+
+  it("flags a changed file mode", () => {
+    assert.deepEqual(rules(facts({ files: [file("scripts/run.sh", { mode: "100755" })] })), [
+      "mode-changed:needs-human",
+    ]);
+    assert.deepEqual(
+      rules(
+        facts({
+          files: [file("scripts/new.sh", { status: "added", oldMode: null, mode: "100755" })],
+        }),
+      ),
+      [],
+    );
   });
 
   it("enforces the size caps", () => {
@@ -171,7 +195,7 @@ describe("scanAddedLines", () => {
       "+const also = 2;",
       "",
     ].join("\r\n");
-    assert.deepEqual(scanAddedLines(patch), [
+    assert.deepEqual(scanAddedLines(patch).secrets, [
       { path: "src/config.ts", line: 6, kind: "assigned-secret" },
     ]);
   });
@@ -186,8 +210,33 @@ describe("scanAddedLines", () => {
       `+${secretLine}`,
       "",
     ].join("\n");
-    assert.deepEqual(scanAddedLines(patch), [
+    assert.deepEqual(scanAddedLines(patch).secrets, [
       { path: "notes.txt", line: 3, kind: "assigned-secret" },
     ]);
+  });
+
+  it("finds the ways a test is switched off, and not ordinary lines", () => {
+    const added = [
+      'it.skip("works", () => {',
+      "describe.only('widgets', () => {",
+      "  xit('later', () => {});",
+      "    return;",
+      "@pytest.mark.skip(reason='later')",
+      "  t.Skip()",
+      "#[ignore]",
+      'it("works", () => {',
+      "  return value;",
+      "const skipped = 1;",
+    ];
+    const header = [
+      "--- a/test/a.test.ts",
+      "+++ b/test/a.test.ts",
+      `@@ -0,0 +1,${String(added.length)} @@`,
+    ];
+    const patch = header.concat(added.map((line) => `+${line}`)).join("\n");
+    assert.deepEqual(
+      scanAddedLines(patch).disableMarkers.map((marker) => marker.line),
+      [1, 2, 3, 4, 5, 6, 7],
+    );
   });
 });

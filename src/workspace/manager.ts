@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Clock, Logger, ResourceTracker } from "../core/types.js";
 import type { MirrorCache } from "./cache.js";
 import { readStamp } from "./cache.js";
+import { resetGitDirConfig, sealGitDir, writeAgentRepo } from "./agentRepo.js";
 import type { GitAuth, GitRunner } from "./git.js";
 import type { KeyedLock, ReleaseLock } from "./lock.js";
 import type { WorkRootLayout } from "./paths.js";
@@ -110,7 +111,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
       await makeScratch(container);
       const fromCache = await this.populate(request, container);
       return {
-        workspace: this.describe(request, container, record.id, false, fromCache),
+        workspace: await this.describe(request, container, record.id, false, fromCache),
         release,
       };
     } catch (error) {
@@ -140,14 +141,18 @@ export class GitWorkspaceManager implements WorkspaceManager {
       const repoDir = path.join(container, "repo");
       let resourceId = await readStamp(stamp);
       let reused = false;
-      if (resourceId !== null && (await pathExists(path.join(repoDir, ".git")))) {
+      const gitDir = path.join(container, "git");
+      if (resourceId !== null && (await pathExists(path.join(gitDir, "HEAD")))) {
         try {
           await tracker.extend(resourceId, expiresAt);
-          // The checkout's lock is held, so lock files and worktree records
-          // left by a killed process are stale and safe to drop.
-          await clearStaleGitLocks(path.join(repoDir, ".git"));
-          await this.options.git.run(["worktree", "prune"], { cwd: repoDir });
-          await this.refresh(request, repoDir);
+          // The checkout's lock is held: old lock files and worktree records
+          // left by a killed process are dropped.
+          // Nothing written there since the last job is trusted: start from the host's own configuration.
+          await resetGitDirConfig(gitDir);
+          await clearStaleGitLocks(gitDir, clock.now());
+          await this.options.git.run(["worktree", "prune"], { cwd: container, gitDir });
+          await mkdir(repoDir, { recursive: true });
+          await this.refresh(request, container);
           reused = true;
         } catch (error) {
           if (error instanceof HeadMovedError || request.signal?.aborted === true) throw error;
@@ -175,7 +180,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
         fromCache = await this.populate(request, container);
       }
       return {
-        workspace: this.describe(request, container, resourceId ?? "", reused, fromCache),
+        workspace: await this.describe(request, container, resourceId ?? "", reused, fromCache),
         release,
       };
     } catch (error) {
@@ -184,39 +189,57 @@ export class GitWorkspaceManager implements WorkspaceManager {
     }
   }
 
-  /** Makes `<container>/repo` a checkout of the requested head. Returns whether the cache supplied the objects. */
+  /**
+   * Makes `<container>/git` the host's git directory and `<container>/repo`
+   * a working tree of the requested head. Returns whether the cache
+   * supplied the objects.
+   */
   private async populate(request: WorkspaceRequest, container: string): Promise<boolean> {
     const { git, cache } = this.options;
-    const repoDir = path.join(container, "repo");
-    const auth = authOf(request);
+    const gitDir = path.join(container, "git");
     const signal = request.signal === undefined ? {} : { signal: request.signal };
-    const fromCache = await cache.cloneInto(request.repo, auth, repoDir, request.signal);
+    const fromCache = await cache.cloneInto(request.repo, authOf(request), gitDir, request.signal);
     if (!fromCache) {
-      await git.run(["init", "--quiet", "--", repoDir], { cwd: container, ...signal });
-      await git.run(["remote", "add", "origin", request.remoteUrl], { cwd: repoDir, ...signal });
+      await git.run(["init", "--bare", "--quiet", "--", gitDir], { cwd: container, ...signal });
     }
-    await this.refresh(request, repoDir);
+    // The host writes the whole configuration itself; nothing is inherited from a clone.
+    await resetGitDirConfig(gitDir);
+    await mkdir(path.join(container, "repo"), { recursive: true });
+    await this.refresh(request, container);
     return fromCache;
   }
 
   /**
    * Fetches the head, proves it is the requested commit, and checks it out
    * on the head branch with a clean tree. Throws {@link HeadMovedError} when
-   * the remote has a different commit.
+   * the remote has a different commit. Every call names the host's git
+   * directory, so nothing in the working tree is ever opened as a repository.
    */
-  private async refresh(request: WorkspaceRequest, repoDir: string): Promise<void> {
-    const { git } = this.options;
+  private async refresh(request: WorkspaceRequest, container: string): Promise<void> {
+    const { git, layout } = this.options;
+    const repoDir = path.join(container, "repo");
     const signal = request.signal === undefined ? {} : { signal: request.signal };
-    const local = { cwd: repoDir, ...signal };
+    const local = {
+      cwd: container,
+      gitDir: path.join(container, "git"),
+      workTree: repoDir,
+      ...signal,
+    };
     const source = request.headRef ?? `refs/heads/${request.branch}`;
     const remote = { ...local, auth: authOf(request), transfer: true };
     try {
-      await git.run(["fetch", "--no-tags", "--force", "origin", `+${source}:${HEAD_REF}`], remote);
+      await git.run(
+        ["fetch", "--no-tags", "--force", "--", request.remoteUrl, `+${source}:${HEAD_REF}`],
+        remote,
+      );
     } catch (error) {
       // Only a remote that answers "no such ref" proves the head is gone.
       // Any other failure stays a failure, so an outage never ends a job quietly.
       const listed = await git
-        .run(["ls-remote", "--exit-code", "origin", source], { ...remote, okExitCodes: [0, 2] })
+        .run(["ls-remote", "--exit-code", "--", request.remoteUrl, source], {
+          ...remote,
+          okExitCodes: [0, 2],
+        })
         .catch(() => null);
       if (listed?.exitCode === 2) throw new HeadMovedError(request.headSha, null);
       throw error;
@@ -224,7 +247,9 @@ export class GitWorkspaceManager implements WorkspaceManager {
     const tip = await git.text(["rev-parse", "--verify", `${HEAD_REF}^{commit}`], local);
     if (tip !== request.headSha) throw new HeadMovedError(request.headSha, tip);
 
-    // Whatever an earlier job left (a half merge, stray files) is thrown away.
+    // The repository an earlier agent used is thrown away, never reused or read.
+    await removeTree(layout.root, path.join(repoDir, ".git"));
+    // Whatever an earlier job left (a half merge, stray files) is thrown away too.
     if (await git.test(["rev-parse", "--verify", "--quiet", "HEAD"], local)) {
       await git.run(["reset", "--hard", "--quiet"], local);
     }
@@ -236,15 +261,16 @@ export class GitWorkspaceManager implements WorkspaceManager {
     if (head !== request.headSha || branch !== request.branch) {
       throw new Error("the workspace is not at the requested head after checkout");
     }
+    await writeAgentRepo(container, request.branch, request.headSha);
   }
 
-  private describe(
+  private async describe(
     request: WorkspaceRequest,
     container: string,
     resourceId: string,
     reused: boolean,
     fromCache: boolean,
-  ): Workspace {
+  ): Promise<Workspace> {
     this.options.log.event("workspace.acquired", {
       thread: request.threadKey,
       mode: this.options.policy.mode,
@@ -254,6 +280,8 @@ export class GitWorkspaceManager implements WorkspaceManager {
     return {
       path: path.join(container, "repo"),
       container,
+      gitDir: path.join(container, "git"),
+      gitDirSeal: await sealGitDir(path.join(container, "git")),
       homeDir: path.join(container, "home"),
       tempDir: path.join(container, "tmp"),
       repo: request.repo,

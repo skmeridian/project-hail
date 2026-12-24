@@ -15,7 +15,7 @@ import type {
 } from "../../../src/workspace/types.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import type { Origin, TempRoot } from "./harness.js";
-import { MemoryTracker, systemClock, TEST_IDENTITY } from "./harness.js";
+import { memoryAdvisory, MemoryTracker, systemClock, TEST_IDENTITY } from "./harness.js";
 
 /** A permissive policy with the path rules a typical repository would configure. */
 export const TEST_POLICY: PushPolicy = {
@@ -61,7 +61,7 @@ export async function makeHostRig(root: TempRoot, origin: Origin, name: string):
   const shared = {
     git: root.git,
     layout,
-    lock: new KeyedLock(),
+    lock: new KeyedLock(memoryAdvisory()),
     tracker,
     clock: systemClock,
     log,

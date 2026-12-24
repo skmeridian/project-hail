@@ -23,6 +23,7 @@ import type { PushViolation } from "./policy.js";
 
 export type { CommitIdentity, GitAuth } from "./git.js";
 export type {
+  LineRef,
   LockfileRule,
   PushedFile,
   PushFacts,
@@ -85,8 +86,24 @@ export interface WorkspaceRequest {
 
 /** A prepared checkout. */
 export interface Workspace {
-  /** The working tree: the directory an agent runs in. */
+  /**
+   * The working tree: the directory an agent runs in. It holds a throwaway
+   * repository of its own (`.git`) so the agent can commit; the host never
+   * opens that repository with git.
+   */
   readonly path: string;
+  /**
+   * The host's git directory, outside the working tree. Every host git call
+   * names it explicitly, so configuration, hooks, filters or merge drivers
+   * an agent writes into its own repository are never read by host git.
+   */
+  readonly gitDir: string;
+  /**
+   * A digest of the host git directory's configuration, hooks and
+   * attributes, taken when the workspace was prepared. It is checked before
+   * every host git operation; a mismatch means the directory is not trusted.
+   */
+  readonly gitDirSeal: string;
   /** The directory registered in the ledger. It holds the working tree and host-only scratch files. */
   readonly container: string;
   /**
@@ -215,8 +232,6 @@ export type MergePrediction =
 export interface PushRequest {
   /** Fresh credentials: a token issued at claim time may have expired by now. */
   readonly auth: GitAuth;
-  /** The git directory fingerprint taken before the agent ran. */
-  readonly gitDirFingerprint: string;
   /**
    * The remote head the push builds on. Defaults to the commit the workspace
    * was checked out at; set it after `mergeRemoteHead` brought in a newer one.
@@ -240,10 +255,21 @@ export type PushOutcome =
 /**
  * Git operations the host performs on a workspace. Agents never push and
  * never merge the base: they commit locally and the host does the rest.
+ * Every operation runs in the host's own git directory and first checks its
+ * seal, throwing `WorkspaceTamperedError` on a mismatch (`push` reports it
+ * as a refusal instead).
  * History only grows: merges, never rebases; plain pushes, never forced.
  */
 export interface HostGit {
-  /** The commit checked out now. */
+  /**
+   * Brings the commits an agent made in its own repository into the host's
+   * git directory: the agent's head is read as data, its new objects are
+   * re-packed and verified, and the host's branch is moved to it. Every
+   * other operation here does this first, so calling it is only needed to
+   * learn the agent's head. Returns null when that head cannot be read.
+   */
+  adopt(workspace: Workspace, signal?: AbortSignal): Promise<Sha | null>;
+  /** The commit the host's branch is at, after adopting the agent's commits. */
   head(workspace: Workspace, signal?: AbortSignal): Promise<Sha>;
   /**
    * Commits added to the branch since the workspace was checked out, newest
@@ -254,7 +280,7 @@ export interface HostGit {
   remoteHead(workspace: Workspace, auth: GitAuth, signal?: AbortSignal): Promise<Sha | null>;
   /** Merges two commits in memory. Used to decide whether a conflict needs an agent at all. */
   predictMerge(
-    repoDir: string,
+    workspace: Workspace,
     ours: Sha,
     theirs: Sha,
     signal?: AbortSignal,
@@ -318,3 +344,20 @@ export type ApplyOutcome =
   | { readonly kind: "applied" }
   | { readonly kind: "base-mismatch" }
   | { readonly kind: "does-not-apply" };
+
+/**
+ * A push was sent, then failed or was aborted, and the remote could not be
+ * read afterwards: whether the commits arrived is unknown. It is not a
+ * failed push. The retry reads the remote head first and finds either
+ * `nothing-to-push` (it arrived) or pushes again (it did not).
+ */
+export class PushOutcomeUnknownError extends Error implements ClassifiedError {
+  readonly retryClass = "transient" as const;
+  /** The commit that may or may not be on the remote. */
+  readonly head: Sha;
+  constructor(head: Sha, options?: ErrorOptions) {
+    super("the outcome of a push is unknown; read the remote head before retrying", options);
+    this.name = "PushOutcomeUnknownError";
+    this.head = head;
+  }
+}

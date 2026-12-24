@@ -8,6 +8,8 @@ export interface PushedFile {
   readonly status: "added" | "modified" | "deleted" | "type-changed";
   /** Git file mode after the change (`100644`, `120000` for a link, `160000` for a submodule); null when deleted. */
   readonly mode: string | null;
+  /** Git file mode before the change; null when added. */
+  readonly oldMode: string | null;
   /** Size of the new content in bytes; 0 when deleted. */
   readonly bytes: number;
   /** Lines added and removed; null for binary content. */
@@ -21,6 +23,12 @@ export interface SecretHit {
   /** Line number in the new file. */
   readonly line: number;
   readonly kind: SecretKind;
+}
+
+/** A line of a file after the change. */
+export interface LineRef {
+  readonly path: string;
+  readonly line: number;
 }
 
 /**
@@ -42,11 +50,11 @@ export interface PushFacts {
   /** The branch checked out now, or null for a detached head. */
   readonly branch: string | null;
   readonly expectedBranch: string;
-  /** True when the git directory's configuration or hooks changed since the run started. */
-  readonly gitDirChanged: boolean;
   /** Files that differ between `remoteHead` and `newHead`. */
   readonly files: readonly PushedFile[];
   readonly secrets: readonly SecretHit[];
+  /** Added lines that look like a way to switch a test off (skip, only, an early return). */
+  readonly disableMarkers: readonly LineRef[];
 }
 
 /** A lockfile and the manifests that justify changing it. Names are file names, matched in any directory. */
@@ -73,6 +81,9 @@ export type PushRule =
   | "history-rewritten"
   | "wrong-branch"
   | "git-dir-changed"
+  | "unreadable-head"
+  | "test-disabled"
+  | "mode-changed"
   | "git-internal-path"
   | "secret-literal"
   | "protected-path"
@@ -133,13 +144,6 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
       detail: "the workspace is not on the pull request branch",
     });
   }
-  if (facts.gitDirChanged) {
-    found.push({
-      rule: "git-dir-changed",
-      action: "refuse",
-      detail: "git configuration or hooks changed during the run",
-    });
-  }
   for (const hit of facts.secrets) {
     found.push({
       rule: "secret-literal",
@@ -153,6 +157,16 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
   const isProtected = pathMatcher(policy.protectedPaths);
   const isTest = pathMatcher(policy.testPaths);
   const changedNames = facts.files.map((file) => file.path);
+  for (const marker of facts.disableMarkers) {
+    if (!isTest(marker.path)) continue;
+    found.push({
+      rule: "test-disabled",
+      action: "needs-human",
+      path: marker.path,
+      line: marker.line,
+      detail: "an added line may switch a test off (skip, only or an early return)",
+    });
+  }
   let changedLines = 0;
   for (const file of facts.files) {
     changedLines += (file.addedLines ?? 0) + (file.deletedLines ?? 0);
@@ -189,6 +203,14 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
           detail: "lines were removed from an existing test",
         });
       }
+    }
+    if (file.oldMode !== null && file.mode !== null && file.oldMode !== file.mode) {
+      found.push({
+        rule: "mode-changed",
+        action: "needs-human",
+        ...at,
+        detail: "the mode of a file changed",
+      });
     }
     if (file.mode === "120000" || file.mode === "160000") {
       found.push({
