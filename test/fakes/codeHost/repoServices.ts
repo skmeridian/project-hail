@@ -1,0 +1,350 @@
+import { timingSafeEqual } from "node:crypto";
+
+import { HostError } from "../../../src/forge/types.js";
+import type { Checks, CiPipelines, Comments, EditHistory } from "../../../src/forge/types.js";
+import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
+import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
+import { copy, settled } from "./world.js";
+import type { World } from "./world.js";
+
+/** The header the fake's webhook source reads its shared secret from. */
+export const FAKE_WEBHOOK_HEADER = "x-fake-webhook-secret";
+
+/** Conversation comments, oldest first. Posting records which identity wrote the comment. */
+export function fakeComments(world: World): Comments {
+  return settled<Comments>({
+    post: (target, body, options) => {
+      world.enter("comments.post", target, body, options);
+      const comment = {
+        id: world.nextId("comment"),
+        author: world.actor(options?.as),
+        body,
+        createdAt: world.now(),
+      };
+      world.commentsOf(target).push(comment);
+      return Promise.resolve(copy(comment));
+    },
+    list: (target, options) => {
+      world.enter("comments.list", target, options);
+      const since = options?.since;
+      const all = world.commentsOf(target);
+      return Promise.resolve(
+        copy(
+          since === undefined
+            ? all
+            : all.filter(
+                (entry) => Date.parse(entry.updatedAt ?? entry.createdAt) >= Date.parse(since),
+              ),
+        ),
+      );
+    },
+    get: (repo, commentId, target) => {
+      world.enter("comments.get", repo, commentId, target);
+      const lists =
+        target === undefined ? [...world.repo(repo).comments.values()] : [world.commentsOf(target)];
+      const found = lists.flat().find((entry) => entry.id === commentId);
+      return Promise.resolve(found === undefined ? null : copy(found));
+    },
+  });
+}
+
+/** Labels with idempotent add and remove; `add` stamps the time for `EditHistory.labelAddedAt`. */
+export function fakeLabels(world: World): Labels {
+  return settled<Labels>({
+    list: (target) => {
+      world.enter("labels.list", target);
+      return Promise.resolve([...world.labelsOf(target).get()]);
+    },
+    add: (target, labels) => {
+      world.enter("labels.add", target, labels);
+      const live = world.labelsOf(target);
+      const fresh = labels.filter((label) => !live.get().includes(label));
+      if (fresh.length === 0) return Promise.resolve();
+      const defs = world.repo(target.repo).labelDefs;
+      for (const label of fresh) if (!defs.has(label)) defs.set(label, { color: "ededed" });
+      live.set([...live.get(), ...new Set(fresh)]);
+      if (target.kind === "pr") {
+        const at = world.now();
+        for (const label of fresh) world.pr(target).labelAddedAt.set(label, at);
+      }
+      return Promise.resolve();
+    },
+    remove: (target, labels) => {
+      world.enter("labels.remove", target, labels);
+      const live = world.labelsOf(target);
+      if (!labels.some((label) => live.get().includes(label))) return Promise.resolve();
+      live.set(live.get().filter((label) => !labels.includes(label)));
+      if (target.kind === "pr") {
+        for (const label of labels) world.pr(target).labelAddedAt.delete(label);
+      }
+      return Promise.resolve();
+    },
+    ensure: (repo, label) => {
+      world.enter("labels.ensure", repo, label);
+      const defs = world.repo(repo).labelDefs;
+      if (defs.has(label.name)) return Promise.resolve("exists" as const);
+      defs.set(label.name, {
+        color: label.color,
+        ...(label.description === undefined ? {} : { description: label.description }),
+      });
+      return Promise.resolve("created" as const);
+    },
+  });
+}
+
+/** Check results at a commit. A commit nobody reported on has an empty list, which is not success. */
+export function fakeChecks(world: World): Checks {
+  return settled<Checks>({
+    atCommit: (repo, sha) => {
+      world.enter("checks.atCommit", repo, sha);
+      return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
+    },
+  });
+}
+
+/** Repository facts and URL building. URLs never carry a credential. */
+export function fakeRepoMeta(world: World): RepoMeta {
+  const base = world.config.instance;
+  return settled<RepoMeta>(
+    {
+      defaultBranch: (repo) => {
+        world.enter("repo.defaultBranch", repo);
+        return Promise.resolve(world.repo(repo).defaultBranch);
+      },
+      branchHead: (repo, branch) => {
+        world.enter("repo.branchHead", repo, branch);
+        return Promise.resolve(world.repo(repo).branches.get(branch) ?? null);
+      },
+      deleteBranch: (repo, branch) => {
+        world.enter("repo.deleteBranch", repo, branch);
+        if (!world.repo(repo).branches.delete(branch)) {
+          throw new HostError("not_found", `no branch ${branch}`, 404);
+        }
+        return Promise.resolve();
+      },
+      cloneUrl: (repo) => `${base}/${repo.slug}.git`,
+      prHeadRefspec: (pr) => `refs/pull/${String(pr.number)}/head`,
+      webUrl: (target) => {
+        const root = `${base}/${target.repo.slug}`;
+        if (target.kind === "repo") return root;
+        if (target.kind === "commit") return `${root}/commit/${target.sha}`;
+        return `${root}/${target.kind === "pr" ? "pulls" : "issues"}/${String(target.number)}`;
+      },
+    },
+    ["cloneUrl", "prHeadRefspec", "webUrl"],
+  );
+}
+
+/** The bot and operator accounts. Credentials are obviously fake and differ per call. */
+export function fakeIdentity(world: World): Identity {
+  const bare = (login: string): string => login.toLowerCase().replace(/\[bot\]$/u, "");
+  return settled<Identity>(
+    {
+      whoami: (as) => {
+        world.enter("identity.whoami", as);
+        return Promise.resolve(copy(world.actor(as)));
+      },
+      isSelf: (login) => bare(login) === bare(world.config.bot.login),
+      isBotAccount: (actor) => actor.isBot === true || actor.login.toLowerCase().endsWith("[bot]"),
+      gitCredentials: (repo, as) => {
+        world.enter("identity.gitCredentials", repo, as);
+        world.repo(repo);
+        return Promise.resolve({
+          username: as === "operator" ? world.config.operator.login : "x-access-token",
+          password: world.nextId("fake-git-credential"),
+        });
+      },
+      rateBudget: (repo) => {
+        world.enter("identity.rateBudget", repo);
+        return Promise.resolve(copy(world.budgets));
+      },
+    },
+    ["isSelf", "isBotAccount"],
+  );
+}
+
+/** Issues, for the planned builder. */
+export function fakeIssues(world: World): Issues {
+  return settled<Issues>({
+    get: (ref) => {
+      world.enter("issues.get", ref);
+      const record = world.repo(ref.repo).issues.get(ref.number);
+      return Promise.resolve(record === undefined ? null : copy(record.issue));
+    },
+    list: (repo, filter) => {
+      world.enter("issues.list", repo, filter);
+      const state = filter?.state ?? "open";
+      const wanted = filter?.labels ?? [];
+      const matches = [...world.repo(repo).issues.values()]
+        .map((record) => record.issue)
+        .filter((issue) => state === "all" || issue.state === state)
+        .filter((issue) => wanted.every((label) => issue.labels.includes(label)));
+      return Promise.resolve(copy(matches));
+    },
+    create: (repo, input) => {
+      world.enter("issues.create", repo, input);
+      const record = world.repo(repo);
+      const number = record.nextNumber;
+      record.nextNumber += 1;
+      const issue: Issue = {
+        ref: { repo, number },
+        state: "open",
+        title: input.title,
+        body: input.body,
+        author: world.config.bot,
+        labels: [...(input.labels ?? [])],
+        createdAt: world.now(),
+      };
+      record.issues.set(number, { issue });
+      return Promise.resolve(copy(issue));
+    },
+    update: (ref, patch) => {
+      world.enter("issues.update", ref, patch);
+      const record = world.issue(ref);
+      record.issue = {
+        ...record.issue,
+        title: patch.title ?? record.issue.title,
+        body: patch.body ?? record.issue.body,
+        state: patch.state ?? record.issue.state,
+        updatedAt: world.now(),
+      };
+      return Promise.resolve();
+    },
+  });
+}
+
+/** Commit-graph answers from seeded commits. An unseeded answer is `not_found`, never a guess. */
+export function fakeRepoGraph(world: World): RepoGraph {
+  const resolve = (slugRepo: ReturnType<World["repo"]>, name: string): Sha =>
+    slugRepo.branches.get(name) ?? name;
+  return settled<RepoGraph>({
+    behindBy: (repo, base, head) => {
+      world.enter("graph.behindBy", repo, base, head);
+      const record = world.repo(repo);
+      const behindBy = record.behind.get(`${base}...${head}`);
+      const baseSha = record.branches.get(base);
+      if (behindBy === undefined || baseSha === undefined) {
+        throw new HostError("not_found", `no comparison seeded for ${base}...${head}`, 404);
+      }
+      return Promise.resolve({ behindBy, baseSha });
+    },
+    isAncestor: (repo, ancestor, descendant) => {
+      world.enter("graph.isAncestor", repo, ancestor, descendant);
+      const record = world.repo(repo);
+      const start = resolve(record, descendant);
+      if (!record.commits.has(start)) {
+        throw new HostError("not_found", `no commit ${start}`, 404);
+      }
+      const seen = new Set<Sha>();
+      const stack = [start];
+      for (let sha = stack.pop(); sha !== undefined; sha = stack.pop()) {
+        if (sha === ancestor) return Promise.resolve(true);
+        if (seen.has(sha)) continue;
+        seen.add(sha);
+        stack.push(...(record.commits.get(sha)?.parents ?? []));
+      }
+      return Promise.resolve(false);
+    },
+    commit: (repo, sha) => {
+      world.enter("graph.commit", repo, sha);
+      const found = world.repo(repo).commits.get(sha);
+      if (found === undefined) throw new HostError("not_found", `no commit ${sha}`, 404);
+      return Promise.resolve(copy(found));
+    },
+    changedFiles: (repo, base, head) => {
+      world.enter("graph.changedFiles", repo, base, head);
+      const found = world.repo(repo).compare.get(`${base}...${head}`);
+      if (found === undefined) {
+        throw new HostError("not_found", `no comparison seeded for ${base}...${head}`, 404);
+      }
+      return Promise.resolve(copy(found));
+    },
+  });
+}
+
+/** CI runs and failure logs from seeded data. `rerun` puts the run back in progress. */
+export function fakeCiPipelines(world: World): CiPipelines {
+  return settled<CiPipelines>({
+    list: (repo, filter) => {
+      world.enter("ci.list", repo, filter);
+      const runs = world
+        .repo(repo)
+        .pipelines.filter((run) => filter.headSha === undefined || run.headSha === filter.headSha)
+        .filter((run) => filter.ref === undefined || run.ref === filter.ref)
+        .filter((run) => filter.key === undefined || run.key === filter.key);
+      return Promise.resolve(copy(runs));
+    },
+    failedLog: (repo, runId, maxBytes) => {
+      world.enter("ci.failedLog", repo, runId, maxBytes);
+      const log = world.repo(repo).pipelineLogs.get(runId);
+      if (log === undefined) throw new HostError("not_found", `no log for run ${runId}`, 404);
+      const bytes = Buffer.from(log, "utf8");
+      return Promise.resolve(
+        bytes.length <= maxBytes ? log : bytes.subarray(bytes.length - maxBytes).toString("utf8"),
+      );
+    },
+    rerun: (repo, runId, options) => {
+      world.enter("ci.rerun", repo, runId, options);
+      const runs = world.repo(repo).pipelines;
+      const index = runs.findIndex((run) => run.id === runId);
+      const run = runs[index];
+      if (run === undefined) throw new HostError("not_found", `no run ${runId}`, 404);
+      runs[index] = {
+        id: run.id,
+        key: run.key,
+        ref: run.ref,
+        headSha: run.headSha,
+        status: "queued",
+      };
+      return Promise.resolve();
+    },
+  });
+}
+
+/** Who last edited a pull request body or title, and when a label was added. */
+export function fakeEditHistory(world: World): EditHistory {
+  return settled<EditHistory>({
+    lastEditors: (target) => {
+      world.enter("editHistory.lastEditors", target);
+      if (target.kind === "issue") {
+        const author = world.issue(target).issue.author;
+        return Promise.resolve({ body: copy(author), title: copy(author) });
+      }
+      const record = world.pr(target);
+      return Promise.resolve({ body: copy(record.bodyEditor), title: copy(record.titleEditor) });
+    },
+    labelAddedAt: (target, label) => {
+      world.enter("editHistory.labelAddedAt", target, label);
+      if (target.kind === "issue") return Promise.resolve(null);
+      return Promise.resolve(world.pr(target).labelAddedAt.get(label) ?? null);
+    },
+  });
+}
+
+/**
+ * The fake's webhook source: a request is authentic when the secret header
+ * matches (compared in constant time), and the body is a `NormalisedEvent`
+ * as JSON. `verify` never throws; `parse` rejects a malformed body.
+ */
+export function fakeWebhookSource(world: World): WebhookSource {
+  return {
+    verify: (_rawBody, headers) => {
+      const given = Buffer.from(headers[FAKE_WEBHOOK_HEADER] ?? "", "utf8");
+      const wanted = Buffer.from(world.config.webhookSecret, "utf8");
+      return given.length === wanted.length && timingSafeEqual(given, wanted);
+    },
+    parse: (rawBody) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(Buffer.from(rawBody).toString("utf8"));
+      } catch (cause) {
+        throw new HostError("validation", "webhook body is not JSON", undefined, { cause });
+      }
+      if (parsed === null) return null;
+      if (typeof parsed !== "object" || !("dedupeKey" in parsed) || !("kind" in parsed)) {
+        throw new HostError("validation", "webhook body is not an event");
+      }
+      return parsed as NormalisedEvent;
+    },
+  };
+}

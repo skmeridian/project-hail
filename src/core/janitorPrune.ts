@@ -1,0 +1,196 @@
+/**
+ * The janitor's policy rules that are not about leases: pruning transcripts
+ * and logs by age and size, evicting the git cache, sweeping untracked
+ * entries, and relieving disk pressure. Pure; each rule only adds to the
+ * planning state and never removes something a live lease protects.
+ */
+import path from "node:path";
+
+import { isInside, isInsideOrEqual } from "../util/fsRemove.js";
+import type { Planning } from "./janitorPlanning.js";
+import { evictOldest } from "./janitorPlanning.js";
+import type { RootEntry, RootListing } from "./janitorTypes.js";
+import { ROOT_MARKER } from "./janitorTypes.js";
+import { LEASED_OWNER_KINDS, PATH_KINDS } from "./resources.js";
+
+export function pruneCache(plan: Planning): void {
+  const limits = plan.input.policy.cache;
+  const caches = plan.local.filter((row) => row.kind === "cache");
+  if (limits.maxIdleMs !== null) {
+    for (const row of caches) {
+      if (plan.evictable(row) && plan.now - row.lastUsedAt.getTime() >= limits.maxIdleMs) {
+        plan.selected.set(row.id, "cache-idle");
+      }
+    }
+  }
+  if (limits.maxTotalBytes === null) return;
+  const staying = caches.filter((row) => !plan.leaving(row.id));
+  const total = staying.reduce((sum, row) => sum + (plan.bytesOf(row) ?? 0), 0);
+  evictOldest(plan, staying, total - limits.maxTotalBytes, "cache-size");
+}
+
+interface Prunable {
+  readonly bytes: number;
+  readonly timeMs: number;
+  /** False for an item that counts toward the total but must not be removed. */
+  readonly removable: boolean;
+  remove(reason: "prune-age" | "prune-size"): void;
+}
+
+/** Age first, then oldest-first until the category fits its size limit. */
+function pruneCategory(
+  now: number,
+  items: readonly Prunable[],
+  limits: { maxAgeMs: number | null; maxTotalBytes: number | null },
+): void {
+  const kept: Prunable[] = [];
+  for (const item of items) {
+    if (item.removable && limits.maxAgeMs !== null && now - item.timeMs >= limits.maxAgeMs) {
+      item.remove("prune-age");
+    } else {
+      kept.push(item);
+    }
+  }
+  if (limits.maxTotalBytes === null) return;
+  let total = kept.reduce((sum, item) => sum + item.bytes, 0);
+  for (const item of [...kept].sort((a, b) => a.timeMs - b.timeMs)) {
+    if (total <= limits.maxTotalBytes) break;
+    if (!item.removable) continue;
+    item.remove("prune-size");
+    total -= item.bytes;
+  }
+}
+
+function trackedPaths(plan: Planning): string[] {
+  return plan.local.filter((row) => PATH_KINDS.has(row.kind)).map((row) => row.locator);
+}
+
+/** A listing the janitor may delete untracked things from; warns once if not. */
+export function sweepable(plan: Planning, listing: RootListing): boolean {
+  if (!listing.readable) {
+    plan.warn("root-unreadable", `${listing.role} root ${listing.path} could not be listed`);
+    return false;
+  }
+  if (!listing.managed) {
+    plan.warn(
+      "root-unmanaged",
+      `${listing.role} root ${listing.path} has no ${ROOT_MARKER} marker; untracked entries are left alone`,
+    );
+    return false;
+  }
+  return true;
+}
+
+function untracked(listing: RootListing, tracked: readonly string[]): RootEntry[] {
+  return listing.entries.filter(
+    (entry) =>
+      isInside(listing.path, entry.path) &&
+      path.basename(entry.path) !== ROOT_MARKER &&
+      // Not a tracked resource, not inside one, and not a directory holding one.
+      !tracked.some(
+        (locator) => isInsideOrEqual(locator, entry.path) || isInside(entry.path, locator),
+      ),
+  );
+}
+
+export function pruneFiles(plan: Planning, sweepableRoots: readonly RootListing[]): void {
+  const { policy } = plan.input;
+  const tracked = trackedPaths(plan);
+  const fileItem = (listing: RootListing, entry: RootEntry, removable: boolean): Prunable => ({
+    bytes: entry.bytes,
+    timeMs: entry.newestMtimeMs,
+    removable: removable && entry.complete,
+    remove: (reason) => {
+      const { path: target, bytes } = entry;
+      plan.pathActions.push({
+        type: "remove-path",
+        path: target,
+        root: listing.path,
+        role: listing.role,
+        reason,
+        bytes,
+      });
+    },
+  });
+
+  const transcripts: Prunable[] = plan.local
+    .filter((row) => row.kind === "transcript" && !plan.leaving(row.id))
+    .map((row) => ({
+      bytes: plan.bytesOf(row) ?? 0,
+      timeMs: plan.input.measured.get(row.id)?.newestMtimeMs || row.createdAt.getTime(),
+      removable: plan.evictable(row),
+      remove: (reason) => plan.selected.set(row.id, reason),
+    }));
+  const logs: Prunable[] = [];
+  for (const listing of sweepableRoots) {
+    const files = untracked(listing, tracked);
+    if (listing.role === "transcripts") {
+      transcripts.push(...files.map((entry) => fileItem(listing, entry, true)));
+    } else if (listing.role === "logs") {
+      const newestFirst = [...files].sort((a, b) => b.newestMtimeMs - a.newestMtimeMs);
+      newestFirst.forEach((entry, index) => {
+        logs.push(fileItem(listing, entry, index >= policy.logs.keepNewest));
+      });
+    }
+  }
+  pruneCategory(plan.now, transcripts, policy.transcripts);
+  pruneCategory(plan.now, logs, policy.logs);
+}
+
+export function sweepOrphans(plan: Planning, sweepableRoots: readonly RootListing[]): void {
+  const tracked = trackedPaths(plan);
+  for (const listing of sweepableRoots) {
+    if (listing.role !== "work" && listing.role !== "cache") continue;
+    for (const entry of untracked(listing, tracked)) {
+      // An entry we could not read fully may hide a recent write: leave it.
+      if (!entry.complete) continue;
+      if (plan.now - entry.newestMtimeMs < plan.input.policy.orphanGraceMs) continue;
+      // Listed twice (as a child of a swept parent)? The parent covers it.
+      if (plan.pathActions.some((action) => isInsideOrEqual(action.path, entry.path))) continue;
+      plan.pathActions.push({
+        type: "remove-path",
+        path: entry.path,
+        root: listing.path,
+        role: listing.role,
+        reason: "orphan",
+        bytes: entry.bytes,
+      });
+    }
+  }
+}
+
+/** When still over budget after everything else, evict idle things, oldest first. */
+export function relieveDiskPressure(plan: Planning, usedBytes: number | null): void {
+  const { disk, policy } = plan.input;
+  const freed = plan.freedBytes();
+  const overBudget =
+    policy.disk.maxBytes !== null && usedBytes !== null
+      ? usedBytes - freed - policy.disk.maxBytes
+      : 0;
+  const underFree =
+    policy.disk.minFreeBytes !== null && disk !== null
+      ? policy.disk.minFreeBytes - (disk.freeBytes + freed)
+      : 0;
+  let excess = Math.max(overBudget, underFree, 0);
+  if (excess <= 0) return;
+
+  // Kept checkouts first (each is rebuilt from the cache in seconds), and only
+  // then the cache itself, which every later clone would have to refill.
+  const idle = plan.local.filter(
+    (row) =>
+      PATH_KINDS.has(row.kind) && row.kind !== "cache" && !LEASED_OWNER_KINDS.has(row.owner.kind),
+  );
+  excess = evictOldest(plan, idle, excess, "disk-pressure");
+  excess = evictOldest(
+    plan,
+    plan.local.filter((row) => row.kind === "cache"),
+    excess,
+    "disk-pressure",
+  );
+  if (excess > 0) {
+    plan.warn(
+      "over-budget",
+      `${String(excess)} bytes over the disk limits with nothing left that is safe to remove`,
+    );
+  }
+}
