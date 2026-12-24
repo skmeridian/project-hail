@@ -1,0 +1,154 @@
+import type { JsonObject } from "./json.js";
+
+/**
+ * Token and cost figures for one agent run. `estimated: true` means the
+ * runner reported no numbers and the host estimated them from prompt and
+ * transcript size; estimates are always marked, never passed off as actuals.
+ */
+export interface UsageAmount {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  /** Input tokens served from a provider cache, when reported. */
+  readonly cachedInputTokens?: number;
+  /** Cost in US dollars, only when the runner reported one. */
+  readonly costUsd?: number;
+  readonly estimated: boolean;
+}
+
+/** One usage ledger entry: what a single agent run consumed. */
+export interface UsageRecord extends UsageAmount {
+  readonly runId: string;
+  readonly threadKey: string;
+  /** Repository slug, for the per-repository roll-up. */
+  readonly repo: string;
+  readonly role: string;
+  readonly runner: string;
+  readonly model: string | null;
+  readonly durationMs: number;
+  readonly at: Date;
+}
+
+/** What a budget is scoped to. */
+export type BudgetScope = "run" | "thread" | "repo" | "runner" | "global";
+
+/** The unit a budget counts. */
+export type BudgetUnit = "tokens" | "cost_usd" | "agent_runs" | "rounds" | "wall_clock";
+
+/** The period a budget covers. `rolling` covers the last `hours` hours. */
+export type BudgetWindow =
+  | { readonly kind: "per_run" }
+  | { readonly kind: "per_pr" }
+  | { readonly kind: "per_day" }
+  | { readonly kind: "per_month" }
+  | { readonly kind: "rolling"; readonly hours: number };
+
+/** One configured limit. */
+export interface BudgetLimit {
+  readonly scope: BudgetScope;
+  /** The scoped thing: a thread key, repository slug or runner id. Absent for `global` and `run`. */
+  readonly scopeId?: string;
+  readonly window: BudgetWindow;
+  readonly unit: BudgetUnit;
+  /** Hard limit. Reaching it is exhaustion. */
+  readonly limit: number;
+  /** Fraction of `limit` (0 to 1) at which one warning is issued. */
+  readonly softRatio: number;
+}
+
+/** Spend against one limit at a point in time. */
+export interface BudgetStatus {
+  readonly limit: BudgetLimit;
+  /** Settled spend plus outstanding reservations: accounting is conservative. */
+  readonly used: number;
+  readonly level: "ok" | "soft" | "exhausted";
+  /** When the window rolls over, if it does. */
+  readonly resetsAt: Date | null;
+}
+
+/**
+ * Why agent work cannot continue as planned. Either one of Hail's own budgets
+ * ran out, or a runner reported that the provider side did. `capacity` is not
+ * here on purpose: it is transient and never treated as exhaustion.
+ */
+export type ExhaustionEvent =
+  | { readonly kind: "budget"; readonly status: BudgetStatus }
+  | {
+      readonly kind: "provider";
+      readonly runner: string;
+      readonly reason: "usage-exhausted" | "auth" | "outdated";
+      /** The provider's stated reset time, when the adapter could read one. */
+      readonly resetAt?: Date;
+    };
+
+/** When a pause ends. `reset` uses the provider's reset time, or a re-probe interval when none is known. */
+export type PauseUntil =
+  | { readonly kind: "reset" }
+  | { readonly kind: "duration"; readonly ms: number }
+  | { readonly kind: "manual" };
+
+/**
+ * What the exhaustion policy decided. Exactly one action is chosen per event
+ * by a pure function; `notify` may accompany any of them.
+ */
+export type ExhaustionAction =
+  | { readonly kind: "failover"; readonly toRunner: string }
+  | { readonly kind: "downgrade"; readonly model?: string; readonly effort?: string }
+  | {
+      readonly kind: "pause";
+      readonly scope: BudgetScope;
+      readonly scopeId?: string;
+      readonly until: PauseUntil;
+    }
+  | {
+      readonly kind: "stop";
+      readonly scope: BudgetScope;
+      readonly scopeId?: string;
+      readonly reason: string;
+    };
+
+/**
+ * An open breaker: agent work in its scope is paused. Stored in Postgres so
+ * every host and every serverless invocation sees the same pauses.
+ */
+export interface BreakerRecord {
+  readonly scope: BudgetScope;
+  /** Runner id, repository slug or thread key; empty string for `global`. */
+  readonly scopeId: string;
+  /** Stable lowercase reason code, such as `usage-exhausted`, `auth`, `budget` or `manual`. */
+  readonly reason: string;
+  readonly openedAt: Date;
+  /** When the pause ends on its own; null means a human must resume. */
+  readonly until: Date | null;
+  /** When the next cheap resume probe is due, if probing applies. */
+  readonly nextProbeAt: Date | null;
+  readonly detail: JsonObject;
+}
+
+/**
+ * Read and write access to breakers. Assignment reads it to skip paused
+ * runners; the budget module writes it. A breaker affects only agent work:
+ * ingest and short jobs keep flowing while one is open.
+ */
+export interface BreakerStore {
+  /** Every breaker that is open at `now`. Expired breakers are not returned. */
+  listOpen(now: Date): Promise<BreakerRecord[]>;
+  /** Opens (or replaces) the breaker for a scope. */
+  open(breaker: Omit<BreakerRecord, "openedAt">): Promise<void>;
+  /** Closes a breaker. @returns false when none was open. */
+  close(scope: BudgetScope, scopeId: string, actor: string): Promise<boolean>;
+}
+
+/**
+ * Work captured from an interrupted run (uncommitted and unpushed changes as
+ * a patch) so paid work is never lost. Tied to the thread and the head it was
+ * made against; the next run is told it exists and may apply it.
+ */
+export interface PreservedWork {
+  readonly id: string;
+  readonly threadKey: string;
+  readonly headSha: string;
+  /** The run that produced it. */
+  readonly runId: string;
+  readonly bytes: number;
+  readonly createdAt: Date;
+}

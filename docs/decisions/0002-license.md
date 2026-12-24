@@ -9,7 +9,7 @@ The project should be free to use for individuals and small organisations, and s
 
 ## Decision
 
-Hail is licensed under the **PolyForm Small Business License 1.0.0**, and **paid commercial licenses** are offered by **SK Meridian LLC**, the copyright holder, to organisations that the PolyForm terms do not cover.
+Project Hail is licensed under the **PolyForm Small Business License 1.0.0**, and **paid commercial licenses** are offered by **SK Meridian LLC**, the copyright holder, to organisations that the PolyForm terms do not cover.
 
 - The `LICENSE` file holds the unmodified PolyForm text followed by a `Required Notice` line naming the copyright holder.
 - `COMMERCIAL-LICENSE.md` explains the model in plain language and how to ask for a commercial license.

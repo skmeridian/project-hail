@@ -1,8 +1,8 @@
-# Hail
+# Project Hail
 
 [![CI](https://github.com/skmeridian/project-hail/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skmeridian/project-hail/actions/workflows/ci.yml)
 
-**Hail is a self-hosted, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates.**
+**Project Hail is a self-hosted, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates.**
 
 HAIL stands for **Human AI Loop**. An AI reviewer reviews a pull request, an AI fixer answers the findings, an optional external reviewer gives a second opinion, and a merge gate merges only when explicit, checkable conditions hold. Humans opt each pull request in and can stop it at any time.
 
@@ -19,6 +19,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 - [Where it runs](#where-it-runs)
 - [Planned support](#planned-support)
 - [Roadmap](#roadmap)
+- [Documentation](#documentation)
 - [How Hail compares](#how-hail-compares)
 - [Quick start](#quick-start)
 - [Development](#development)
@@ -110,19 +111,22 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 
 Everything in this table is **planned**. Nothing is implemented yet.
 
-| Area               | Target                                             | Status             |
-| ------------------ | -------------------------------------------------- | ------------------ |
-| Code hosts         | GitHub                                             | Planned, first     |
-| Code hosts         | GitLab, Gitea, Bitbucket                           | Planned, later     |
-| Agents             | Claude Code                                        | Planned            |
-| Agents             | Codex CLI                                          | Planned            |
-| Agents             | Gemini CLI                                         | Planned            |
-| Agents             | Any other agent CLI, through a declarative adapter | Planned            |
-| External reviewers | Pluggable adapters for second-opinion reviewers    | Planned            |
-| Database           | Postgres 17 or newer                               | Planned            |
-| Runtime            | Node.js 22.14 or newer on Linux, macOS and Windows | CI runs 22, 24, 26 |
+| Area                  | Target                                                                                                  | Status                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Code hosts            | GitHub                                                                                                  | Planned, first (the reference adapter)                       |
+| Code hosts            | GitLab, Azure DevOps, Bitbucket, Gitea/Forgejo                                                          | Planned, experimental until verified against a live instance |
+| Code hosts            | Many repositories across several code hosts in one installation                                         | Planned                                                      |
+| Runners               | Vendor agent command-line tools                                                                         | Planned                                                      |
+| Runners               | Any other agent command-line tool, through a declarative adapter                                        | Planned                                                      |
+| Runners               | Direct runner for OpenAI-compatible endpoints, including self-hosted and open-weight models             | Planned                                                      |
+| Runners               | Direct runner for the Anthropic API                                                                     | Planned                                                      |
+| Runner authentication | A signed-in subscription or an API key, chosen per runner                                               | Planned                                                      |
+| Budgets               | Limits on tokens, cost, runs and rounds, with an exhaustion policy: fail over, downgrade, pause or stop | Planned                                                      |
+| External reviewers    | Pluggable adapters for second-opinion reviewers                                                         | Planned                                                      |
+| Database              | Postgres 17 or newer                                                                                    | Planned                                                      |
+| Runtime               | Node.js 22.14 or newer on Linux, macOS and Windows                                                      | CI runs 22, 24, 26                                           |
 
-Code hosts sit behind a provider interface, and any agent can be configured per role (reviewer, fixer), so the reviewer and the fixer do not have to come from the same vendor.
+Code hosts sit behind a provider interface, and any runner can be configured per role (reviewer, fixer), so the reviewer and the fixer do not have to come from the same vendor. No model name is built into the code.
 
 ## Roadmap
 
@@ -132,7 +136,21 @@ Code hosts sit behind a provider interface, and any agent can be configured per 
 | **v0.2** | Issue to pull request: a builder role that turns an opted-in issue into a pull request, which enters the loop. |
 | **v0.3** | Orchestrator: queue ranking and a work-in-progress floor and ceiling.                                          |
 
-There are no dates. The working log in [docs/memory/NOTES.md](docs/memory/NOTES.md) shows the current state.
+There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap.md), and the working log in [docs/memory/NOTES.md](docs/memory/NOTES.md) shows the current state.
+
+## Documentation
+
+| Document                                     | What it covers                                                                      |
+| -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [docs/HISTORY.md](docs/HISTORY.md)           | Where the project started, what the earlier system taught us, and why it was built. |
+| [docs/concepts.md](docs/concepts.md)         | The vocabulary: thread, head, round, consent, verdict, gate, notice and the rest.   |
+| [docs/threat-model.md](docs/threat-model.md) | What Hail protects, from whom, and what it does not defend against.                 |
+| [docs/faq.md](docs/faq.md)                   | Short answers to common questions.                                                  |
+| [docs/roadmap.md](docs/roadmap.md)           | v0.1, v0.2 and v0.3, with the status of each item.                                  |
+| [docs/decisions/](docs/decisions/README.md)  | Architecture decision records: why Hail is built the way it is.                     |
+| [docs/README.md](docs/README.md)             | The full documentation index.                                                       |
+
+These pages describe a design under construction. User documentation (installation, configuration, operations) will come with v0.1.
 
 ## How Hail compares
 

@@ -1,6 +1,6 @@
 # Security policy
 
-Hail acts on repositories with real credentials and runs AI coding agents on untrusted input. Security reports are taken seriously.
+Project Hail acts on repositories with real credentials and runs AI coding agents on untrusted input. Security reports are taken seriously.
 
 ## Supported versions
 

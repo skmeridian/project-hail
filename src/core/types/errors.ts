@@ -1,0 +1,112 @@
+/**
+ * How the worker should treat a thrown error. Classification is by type, never
+ * by matching message text:
+ *
+ * - `transient`: retry with backoff, spending an attempt.
+ * - `rate-limited`: "not now". Re-queue after `retryAt` without spending an attempt.
+ * - `paused`: the needed runner or scope is paused. Re-queue without spending an attempt.
+ * - `superseded`: newer work replaced this job. End quietly, no notice.
+ * - `lease-lost`: another worker owns the job now. Stop and write nothing more.
+ * - `fatal`: fail the job and tell a human once.
+ */
+export type RetryClass =
+  "transient" | "rate-limited" | "paused" | "superseded" | "lease-lost" | "fatal";
+
+/**
+ * Implemented by any error that knows its own retry class. Errors defined in
+ * other modules (a code-host error, a runner error) implement this instead of
+ * extending a core class, so core never has to import them.
+ */
+export interface ClassifiedError {
+  readonly retryClass: RetryClass;
+  /** Earliest sensible retry time, when the source stated one. */
+  readonly retryAt?: Date;
+}
+
+/** A failure that is expected to pass on its own: network trouble, a 5xx, a busy database. */
+export class TransientError extends Error implements ClassifiedError {
+  readonly retryClass = "transient" as const;
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "TransientError";
+  }
+}
+
+/**
+ * A code host or provider said "not now" and stated when to come back.
+ * The job is re-queued past `resetAt` and the attempt is refunded.
+ */
+export class RateLimitedError extends Error implements ClassifiedError {
+  readonly retryClass = "rate-limited" as const;
+  readonly resetAt: Date;
+  constructor(message: string, resetAt: Date, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "RateLimitedError";
+    this.resetAt = resetAt;
+  }
+  get retryAt(): Date {
+    return this.resetAt;
+  }
+}
+
+/**
+ * No runner is available for the role (breakers open, budget paused). The job
+ * is re-queued without spending an attempt and without a per-job notice.
+ */
+export class RunnersPausedError extends Error implements ClassifiedError {
+  readonly retryClass = "paused" as const;
+  readonly retryAt?: Date;
+  constructor(message: string, retryAt?: Date, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "RunnersPausedError";
+    if (retryAt !== undefined) this.retryAt = retryAt;
+  }
+}
+
+/** Newer work replaced this job while it ran. Not a failure; posts no notice. */
+export class SupersededError extends Error implements ClassifiedError {
+  readonly retryClass = "superseded" as const;
+  constructor(message = "superseded by newer work", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SupersededError";
+  }
+}
+
+/**
+ * The lease was lost (reaped, superseded or claimed by another worker).
+ * The holder must stop at once and perform no further side effect.
+ */
+export class LeaseLostError extends Error implements ClassifiedError {
+  readonly retryClass = "lease-lost" as const;
+  constructor(message = "job lease lost", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "LeaseLostError";
+  }
+}
+
+const RETRY_CLASSES: readonly string[] = [
+  "transient",
+  "rate-limited",
+  "paused",
+  "superseded",
+  "lease-lost",
+  "fatal",
+];
+
+/**
+ * Classifies any thrown value. An error that declares a valid `retryClass`
+ * is believed; everything else is `fatal`. Unknown errors are never assumed
+ * to be retryable, so a bug cannot turn into an endless retry loop.
+ */
+export function classifyError(err: unknown): ClassifiedError {
+  if (typeof err !== "object" || err === null) return { retryClass: "fatal" };
+  const candidate = err as { retryClass?: unknown; retryAt?: unknown };
+  const retryClass = candidate.retryClass;
+  if (typeof retryClass !== "string" || !RETRY_CLASSES.includes(retryClass)) {
+    return { retryClass: "fatal" };
+  }
+  const retryAt = candidate.retryAt;
+  return retryAt instanceof Date
+    ? { retryClass: retryClass as RetryClass, retryAt }
+    : { retryClass: retryClass as RetryClass };
+}
