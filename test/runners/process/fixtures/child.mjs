@@ -1,0 +1,95 @@
+// A tiny child process for the process-host tests. The first argument picks a behaviour.
+import { spawn } from "node:child_process";
+import { setInterval, setTimeout } from "node:timers";
+import { fileURLToPath } from "node:url";
+
+const self = fileURLToPath(import.meta.url);
+const [mode = "echo", ...rest] = process.argv.slice(2);
+const stayAlive = () => setInterval(() => undefined, 1000);
+const print = (line) => process.stdout.write(`${line}\n`);
+
+/** Starts another copy of this script that just stays alive, and reports its pid. */
+function startGrandchild(detached) {
+  const grandchild = spawn(process.execPath, [self, "sleep"], {
+    detached,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  if (detached) grandchild.unref();
+  print(`grandchild:${String(grandchild.pid)}`);
+}
+
+switch (mode) {
+  case "echo": {
+    let stdin = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => (stdin += chunk));
+    process.stdin.on("end", () => {
+      print(JSON.stringify({ args: rest, stdin, env: process.env, cwd: process.cwd() }));
+    });
+    break;
+  }
+  case "sleep":
+    print("ready");
+    stayAlive();
+    break;
+  case "tree":
+    startGrandchild(false);
+    stayAlive();
+    break;
+  case "detached":
+    startGrandchild(true);
+    stayAlive();
+    break;
+  case "deep": {
+    // root -> middle -> leaf, all detached; the middle exits at once, so nothing links the leaf to the root.
+    const middle = spawn(process.execPath, [self, "middle"], {
+      detached: true,
+      stdio: ["ignore", "inherit", "ignore"],
+      windowsHide: true,
+    });
+    middle.unref();
+    print(`middle:${String(middle.pid)}`);
+    stayAlive();
+    break;
+  }
+  case "middle":
+    startGrandchild(true);
+    setTimeout(() => process.exit(0), 100);
+    break;
+  case "orphan":
+    // The root exits by itself and leaves a grandchild behind.
+    startGrandchild(rest[0] === "detached");
+    setTimeout(() => process.exit(0), 100);
+    break;
+  case "final":
+    print("FINAL");
+    stayAlive();
+    break;
+  case "chatty":
+    setInterval(() => print("tick"), 20);
+    break;
+  case "flood": {
+    const line = "x".repeat(1023);
+    const out = rest[1] === "stderr" ? process.stderr : process.stdout;
+    for (let i = 0; i < Number(rest[0] ?? 64); i += 1) out.write(`${line}\n`);
+    print("end");
+    break;
+  }
+  case "crlf":
+    process.stdout.write("one\r\ntwo\r");
+    setTimeout(() => {
+      process.stdout.write("\nthree");
+      process.stderr.write("warn\r\n");
+      process.exitCode = 3;
+    }, 50);
+    break;
+  case "stubborn":
+    // Ignores the polite signal, so only a forced kill ends it.
+    process.on("SIGTERM", () => undefined);
+    print("ready");
+    stayAlive();
+    break;
+  default:
+    process.exitCode = 64;
+}

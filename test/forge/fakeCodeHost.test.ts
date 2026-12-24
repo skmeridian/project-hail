@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { HostError, RateLimited, isHostError } from "../../src/forge/types.js";
+import { HostError, RateLimited, commandAuthors, isHostError } from "../../src/forge/types.js";
 import type { NormalisedEvent } from "../../src/forge/types.js";
-import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
+import { FAKE_WEBHOOK_HEADER, FakeCodeHost } from "../fakes/fakeCodeHost.js";
 
 describe("FakeCodeHost failure injection", () => {
   it("fails the chosen operation the stated number of times, then answers again", async () => {
@@ -166,7 +166,7 @@ describe("FakeCodeHost forge behaviour", () => {
       conclusion: "failure",
     });
     assert.deepEqual(await host.checks.atCommit(pr.ref.repo, pr.headSha), [
-      { name: "ci", status: "completed", conclusion: "failure" },
+      { headSha: pr.headSha, name: "ci", status: "completed", conclusion: "failure" },
     ]);
     assert.deepEqual(await host.checks.atCommit(pr.ref.repo, host.pushHead(pr.ref)), []);
   });
@@ -184,6 +184,63 @@ describe("FakeCodeHost forge behaviour", () => {
     assert.equal(await host.editHistory?.labelAddedAt(target, "bot"), null);
     await host.labels?.add(target, ["bot"]);
     assert.equal(typeof (await host.editHistory?.labelAddedAt(target, "bot")), "string");
+  });
+
+  it("reports the body's last editor on the pull request, or nothing without edit history", async () => {
+    const host = new FakeCodeHost();
+    const pr = host.addPr({ author: "alice" });
+    assert.equal(pr.bodyLastEditor, null, "nobody edited: the author's text stands");
+    host.editPr(pr.ref, { body: "Spec: changed by someone else" }, "mallory");
+    assert.equal((await host.prs.get(pr.ref)).bodyLastEditor?.login, "mallory");
+    const [listed] = await host.prs.list(pr.ref.repo);
+    assert.equal(listed?.bodyLastEditor?.login, "mallory");
+
+    const plain = new FakeCodeHost({ capabilities: { editHistory: false } });
+    const other = plain.addPr();
+    plain.editPr(other.ref, { body: "edited" }, "mallory");
+    assert.equal("bodyLastEditor" in (await plain.prs.get(other.ref)), false);
+  });
+
+  it("stops an edited or minimized comment from counting as a command", async () => {
+    const host = new FakeCodeHost();
+    const pr = host.addPr();
+    const target = { kind: "pr", ...pr.ref } as const;
+    const command = host.addComment(target, "alice", "bot:fix");
+    const logins = async (): Promise<string[] | null> => {
+      const [comment] = await host.comments.list(target);
+      assert.ok(comment !== undefined);
+      return commandAuthors(comment)?.map((actor) => actor.login) ?? null;
+    };
+    assert.deepEqual(await logins(), ["alice"]);
+    host.editComment(target, command.id, { body: "bot:fix now", editor: "mallory" });
+    assert.deepEqual(await logins(), ["alice", "mallory"]);
+    host.editComment(target, command.id, { minimized: true });
+    assert.equal(await logins(), null);
+
+    const plain = new FakeCodeHost({ capabilities: { editHistory: false } });
+    const other = plain.addPr();
+    const otherTarget = { kind: "pr", ...other.ref } as const;
+    const seeded = plain.addComment(otherTarget, "alice", "bot:fix");
+    plain.editComment(otherTarget, seeded.id, { body: "bot:review", editor: "mallory" });
+    const [edited] = await plain.comments.list(otherTarget);
+    assert.ok(edited !== undefined);
+    assert.equal(commandAuthors(edited), null, "an edit by an unnamed editor fails closed");
+  });
+
+  it("reports draft state and queue membership with mergeability", async () => {
+    const host = new FakeCodeHost();
+    const pr = host.addPr({ draft: true });
+    host.enableMergeQueue(pr.ref.repo, pr.baseBranch);
+    assert.deepEqual(await host.prs.mergeability(pr.ref), {
+      draft: true,
+      inMergeQueue: false,
+      conflicts: "none",
+      behindBase: false,
+      hostVerdict: "clean",
+    });
+    await host.need("mergeQueue").enqueue(pr.ref, pr.headSha);
+    assert.equal((await host.prs.mergeability(pr.ref)).inMergeQueue, true);
+    assert.equal((await host.prs.get(pr.ref)).inMergeQueue, true);
   });
 
   it("posts as the operator identity when asked", async () => {
@@ -228,6 +285,8 @@ describe("FakeCodeHost forge behaviour", () => {
     const good = host.webhookRequest(event);
     assert.equal(host.webhooks.verify(good.rawBody, good.headers), true);
     assert.deepEqual(host.webhooks.parse(good.rawBody, good.headers), event);
+    const twice = { [FAKE_WEBHOOK_HEADER]: "fake-webhook-secret, fake-webhook-secret" };
+    assert.equal(host.webhooks.verify(good.rawBody, twice), false, "a repeated header is refused");
     const forged = host.webhookRequest(event, { authentic: false });
     assert.equal(host.webhooks.verify(forged.rawBody, forged.headers), false);
     assert.throws(
