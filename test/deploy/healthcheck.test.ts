@@ -100,6 +100,29 @@ describe("httpProbe", () => {
     });
   });
 
+  it("rejects at the total deadline when the server keeps trickling bytes", async () => {
+    const timers = new Set<NodeJS.Timeout>();
+    const server = createServer((_req, res) => {
+      res.writeHead(200);
+      // Activity well inside the deadline, for ever: an inactivity timeout never fires.
+      const drip = setInterval(() => res.write("."), 20);
+      timers.add(drip);
+      res.once("close", () => {
+        clearInterval(drip);
+        timers.delete(drip);
+      });
+    });
+    try {
+      await withServer(server, async (origin) => {
+        const started = Date.now();
+        await assert.rejects(httpProbe.get(new URL(`${origin}/health`), 200), /timed out/);
+        assert.ok(Date.now() - started < 2000, "settled near the deadline");
+      });
+    } finally {
+      for (const timer of timers) clearInterval(timer);
+    }
+  });
+
   it("rejects when nothing is listening", async () => {
     const server = createServer();
     const origin = await withServer(server, (o) => Promise.resolve(o));
