@@ -143,13 +143,17 @@ export class FakeCodeHost implements CodeHost {
       headIsFork: seed.headIsFork ?? false,
       baseBranch,
       labels: [...(seed.labels ?? [])],
+      ...(seed.autoMerge === undefined ? {} : { autoMerge: seed.autoMerge }),
+      ...(seed.maintainerCanModify === undefined
+        ? {}
+        : { maintainerCanModify: seed.maintainerCanModify }),
       requestedReviewers: (seed.requestedReviewers ?? []).map((login) => ({ login })),
       updatedAt: at,
       ...(state === "merged" ? { mergedAt: at, mergeCommit: world.nextSha() } : {}),
       url: `${this.instance}/${repo.slug}/pulls/${String(number)}`,
     };
     repo.prs.set(number, { ...newPrRecord(pr, at), files: [...(seed.files ?? [])] });
-    return copy(pr);
+    return this.world.prView(this.world.pr(ref));
   }
 
   /** Adds an issue. */
@@ -179,9 +183,37 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(author),
       body,
       createdAt: this.world.now(),
+      ...(this.capabilities.editHistory ? { lastEditor: null } : {}),
     };
     this.world.commentsOf(target).push(comment);
     return copy(comment);
+  }
+
+  /**
+   * Changes a comment as an account would on the forge: a new body (recorded
+   * as an edit by `editor`, where the forge has edit history) or minimizing it.
+   * An edited or minimized comment must no longer count as a command.
+   */
+  editComment(
+    target: Target,
+    commentId: string,
+    change: { body?: string; editor?: string | Actor; minimized?: boolean },
+  ): Comment {
+    const list = this.world.commentsOf(target);
+    const index = list.findIndex((entry) => entry.id === commentId);
+    const current = list[index];
+    if (current === undefined) throw new Error(`no comment ${commentId} to edit`);
+    const edited = change.body !== undefined;
+    const next: Comment = {
+      ...current,
+      ...(edited ? { body: change.body, updatedAt: this.world.now() } : {}),
+      ...(edited && this.capabilities.editHistory
+        ? { lastEditor: asActor(change.editor ?? current.author) }
+        : {}),
+      ...(change.minimized === undefined ? {} : { minimized: change.minimized }),
+    };
+    list[index] = next;
+    return copy(next);
   }
 
   /** Adds a submitted review. Without a `commit` it is bound to the current head. */
@@ -227,7 +259,8 @@ export class FakeCodeHost implements CodeHost {
   /** Sets or replaces one check result at a commit (latest per name wins, as on a forge). */
   setCheck(repo: RepoRef, sha: Sha, run: CheckRun): void {
     const checks = this.world.repo(repo).checks;
-    checks.set(sha, [...(checks.get(sha) ?? []).filter((entry) => entry.name !== run.name), run]);
+    const others = (checks.get(sha) ?? []).filter((entry) => entry.name !== run.name);
+    checks.set(sha, [...others, { headSha: sha, ...run }]);
   }
 
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */
@@ -251,7 +284,10 @@ export class FakeCodeHost implements CodeHost {
   ): void {
     const record = this.world.pr(pr);
     const actor = editor === undefined ? record.pr.author : asActor(editor);
-    if (patch.body !== undefined) record.bodyEditor = actor;
+    if (patch.body !== undefined) {
+      record.bodyEditor = actor;
+      record.bodyEdited = true;
+    }
     if (patch.title !== undefined) record.titleEditor = actor;
     const at = this.world.now();
     for (const label of patch.labels ?? []) {
@@ -398,7 +434,7 @@ export class FakeCodeHost implements CodeHost {
 
   /** The pull request as it is now, without recording a call. */
   peekPr(pr: PrRef): PullRequest {
-    return copy(this.world.pr(pr).pr);
+    return this.world.prView(this.world.pr(pr));
   }
 
   /** The comments on a target as they are now, without recording a call. */
