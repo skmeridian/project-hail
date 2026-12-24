@@ -1,0 +1,42 @@
+# Project Hail worker on a VM. The instance name is the capability:
+#   systemctl enable --now hail-worker@short.service
+#   systemctl enable --now hail-worker@agent.service
+# STATUS: target shape. `hail worker` is not implemented yet; names and flags may change.
+#
+# The agent worker needs git and the agent CLIs you configured on PATH. For a
+# runner that uses a signed-in CLI session, that session's configuration
+# directory must be readable by the `hail` user; add it with a drop-in
+# (`systemctl edit hail-worker@agent`) rather than editing this file.
+[Unit]
+Description=Project Hail worker (%i)
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hail
+Group=hail
+EnvironmentFile=/etc/hail/hail.env
+ExecStart=/usr/local/bin/hail worker --loop --capabilities %i
+Restart=always
+RestartSec=5
+# Let a running job finish before the unit is stopped or restarted.
+TimeoutStopSec=15min
+# Kill the whole process tree when the unit stops, so no agent outlives it.
+KillMode=control-group
+
+# /var/lib/hail is cache and scratch only: it can be wiped at any time.
+StateDirectory=hail
+Environment=HAIL_WORK_ROOT=/var/lib/hail
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

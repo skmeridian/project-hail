@@ -1,0 +1,126 @@
+# Deployment
+
+Project Hail is one codebase that runs in three shapes: on a virtual machine, as containers, or with serverless webhook ingest. This page explains the roles, which role can run where, and the files under [`deploy/`](../deploy/README.md) for each shape.
+
+> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. The commands named below (`hail serve`, `hail worker`, `hail tick`, `hail gc`, `hail migrate`) and the ingest function are **not implemented yet**; their names, flags and settings may change before v0.1. Nothing here has been run in production.
+
+## Three roles, one program
+
+| Role       | What it does                                                                                    | Needs                                                                                          | Lifetime                                     |
+| ---------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job     | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
+| **worker** | Claims jobs from the queue and runs them                                                        | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
+| **tick**   | One pass of scheduled work: reconcile after lost webhooks, reap stale leases, janitor retention | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
+
+These rules make the roles separable:
+
+- **All state lives in Postgres.** Local disk is cache and scratch only. A container, VM disk or function instance can disappear at any moment without losing work or a decision.
+- **No role assumes it is long-lived or runs beside another.** Ingest and workers never talk to each other; they meet in the database.
+- **Nothing depends on an in-process timer.** Scheduled work is the idempotent `hail tick`, safe to run late, twice or concurrently, so cron, a systemd timer, a Kubernetes CronJob or a cloud scheduler can drive it.
+
+### Worker modes
+
+| Mode      | Behaviour                                            | Fits                                               |
+| --------- | ---------------------------------------------------- | -------------------------------------------------- |
+| `--loop`  | Claim and run jobs until stopped                     | VM services, long-running containers               |
+| `--once`  | Claim one job, run it, exit                          | A container or function started per job            |
+| `--drain` | Run until the queue has nothing claimable, then exit | Cron, scheduled container jobs, serverless workers |
+
+### Worker capabilities: which jobs run where
+
+Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`.
+
+| Capability | Jobs                                                                  | Needs                                                                                 | Time                                                                                      |
+| ---------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `short`    | Routing events, the merge gate, merging, notices, reconciliation      | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
+| `agent`    | AI review, AI fix, conflict resolution, branch updates in a workspace | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes; longer than most function limits                                                 |
+
+Where each can run:
+
+| Platform                                                                               |        ingest         |          `short` worker           |                               `agent` worker                               |             tick              |
+| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :------------------------------------------------------------------------: | :---------------------------: |
+| VM (systemd)                                                                           |          yes          |                yes                |                                    yes                                     |              yes              |
+| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                    yes                                     |   yes (as a scheduled job)    |
+| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |    yes (`--drain` or `--once`)    |  yes (`--once` or `--drain`), if the job's time limit allows an agent run  |              yes              |
+| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** | no: needs a workspace, agent CLIs and more time than function limits allow | by design; no wrapper shipped |
+
+Two notes on the agent worker:
+
+- A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
+- The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. The janitor (`hail gc`) runs at worker start and from the tick.
+
+## Topology 1: one VM
+
+Everything on one machine (or a few), supervised by systemd. Files: [`deploy/systemd/`](../deploy/systemd/).
+
+```
+code host --HTTPS--> reverse proxy --> hail-ingest.service ----+
+                                                               v
+hail-tick.timer --> hail-tick.service ---------------------> Postgres
+                                                               ^
+hail-worker@short.service, hail-worker@agent.service ----------+
+```
+
+- `hail-ingest.service` runs `hail serve` behind a TLS-terminating reverse proxy.
+- `hail-worker@short.service` and `hail-worker@agent.service` run `hail worker --loop --capabilities <name>`. Start several instances by copying the template with different instance names if you need more concurrency; the queue guarantees one job in flight per pull request however many workers run.
+- `hail-tick.timer` starts `hail-tick.service` every minute.
+- Settings live in `/etc/hail/hail.env` (mode 0600). The `hail` user owns only `/var/lib/hail`, which is scratch.
+- Native Windows is a supported worker host; the units here are Linux-only, and a Windows service definition is not shipped yet.
+
+## Topology 2: containers
+
+One image, one container per role. Files: [`Dockerfile`](../Dockerfile), [`deploy/compose/`](../deploy/compose/docker-compose.yml), [`deploy/kubernetes/`](../deploy/kubernetes/README.md).
+
+The image is multi-stage, runs as the non-root `node` user (uid 1000), uses `tini` as PID 1 so signals are forwarded and child processes are reaped, has its base image pinned by digest, and contains no secret. Its entry point is `hail`, so the container command is the role:
+
+```sh
+docker build -t hail .
+docker run --rm hail --version
+```
+
+- **Health check.** The image's `HEALTHCHECK` probes the URL in `HAIL_HEALTHCHECK_URL` and is healthy only on a 2xx answer. Set it on ingest containers (for example `http://127.0.0.1:8080/health`). When it is unset, as on workers and one-shot jobs that have no listener, the check only proves that the runtime starts. It never reads a local file. Kubernetes ignores the image health check; the manifests use HTTP probes instead.
+- **Read-only root.** The container runs with a read-only root file system. Agent workers mount scratch space at `/var/lib/hail` and `/tmp`.
+- **Agent CLIs are not in the image.** Build your own image `FROM` the Hail image and install the CLIs your configuration names.
+- **Compose** runs Postgres, a one-shot `migrate`, `ingest`, `worker-short` and `worker-agent`; the `tick` service is run from a host scheduler with `docker compose run --rm tick`.
+- **Kubernetes** uses a Deployment and Service for ingest, a Deployment for the agent worker, a CronJob for the short worker in drain mode, a CronJob for the tick and a Job for migrations.
+
+## Topology 3: serverless ingest, container workers
+
+The webhook endpoint is a function; workers and the tick run as containers or on a VM. This suits installations that do not want an always-on public endpoint. Files: [`deploy/aws-lambda/`](../deploy/aws-lambda/README.md), [`deploy/azure-functions/`](../deploy/azure-functions/README.md).
+
+```
+code host --HTTPS--> function (ingest wrapper) --insert--> Postgres <--claim-- container or VM workers
+                                                              ^
+                              cloud scheduler --> tick -------+
+```
+
+Ingest can be a function because it is stateless and exposed as a framework-free function:
+
+```ts
+handleWebhook(request: { method; path; headers; rawBody: Uint8Array }): Promise<{ status; headers; body }>
+```
+
+The `node:http` server is one adapter around it; the wrappers in [`src/deploy`](../src/deploy/README.md) are two more. Each wrapper maps the platform's event to that request, calls the function once and maps the answer back. It decides nothing, keeps no state, and hands over the request bytes exactly as received, because the signature is verified over them.
+
+| Platform                                         | Wrapper                                                         | Event shape                                        |
+| ------------------------------------------------ | --------------------------------------------------------------- | -------------------------------------------------- |
+| AWS Lambda function URL, or API Gateway HTTP API | `createLambdaHandler` in `src/deploy/awsLambda.ts`              | Payload format version 2.0, text and base64 bodies |
+| Azure Functions HTTP trigger                     | `createAzureFunctionsHandler` in `src/deploy/azureFunctions.ts` | Node.js v4 programming model `HttpRequest`         |
+
+Each wrapper's README lists exactly what was checked against the vendor's documentation, on which date, and what was not verified. Neither has been deployed to a live account.
+
+Things this topology leaves to you: network reachability from the function to Postgres, connection pooling for many short-lived function instances, and a scheduler for the tick.
+
+### Installations without inbound webhooks
+
+Where the code host cannot reach any endpoint, the design is a polling ingest driven by the tick, which lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. This is not implemented yet.
+
+## Configuration without a file
+
+Function platforms and many container platforms have no convenient place for a configuration file, so Hail is designed to accept its whole configuration from environment variables: the content of `hail.config.yaml` inline (plain YAML or base64) in `HAIL_CONFIG`, next to the database URL and the secrets. On a VM a file path works as well. The setting names are placeholders until the configuration module ships.
+
+Whatever the platform: secrets come from the platform's secret store at run time, are never baked into an image or a deployment package, and are never logged.
+
+## Upgrades
+
+Hail does not reload code in place. Run the migration step, start workers of the new version, and let the old ones finish their current job and exit (a stop signal lets a worker complete or release its job; the unit and manifests allow 15 minutes). Ingest instances can be replaced at any time.
