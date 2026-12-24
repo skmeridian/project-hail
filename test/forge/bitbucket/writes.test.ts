@@ -349,7 +349,7 @@ describe("bitbucket pull request and repository writes", () => {
         pullRequest({ participants: [{ user: account(ALICE), state: "approved" }] }),
       )
       .on(`POST ${PULL}/approve`, {});
-    await host(transport).reviews.approve(PR, "");
+    await host(transport).reviews.approve(PR, "", { expectedHead: HEAD });
     assert.deepEqual(posts(transport), [`POST ${PULL}/approve`]);
   });
 });

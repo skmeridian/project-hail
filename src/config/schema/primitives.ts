@@ -81,30 +81,37 @@ export const envName = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/u, "must be the name of an environment variable");
 
-const SECRET_REF_RE = /^(?:\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|file:.+)$/u;
+const SECRET_REF_RE =
+  /^(?:\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{secret:[A-Za-z][A-Za-z0-9_.-]{0,63}\}|file:.+)$/u;
 
 /**
- * A reference to a secret: `${env:NAME}` or `file:<path>`. A secret is never
- * written into configuration itself, so a config file can be committed,
- * logged and attached to a bug report.
+ * A reference to a secret: `${secret:NAME}` (an entry of the `secrets:`
+ * section, the preferred form), `${env:NAME}` or `file:<path>`. A secret is
+ * never written into configuration itself, so a config file can be
+ * committed, logged and attached to a bug report.
  */
 export const secretRef = z
   .string()
-  .regex(SECRET_REF_RE, "must be a secret reference: ${env:NAME} or file:<path>");
+  .regex(SECRET_REF_RE, "must be a secret reference: ${secret:NAME}, ${env:NAME} or file:<path>");
 
 /** Where a secret reference points. */
 export type SecretRef =
+  | { readonly source: "secret"; readonly name: string }
   | { readonly source: "env"; readonly name: string }
   | { readonly source: "file"; readonly path: string };
 
 /**
  * Splits a secret reference into its source and target, or returns `null`
- * for anything else. It only parses: reading the variable or the file is the
- * caller's job, at the moment the secret is needed.
+ * for anything else. It only parses: resolving the declared secret, or
+ * reading the variable or the file, is the caller's job at the moment the
+ * secret is needed.
  */
 export function parseSecretRef(value: string): SecretRef | null {
   if (!SECRET_REF_RE.test(value)) return null;
   if (value.startsWith("file:")) return { source: "file", path: value.slice("file:".length) };
+  if (value.startsWith("${secret:")) {
+    return { source: "secret", name: value.slice("${secret:".length, -1) };
+  }
   return { source: "env", name: value.slice("${env:".length, -1) };
 }
 

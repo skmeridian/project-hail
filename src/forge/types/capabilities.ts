@@ -1,7 +1,48 @@
 import type { ForgeKind } from "./domain.js";
 
-/** How a forge proves a webhook is authentic. `none` means inbound webhooks cannot be trusted; use polling. */
+/**
+ * How a forge proves a webhook is authentic.
+ *
+ * Only `hmac-sha256` authenticates the BODY: the signature is computed over
+ * the bytes, so a verified request's content is what the forge sent.
+ * `token-header` and `basic-auth` prove only that the sender knows a shared
+ * secret; the secret travels with every request, is the same for every
+ * request, and says nothing about the bytes, so anyone who has seen one
+ * request (a proxy, a log) can send any body. `none` proves nothing.
+ *
+ * For those three kinds an event is therefore only a wake-up call. Nothing in
+ * it may be believed until confirmed: the installation must either run the
+ * polling ingest as the source of events, or have every handler re-read the
+ * event's subject from the forge before any decision, and startup refuses a
+ * configuration that does neither. See {@link webhookAuthenticatesBody}.
+ */
 export type WebhookAuthKind = "hmac-sha256" | "token-header" | "basic-auth" | "none";
+
+/**
+ * True only when a verified webhook of this kind proves its body came from
+ * the forge unchanged. False means: confirm by polling or by re-reading.
+ */
+export function webhookAuthenticatesBody(kind: WebhookAuthKind): boolean {
+  return kind === "hmac-sha256";
+}
+
+/** How an installation makes up for a webhook kind that does not authenticate the body. */
+export type WebhookConfirmation = "polling" | "re-read";
+
+/**
+ * Checks a forge's webhook setup. @returns null when it is acceptable, or a
+ * host-written reason to refuse the configuration at startup.
+ *
+ * Invariant: a webhook whose body is not authenticated is accepted only with
+ * a declared confirmation; there is no way to configure "believe it anyway".
+ */
+export function checkWebhookAuth(
+  kind: WebhookAuthKind,
+  confirmation: WebhookConfirmation | null,
+): string | null {
+  if (webhookAuthenticatesBody(kind) || confirmation !== null) return null;
+  return `webhook authentication "${kind}" does not authenticate the request body; configure polling or re-read confirmation`;
+}
 
 /**
  * What one forge adapter can do. Declared by the adapter, printed as a table

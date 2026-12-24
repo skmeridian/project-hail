@@ -219,7 +219,7 @@ export function fakeReviews(world: World): Reviews {
     approve: (ref, body, options) => {
       world.enter("reviews.approve", ref, body, options);
       const record = world.pr(ref);
-      if (options?.expectedHead !== undefined) requireHead(record, options.expectedHead);
+      requireHead(record, options.expectedHead);
       record.reviews.push({
         id: world.nextId("review"),
         author: world.config.bot,

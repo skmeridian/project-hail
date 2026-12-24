@@ -95,8 +95,15 @@ export interface Labels {
 /** Reviews and approvals. */
 export interface Reviews {
   list(pr: PrRef): Promise<Review[]>;
-  /** Approves as the bot. With `expectedHead` the approval is refused (`head_moved`) if the head differs. */
-  approve(pr: PrRef, body: string, options?: { expectedHead?: Sha }): Promise<void>;
+  /**
+   * Approves as the bot, at one commit. `expectedHead` is mandatory, like the
+   * merge guard: an approval is a verdict, a verdict binds to a commit, and an
+   * approval sent without the commit it was decided on can land on a head
+   * nobody reviewed. Throws `HostError("head_moved")` when the head differs;
+   * where the forge takes no commit on approval the adapter re-reads the head
+   * immediately before approving.
+   */
+  approve(pr: PrRef, body: string, options: { expectedHead: Sha }): Promise<void>;
   /** The forge's verdict and each approver's record, with the commit each applied to when known. */
   approvals(pr: PrRef): Promise<ApprovalSummary>;
   /** Asks accounts to review. Optional: absent where the forge has no reviewer requests. */
