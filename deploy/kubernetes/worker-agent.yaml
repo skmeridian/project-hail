@@ -1,0 +1,64 @@
+# STATUS: target shape; `hail worker` is not implemented yet. See README.md.
+# Agent jobs (review, fix, conflict resolution) need a workspace and the agent
+# CLIs. Use an image built FROM the Hail image that adds the CLIs you configured.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hail-worker-agent
+  labels:
+    app.kubernetes.io/name: hail
+    app.kubernetes.io/component: worker-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hail
+      app.kubernetes.io/component: worker-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hail
+        app.kubernetes.io/component: worker-agent
+    spec:
+      automountServiceAccountToken: false
+      # Let a running job finish before the pod is removed.
+      terminationGracePeriodSeconds: 900
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: registry.example.org/hail:0.0.0
+          args: ["worker", "--loop", "--capabilities", "agent"]
+          envFrom:
+            - secretRef:
+                name: hail-env
+          volumeMounts:
+            - name: work
+              mountPath: /var/lib/hail
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+              ephemeral-storage: 2Gi
+            limits:
+              memory: 4Gi
+              ephemeral-storage: 20Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        # Cache and scratch only. Losing either loses no work: state is in Postgres.
+        - name: work
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: tmp
+          emptyDir: {}

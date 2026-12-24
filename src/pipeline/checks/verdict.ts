@@ -1,0 +1,94 @@
+import { byNameOrder, checkIdentity, normaliseChecks, worstOf } from "./normalise.js";
+import type { RequiredSet } from "./required.js";
+import type { ChecksConfig, ChecksVerdict, NormalisedCheck, RawCheck, Readable } from "./types.js";
+
+type Bucket = "passed" | "failing" | "waiting" | "absent";
+
+function bucketOf(
+  check: NormalisedCheck,
+  config: Pick<ChecksConfig, "skippedPasses" | "neutralPasses">,
+): Bucket {
+  switch (check.state) {
+    case "success":
+      return "passed";
+    case "skipped":
+      return config.skippedPasses ? "passed" : "failing";
+    case "neutral":
+      return config.neutralPasses ? "passed" : "failing";
+    case "pending":
+    case "running":
+      return "waiting";
+    case "failure":
+    case "cancelled":
+    case "timed-out":
+      return "failing";
+    case "stale":
+    case "missing":
+      return "absent";
+  }
+}
+
+function unreadableVerdict(head: string, reason: string): ChecksVerdict {
+  return { verdict: "unreadable", head, reason, checks: [], failing: [], waiting: [], absent: [] };
+}
+
+/**
+ * The checks verdict for a head commit.
+ *
+ * Invariants:
+ * - `green` needs every required check to have passed for exactly this head.
+ * - An unreadable input, or no head, is `unreadable`; the caller fails closed.
+ * - A required check that never reported, or reported for another commit, is
+ *   not success: the verdict is `missing` (or `pending` while others still run).
+ * - A requirement bound to a source is satisfied only by a result from that
+ *   source; one that is not bound needs every source reporting under the name
+ *   to pass, so a second result under the same name can block but never unblock.
+ * - No required checks at all is green only when `allowNoChecks` is true.
+ * - Precedence is unreadable, red, pending, missing, green: a known failure is
+ *   reported at once, and "nothing reported yet" waits while anything runs.
+ */
+export function checksVerdict(
+  runs: Readable<readonly RawCheck[]>,
+  required: Readable<RequiredSet>,
+  headSha: string,
+  config: Pick<ChecksConfig, "allowNoChecks" | "skippedPasses" | "neutralPasses">,
+): ChecksVerdict {
+  if (headSha === "") return unreadableVerdict(headSha, "head-unknown");
+  if (!runs.ok) return unreadableVerdict(headSha, "checks-unreadable");
+  if (!required.ok) return unreadableVerdict(headSha, "required-unreadable");
+
+  const reported = normaliseChecks(runs.value, headSha);
+  const seen = new Set<string>();
+  const checks: NormalisedCheck[] = [];
+  for (const spec of required.value.entries) {
+    const key = checkIdentity(spec);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const candidates = reported.filter(
+      (c) => c.name === spec.name && (spec.source === undefined || c.source === spec.source),
+    );
+    checks.push(
+      worstOf(candidates) ?? {
+        name: spec.name,
+        state: "missing",
+        ...(spec.source === undefined ? {} : { source: spec.source }),
+      },
+    );
+  }
+  checks.sort(byNameOrder);
+
+  const failing = checks.filter((c) => bucketOf(c, config) === "failing");
+  const waiting = checks.filter((c) => bucketOf(c, config) === "waiting");
+  const absent = checks.filter((c) => bucketOf(c, config) === "absent");
+  const result = { head: headSha, checks, failing, waiting, absent };
+
+  if (checks.length === 0) {
+    return config.allowNoChecks
+      ? { ...result, verdict: "green", reason: "no-checks-allowed" }
+      : { ...result, verdict: "missing", reason: "no-checks-configured" };
+  }
+  if (failing.length > 0) return { ...result, verdict: "red", reason: "checks-failed" };
+  if (waiting.length > 0) return { ...result, verdict: "pending", reason: "checks-pending" };
+  if (absent.length > 0) return { ...result, verdict: "missing", reason: "checks-missing" };
+  return { ...result, verdict: "green", reason: "checks-green" };
+}
