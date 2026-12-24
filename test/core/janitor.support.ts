@@ -23,6 +23,7 @@ export const MB = 1024 * 1024;
 /** Absolute on every platform (gains a drive letter on Windows). */
 export const WORK = path.resolve("/srv/hail/work");
 export const CACHE = path.resolve("/srv/hail/cache");
+export const DEPS = path.resolve("/srv/hail/deps");
 export const TRANSCRIPTS = path.resolve("/srv/hail/transcripts");
 export const LOGS = path.resolve("/srv/hail/logs");
 
@@ -47,6 +48,7 @@ export function row(overrides: Partial<ResourceRecord> = {}): ResourceRecord {
     holder: null,
     dependsOn: null,
     state: "active",
+    version: 1,
     sizeBytes: null,
     createdAt: ago(HOUR),
     expiresAt: ahead(DAY),
@@ -79,7 +81,7 @@ export function listing(
   entries: readonly RootEntry[] = [],
   overrides: Partial<RootListing> = {},
 ): RootListing {
-  const root = { work: WORK, cache: CACHE, transcripts: TRANSCRIPTS, logs: LOGS }[role];
+  const root = { work: WORK, cache: CACHE, deps: DEPS, transcripts: TRANSCRIPTS, logs: LOGS }[role];
   return {
     role,
     path: root,
