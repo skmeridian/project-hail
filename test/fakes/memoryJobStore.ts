@@ -276,6 +276,11 @@ export class MemoryJobStore implements JobStoreExt {
     return Promise.resolve(this.rows.find(({ job }) => job.id === jobId)?.job ?? null);
   }
 
+  /** True while `lease` still holds its job; lets other fakes fence on a lease. */
+  holds(lease: Lease): boolean {
+    return this.held(lease) !== undefined;
+  }
+
   private queuedTwin(dedupeKey: string): Row | undefined {
     return this.rows.find(({ job }) => job.state === "queued" && job.dedupeKey === dedupeKey);
   }
