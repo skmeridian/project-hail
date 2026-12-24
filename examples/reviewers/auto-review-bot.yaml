@@ -1,0 +1,28 @@
+# ILLUSTRATION ONLY. Invented account and phrases.
+# Verify against the product's current behaviour before use.
+#
+# A hosted reviewer that reviews every push by itself and does not say which
+# commit it read. Its approval can only be bound by time, which is weaker than
+# commit binding and therefore has to be switched on explicitly.
+kind: comment-summoned
+id: auto-review-bot
+actors: ["auto-reviewer[bot]"]
+summon: {}
+approved:
+  in: [review]
+  match: "^looks good to merge"
+  # Use the commit the code host recorded on the review when there is one.
+  commit_from_review: true
+changes:
+  unresolved_threads: true
+  changes_requested_reviews: true
+declined:
+  - match: "review skipped"
+    reason: "the reviewer skipped this pull request"
+    retryable: false
+pending:
+  match: "reviewing your changes"
+policy:
+  silence_minutes: 30
+  auto_reviews_on_push: true
+  allow_time_bound_approval: true
