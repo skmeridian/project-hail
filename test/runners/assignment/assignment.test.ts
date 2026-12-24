@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { assign, assignmentLogEvent, preferenceOrder } from "../../../src/runners/assignment.js";
+import type { BreakerStore } from "../../../src/core/types.js";
+import {
+  applyDowngrade,
+  assign,
+  assignFromStore,
+  assignmentLogEvent,
+  preferenceOrder,
+} from "../../../src/runners/assignment.js";
 import type {
   AssignmentDecision,
   AssignmentInput,
@@ -224,31 +231,6 @@ describe("assign", () => {
     });
   });
 
-  it("applies a downgrade to the chosen runner without pausing it", () => {
-    const downgrade = breaker("alpha", {
-      reason: "downgrade",
-      detail: { model: "cheaper-model", effort: "low", cause: "usage-exhausted" },
-    });
-    const decision = decide(role({ model: "example-model", effort: "high" }), {
-      breakers: [downgrade],
-    });
-    assert.deepEqual(decision, {
-      kind: "run",
-      runnerId: "alpha",
-      model: "cheaper-model",
-      effort: "low",
-    });
-    const partial = decide(role({ model: "example-model", effort: "high" }), {
-      breakers: [breaker("alpha", { reason: "downgrade", detail: { effort: "low", model: 7 } })],
-    });
-    assert.deepEqual(partial, {
-      kind: "run",
-      runnerId: "alpha",
-      model: "example-model",
-      effort: "low",
-    });
-  });
-
   it("is deterministic and does not modify its input", () => {
     const input: AssignmentInput = {
       assignment: role({ failover: ["gamma"], rotateEveryRounds: 2 }),
@@ -259,6 +241,68 @@ describe("assign", () => {
     const snapshot = structuredClone(input);
     assert.deepEqual(assign(input), assign(input));
     assert.deepEqual(input, snapshot);
+  });
+});
+
+describe("applyDowngrade", () => {
+  const run: AssignmentDecision = {
+    kind: "run",
+    runnerId: "alpha",
+    model: "example-model",
+    effort: "high",
+  };
+
+  it("replaces only the settings the downgrade names", () => {
+    assert.deepEqual(applyDowngrade(run, { effort: "low" }), { ...run, effort: "low" });
+    assert.deepEqual(applyDowngrade(run, { model: "cheaper-model" }), {
+      ...run,
+      model: "cheaper-model",
+    });
+    assert.equal(applyDowngrade(run, undefined), run);
+    assert.deepEqual(applyDowngrade(run, {}), run);
+  });
+
+  it("does not put a downgrade model on a failover runner", () => {
+    const failedOver: AssignmentDecision = { kind: "run", runnerId: "beta", failoverFrom: "alpha" };
+    assert.deepEqual(applyDowngrade(failedOver, { model: "cheaper-model", effort: "low" }), {
+      ...failedOver,
+      effort: "low",
+    });
+  });
+
+  it("leaves paused and halt decisions alone", () => {
+    const paused: AssignmentDecision = { kind: "paused", reason: "all paused" };
+    assert.equal(applyDowngrade(paused, { effort: "low" }), paused);
+  });
+});
+
+describe("assignFromStore", () => {
+  const subject = { threadKey: "octo-org/widgets#7", repo: "octo-org/widgets" };
+  const input = { assignment: role({ failover: ["beta"] }), round: 1, enforcement: ALL };
+  const store = (listOpen: BreakerStore["listOpen"]): BreakerStore => ({
+    listOpen,
+    open: () => Promise.resolve(),
+    close: () => Promise.resolve(false),
+  });
+
+  it("reads breakers fresh and ignores other threads' breakers", async () => {
+    const records = [breaker("alpha"), breaker("octo-org/widgets#8", { scope: "thread" })];
+    const decision = await assignFromStore(
+      store(() => Promise.resolve(records)),
+      subject,
+      T0,
+      input,
+    );
+    assert.deepEqual(decision, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
+  });
+
+  it("fails closed: an unreadable store means paused, never a run", async () => {
+    const broken = store(() => Promise.reject(new Error("connection lost")));
+    const decision = await assignFromStore(broken, subject, T0, input);
+    assert.deepEqual(decision, {
+      kind: "paused",
+      reason: "The breaker state could not be read, so agent work is treated as paused.",
+    });
   });
 });
 

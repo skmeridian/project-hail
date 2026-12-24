@@ -4,12 +4,13 @@ In-memory fakes for IO interfaces (code host, job store, clock, process spawner,
 
 A fake implements the same interface as the real adapter and stays deliberately simple; where behaviour matters (ordering, idempotency, failure modes) the fake models it and has its own tests.
 
-| File                     | Fakes                 | Notes                                                                                         |
-| ------------------------ | --------------------- | --------------------------------------------------------------------------------------------- |
-| `clock.ts`               | `Clock`               | Manual time; timers fire only on `advance`.                                                   |
-| `logger.ts`              | `Logger`              | Records events in memory; `child` shares the same log.                                        |
-| `commandConsentStore.ts` | `CommandConsentStore` | Stale-until-set behaviour; `failNext` rejects one call.                                       |
-| `memoryJobStore.ts`      | `JobStore`            | Same rules as the Postgres store; runs the same suite (`test/core/suites/jobStore.suite.ts`). |
+| File                     | Fakes                                                    | Notes                                                                                         |
+| ------------------------ | -------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `clock.ts`               | `Clock`                                                  | Manual time; timers fire only on `advance`.                                                   |
+| `logger.ts`              | `Logger`                                                 | Records events in memory; `child` shares the same log.                                        |
+| `commandConsentStore.ts` | `CommandConsentStore`                                    | Stale-until-set behaviour; `failNext` rejects one call.                                       |
+| `secrets.ts`             | `SecretProvider`, `SecretFileReader`, `SecretExecRunner` | Scripted answers; also `inventedValue` for run-time test values.                              |
+| `memoryJobStore.ts`      | `JobStore`                                               | Same rules as the Postgres store; runs the same suite (`test/core/suites/jobStore.suite.ts`). |
 
 `fakeCodeHost.ts` is the fake `CodeHost` (its services live in `codeHost/`). Seed it with the `add…` and `set…` methods, run the code under test against the `CodeHost` members, then assert on `calls`, `writes()` or the `peek…` methods. `fail` and `rateLimit` make any operation, every read or every write fail. It passes the shared conformance suite in [`test/forge`](../forge/README.md), so what a test learns from it holds for a real adapter.
 

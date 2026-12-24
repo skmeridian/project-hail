@@ -8,6 +8,7 @@ import type {
   UsageTotals,
 } from "../../src/core/usage.js";
 import {
+  expiredEntry,
   matchesUsageFilter,
   reservationEntry,
   settledEntry,
@@ -35,15 +36,25 @@ export class FakeUsageLedger implements UsageLedger {
     return Promise.resolve(true);
   }
 
-  abandonStale(startedBefore: Date, now: Date): Promise<number> {
+  release(runId: string): Promise<boolean> {
+    const reserved = this.rows.get(runId)?.state === "reserved";
+    if (reserved) this.rows.delete(runId);
+    return Promise.resolve(reserved);
+  }
+
+  expireReservations(now: Date): Promise<number> {
     let changed = 0;
     for (const [runId, row] of this.rows) {
-      if (row.state === "reserved" && row.at.getTime() < startedBefore.getTime()) {
-        this.rows.set(runId, { ...row, state: "abandoned", settledAt: now });
+      if (row.state === "reserved" && row.expiresAt.getTime() <= now.getTime()) {
+        this.rows.set(runId, expiredEntry(row, now));
         changed += 1;
       }
     }
     return Promise.resolve(changed);
+  }
+
+  get(runId: string): Promise<LedgerEntry | null> {
+    return Promise.resolve(this.rows.get(runId) ?? null);
   }
 
   private select(filter: UsageFilter): LedgerEntry[] {
