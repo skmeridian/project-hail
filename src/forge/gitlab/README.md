@@ -22,6 +22,9 @@
 | `wire.ts`                             | Narrowing helpers for untyped JSON                             |
 | `map.ts`, `approvals.ts`              | Pure mapping from GitLab JSON to forge domain types            |
 | `reads.ts`                            | Read side of the forge services                                |
+| `writes.ts`, `draft.ts`               | Write side: merge, notes, labels, approvals, threads, branches |
+| `trains.ts`                           | Merge trains as the merge queue; CI pipelines                  |
+| `codeHost.ts`                         | Assembles the `CodeHost`                                       |
 | `tokens.ts`                           | `TokenProvider` for access tokens                              |
 | `webhookVerify.ts`, `webhookParse.ts` | Webhook authentication and event normalisation                 |
 | `webhook.ts`                          | The `WebhookSource`                                            |
