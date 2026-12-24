@@ -31,7 +31,7 @@ export const ahead = (ms: number): Date => new Date(NOW.getTime() + ms);
 export const job = (id: string, lease?: string): OwnerRef =>
   lease === undefined ? { kind: "job", id } : { kind: "job", id, lease };
 export const thread = (id = "octo-org/widgets#7"): OwnerRef => ({ kind: "thread", id });
-export const SYSTEM: OwnerRef = { kind: "system", id: "git-cache" };
+export const THIS_HOST: OwnerRef = { kind: "host", id: HOST };
 
 let nextId = 1;
 

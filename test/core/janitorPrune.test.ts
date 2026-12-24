@@ -9,7 +9,7 @@ import {
   HOUR,
   LOGS,
   MB,
-  SYSTEM,
+  THIS_HOST,
   TRANSCRIPTS,
   WORK,
   ago,
@@ -149,7 +149,7 @@ describe("planJanitor: git cache", () => {
       id,
       kind: "cache",
       locator: path.join(CACHE, `mirror-${id}.git`),
-      owner: SYSTEM,
+      owner: THIS_HOST,
       lastUsedAt: ago(usedAgo),
       expiresAt: new Date("2099-01-01T00:00:00Z"),
     });
@@ -208,7 +208,7 @@ describe("planJanitor: disk pressure", () => {
     id: "50",
     kind: "cache",
     locator: path.join(CACHE, "widgets.git"),
-    owner: SYSTEM,
+    owner: THIS_HOST,
     lastUsedAt: ago(DAY),
   });
   const budget = (maxBytes: number | null, minFreeBytes: number | null = null) =>

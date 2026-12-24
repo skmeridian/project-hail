@@ -45,10 +45,11 @@ export const HOSTLESS_KINDS: ReadonlySet<ResourceKind> = new Set<ResourceKind>([
  * Who answers for a resource.
  * - `job` and `run` owners hold a lease: when the lease is gone the resource
  *   is garbage, whatever its expiry says.
- * - `thread` and `system` owners hold no lease; only the expiry (and disk
- *   pressure) ends the resource.
+ * - `thread` and `host` owners hold no lease; only the expiry (and disk
+ *   pressure) ends the resource. `host` is for what a machine keeps for
+ *   itself, such as its git object cache.
  */
-export type OwnerKind = "job" | "run" | "thread" | "system";
+export type OwnerKind = "job" | "run" | "thread" | "host";
 
 /** Owner kinds whose liveness can be read from a lease. */
 export const LEASED_OWNER_KINDS: ReadonlySet<OwnerKind> = new Set<OwnerKind>(["job", "run"]);
@@ -56,7 +57,7 @@ export const LEASED_OWNER_KINDS: ReadonlySet<OwnerKind> = new Set<OwnerKind>(["j
 /** A reference to the owner (or current holder) of a resource. */
 export interface OwnerRef {
   readonly kind: OwnerKind;
-  /** Job id, run id, thread key, or a fixed name for `system`. */
+  /** Job id, run id, thread key, or host name. */
   readonly id: string;
   /**
    * The lease generation the owner had when it registered the resource (for
@@ -131,11 +132,31 @@ export interface NewResource {
   readonly locator: string;
   readonly host: string;
   readonly owner: OwnerRef;
-  /** Required. See {@link ResourceRecord.expiresAt}. */
-  readonly expiresAt: Date;
+  /**
+   * When the janitor removes it whatever else is true. When omitted the store
+   * applies {@link DEFAULT_TTL_MS} for the kind, so a row always has an expiry.
+   */
+  readonly expiresAt?: Date;
   readonly dependsOn?: string;
   readonly meta?: Readonly<Record<string, unknown>>;
 }
+
+const HOUR_MS = 60 * 60_000;
+
+/**
+ * The expiry a resource gets when its creator names none. Generous enough
+ * that no healthy job outlives it, finite so that nothing is immortal.
+ */
+export const DEFAULT_TTL_MS: Readonly<Record<ResourceKind, number>> = {
+  workspace: 24 * HOUR_MS,
+  worktree: 24 * HOUR_MS,
+  tempdir: 24 * HOUR_MS,
+  process: 24 * HOUR_MS,
+  container: 24 * HOUR_MS,
+  transcript: 30 * 24 * HOUR_MS,
+  branch: 30 * 24 * HOUR_MS,
+  cache: 90 * 24 * HOUR_MS,
+};
 
 /** A machine that runs (or ran) a janitor, and what it last reported. */
 export interface HostRecord {
@@ -170,6 +191,16 @@ export interface ResourceStore {
    * other.
    */
   register(resource: NewResource): Promise<ResourceRecord>;
+
+  /**
+   * Marks a resource released after its creator removed it. Idempotent, and
+   * a no-op for an unknown id. Use {@link beginRelease} instead when the
+   * removal itself still has to happen and may fail.
+   */
+  release(id: string): Promise<void>;
+
+  /** Moves the expiry of an `active` resource that is reused on purpose. */
+  extend(id: string, expiresAt: Date): Promise<void>;
 
   /** Reads one row, or null. */
   get(id: string): Promise<ResourceRecord | null>;
