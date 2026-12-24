@@ -16,6 +16,21 @@ export type CapabilityProfile =
  * How strongly a runner can enforce a profile on this host, strongest first:
  * `sandboxed` (the operating system prevents violations), `tool-policy` (the
  * agent's tool layer refuses them), `prompt-only` (the agent is merely told).
+ *
+ * What each level isolates:
+ * - `sandboxed`: file writes outside the workspace and scratch directory,
+ *   and network access beyond the model endpoint, are blocked by the
+ *   operating system or a container whatever the agent attempts.
+ * - `tool-policy`: the agent's own tools refuse edits and commands outside
+ *   the profile, but a command the policy allows runs with the child's full
+ *   file and network access. It isolates against mistakes, not against a
+ *   determined prompt injection.
+ * - `prompt-only`: nothing is isolated. Only the credential-starved
+ *   environment and the host's checks before every push stand between the
+ *   agent and harm.
+ *
+ * At every level the child has no code-host credential and the host verifies
+ * the result; the level only says how much is prevented rather than detected.
  */
 export type Enforcement = "sandboxed" | "tool-policy" | "prompt-only";
 
@@ -39,7 +54,15 @@ export interface RunRequest {
   /** Free-form role id from configuration, such as `review` or `fix`. */
   readonly role: string;
   readonly profile: CapabilityProfile;
-  /** The workspace root. The agent works here and nowhere else. */
+  /**
+   * The workspace root the agent is started in. How firmly it is confined to
+   * it depends on the runner's {@link Enforcement} for the profile:
+   * `sandboxed` prevents writes outside the workspace and scratch directory;
+   * `tool-policy` makes the agent's own tools refuse them but does not
+   * confine commands it is allowed to run; `prompt-only` confines nothing.
+   * The host therefore never relies on the agent having stayed here: it
+   * inspects the resulting commits and applies its checks before any push.
+   */
   readonly cwd: string;
   readonly prompt: string;
   /** Resolved by the host from configuration. Model ids are never hard-coded. */
@@ -61,6 +84,23 @@ export interface RunRequest {
   /** Called on every sign of life, to feed the job's activity heartbeat. */
   readonly onActivity?: () => void;
   readonly signal?: AbortSignal;
+  /**
+   * The head commit the run was planned on. Before the host pushes anything
+   * the run produced, it verifies that the new head descends from this commit
+   * and that the remote head is still this commit (or applies the configured
+   * policy for a moved head). Required for every run in a checkout; optional
+   * in the type only for compatibility with contract v1.
+   */
+  readonly headSha?: string;
+  /** The base commit the run was planned on; the diff handed to the agent is `baseSha...headSha`. */
+  readonly baseSha?: string;
+  /**
+   * A file inside `scratchDir` where the agent writes its structured result.
+   * The file is the authoritative channel: it survives a detached run and a
+   * cut-off stream. The result block in the final message is a convenience
+   * and is used only when no file was requested or written.
+   */
+  readonly resultPath?: string;
 }
 
 /** What an adapter reports about tokens and cost. Every field is optional; absent means "not reported". */
@@ -113,7 +153,8 @@ export interface FailureVerdict {
 /**
  * The result of one run. `ok` means the agent ran to its final answer; it
  * says nothing about the answer's content. A verdict comes only from the
- * structured result block inside `finalMessage`, never from `ok` or `exitCode`.
+ * structured result (the file at `resultPath` when one was requested,
+ * otherwise the block inside `finalMessage`), never from `ok` or `exitCode`.
  */
 export interface RunResult {
   readonly runId: string;
@@ -136,4 +177,10 @@ export interface RunResult {
   readonly usage: UsageAmount;
   /** Set when the run was interrupted and the host captured its uncommitted work. */
   readonly preservedWork?: PreservedWork;
+  /** The result file the run was asked to write, echoed from {@link RunRequest.resultPath}. Its content is untrusted. */
+  readonly resultPath?: string;
+  /** Echoed from {@link RunRequest.headSha}, so a result is never applied to a different head than it was planned on. */
+  readonly headSha?: string;
+  /** True when the final answer exceeded the size cap and was cut. A cut answer has no valid result block. */
+  readonly finalMessageTruncated?: boolean;
 }

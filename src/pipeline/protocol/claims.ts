@@ -1,0 +1,192 @@
+import type { Disposition } from "../types.js";
+
+/** One instruction line taken from a trusted pull request body, with the short id prompts use for it. */
+export interface SpecLine {
+  /** `S1`, `S2`, ... in body order. Stable for one body revision. */
+  readonly id: string;
+  /** The line's text without its `Spec:` prefix. */
+  readonly text: string;
+}
+
+/** What the host measured about one `fixed` claim. The host fills this in; the agent's word is not an input. */
+export interface FixClaimObservation {
+  /** Whether the claimed commit is on the pushed branch. `null`: could not be determined. */
+  readonly shaOnBranch: boolean | null;
+  /** Whether the named test exists at that commit. `null`: could not be determined. Ignored when no test is named. */
+  readonly testExists: boolean | null;
+  /**
+   * What happened when the host ran the test (or the configured checks) at
+   * that commit. `infra-error` is a run that says nothing about the code: the
+   * suite failed to load, the runner timed out, the machine ran out of disk.
+   */
+  readonly run:
+    | { readonly kind: "passed" | "failed"; readonly testsRun: number }
+    | { readonly kind: "infra-error"; readonly detail: string }
+    | { readonly kind: "not-run" };
+  /** Whether the same test failed on the commit before the fix. Only consulted when policy requires it. */
+  readonly failedBefore?: boolean | null;
+}
+
+/** What a repository requires of a `fixed` claim beyond a passing run. */
+export interface FixClaimPolicy {
+  /** True: a `fixed` disposition must name a test. */
+  readonly requireTest: boolean;
+  /** True: the named test must be shown to fail without the fix. */
+  readonly requireFailFirst: boolean;
+}
+
+/**
+ * The host's judgement of a claim.
+ * - `verified`: the claim holds; the finding may be closed.
+ * - `rejected`: the claim is false or unsupported; the finding stays open and goes back to the fixer.
+ * - `inconclusive`: the host could not tell. The finding stays open, and the
+ *   fixer is neither failed nor re-run on this account.
+ */
+export type ClaimJudgement =
+  | { readonly kind: "verified" }
+  | { readonly kind: "rejected"; readonly reason: string; readonly message: string }
+  | { readonly kind: "inconclusive"; readonly reason: string; readonly message: string };
+
+const rejected = (reason: string, message: string): ClaimJudgement => ({
+  kind: "rejected",
+  reason,
+  message,
+});
+const inconclusive = (reason: string, message: string): ClaimJudgement => ({
+  kind: "inconclusive",
+  reason,
+  message,
+});
+
+/**
+ * Judges a `fixed` claim from what the host observed.
+ *
+ * Invariant: a claim is verified by running it, never by its shape. All of
+ * these must hold: the commit is on the pushed branch; a named test exists;
+ * at least one test actually ran (a filter that matches nothing exits
+ * cleanly and proves nothing); and the run passed at that commit. An
+ * infrastructure error is a third outcome, neither pass nor fail. Anything
+ * the host could not determine is inconclusive, never verified.
+ */
+export function judgeFixClaim(
+  claim: Extract<Disposition, { kind: "fixed" }>,
+  observed: FixClaimObservation,
+  policy: FixClaimPolicy,
+): ClaimJudgement {
+  if (observed.shaOnBranch === false) {
+    return rejected("sha-not-on-branch", "The claimed commit is not on the pushed branch.");
+  }
+  if (observed.shaOnBranch === null) {
+    return inconclusive(
+      "sha-unverified",
+      "Could not determine whether the claimed commit is on the branch.",
+    );
+  }
+  if (claim.test === undefined) {
+    if (policy.requireTest) return rejected("no-test-named", "The claim names no test.");
+  } else if (observed.testExists === false) {
+    return rejected("test-missing", "The named test does not exist at the claimed commit.");
+  } else if (observed.testExists === null) {
+    return inconclusive("test-unverified", "Could not determine whether the named test exists.");
+  }
+  const run = observed.run;
+  if (run.kind === "not-run") return inconclusive("not-run", "The claim has not been run yet.");
+  if (run.kind === "infra-error") {
+    return inconclusive("infra-error", "The run failed for a reason unrelated to the change.");
+  }
+  if (!Number.isSafeInteger(run.testsRun) || run.testsRun < 1) {
+    return rejected("no-tests-ran", "The run executed no test, so it proves nothing.");
+  }
+  if (run.kind === "failed")
+    return rejected("test-failed", "The test fails at the claimed commit.");
+  if (policy.requireFailFirst && claim.test !== undefined) {
+    if (observed.failedBefore === false) {
+      return rejected("not-fail-first", "The named test also passes without the fix.");
+    }
+    if (observed.failedBefore !== true) {
+      return inconclusive(
+        "fail-first-unverified",
+        "Could not show that the test fails without the fix.",
+      );
+    }
+  }
+  return { kind: "verified" };
+}
+
+function foldSpec(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/^\s*spec\s*:/iu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Judges a `declined` disposition against the instruction lines currently in
+ * force.
+ *
+ * Invariant: a fixer may decline a finding only by pointing at a line the
+ * host itself took from a trusted body. `specRef` must be the id of such a
+ * line (`S2`) or its exact text (case and spacing aside). The fixer's
+ * `reason` is prose and carries no authority; with no trusted lines, every
+ * decline is rejected.
+ *
+ * @returns the matched line when the decline is accepted, otherwise a rejection.
+ */
+export function judgeDecline(
+  claim: Extract<Disposition, { kind: "declined" }>,
+  trustedSpecLines: readonly SpecLine[],
+):
+  | { readonly kind: "accepted"; readonly spec: SpecLine }
+  | Extract<ClaimJudgement, { kind: "rejected" }> {
+  const ref = foldSpec(claim.specRef);
+  const spec =
+    ref === ""
+      ? undefined
+      : trustedSpecLines.find(
+          (line) => line.id.toLowerCase() === ref || foldSpec(line.text) === ref,
+        );
+  if (spec === undefined) {
+    return {
+      kind: "rejected",
+      reason: "no-such-spec",
+      message: "The decline does not cite an instruction line that is in force.",
+    };
+  }
+  return { kind: "accepted", spec };
+}
+
+/** What the host knows when it considers resolving a review thread after a fixer's reply. */
+export interface ThreadResolutionInput {
+  /** The fixer asked for the thread to be resolved. */
+  readonly requested: boolean;
+  /** The host's judgement of the claim the reply rests on; `null` when the reply rests on no claim. */
+  readonly claim: ClaimJudgement["kind"] | "accepted" | null;
+  /** The reply was read back from the code host as published. `null`: the read failed. */
+  readonly replyPublished: boolean | null;
+}
+
+/**
+ * Decides whether the host resolves a review thread.
+ *
+ * Invariant: the host resolves a thread only when the fixer asked for it,
+ * the claim behind the reply was verified (or a decline accepted), and the
+ * reply was read back as published, visible to everyone. An unreadable or
+ * unpublished reply leaves the thread open.
+ */
+export function decideThreadResolution(
+  input: ThreadResolutionInput,
+): { readonly resolve: true } | { readonly resolve: false; readonly reason: string } {
+  if (!input.requested) return { resolve: false, reason: "not-requested" };
+  if (input.claim !== "verified" && input.claim !== "accepted") {
+    return { resolve: false, reason: input.claim === null ? "no-claim" : `claim-${input.claim}` };
+  }
+  if (input.replyPublished !== true) {
+    return {
+      resolve: false,
+      reason: input.replyPublished === null ? "reply-unreadable" : "reply-unpublished",
+    };
+  }
+  return { resolve: true };
+}

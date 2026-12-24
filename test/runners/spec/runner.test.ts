@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { createCliRunner } from "../../../src/runners/spec/runner.js";
+import { apiKey, exampleSpec, exit, request } from "./example.js";
+
+describe("createCliRunner", () => {
+  it("declares what the spec offers", () => {
+    const runner = createCliRunner(exampleSpec, { id: "example" });
+    assert.equal(runner.family, "cli");
+    assert.equal(runner.id, "example");
+    assert.deepEqual(runner.profiles, {
+      "read-only": "tool-policy",
+      "workspace-write": "prompt-only",
+    });
+    assert.deepEqual(runner.authModes, ["subscription", "api-key"]);
+    assert.equal(runner.local, false);
+    assert.equal("probe" in runner, false);
+  });
+
+  it("rejects an invalid spec at construction, naming the runner", () => {
+    assert.throws(
+      () => createCliRunner({ ...exampleSpec, command: "" }, { id: "broken" }),
+      /Invalid adapter spec for "broken"/u,
+    );
+  });
+
+  it("applies installation overrides: command, defaults and real enforcement", () => {
+    const runner = createCliRunner(exampleSpec, {
+      id: "example",
+      command: "bin/example-agent",
+      defaults: { model: "default-model", effort: "max" },
+      enforcement: { "read-only": "prompt-only" },
+    });
+    assert.equal(runner.profiles["read-only"], "prompt-only");
+    const plan = runner.plan(request());
+    assert.equal(plan.command, "bin/example-agent");
+    assert.deepEqual(plan.args.slice(2, 5), ["--model", "default-model", "--effort=high"]);
+    const own = runner.plan(request({ model: "request-model", auth: apiKey }));
+    assert.equal(own.args[3], "request-model");
+    assert.throws(
+      () =>
+        createCliRunner(
+          { ...exampleSpec, profiles: { "read-only": { enforcement: "sandboxed" } } },
+          { id: "example", enforcement: { "workspace-write": "sandboxed" } },
+        ),
+      /no "workspace-write" profile/u,
+    );
+  });
+
+  it("gives each run a fresh parser and classifies through the spec", () => {
+    const runner = createCliRunner(exampleSpec, { id: "example" });
+    const plan = runner.plan(request());
+    const first = runner.parser(request(), plan);
+    first.onStdout(JSON.stringify({ type: "done", answer: "first" }));
+    const second = runner.parser(request(), plan);
+    assert.equal(second.finish(exit()).finalMessage, "");
+    const verdict = runner.classify(exit({ stderr: "request failed (status 401)" }));
+    assert.equal(verdict.class, "auth");
+  });
+
+  it("probes through the injected function only, with the spec's version arguments", async () => {
+    const calls: unknown[] = [];
+    const runner = createCliRunner(exampleSpec, {
+      id: "example",
+      probe: (command, args) => {
+        calls.push([command, args]);
+        return Promise.resolve({ ok: true, version: "1.2.3" });
+      },
+    });
+    assert.deepEqual(await runner.probe?.(), { ok: true, version: "1.2.3" });
+    assert.deepEqual(calls, [["example-agent", ["--version"]]]);
+  });
+});
