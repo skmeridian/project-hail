@@ -19,4 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Configuration (`src/config`): a strict schema for `hail.config.yaml` covering several forges and repositories with per-repository overrides, consent modes, CLI and direct agents with subscription or API-key authentication, budgets and the exhaustion policy, workspace and cleanup, the security gate, checks and merge settings; loading from a file or entirely from the environment (`HAIL_CONFIG`, inline or base64). Nothing consumes it yet.
 - Configuration reference (`docs/configuration.md`), example configurations (`examples/minimal.yaml`, `examples/full.yaml`) and a JSON Schema for editors (`schema/hail.config.schema.json`).
 
+### Changed
+
+- Contracts, third revision. **Breaking for implementers and callers:** `Reviews.approve` requires `expectedHead`; `ThreadStore.setHead` is compare-and-set (takes the expected previous head, returns whether it applied); `WaitStore.resume` takes the current head and drops waits decided on another; `JobStore.reapDeadHolders` takes the host's exact worker ids instead of a prefix; `CiPipelines.rerun` moved to the separate write capability `CodeHost.ciReruns`; a `head_moved` error now classifies as `replan` (a new retry class and error disposition) instead of fatal.
+- Contracts, third revision, additive: `HoldStore` (durable merge holds), `JobStore.reap` can also reap on work inactivity, `Readable` keeps a rate limit's reset time, `checkReviewerChain` validates a quorum, `RepoRef.id` and thread re-keying on rename, slug case folding per code host, `webhookAuthenticatesBody` and `checkWebhookAuth`, and payload `author`/`body` marked as hints with a test that keeps decision code from reading them.
+
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main

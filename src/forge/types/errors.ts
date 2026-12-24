@@ -6,6 +6,7 @@ import type { ClassifiedError, RetryClass } from "../../core/types.js";
  * - `not_found`: missing, or hidden by lack of access (forges often answer the same for both).
  * - `conflict`: a content conflict.
  * - `head_moved`: the expected-head guard refused (a head mismatch); the decision was made on a stale commit.
+ *   Not a failure: nothing was written, and the job is planned again from a fresh read (`replan`).
  * - `not_mergeable`: the forge refused the merge for a policy reason.
  * - `protected_branch`: branch protection refused a push, an update or a delete. Never retried; a human decides.
  * - `forbidden`: the credential lacks permission.
@@ -42,10 +43,14 @@ export class HostError extends Error implements ClassifiedError {
     this.kind = kind;
     if (status !== undefined) this.status = status;
   }
-  /** `transient` retries with backoff, `rate_limited` waits for the reset, everything else is final. */
+  /**
+   * `transient` retries with backoff, `rate_limited` waits for the reset,
+   * `head_moved` plans again at the new head, everything else is final.
+   */
   get retryClass(): RetryClass {
     if (this.kind === "transient") return "transient";
     if (this.kind === "rate_limited") return "rate-limited";
+    if (this.kind === "head_moved") return "replan";
     return "fatal";
   }
 }
