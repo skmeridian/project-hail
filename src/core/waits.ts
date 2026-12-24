@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { Db, Queryable } from "./db.js";
 import { asJsonObject, isRecord } from "./jobRow.js";
 import { upsertJobs } from "./queueSql.js";
@@ -198,7 +200,7 @@ export class PgWaitStore implements WaitStore {
           .filter(handsOver)
           .map(followUpJob)
           .filter((job): job is NewJob => job !== null);
-        await upsertJobs(tx, jobs, this.merges);
+        await upsertJobs(tx, jobs, this.merges, randomUUID);
         return waits;
       }),
     );

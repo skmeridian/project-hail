@@ -1,8 +1,4 @@
-import {
-  DEFAULT_WAIT_EXPIRY_SECONDS,
-  byExpiryThenAge,
-  followUpJob,
-} from "../../src/core/waits.js";
+import { DEFAULT_WAIT_EXPIRY_SECONDS, byExpiryThenAge, followUpJob } from "../../src/core/waits.js";
 import type { WaitStoreOptions } from "../../src/core/waits.js";
 import type {
   Clock,
