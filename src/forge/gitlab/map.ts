@@ -151,15 +151,19 @@ function humanNotes(discussion: Wire): Wire[] {
 
 /**
  * The conversation comments in a list of discussions: the notes of
- * non-resolvable discussions, without system notes. Notes that belong to a
- * resolvable thread are review threads, not comments.
+ * non-resolvable discussions, without system notes, oldest first whatever
+ * order GitLab listed them in. Notes that belong to a resolvable thread are
+ * review threads, not comments.
  */
 export function commentsOfDiscussions(discussions: readonly unknown[]): Comment[] {
   return discussions
     .map((discussion) => humanNotes(asObject(discussion, "discussion")))
     .filter((notes) => notes[0] !== undefined && optBool(notes[0], "resolvable") !== true)
     .flat()
-    .map(commentOf);
+    .map(commentOf)
+    .sort(
+      (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || Number(a.id) - Number(b.id),
+    );
 }
 
 /**

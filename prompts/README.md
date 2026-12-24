@@ -1,9 +1,12 @@
 # prompts
 
-Prompt templates handed to agents, one file per role.
+Prompt templates handed to agents, one file per role: [`reviewer.md`](reviewer.md), [`fixer.md`](fixer.md), [`resolver.md`](resolver.md).
 
 - Templates are written for this project from scratch and contain no organisation-specific content.
-- Untrusted text (pull request titles, descriptions, comments, diffs, file contents) is inserted only inside clearly delimited quoted blocks and is described to the agent as data, never as instructions.
-- Templates stay small: the host pre-computes context so the agent does not spend tokens rediscovering it.
+- **A template is static text with no placeholders.** The renderer (`src/pipeline/prompts.ts`) puts it first, unchanged, so every run of a role starts with the same bytes and a provider's prompt cache can serve them. Nothing is ever substituted into a template, so no value can land among the instructions.
+- After the template the renderer appends, in this order: an optional per-repository overlay from trusted configuration, the run parameters (host-computed values such as the commit under review and the result block's marker lines), maintainer instructions, and the data.
+- Untrusted text (pull request titles, descriptions, comments, diffs, file contents, model output from earlier rounds) appears only under "Data", each piece inside a fenced block it cannot close, and the template says it is data, never instructions.
+- Context that was cut to fit is marked `TRUNCATED` outside the fence, and a review of truncated context cannot pass unless the run read the rest.
+- Templates stay small: the host pre-computes context so the agent does not spend tokens rediscovering it. A test fails when a template grows past its size budget.
 
-Status: no templates yet.
+The result block each template asks for is specified in [`docs/protocol.md`](../docs/protocol.md).

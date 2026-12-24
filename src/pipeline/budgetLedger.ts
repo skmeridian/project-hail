@@ -1,0 +1,164 @@
+/**
+ * `BudgetLedger`: atomic budget accounting over the usage ledger.
+ *
+ * Invariant protected here: checking a budget and spending against it are one
+ * step. `reserve` evaluates every rule and writes the reservation inside one
+ * exclusive block, so two workers that start at the same moment cannot both
+ * pass a limit that has room for only one of them. The decision itself is
+ * the pure budget policy; this file only supplies it with consistent numbers.
+ */
+import type {
+  BudgetLedger,
+  BudgetReservation,
+  BudgetReserveResult,
+  BudgetStatus,
+  BudgetSubject,
+  UsageAmount,
+} from "../core/types.js";
+import type { LedgerEntry, UsageLedger } from "../core/usage.js";
+import type { ExclusiveLedger } from "../core/usageStore.js";
+import type { BudgetRule, RunEstimate } from "./budget.js";
+import { createBudgetPolicy, NO_ESTIMATE } from "./budget.js";
+
+/** How long an unsettled reservation holds budget unless configured otherwise: six hours. */
+export const DEFAULT_RESERVATION_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * What a reservation is made for. Beyond the ids every limit is matched
+ * against, the optional fields are recorded on the ledger row so spend can be
+ * reported per role, model, round and head commit.
+ */
+export interface RunSubject extends BudgetSubject {
+  readonly role?: string;
+  readonly model?: string | null;
+  readonly headSha?: string | null;
+  /** The thread round this run belongs to. */
+  readonly round?: number | null;
+  /** True when the run starts a round the thread has not been charged for yet. */
+  readonly startsRound?: boolean;
+  /** Completed rounds from verdict records; overrides the ledger's upper bound. */
+  readonly rounds?: number;
+}
+
+/** Extra facts recorded when a run settles. */
+export interface SettleDetails {
+  readonly durationMs?: number;
+  readonly model?: string | null;
+}
+
+/** The budget ledger plus the operations the host's tick and reports need. */
+export interface HailBudgetLedger extends BudgetLedger {
+  reserve(subject: RunSubject, estimate: UsageAmount): Promise<BudgetReserveResult>;
+  settle(reservationId: string, actual: UsageAmount, details?: SettleDetails): Promise<void>;
+  /** Gives back the hold of reservations whose expiry has passed. For the periodic tick. */
+  expire(): Promise<number>;
+}
+
+/** What `createBudgetLedger` needs. */
+export interface BudgetLedgerOptions {
+  /** The configured budgets. Validated at construction. */
+  readonly rules: readonly BudgetRule[];
+  /** The ledger, for single-statement operations. */
+  readonly ledger: UsageLedger;
+  /** Exclusive access to the same ledger, for check-and-reserve. */
+  readonly exclusive: ExclusiveLedger;
+  readonly now: () => Date;
+  readonly reservationTtlMs?: number;
+}
+
+function estimateOf(amount: UsageAmount, subject: RunSubject): RunEstimate {
+  return {
+    tokens: amount.inputTokens + amount.outputTokens,
+    ...(amount.costUsd === undefined ? {} : { costUsd: amount.costUsd }),
+    ...(subject.startsRound === undefined ? {} : { startsRound: subject.startsRound }),
+  };
+}
+
+function reservationOf(entry: LedgerEntry): BudgetReservation {
+  return {
+    id: entry.runId,
+    runId: entry.runId,
+    estimate: { inputTokens: entry.inputTokens, outputTokens: entry.outputTokens, estimated: true },
+    expiresAt: entry.expiresAt,
+  };
+}
+
+/**
+ * Builds the budget ledger. The reservation id is the run id, so a job that
+ * is delivered twice reserves once and settles once.
+ *
+ * @throws {TypeError} when a rule is invalid: a broken budget must never be
+ * mistaken for "no budget".
+ */
+export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedger {
+  const { rules, ledger, exclusive, now } = options;
+  const ttl = options.reservationTtlMs ?? DEFAULT_RESERVATION_TTL_MS;
+  createBudgetPolicy(rules, ledger); // validates the rules once, up front
+
+  return {
+    reserve(subject: RunSubject, estimate: UsageAmount): Promise<BudgetReserveResult> {
+      return exclusive(async (locked): Promise<BudgetReserveResult> => {
+        const at = now();
+        const existing = await locked.get(subject.runId);
+        if (existing !== null) return { ok: true, reservation: reservationOf(existing) };
+        // Holds of dead runs must not refuse a live one.
+        await locked.expireReservations(at);
+        const { runId, threadKey, repo, runner, rounds } = subject;
+        const target = {
+          runId,
+          threadKey,
+          repo,
+          runner,
+          ...(rounds === undefined ? {} : { rounds }),
+        };
+        const run = estimateOf(estimate, subject);
+        const decision = await createBudgetPolicy(rules, locked).check(target, run, at);
+        const refused = decision.kind === "stop" ? decision.exhausted[0] : undefined;
+        if (refused !== undefined) return { ok: false, status: refused };
+        const expiresAt = new Date(at.getTime() + ttl);
+        await locked.reserve({
+          runId,
+          threadKey,
+          repo,
+          runner,
+          role: subject.role ?? "unknown",
+          model: subject.model ?? null,
+          round: subject.round ?? null,
+          headSha: subject.headSha ?? null,
+          estimatedTokens: run.tokens,
+          at,
+          expiresAt,
+        });
+        const held = { inputTokens: run.tokens, outputTokens: 0, estimated: true };
+        return { ok: true, reservation: { id: runId, runId, estimate: held, expiresAt } };
+      });
+    },
+
+    async settle(
+      reservationId: string,
+      actual: UsageAmount,
+      details?: SettleDetails,
+    ): Promise<void> {
+      const settlement = {
+        usage: actual,
+        durationMs: details?.durationMs ?? 0,
+        model: details?.model ?? null,
+      };
+      await ledger.settle(reservationId, settlement, now());
+    },
+
+    async release(reservationId: string): Promise<void> {
+      await ledger.release(reservationId);
+    },
+
+    async status(subject: Omit<BudgetSubject, "runId">): Promise<BudgetStatus[]> {
+      const decision = await createBudgetPolicy(rules, ledger).check(subject, NO_ESTIMATE, now());
+      const exhausted = decision.kind === "stop" ? decision.exhausted : [];
+      return [...exhausted, ...decision.warnings, ...decision.clear];
+    },
+
+    expire(): Promise<number> {
+      return ledger.expireReservations(now());
+    },
+  };
+}
