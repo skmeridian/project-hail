@@ -164,8 +164,12 @@ jobs:
   secret-scan:
     # Dogfoods Hail's own secret scanner. On a pull request the added lines are
     # scanned against the allow-list of the BASE commit, so a change cannot
-    # exempt itself; the whole tree is scanned on every run.
+    # exempt itself; the whole tree is scanned on every run. The script is
+    # named without its extension (tsx resolves it) so that the file name is
+    # not mistaken for a reference to the workflow's secrets context.
     name: secret-scan
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -183,9 +187,9 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: pnpm exec tsx scripts/scan-secrets.ts --base "${BASE_SHA}"
+        run: pnpm exec tsx scripts/scan-secrets --base "${BASE_SHA}"
       - name: Scan every tracked file
-        run: pnpm exec tsx scripts/scan-secrets.ts --all
+        run: pnpm exec tsx scripts/scan-secrets --all
 
   # The single required status check. Branch rules require only the context
   # "ci", so jobs can be added or renamed above without touching repository
