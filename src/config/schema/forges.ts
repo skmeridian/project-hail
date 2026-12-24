@@ -70,6 +70,11 @@ export const forge = z.strictObject({
   bot_login: text.optional(),
   /** A human account's token, used only where a forge or an external reviewer ignores bot accounts. */
   operator_token: secretRef.optional(),
+  /**
+   * Other automation accounts on this forge. Like the bot's own, their
+   * comments never count as commands and their writes never start work.
+   */
+  automation_logins: z.array(text).default([]),
   webhook,
   polling,
   pacing,

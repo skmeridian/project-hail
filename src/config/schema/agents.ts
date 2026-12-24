@@ -98,6 +98,12 @@ const role = z.strictObject({
   /** Per-role overrides of the agent's own settings. */
   model: text.optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
+  /**
+   * Whether an exhaustion policy may downgrade this role's model or effort.
+   * Omitted: no for `review` (a weaker review is not the review that was
+   * asked for; the role pauses instead), yes for the others.
+   */
+  allow_downgrade: z.boolean().optional(),
 });
 
 /**

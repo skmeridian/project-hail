@@ -274,3 +274,17 @@ describe("workspace, cleanup and retention", () => {
     );
   });
 });
+
+describe("settings that bound loops", () => {
+  it("has a default for every brake", () => {
+    const config = parseConfig(minimal());
+    const repo = config.repos["octo-org/widgets"];
+    assert.equal(repo?.review.full_every_rounds, 3);
+    assert.equal(repo?.review.max_repeated_findings, 2);
+    assert.equal(repo?.roles.review?.allow_downgrade, undefined);
+    assert.equal(config.jobs.max_deferrals, 200);
+    assert.equal(config.cleanup.transcripts.max_file_size, "20MB");
+    assert.deepEqual(config.forges["main"]?.automation_logins, []);
+    assertIssue(minimal({ jobs: { max_deferrals: 0 } }), "jobs.max_deferrals", /./u);
+  });
+});

@@ -71,6 +71,10 @@ export const review = z
     enabled: z.boolean().default(true),
     /** Re-review only the diff since the last reviewed head plus open findings. */
     incremental: z.boolean().default(true),
+    /** With `incremental`, still review the whole pull request every N rounds. The last review before a merge is always whole. */
+    full_every_rounds: positiveInt.default(3),
+    /** Rounds in which the same finding may come back before the thread is parked for a human. */
+    max_repeated_findings: positiveInt.default(2),
     /** Review rounds per pull request before the loop stops with one notice. */
     max_rounds: positiveInt.default(6),
     /** Re-runs when a run produced no valid result block. No block means the step did not happen. */
@@ -92,12 +96,14 @@ export const review = z
 export const fix = z
   .strictObject({
     enabled: z.boolean().default(true),
-    /** Automatic retries after a failed fixer run. */
+    /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
     auto_retry: count.default(1),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
     /** Paths a fixer commit may never touch; a commit that does is not pushed. */
     protected_paths: globs.default([]),
+    /** Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides. */
+    test_paths: globs.default([]),
     /** The most lines one fixer run may change. Omitted: no cap. */
     max_changed_lines: positiveInt.optional(),
   })

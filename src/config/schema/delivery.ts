@@ -21,6 +21,15 @@ const rerun = z
   .prefault({});
 
 /**
+ * A required check: a name or glob, optionally bound to the account or app
+ * that must have reported it. Without `source`, anything able to post a
+ * status under that name could satisfy the requirement.
+ */
+const requiredCheck = z.union([glob, z.strictObject({ name: glob, source: text })], {
+  error: "must be a check name or { name, source }",
+});
+
+/**
  * Checks: which must be green, how long to wait, and what the host runs
  * itself. A required check that never reported is missing, and missing is
  * not green.
@@ -28,13 +37,15 @@ const rerun = z
 export const checks = z
   .strictObject({
     /** Check names or globs required in addition to the forge's own required checks. */
-    required: globs.default([]),
+    required: z.array(requiredCheck).default([]),
     /** Checks that never block, even when the forge requires them. */
     ignore: globs.default([]),
     /** Read the forge's branch protection for its required checks, where it can be read. */
     use_branch_protection: z.boolean().default(true),
     /** Treat a head with no required check at all as green. Off by default. */
     allow_no_checks: z.boolean().default(false),
+    /** Count a required check that was skipped as green. Off by default: skipped is not success. */
+    skipped_passes: z.boolean().default(false),
     /** How long a thread waits for pending checks before it stops with one notice. */
     wait_timeout: duration.default("1h"),
     rerun,

@@ -184,12 +184,19 @@ describe("checks and merge", () => {
 
   it("treats no checks as not green unless told otherwise, and takes commands as argument arrays", () => {
     const checks = {
-      required: ["build", "test-*"],
+      required: ["build", "test-*", { name: "deploy-preview", source: "ci-app[bot]" }],
       ignore: ["optional-*"],
       commands: [{ name: "test", run: ["pnpm", "test"] }],
     };
     const resolved = widgets(inDefaults({ checks })).checks;
     assert.equal(resolved.allow_no_checks, false);
+    assert.equal(resolved.skipped_passes, false);
+    assert.deepEqual(resolved.required[2], { name: "deploy-preview", source: "ci-app[bot]" });
+    assertIssue(
+      inDefaults({ checks: { required: [{ name: "build" }] } }),
+      "defaults.checks.required[0].source",
+      /./u,
+    );
     assert.equal(resolved.use_branch_protection, true);
     assert.deepEqual(resolved.commands, [{ name: "test", run: ["pnpm", "test"], timeout: "15m" }]);
     assert.deepEqual(resolved.publish, { enabled: true, review: "hail/review", gate: "hail/gate" });

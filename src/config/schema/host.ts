@@ -34,6 +34,8 @@ export const cleanup = z
     orphan_grace: duration.default("1h"),
     transcripts: z
       .strictObject({
+        /** The most one transcript may grow to; beyond it the middle is dropped and marked. */
+        max_file_size: size.default("20MB"),
         max_age: duration.default("14d"),
         max_total_size: size.default("1GB"),
       })
@@ -69,6 +71,8 @@ export const jobs = z
     heartbeat: duration.default("30s"),
     /** Attempts for a transient failure before the job fails with one notice. */
     max_attempts: positiveInt.default(6),
+    /** Re-queues that spend no attempt (rate limit, paused runners) before the job stops with one notice. */
+    max_deferrals: positiveInt.default(200),
     backoff_base: duration.default("45s"),
     backoff_max: duration.default("5m"),
   })
