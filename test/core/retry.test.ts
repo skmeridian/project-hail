@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  backoffSeconds,
+  decideAfterError,
+  DEFAULT_RETRY_POLICY,
+  errorText,
+  MAX_ERROR_TEXT,
+} from "../../src/core/retry.js";
+import {
+  LeaseLostError,
+  RateLimitedError,
+  RunnersPausedError,
+  SupersededError,
+  TransientError,
+} from "../../src/core/types.js";
+
+const now = new Date("2026-03-01T12:00:00.000Z");
+const fresh = { attempt: 1, createdAt: now, now };
+
+describe("backoffSeconds", () => {
+  it("grows by 45 s per attempt and stops at 300 s", () => {
+    assert.deepEqual(
+      [1, 2, 3, 6, 7, 50].map((attempt) => backoffSeconds(attempt)),
+      [45, 90, 135, 270, 300, 300],
+    );
+  });
+
+  it("treats a nonsensical attempt as the first", () => {
+    assert.equal(backoffSeconds(0), 45);
+    assert.equal(backoffSeconds(-3), 45);
+  });
+});
+
+describe("errorText", () => {
+  it("redacts secrets and bounds the length", () => {
+    const text = errorText(new Error(`push failed: https://bot:hunter2secret@example.com/x`));
+    assert.ok(!text.includes("hunter2secret"));
+    assert.ok(text.includes("[REDACTED:url-credentials]"));
+    assert.ok(errorText(new Error("x".repeat(5000))).length <= MAX_ERROR_TEXT + 3);
+  });
+
+  it("never echoes a thrown non-error object", () => {
+    assert.equal(errorText({ password: "value" }), "non-error value thrown");
+  });
+});
+
+describe("decideAfterError", () => {
+  it("fails an unclassified error at once, however few attempts were spent", () => {
+    const decision = decideAfterError(new Error("boom"), fresh);
+    assert.equal(decision.action, "fail");
+    assert.equal(decision.action === "fail" && decision.outcome.reason, "handler-error");
+  });
+
+  it("does not believe a message that merely sounds transient", () => {
+    assert.equal(decideAfterError(new Error("ECONNRESET, please retry"), fresh).action, "fail");
+  });
+
+  it("retries a transient error with backoff while under the attempt limit", () => {
+    assert.deepEqual(decideAfterError(new TransientError("db busy"), { ...fresh, attempt: 3 }), {
+      action: "retry",
+      delaySeconds: 135,
+      error: "TransientError: db busy",
+    });
+  });
+
+  it("fails a transient error on the last attempt", () => {
+    const decision = decideAfterError(new TransientError("db busy"), { ...fresh, attempt: 6 });
+    assert.equal(decision.action, "fail");
+    assert.equal(decision.action === "fail" && decision.outcome.reason, "retries-exhausted");
+  });
+
+  it("re-queues a rate-limited job past the reset and refunds the attempt", () => {
+    const resetAt = new Date(now.getTime() + 90_000);
+    const decision = decideAfterError(new RateLimitedError("slow down", resetAt), {
+      ...fresh,
+      attempt: 6,
+    });
+    assert.deepEqual(decision, {
+      action: "requeue",
+      availableAt: resetAt,
+      reason: "rate-limited",
+      error: "RateLimitedError: slow down",
+    });
+  });
+
+  it("clamps a reset time in the past or far in the future", () => {
+    const past = decideAfterError(new RateLimitedError("x", new Date(0)), fresh);
+    assert.equal(
+      past.action === "requeue" && past.availableAt.getTime(),
+      now.getTime() + DEFAULT_RETRY_POLICY.minNotNowDelaySeconds * 1000,
+    );
+    const far = decideAfterError(new RateLimitedError("x", new Date("2099-01-01")), fresh);
+    assert.equal(
+      far.action === "requeue" && far.availableAt.getTime(),
+      now.getTime() + DEFAULT_RETRY_POLICY.maxNotNowDelaySeconds * 1000,
+    );
+  });
+
+  it("re-queues a paused job for 30 minutes when no resume time is known", () => {
+    const decision = decideAfterError(new RunnersPausedError("all paused"), fresh);
+    assert.equal(decision.action, "requeue");
+    assert.equal(decision.action === "requeue" && decision.reason, "runners-paused");
+    assert.equal(
+      decision.action === "requeue" && decision.availableAt.getTime(),
+      now.getTime() + 30 * 60 * 1000,
+    );
+  });
+
+  it("stops refunding once the job is older than the not-now budget", () => {
+    const old = new Date(now.getTime() - DEFAULT_RETRY_POLICY.notNowBudgetSeconds * 1000);
+    const spent = decideAfterError(new RunnersPausedError("paused"), {
+      attempt: 2,
+      createdAt: old,
+      now,
+    });
+    assert.equal(spent.action, "retry");
+    const last = decideAfterError(new RunnersPausedError("paused"), {
+      attempt: 6,
+      createdAt: old,
+      now,
+    });
+    assert.equal(last.action === "fail" && last.outcome.reason, "runners-paused-too-long");
+  });
+
+  it("stops refunding once the scope used up its counted re-queues", () => {
+    const max = DEFAULT_RETRY_POLICY.maxNotNowRequeues;
+    const resetAt = new Date(now.getTime() + 60_000);
+    const within = decideAfterError(new RateLimitedError("x", resetAt), {
+      ...fresh,
+      notNowCount: max,
+    });
+    assert.equal(within.action, "requeue");
+    const over = decideAfterError(new RateLimitedError("x", resetAt), {
+      ...fresh,
+      notNowCount: max + 1,
+    });
+    assert.equal(over.action, "retry");
+  });
+
+  it("ends a superseded job quietly and writes nothing for a lost lease", () => {
+    const superseded = decideAfterError(new SupersededError(), fresh);
+    assert.equal(superseded.action === "superseded" && superseded.outcome.kind, "superseded");
+    assert.deepEqual(decideAfterError(new LeaseLostError(), fresh), { action: "lease-lost" });
+  });
+
+  it("classifies a foreign error by its declared retry class", () => {
+    const foreign = Object.assign(new Error("502 from the code host"), { retryClass: "transient" });
+    assert.equal(decideAfterError(foreign, fresh).action, "retry");
+  });
+});
