@@ -6,6 +6,19 @@ export const API = "https://api.bitbucket.org/2.0";
 
 type Reply = unknown;
 
+/** A scripted reply with a status other than 200, for example `withStatus(202)`. */
+export class StatusReply {
+  constructor(
+    readonly status: number,
+    readonly json: unknown,
+  ) {}
+}
+
+/** Scripts a successful reply with the given status. */
+export function withStatus(status: number, json?: unknown): StatusReply {
+  return new StatusReply(status, json);
+}
+
 /**
  * A scripted `HttpTransport`. Routes are keyed by `METHOD path` (the path
  * relative to the API base, query included). A route value is a JSON body, a
@@ -20,6 +33,13 @@ export class StubTransport implements HttpTransport {
   on(route: string, ...replies: Reply[]): this {
     this.routes.set(route, replies);
     return this;
+  }
+
+  /** The JSON bodies sent to a route, in order. */
+  bodies(route: string): unknown[] {
+    return this.requests
+      .filter((request) => `${request.method} ${keyOf(request)}` === route)
+      .map((request) => request.body);
   }
 
   /** The `METHOD path` of every request so far. */
@@ -39,6 +59,10 @@ export class StubTransport implements HttpTransport {
     const value: unknown =
       typeof reply === "function" ? (reply as (r: HttpRequest) => unknown)(request) : reply;
     if (value instanceof Error) return Promise.reject(value);
+    if (value instanceof StatusReply) {
+      const text = value.json === undefined ? "" : JSON.stringify(value.json);
+      return Promise.resolve(response(value.status, value.json, text));
+    }
     if (typeof value === "string") return Promise.resolve(response(200, undefined, value));
     return Promise.resolve(response(200, value, JSON.stringify(value)));
   }
