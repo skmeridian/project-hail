@@ -1,0 +1,113 @@
+import { randomBytes } from "node:crypto";
+import { copyFile, rm } from "node:fs/promises";
+import path from "node:path";
+
+import type { Clock } from "../core/types.js";
+import type { GitRunner } from "./git.js";
+import type {
+  ApplyOutcome,
+  ArtifactWriter,
+  CaptureOutcome,
+  PreservedWork,
+  Workspace,
+} from "./types.js";
+
+/** What capture needs. */
+export interface CaptureOptions {
+  readonly git: GitRunner;
+  readonly clock: Clock;
+  readonly artifacts: ArtifactWriter;
+  /** A patch larger than this is not stored. */
+  readonly maxPatchBytes: number;
+}
+
+/**
+ * Saves an interrupted run's work so that paid-for work is not lost: every
+ * change since the workspace was checked out (committed but unpushed,
+ * uncommitted, untracked and not ignored) becomes one patch against the
+ * commit the run started on.
+ *
+ * The capture does not disturb the workspace. It stages into a scratch
+ * index in the job's temporary directory, so the real index, the working
+ * tree and the branch stay exactly as the agent left them.
+ */
+export async function captureWork(
+  options: CaptureOptions,
+  workspace: Workspace,
+  reason: string,
+  signal?: AbortSignal,
+): Promise<CaptureOutcome> {
+  const { git } = options;
+  const index = path.join(workspace.tempDir, `capture-${randomBytes(6).toString("hex")}.index`);
+  const local = {
+    cwd: workspace.path,
+    env: { GIT_INDEX_FILE: index },
+    ...(signal === undefined ? {} : { signal }),
+  };
+  try {
+    // Starting from the real index means only changed files are hashed again.
+    await copyFile(path.join(workspace.path, ".git", "index"), index).catch(() => undefined);
+    await git.run(["add", "--all"], local);
+    const tree = await git.text(["write-tree"], local);
+    const patch = (
+      await git.run(
+        [
+          "diff",
+          "--binary",
+          "--full-index",
+          "--no-renames",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-color",
+          workspace.headSha,
+          tree,
+        ],
+        local,
+      )
+    ).stdoutBytes;
+    if (patch.length === 0) return { kind: "nothing-to-save" };
+    if (patch.length > options.maxPatchBytes) return { kind: "too-large", bytes: patch.length };
+    const saved = await options.artifacts.savePreservedWork({
+      threadKey: workspace.threadKey,
+      baseSha: workspace.headSha,
+      localHead: await git.text(["rev-parse", "--verify", "HEAD^{commit}"], {
+        cwd: workspace.path,
+      }),
+      patch,
+      reason,
+      createdAt: options.clock.now(),
+    });
+    return { kind: "saved", id: saved.id, bytes: patch.length };
+  } finally {
+    await rm(index, { force: true }).catch(() => undefined);
+    await rm(`${index}.lock`, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Applies preserved work to a workspace, as uncommitted changes. The patch
+ * is applied only to the exact commit it was made against and only when it
+ * applies completely; otherwise the workspace is left untouched and the
+ * caller starts the run without it.
+ */
+export async function applyPreservedWork(
+  git: GitRunner,
+  workspace: Workspace,
+  work: Pick<PreservedWork, "baseSha" | "patch">,
+  signal?: AbortSignal,
+): Promise<ApplyOutcome> {
+  const local = { cwd: workspace.path, ...(signal === undefined ? {} : { signal }) };
+  const head = await git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
+  const dirty = (await git.run(["status", "--porcelain"], local)).stdout.length > 0;
+  if (head !== work.baseSha || dirty) return { kind: "base-mismatch" };
+  const apply = ["apply", "--whitespace=nowarn", "--binary"];
+  // Any refusal, including a damaged patch, means "do not apply"; nothing was changed yet.
+  const check = await git.run([...apply, "--check", "-"], {
+    ...local,
+    stdin: work.patch,
+    okExitCodes: [0, 1, 128],
+  });
+  if (check.exitCode !== 0) return { kind: "does-not-apply" };
+  await git.run([...apply, "-"], { ...local, stdin: work.patch });
+  return { kind: "applied" };
+}

@@ -12,6 +12,9 @@
 - **Speed comes from a shared object cache,** not from kept checkouts: one bare mirror per repository under the work root. A workspace hard-links (or copies) the mirror's objects and never borrows them, so removing a mirror cannot corrupt a workspace. Each mirror is a ledger resource with a time-to-live, and `MirrorCache.prune` bounds the count and total size.
 - **Credentials reach `git` only through the child environment,** as an HTTP header scoped to the remote's origin. Never in a URL, an argument, a config file or a log line. No credential helper and no helper file is ever written.
 - **Host git never runs what a workspace could have planted:** hooks, the file-system monitor, credential helpers, prompts, and user or system configuration are switched off for every call. Arguments are arrays; branch names, refs and commit ids are validated before any process starts.
+- **History only grows.** The host merges, never rebases, and pushes without any force flag. Before every push the diff policy runs (`evaluatePushPolicy`): the new head must descend from the head the run started on; changes to protected paths, deleted tests or removed test lines, a lockfile change without a manifest change, secret-shaped added lines, git directory changes and oversized changes stop the push. A push is reported only after the remote was read back at the new head; a remote that moved is reported, never overwritten.
+- **Lockfiles are regenerated, never merged as text,** by a configured command run through an injected function.
+- **Interrupted work is preserved** as one patch that records its base commit and is applied only to that commit, and only when it applies completely.
 - **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits.
 
 | File         | What it provides                                                                |
@@ -36,4 +39,4 @@ Layout under the work root:
 
 Tests under `test/workspace` use real temporary git repositories and fail if a test leaves its temporary directory behind.
 
-Status: workspaces, the object cache and the git runner are implemented. Base merges, conflict detection, guarded pushes, preserved-work capture and the approval-carry proof are not in the tree yet.
+Status: workspaces, the object cache, the git runner, host merges, guarded pushes and preserved-work capture are implemented. The approval-carry proof is not in the tree yet. The durable store behind `ArtifactWriter` belongs to the usage and budget module and is not implemented here.
