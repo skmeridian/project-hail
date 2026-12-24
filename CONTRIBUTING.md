@@ -53,7 +53,7 @@ Contributions written with the help of AI agents are welcome; this project is ab
 
 ## This is a public repository
 
-Never commit real names, logins, e-mail addresses, tokens, private repository names or internal identifiers. All fixtures must be invented. Do not paste real webhook payloads, comments or logs.
+Never commit real names, logins, e-mail addresses, tokens, private repository names or internal identifiers. All fixtures must be invented. Do not paste real webhook payloads, comments or logs. The full rules, which apply whatever organisation your private material comes from, are in [Confidentiality and public-repo hygiene](AGENTS.md#confidentiality-and-public-repo-hygiene).
 
 ## Pull requests
 

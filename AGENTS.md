@@ -8,7 +8,7 @@ Instructions for AI coding agents and humans working in this repository. This fi
 
 **Status: pre-alpha.** The repository holds the foundation only. Do not describe a feature as existing unless its code and tests are in the tree.
 
-**This repository is public.** Everything committed here is published. See [Public-repository hygiene](#public-repository-hygiene).
+**This repository is public.** Everything committed here is published. See [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene).
 
 **Licence:** PolyForm Small Business License 1.0.0 plus paid commercial licenses. Hail is "source-available". Never call Hail itself "open source".
 
@@ -105,18 +105,30 @@ These are the design principles from the README, stated as rules. A change that 
 
 - **Webhook HMAC is verified over the raw bytes before parsing.** A request that fails verification is rejected without being parsed. Use a constant-time comparison.
 - **Untrusted pull request text appears in prompts only inside quoted, clearly delimited blocks,** and the template says it is data. Never interpolate it into instructions, shell commands, file paths or SQL.
-- **No credentials in fixtures,** not even expired or fake-looking ones that match a real token format.
+- **No credentials in fixtures,** not even expired or fake-looking ones that match a real token format (see [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene), rule 4).
 - Child processes get an allowlisted environment and argument arrays; never build a shell command line from untrusted text.
 - Content the bot posts outward passes through an outbound guard that removes secrets and limits size.
 - Report vulnerabilities privately; see `SECURITY.md`.
 
-## Public-repository hygiene
+## Confidentiality and public-repo hygiene
 
-- No real names, logins, e-mail addresses, tokens or internal identifiers in code, tests, fixtures, documentation or commit messages.
-- **All fixtures are invented.** Do not paste real webhook payloads, real comments or real logs. Use obviously fictional values such as `octo-org/widgets`.
-- Do not refer to any private repository, organisation-internal system or internal incident.
-- The only project identities that may appear are Hail, SK Meridian LLC, the `skmeridian/project-hail` repository and the maintainer handle in `CODEOWNERS`.
-- No e-mail address is published in this repository. Where a contact is needed, point to GitHub private vulnerability reporting, GitHub Discussions or the commercial license issue form.
+These rules bind every contributor, human or AI, whatever private material they work from and whichever organisation it belongs to, the maintainer's included.
+
+1. **Everything here is public forever, history included.** Treat every commit, pull request title and body, branch name, issue, comment, test name and log sample as published. Deleting it later does not unpublish it.
+2. **No organisation-internal details, whoever the organisation is.** That covers:
+   - what it builds or sells: products, features, customers, roadmap, and any hint of its industry or domain;
+   - internal names: projects, repositories, services, modules, monorepo paths;
+   - vocabulary: label or category sets, team and process terms;
+   - history: incident stories, and ticket, pull request or issue numbers from private trackers;
+   - infrastructure: cloud accounts, tenants, subscriptions, resource groups, hosts, runners, registries, internal URLs.
+3. **No personal data.** No names, handles, e-mail addresses or user ids of real people. The only exceptions are the maintainer handle in `CODEOWNERS` and `GOVERNANCE.md`, and the project's commit co-author trailer. No contact e-mail address is published; point to GitHub private vulnerability reporting, GitHub Discussions or the commercial license issue form instead.
+4. **No secrets and no secret-shaped values,** not even fake-looking ones in fixtures. Build such values at runtime or use obviously invalid placeholders.
+5. **Clean-room rule for work derived from a private system.** Learn the behaviour and the invariant, then write the code, prompts, comments, documentation and tests fresh, in your own words and structure. Never copy or lightly edit private code, prompts, comments, fixtures or documents. Never port history.
+6. **Fixtures and examples are invented and neutral.** Use the fixed cast: the repository `octo-org/widgets`, the users `alice` and `bob`, the bot `hail-bot[bot]`, a generic `widgets` service, paths such as `src/` and `docs/`, and generic category names (`security`, `data-loss`, `correctness`, `ci-gate`). Do not paste real payloads, comments or logs, and do not invent realistic-looking companies.
+7. **Defaults carry no organisation.** No default repository, login, allowlist, label taxonomy or path list in code or configuration may come from a deployment. Anything deployment-specific is configuration, required explicitly rather than defaulted.
+8. **Describe origins generically.** The only public facts about the copyright holder are that SK Meridian LLC holds the copyright, offers commercial licenses, and previously ran an internal bot of this kind on its own software. Say nothing more specific. The only project identities that may appear are Hail, SK Meridian LLC, the `skmeridian/project-hail` repository and the maintainer handle.
+9. **Private reference material stays out.** Keep it outside the repository tree, never paste it into a pull request, issue or commit message, and never send it to an external service.
+10. **Check before you push, and never fix a leak quietly.** Search your diff, commit messages and branch name for anything covered by rules 2 to 4. Reviewers reject a pull request that contains any. If something private is ever pushed, tell the maintainer immediately; rewriting published history is the maintainer's decision, not yours.
 
 ## Windows compatibility
 
@@ -144,5 +156,5 @@ A change is done when all of these hold:
 - [ ] No invariant above is weakened.
 - [ ] Documentation is true again: the module README, the main README, an ADR if a decision changed, `CHANGELOG.md` for user-visible changes, `docs/memory/NOTES.md` if the project state changed.
 - [ ] The change runs on Windows as well as Linux and macOS, or the reason it cannot is documented.
-- [ ] Nothing private is included, and every fixture is invented.
+- [ ] Nothing private is included and every fixture is invented: the diff passes the check in [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene).
 - [ ] The pull request is small, has a Conventional Commit title and a completed checklist, and CI is green.
