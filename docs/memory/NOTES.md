@@ -64,3 +64,11 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - **Legal review.** The commercial license text does not exist yet, and both it and the CLA (`CLA.md`, marked as a draft) need legal review. Pricing is to be announced.
 - **CLA process.** Agreement is a pull request checkbox for now; decide whether to adopt a signing tool.
 - **Deployment matrix.** Which serverless targets can host agent work, given their execution limits, is untested (see ADR 0005).
+
+---
+
+## 2026-12-24: Supply-chain rules and check
+
+- `AGENTS.md` has a "Supply chain" section; [`docs/supply-chain.md`](../supply-chain.md) lists what is enforced mechanically and what is rule only.
+- `pnpm check:supply-chain` (`scripts/check-supply-chain.mjs`, no dependencies) runs as the `supply-chain` CI job, required by the aggregate `ci` job. pnpm controls live in `pnpm-workspace.yaml`.
+- Open: repository settings the maintainer still has to turn on are listed at the end of `docs/supply-chain.md`. The `packageManager` field pins a version but carries no integrity hash yet. No release process exists, so the release rules are untested.
