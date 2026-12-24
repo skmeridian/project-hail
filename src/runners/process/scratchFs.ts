@@ -1,4 +1,12 @@
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 import { isInsideDir } from "./strays.js";
@@ -13,8 +21,11 @@ export interface ScratchFs {
   mkdir(dir: string): void;
   /** Writes a file, creating its directory. */
   writeFile(file: string, content: string): void;
-  /** The file's text, or null when it does not exist or cannot be read. */
-  readFile(file: string): string | null;
+  /**
+   * The file's text, or null when it does not exist or cannot be read. With
+   * `maxBytes`, at most that many bytes are read, however large the file is.
+   */
+  readFile(file: string, maxBytes?: number): string | null;
   /** Appends to a file, creating it and its directory. */
   appendFile(file: string, text: string): void;
   /** Removes a file or a directory tree. Missing is fine. */
@@ -28,11 +39,26 @@ export const nodeScratchFs: ScratchFs = {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, content, "utf8");
   },
-  readFile: (file) => {
+  readFile: (file, maxBytes) => {
+    let handle: number | undefined;
     try {
-      return readFileSync(file, "utf8");
+      handle = openSync(file, "r");
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for (;;) {
+        const want = Math.min(64 * 1024, (maxBytes ?? Number.POSITIVE_INFINITY) - total);
+        if (want <= 0) break;
+        const chunk = Buffer.alloc(want);
+        const got = readSync(handle, chunk, 0, want, null);
+        if (got === 0) break;
+        chunks.push(chunk.subarray(0, got));
+        total += got;
+      }
+      return Buffer.concat(chunks).toString("utf8");
     } catch {
       return null;
+    } finally {
+      if (handle !== undefined) closeSync(handle);
     }
   },
   appendFile: (file, text) => {

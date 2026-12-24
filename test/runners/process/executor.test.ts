@@ -36,6 +36,7 @@ function request(overrides: Partial<HostRunRequest> = {}): HostRunRequest {
     timeoutMs: 600_000,
     scratchDir: SCRATCH,
     transcriptPath: TRANSCRIPT,
+    headSha: "a".repeat(40),
     ...overrides,
   };
 }
@@ -122,7 +123,7 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(spec.env[RESULT_FILE_ENV], RESULT_PATH);
     assert.ok(fs.dirs.includes(path.join(SCRATCH, "home")), "the per-job directories exist");
 
-    assert.deepEqual(ledger.journal, ["register:res-1", "locator:res-1=5000", "release:res-1"]);
+    assert.deepEqual(ledger.journal, ["intent:res-1", "attach:res-1=5000", "release:res-1"]);
     assert.deepEqual(ledger.rows.get("res-1")?.owner, { kind: "run", id: "run-1" });
     assert.deepEqual(host.livePids(), []);
 
@@ -150,6 +151,27 @@ describe("agent executor (CLI runners)", () => {
     });
     assert.equal(written.ok, true);
     assert.equal(written.finalMessage, "answer from the file\n");
+    assert.equal(written.resultPath, RESULT_PATH);
+    assert.equal(written.headSha, "a".repeat(40));
+  });
+
+  it("rejects an oversized answer instead of cutting it into validity", async () => {
+    const { fs, executor, host, run } = setup({ limits: { maxFinalMessageBytes: 16 } });
+    const result = await run((child) => {
+      fs.files.set(RESULT_PATH, "x".repeat(64));
+      child.end();
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.finalMessageTruncated, true);
+    assert.equal(result.finalMessage.length, 16);
+    assert.equal(result.failure.class, "failed");
+
+    const outside = await executor.run(
+      lineRunner(),
+      request({ resultPath: path.resolve("elsewhere", "result.txt") }),
+    );
+    assert.equal(outside.ok, false, "a result file outside the scratch directory is refused");
+    assert.equal(host.spawned.length, 1);
   });
 
   it("does not call a silent zero exit a success, and estimates missing usage", async () => {

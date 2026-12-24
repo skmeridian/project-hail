@@ -16,8 +16,10 @@ export class MemoryScratchFs implements ScratchFs {
     this.files.set(file, content);
   }
 
-  readFile(file: string): string | null {
-    return this.files.get(file) ?? null;
+  readFile(file: string, maxBytes?: number): string | null {
+    const text = this.files.get(file);
+    if (text === undefined) return null;
+    return maxBytes === undefined ? text : Buffer.from(text).subarray(0, maxBytes).toString();
   }
 
   appendFile(file: string, text: string): void {

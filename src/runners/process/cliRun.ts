@@ -15,6 +15,7 @@ import { buildChildEnv, jobDirsUnder } from "./envPolicy.js";
 import type { ExecutorDeps, HostRunRequest, RunEnding } from "./executorTypes.js";
 import { RunObserver } from "./runObserver.js";
 import { insideScratch } from "./scratchFs.js";
+import { isInsideDir } from "./strays.js";
 import { withTrackedProcess } from "./tracked.js";
 import type { Transcript } from "./transcript.js";
 
@@ -37,6 +38,8 @@ export interface CliEndingInput {
   readonly finalSeen: boolean;
   readonly finalIsError: boolean;
   readonly loopReason: string | undefined;
+  /** True when the final answer was larger than the limit. */
+  readonly finalMessageTruncated?: boolean;
   /** Asks the adapter to classify. Called at most once, and only when the rule below allows it. */
   readonly classify: () => FailureVerdict;
 }
@@ -49,6 +52,8 @@ export interface CliEndingInput {
  *   and a zero exit code without an answer is a failed run.
  * - A run that gave its answer and was then killed for being silent is
  *   complete, not a retry.
+ * - A final answer larger than the limit is rejected. It is never cut into
+ *   something that might parse as a valid result.
  * - The adapter classifies only a run that ended by itself (or was silenced
  *   after its own final signal). A run the host killed is never turned into
  *   `usage-exhausted` or `auth` by text it happened to print, so a kill can
@@ -74,6 +79,13 @@ export function decideCliEnding(input: CliEndingInput): RunEnding {
   if (exit.launchError !== undefined) return failed({ class: "launch", detail: exit.launchError });
   if (loopReason !== undefined) return failed({ class: "failed", detail: loopReason }, "loop");
   if (exit.aborted) return failed({ class: "failed", detail: "the run was aborted" }, "aborted");
+
+  if (input.finalMessageTruncated === true) {
+    return {
+      ...failed({ class: "failed", detail: "the final answer is larger than the limit" }),
+      finalMessageTruncated: true,
+    };
+  }
 
   const hasAnswer = finalMessage.trim() !== "" && !finalIsError;
   const silencedAfterFinal =
@@ -167,6 +179,13 @@ export async function runCli(
   }
 
   const resultPath = request.resultPath ?? path.join(request.scratchDir, RESULT_FILE_NAME);
+  if (
+    !isInsideDir(request.scratchDir, resultPath, platform) ||
+    isInsideDir(resultPath, request.scratchDir, platform)
+  ) {
+    return { ending: neverRan("the result file must be inside the scratch directory"), observer };
+  }
+  const maxFinalBytes = limits.maxFinalMessageBytes ?? 1024 * 1024;
   const dirs = jobDirsUnder(request.scratchDir);
   try {
     for (const dir of [request.scratchDir, dirs.home, dirs.tmp, dirs.cache]) deps.fs.mkdir(dir);
@@ -226,6 +245,8 @@ export async function runCli(
       ...(request.idleTimeoutMs === undefined ? {} : { idleMs: request.idleTimeoutMs }),
       postFinalMs: limits.postFinalMs ?? 2 * MINUTE_MS,
       maxStdoutBytes: limits.maxStdoutBytes ?? 64 * 1024 * 1024,
+      maxStderrBytes: limits.maxStderrBytes ?? 16 * 1024 * 1024,
+      maxFinalMessageBytes: maxFinalBytes,
     },
     ...(request.signal === undefined ? {} : { signal: request.signal }),
   };
@@ -278,16 +299,20 @@ export async function runCli(
     if (exit.stdoutTruncated)
       transcript?.line("host", "stdout passed its byte limit; the rest was not read");
 
-    const written = deps.fs.readFile(resultPath);
-    const ending = decideCliEnding({
+    // One byte more than the limit is enough to know the answer is too large.
+    const written = deps.fs.readFile(resultPath, maxFinalBytes + 1);
+    const answer = Buffer.from(written !== null && written.trim() !== "" ? written : printed);
+    const tooLarge = answer.byteLength > maxFinalBytes;
+    const decided = decideCliEnding({
       exit,
-      finalMessage: written !== null && written.trim() !== "" ? written : printed,
+      finalMessage: (tooLarge ? answer.subarray(0, maxFinalBytes) : answer).toString("utf8"),
+      finalMessageTruncated: tooLarge,
       finalSeen: observer.finalSeen,
       finalIsError: observer.finalIsError,
       loopReason: observer.loopReason,
       classify: () => runner.classify(exitInfo),
     });
-    return { ending, observer };
+    return { ending: { ...decided, resultPath }, observer };
   } finally {
     for (const relative of plan.cleanup ?? []) {
       const target = insideScratch(request.scratchDir, relative, platform);

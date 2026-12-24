@@ -53,11 +53,13 @@ export async function runInProcess(
   const readable = new Set(request.auth.passthroughEnv ?? []);
   if (request.auth.mode === "api-key")
     for (const name of request.auth.apiKeyEnv ?? []) readable.add(name);
+  const modelClient = deps.modelClientFor?.(runner, request);
   const context: InProcessContext = {
     emit: (event) => observer.handle([event]),
     signal: controller.signal,
     fetch: deps.fetch ?? globalThis.fetch,
     secret: (name) => (readable.has(name) ? deps.hostEnv[name] : undefined),
+    ...(modelClient === undefined ? {} : { model: modelClient }),
   };
 
   const onAbort = (): void => stop("aborted");

@@ -1,8 +1,14 @@
-import type { Clock, Logger, PreservedWork } from "../../core/types.js";
-import type { FailureVerdict, ProcessHost, RunRequest, RunResult } from "../types.js";
+import type { Clock, Logger, PreservedWork, TwoPhaseResourceTracker } from "../../core/types.js";
+import type {
+  FailureVerdict,
+  ModelClient,
+  ProcessHost,
+  RunRequest,
+  RunResult,
+  Runner,
+} from "../types.js";
 import type { LoopLimits } from "./loopGuard.js";
 import type { ScratchFs } from "./scratchFs.js";
-import type { ProcessLedger } from "./tracked.js";
 
 /**
  * Request fields the executor understands beyond the shared contract. They
@@ -10,12 +16,6 @@ import type { ProcessLedger } from "./tracked.js";
  * works and gets the defaults.
  */
 export interface RunRequestExtras {
-  /**
-   * The file the agent writes its result to. Default: `hail-result.txt` in
-   * the scratch directory. The file, when present after the run, IS the
-   * final answer; what the agent printed is only a fallback.
-   */
-  readonly resultPath?: string;
   /** Loop limits for this run, over the executor's defaults. */
   readonly loop?: LoopLimits;
 }
@@ -48,6 +48,10 @@ export interface ExecutorLimits {
   readonly postFinalMs?: number;
   /** Stop reading stdout past this many bytes. Default 64 MiB. */
   readonly maxStdoutBytes?: number;
+  /** The same cap for stderr. Default 16 MiB. */
+  readonly maxStderrBytes?: number;
+  /** Largest final answer (or result file) accepted. A larger one is rejected, never cut into validity. Default 1 MiB. */
+  readonly maxFinalMessageBytes?: number;
   /** How much of each output stream is kept in memory for the adapter (the tail). Default 4 MiB of characters. */
   readonly maxCaptureChars?: number;
   /** Size cap of one transcript. */
@@ -60,7 +64,7 @@ export interface ExecutorLimits {
 /** Everything the executor needs from outside. */
 export interface ExecutorDeps {
   readonly host: ProcessHost;
-  readonly ledger: ProcessLedger;
+  readonly ledger: TwoPhaseResourceTracker;
   /** This host's name, as the ledger records it. */
   readonly hostName: string;
   readonly clock: Pick<Clock, "now" | "setTimer">;
@@ -73,6 +77,12 @@ export interface ExecutorDeps {
   /** The HTTP boundary handed to in-process runners. Default: the global `fetch`. */
   readonly fetch?: typeof fetch;
   readonly preserveWork?: PreserveWork;
+  /**
+   * Builds the endpoint-pinned model client for an in-process run. The
+   * composition code knows the configured endpoint and credential; the
+   * executor only hands the client on. Without it a runner gets no `model`.
+   */
+  readonly modelClientFor?: (runner: Runner, request: RunRequest) => ModelClient | undefined;
 }
 
 /** The facts a run ended with, before they are folded into a {@link RunResult}. */
@@ -85,6 +95,10 @@ export interface RunEnding {
   readonly timedOut: boolean;
   readonly idleKilled: boolean;
   readonly postFinalKilled: boolean;
+  /** The result file the run was told to write, when there was one. */
+  readonly resultPath?: string;
+  /** True when the final answer was larger than the limit and was cut (and the run therefore failed). */
+  readonly finalMessageTruncated?: boolean;
   /** Set when the run was cut short in a way that may have left work behind. */
   readonly interrupted?: InterruptReason;
 }

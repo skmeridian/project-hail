@@ -44,7 +44,9 @@ const executor = createAgentExecutor({
   },
   fs: nodeScratchFs,
   preserveWork: () => {
-    const pid = Number(ledger.journal.at(-1)?.split("=")[1]);
+    const attached = ledger.journal.filter((entry) => entry.startsWith("attach:")).at(-1);
+    const pid = Number(attached?.split("=")[1]);
+    assert.ok(Number.isInteger(pid) && pid > 1, "the run's pid was recorded");
     pids.push(pid);
     preservedWhileAlive.push(host.isAlive(pid));
     return Promise.resolve(undefined);
@@ -95,6 +97,11 @@ describe("agent executor with a real child", () => {
     for (const name of ["GH_TOKEN", "HAIL_WEBHOOK_SECRET", "WIDGET_API_KEY", "DEPLOY_PASSWORD"]) {
       assert.equal(env[name], undefined, `${name} must not reach the child`);
     }
+    assert.match(
+      env["HAIL_RUN_MARKER"] ?? "",
+      /^[0-9a-f-]{36}$/u,
+      "the ledger marker is stamped on",
+    );
     const home = env["HOME"] ?? env["USERPROFILE"] ?? "";
     assert.equal(home, path.join(req.scratchDir, "home"));
     assert.equal(env["TMP"], path.join(req.scratchDir, "tmp"));

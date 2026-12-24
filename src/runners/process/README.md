@@ -35,7 +35,7 @@
 
 `createAgentExecutor(deps).run(runner, request)` never throws for a failed run; the failure is in the result.
 
-- **The result is a file.** The host tells the agent where to write its result (`HAIL_RESULT_FILE`, by default `hail-result.txt` in the run's scratch directory), removes any stale file first, and reads it after the run. What the agent printed is only a fallback.
+- **The result is a file.** The host tells the agent where to write its result (`HAIL_RESULT_FILE`, by default `hail-result.txt` in the run's scratch directory), removes any stale file first, and reads it after the run. What the agent printed is only a fallback. The file must be inside the scratch directory, and an answer larger than the limit is rejected, never cut into something that might parse.
 - **`ok` needs a final answer.** It is never inferred from an exit code. A run that answered and was then killed for being silent is complete.
 - **A kill never opens a breaker.** The adapter classifies only a run that ended by itself, or one silenced after its own final error signal. A run the host killed is a plain failure whatever it printed.
 - **Credential starvation.** The child environment is an allowlist. Code-host credentials and the host's own settings never pass, even if an adapter's plan names them; other credential-shaped names or values pass only as the runner's own API key in `api-key` mode. Refused names are logged, values never.

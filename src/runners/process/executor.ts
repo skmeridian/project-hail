@@ -149,6 +149,9 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
         postFinalKilled: ending.postFinalKilled,
         usage,
         ...(preservedWork === undefined ? {} : { preservedWork }),
+        ...(ending.resultPath === undefined ? {} : { resultPath: ending.resultPath }),
+        ...(request.headSha === undefined ? {} : { headSha: request.headSha }),
+        ...(ending.finalMessageTruncated === true ? { finalMessageTruncated: true } : {}),
       };
     },
   };
