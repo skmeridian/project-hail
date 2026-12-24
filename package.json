@@ -36,6 +36,7 @@
     "format:check": "prettier --check .",
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "test:db": "node scripts/test-db.mjs",
+    "check:supply-chain": "node scripts/check-supply-chain.mjs",
     "db:up": "docker compose up --detach --wait postgres",
     "db:down": "docker compose down",
     "cli": "tsx src/cli/main.ts",
@@ -55,10 +56,5 @@
     "tsx": "^4.23.16",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.77.0"
-  },
-  "pnpm": {
-    "ignoredBuiltDependencies": [
-      "esbuild"
-    ]
   }
 }
