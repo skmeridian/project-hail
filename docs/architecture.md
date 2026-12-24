@@ -13,7 +13,7 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 | Component     | Directory           | Responsibility                                                                                        | Contract                     | State on `main`                                                               |
 | ------------- | ------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------- |
 | Core          | `src/core`          | Job queue, threads, effects, waits, runtime configuration, resource ledger, usage and budgets, worker | `src/core/types.ts`          | contracts; ledger, janitor, retry and usage libraries; no job store or worker |
-| Forge         | `src/forge`         | One typed client per code host, plus webhook verification and event normalisation                     | `src/forge/types.ts`         | contracts; three experimental adapters; GitHub and Bitbucket partial          |
+| Forge         | `src/forge`         | One typed client per code host, plus webhook verification and event normalisation                     | `src/forge/types.ts`         | contracts; four experimental adapters; GitHub partial                         |
 | Runners       | `src/runners`       | Agent adapters (CLI and in-process), process supervision, role assignment                             | `src/runners/types.ts`       | implemented as libraries; nothing starts a run                                |
 | Reviewers     | `src/reviewers`     | External reviewers and how several combine                                                            | `src/reviewers/types.ts`     | comment-summoned reviewer and chain; no handler                               |
 | Pipeline      | `src/pipeline`      | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                       | `src/pipeline/types.ts`      | decisions as pure libraries; no handlers                                      |
@@ -24,7 +24,7 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 | Security      | `src/security`      | Secret and risky-change scanning of diffs                                                             | the functions themselves     | implemented, pure; not wired in                                               |
 | Authorization | `src/authz`         | Roles, the permission matrix, command rules, audit                                                    | `src/authz/types.ts`         | implemented; nothing calls it                                                 |
 | Policy        | `src/policy`        | Policy plugins                                                                                        | `src/policy/types.ts`        | implemented as a library                                                      |
-| Observability | `src/observability` | Metrics registry, catalogue, exporters                                                                | `src/observability/types.ts` | registry and Prometheus endpoint; nothing records yet                         |
+| Observability | `src/observability` | Metrics registry, catalogue, exporters                                                                | `src/observability/types.ts` | registry and exporters; nothing records yet                                   |
 | Supervisor    | `src/supervisor`    | Worker generations for reload on long-lived hosts                                                     | `src/supervisor/store.ts`    | state machine and stores; no supervisor process                               |
 | Deploy        | `src/deploy`        | Serverless ingest wrappers, container health check                                                    | `src/deploy/types.ts`        | implemented                                                                   |
 | CLI           | `src/cli`           | The `hail` command; composes everything                                                               | none                         | `--version` and `--help` only                                                 |
@@ -124,7 +124,7 @@ A pull request that a human opted in goes through these job kinds:
 
 Supporting kinds update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), clean up (`run.cleanup-workspace`) and recover from lost events (`reconcile.repo`).
 
-Every stop is one of six kinds (`skip`, `wait`, `retry`, `park`, `refuse`, `route`). A stop that needs a person posts exactly one notice saying what stopped, why, and what a human can do: `refuse` always, `park` when it waits for a person or its wait expires, the others never. [`AGENTS.md`](../AGENTS.md) invariant 7 is the binding statement of that rule.
+Every stop is one of six kinds (`skip`, `wait`, `retry`, `park`, `refuse`, `route`). A stop that needs a person posts exactly one notice saying what stopped, why, and what a human can do: `refuse` always; `park` and `wait` only when they wait for a person or the calendar; `skip`, `retry` and `route` never. [`AGENTS.md`](../AGENTS.md) invariant 7 is the binding statement of that rule.
 
 ## Invariants
 
@@ -136,7 +136,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 4. **Every side effect is check-then-act and idempotent,** keyed in the effect store.
 5. **Untrusted text is data, never instructions.**
 6. **Agents hold no code-host credentials and never merge.** The host performs every privileged action.
-7. **A stop that needs a person posts exactly one notice** (`refuse` always; `park` when it waits for a person or its wait expires; `skip`, `wait`, `retry` and `route` never).
+7. **A stop that needs a person posts exactly one notice** (`refuse` always; `park` and `wait` only when they wait for a person or the calendar; `skip`, `retry` and `route` never).
 8. **Fail closed on consent, holds and review threads.** An unreadable answer is treated as "no consent", "held" and "unresolved".
 9. **All state lives in Postgres.**
 10. **Ingest is stateless** and only verifies, normalises and enqueues.

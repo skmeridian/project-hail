@@ -45,20 +45,20 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 ### Code hosts
 
-| Item                                                                          | Status      | On `main`                                                                        |
-| ----------------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------- |
-| Code-host interface with declared capabilities, and an in-memory fake         | Done        |                                                                                  |
-| Shared conformance tests that every adapter must pass                         | Done        | Run against the fake and the GitLab, Gitea and Azure DevOps adapters             |
-| GitHub adapter (the reference adapter)                                        | In progress | Webhook source and authentication. No API client, so no `CodeHost`               |
-| GitLab adapter (experimental until verified against a live instance)          | In progress | Reads, writes and webhooks, assembled; never run against a live instance         |
-| Azure DevOps adapter (experimental until verified against a live instance)    | In progress | Reads, writes and webhooks, assembled; never run against a live instance         |
-| Bitbucket Cloud adapter (experimental until verified against a live instance) | In progress | Reads and webhooks. No writes                                                    |
-| Gitea/Forgejo adapter (experimental until verified against a live instance)   | In progress | Reads, writes and webhooks, assembled; never run against a live instance         |
-| Many repositories and several code hosts in one installation                  | In progress | Thread keys and configuration support it. No registry that builds the code hosts |
-| Stateless webhook ingest: verify over raw bytes, deduplicate, enqueue         | In progress | The ingest function and an HTTP server. No job store to enqueue into             |
-| Polling ingest for installations that cannot receive webhooks                 | Not started |                                                                                  |
-| Consent policies: label, reviewer, command, branch                            | In progress | The decisions and the fresh reader. No handler calls them                        |
-| Authorization: roles, permission matrix, command rules, audit                 | In progress | `src/authz` as a library. Nothing calls it                                       |
+| Item                                                                          | Status      | On `main`                                                                                       |
+| ----------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------- |
+| Code-host interface with declared capabilities, and an in-memory fake         | Done        |                                                                                                 |
+| Shared conformance tests that every adapter must pass                         | Done        | Run against the fake and the GitLab, Gitea and Azure DevOps adapters; not yet against Bitbucket |
+| GitHub adapter (the reference adapter)                                        | In progress | Webhook source and authentication. No API client, so no `CodeHost`                              |
+| GitLab adapter (experimental until verified against a live instance)          | In progress | Reads, writes and webhooks, assembled; never run against a live instance                        |
+| Azure DevOps adapter (experimental until verified against a live instance)    | In progress | Reads, writes and webhooks, assembled; never run against a live instance                        |
+| Bitbucket Cloud adapter (experimental until verified against a live instance) | In progress | Reads, writes and webhooks, assembled; never run against a live workspace                       |
+| Gitea/Forgejo adapter (experimental until verified against a live instance)   | In progress | Reads, writes and webhooks, assembled; never run against a live instance                        |
+| Many repositories and several code hosts in one installation                  | In progress | Thread keys and configuration support it. No registry that builds the code hosts                |
+| Stateless webhook ingest: verify over raw bytes, deduplicate, enqueue         | In progress | The ingest function and an HTTP server. No job store to enqueue into                            |
+| Polling ingest for installations that cannot receive webhooks                 | Not started |                                                                                                 |
+| Consent policies: label, reviewer, command, branch                            | In progress | The decisions and the fresh reader. No handler calls them                                       |
+| Authorization: roles, permission matrix, command rules, audit                 | In progress | `src/authz` as a library. Nothing calls it                                                      |
 
 ### Agents
 
@@ -75,20 +75,20 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 ### The loop
 
-| Item                                                                             | Status      | On `main`                                                                 |
-| -------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------- |
-| Event routing with consent and trusted-author checks                             | Not started | The checks exist; no router                                               |
-| Internal review bound to a commit; incremental re-review                         | Not started | Verdict acceptance and skip rules exist; no handler                       |
-| Fixer: agent commits locally, host verifies and pushes                           | Not started | Fix-claim checks exist; no handler and no push                            |
-| External review step                                                             | Not started | Chain evaluation exists; no handler                                       |
-| Merge gate as ordered predicates over a fresh snapshot; merge with expected head | In progress | Preconditions, plan and executor as a library. No handler                 |
-| Approval carry across a clean, disjoint base merge                               | Not started |                                                                           |
-| Conflict resolution and branch update; lockfiles regenerated, never text-merged  | Not started |                                                                           |
-| Notices: exactly one per stop that needs a person                                | In progress | Notice building and keys. Nothing posts                                   |
-| Reconcile after lost webhooks                                                    | In progress | The check that a thread is in a job, a wait or a notice. No reconcile job |
-| Outbound guard: secret redaction, length caps, defanging of model-written text   | In progress | Implemented. Nothing posts through it yet                                 |
-| Secret and risky-change scanning of what is pushed and reviewed                  | In progress | `src/security` as a library. No gate predicate calls it                   |
-| Policy plugins                                                                   | In progress | `src/policy` as a library. Not loaded from configuration                  |
+| Item                                                                             | Status      | On `main`                                                                                              |
+| -------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------ |
+| Event routing with consent and trusted-author checks                             | Not started | The checks exist; no router                                                                            |
+| Internal review bound to a commit; incremental re-review                         | Not started | Verdict acceptance and skip rules exist; no handler                                                    |
+| Fixer: agent commits locally, host verifies and pushes                           | Not started | Fix-claim checks exist; no handler and no push                                                         |
+| External review step                                                             | Not started | Chain evaluation exists; no handler                                                                    |
+| Merge gate as ordered predicates over a fresh snapshot; merge with expected head | In progress | Gate predicates and their evaluation, merge preconditions, plan and executor, as libraries. No handler |
+| Approval carry across a clean, disjoint base merge                               | Not started |                                                                                                        |
+| Conflict resolution and branch update; lockfiles regenerated, never text-merged  | Not started |                                                                                                        |
+| Notices: exactly one per stop that needs a person                                | In progress | Notice building and keys. Nothing posts                                                                |
+| Reconcile after lost webhooks                                                    | In progress | The check that a thread is in a job, a wait or a notice. No reconcile job                              |
+| Outbound guard: secret redaction, length caps, defanging of model-written text   | In progress | Implemented. Nothing posts through it yet                                                              |
+| Secret and risky-change scanning of what is pushed and reviewed                  | In progress | `src/security`, with a vulnerability policy and gate predicates. No handler runs them                  |
+| Policy plugins                                                                   | In progress | `src/policy` as a library. Not loaded from configuration                                               |
 
 ### Operations
 
@@ -101,7 +101,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Budgets per run, pull request, repository, runner and installation               | In progress | Decisions and the reservation ledger                                                            |
 | Exhaustion policy: fail over, downgrade, pause, stop; interrupted work preserved | In progress | The policy and the preserved-work store. Nothing captures a patch yet                           |
 | Secrets: one resolver, self-redacting values, audit                              | In progress | `src/secrets`. Not wired into configuration or the command line                                 |
-| Metrics: registry, catalogue, exporters                                          | In progress | Registry and Prometheus endpoint. Nothing records yet                                           |
+| Metrics: registry, catalogue, exporters                                          | In progress | Registry, Prometheus, OTLP and StatsD exporters, log sinks, a tracer. Nothing records yet       |
 | Worker replacement on long-lived hosts (`hail supervise`)                        | In progress | Generation state machine and stores. No supervisor command                                      |
 | Container image and documented topologies: VM, containers, serverless ingest     | In progress | Image, example manifests, Lambda and Functions wrappers. The commands they run do not exist yet |
 | User documentation: installation, configuration, operations                      | In progress | Configuration and operations pages, written ahead of the code. No installation guide            |

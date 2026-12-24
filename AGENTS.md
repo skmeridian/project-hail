@@ -89,8 +89,8 @@ These are the design principles from the README, stated as rules. A change that 
 6. **Agents are credential-starved and never merge.** Agent processes receive no code-host credentials and no ambient environment. The host performs every privileged action.
 7. **A stop that needs a person posts exactly one notice:** what stopped, why, and what a human can do. One per (reason, head): not zero, not several. Which stops post one is fixed by the stop kind (`StopKind` in `src/pipeline/types.ts`), and this is the one place the rule is stated:
    - `refuse` always posts a notice.
-   - `park` posts a notice when the thing it waits for is a person (a ruling, a draft made ready, a round limit raised) or when its wait expires with nothing having happened. A park that waits for a machine event (checks finishing, an external reviewer answering) posts none.
-   - `skip`, `wait`, `retry` and `route` post none: nothing is wrong, or the loop continues by itself.
+   - `park` and `wait` post a notice only when what they wait for is a person or the calendar: a draft to be marked ready, a code host stuck past its age limit, a merge window to open, a wait that expired with nothing having happened. Waiting for a machine event (checks finishing, an external reviewer answering) posts none.
+   - `skip`, `retry` and `route` never post: nothing is wrong, or another job continues the loop.
 
    A thread that ends up waiting for a person without a notice is a bug (invariant 24).
 

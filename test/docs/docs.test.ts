@@ -112,7 +112,8 @@ describe("documentation", () => {
   it("states the notice rule and the carry exception in the binding rules", () => {
     const agents = read(join(ROOT, "AGENTS.md"));
     assert.match(agents, /`refuse` always posts a notice/u);
-    assert.match(agents, /`skip`, `wait`, `retry` and `route` post none/u);
+    assert.match(agents, /`park` and `wait` post a notice only when/u);
+    assert.match(agents, /`skip`, `retry` and `route` never post/u);
     assert.doesNotMatch(agents, /Every stop posts one clear notice/u);
     const carry =
       /a clean merge of the base branch into the pull request, where the files the base changed do not overlap the files the pull request changes/iu;
