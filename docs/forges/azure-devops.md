@@ -137,6 +137,78 @@ Paths are relative to `https://dev.azure.com/{organization}/{project}/_apis` (or
 - **Issues.** Azure Repos has none; work items are not addressed.
 - **Merge queue and server-side branch update.** Not offered by the service's documented API.
 
+## Writes: endpoint per capability
+
+Every write reads the current state first and writes only the difference, so a repeated job is harmless.
+
+| Capability                 | Method and path                                          | Body                                                                                                           |
+| -------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Complete (merge)           | `PATCH git/repositories/{repo}/pullrequests/{id}`        | `status: completed`, `lastMergeSourceCommit.commitId`, `completionOptions.mergeStrategy`, `deleteSourceBranch` |
+| Arm auto-complete          | `PATCH .../pullrequests/{id}`                            | `autoCompleteSetBy.id` (the bot), `completionOptions`                                                          |
+| Disarm auto-complete       | `PATCH .../pullrequests/{id}`                            | `autoCompleteSetBy.id` set to the all-zero id                                                                  |
+| Update title, body, target | `PATCH .../pullrequests/{id}`                            | `title`, `description`, `targetRefName`                                                                        |
+| Draft flag                 | `PATCH .../pullrequests/{id}`                            | `isDraft`                                                                                                      |
+| Create                     | `POST git/repositories/{repo}/pullrequests`              | `sourceRefName`, `targetRefName`, `title`, `description`, `isDraft`                                            |
+| Comment                    | `POST .../pullRequests/{id}/threads`                     | one comment, thread `status: closed`                                                                           |
+| Reply                      | `POST .../pullRequests/{id}/threads/{threadId}/comments` | `content`, `parentCommentId`                                                                                   |
+| Resolve or reopen a thread | `PATCH .../pullRequests/{id}/threads/{threadId}`         | `status: fixed` or `status: active`                                                                            |
+| Approve (vote)             | `PUT .../pullRequests/{id}/reviewers/{botId}`            | `vote: 10`, `id`                                                                                               |
+| Request a reviewer         | `PUT .../pullRequests/{id}/reviewers/{reviewerId}`       | `vote: 0`, `id`                                                                                                |
+| Add a label                | `POST .../pullRequests/{id}/labels`                      | `name`                                                                                                         |
+| Remove a label             | `DELETE .../pullRequests/{id}/labels/{name}`             |                                                                                                                |
+| Delete a branch            | `POST git/repositories/{repo}/refs`                      | `[{ name, oldObjectId: <head just read>, newObjectId: 000…0 }]`                                                |
+| Publish a status           | `POST .../pullRequests/{id}/statuses`                    | `state`, `description`, `context { name, genre }`, `iterationId`                                               |
+
+### Completing a pull request
+
+Completion is the most guarded write, and the service performs it asynchronously, so the adapter never trusts the answer to the request alone:
+
+1. Read the pull request. If it is already completed at the expected head, return (idempotent). If it is not open, refuse with `not_mergeable`. If its `lastMergeSourceCommit` is not the expected head, or is not reported, refuse with `head_moved`. Nothing is written.
+2. Send the completion, naming `lastMergeSourceCommit` so the service can compare it as well.
+3. If the service refuses (400 or 409), read the pull request again: a moved head is `head_moved`, a completion that happened anyway is success, anything else is `not_mergeable`.
+4. Otherwise read back, a bounded number of times, until the pull request is completed (success, with `lastMergeCommit` as the merge commit), reports `conflicts` (`conflict`), `rejectedByPolicy` or `failure` (`not_mergeable`), or is still queued (`transient`; the retried job starts again at step 1 and never re-sends blindly).
+
+The capability is declared `mergeHeadGuard: emulated`. The 7.1 reference defines `lastMergeSourceCommit` and the completion status but shows no completion example and does not state what the service answers to a stale commit, so Hail does not rely on the service refusing; the pre-read and the read-back are what enforce the guard. This is the first thing to verify against a live instance.
+
+Merge methods map to `mergeStrategy`: `squash` to `squash`, `merge` to `noFastForward`, `rebase` to `rebase`. The service's fourth strategy, `rebaseMerge`, has no counterpart. Note that `rebase` rewrites the source branch on the service side.
+
+### Auto-complete as the auto-merge mode
+
+`extras.armAutoComplete` sets `autoCompleteSetBy` to the bot's identity with the chosen completion options; the service then completes the pull request itself once every blocking policy passes. The request shape matches the documented example. The service does not guard this call with a commit, so the adapter checks the head immediately before; a push after arming is the service's and the branch policies' business (for example "reset votes on new changes"). `extras.disarmAutoComplete` clears it; clearing with the all-zero identity id is unverified.
+
+### Notes on the other writes
+
+- **Comments are posted as closed threads.** A general comment is a resolvable thread, so a notice left `active` would hold up an organization's comment-resolution policy on the very pull request it reports on.
+- **Thread status.** Resolving writes `fixed`, reopening writes `active`. A thread already resolved (including a human's `wontFix` or `byDesign`) is left alone. The answer is checked for the new status.
+- **Approving** casts the bot's vote and, when a body is given, posts it as a comment afterwards (a vote carries no text). With an expected head the adapter re-reads the head first and refuses with `head_moved`; the service does not bind the vote. An existing positive vote by the bot makes the call a no-op.
+- **Requesting reviewers** takes identity ids; the adapter cannot turn a sign-in name into an id. A reviewer already on the pull request is skipped, because adding one again would reset their vote.
+- **Labels** are created by the service on first use, so `ensure` has nothing to do and answers `exists`.
+- **Branch deletion** updates the ref from the commit just read to the zero id, so a branch that moved in between is not deleted. A branch that is already gone is not an error.
+- **Publishing a status** (`extras.publishStatus`) ties the status to the newest iteration, and only if that iteration's source commit is the expected head. A later push leaves the status behind as stale instead of letting it vouch for a commit it never saw. A branch policy of type "status" can then require `hail/gate` or `hail/review`.
+- **Draft flag and retargeting.** The reference lists the updatable properties and says others may be silently ignored; `isDraft` is not on the list. The adapter checks the answer and reports `unsupported` when the flag or the target did not change.
+- **Enum values in requests.** The adapter sends enum names (`closed`, `text`, `fixed`) as the reference defines them. The reference's own request samples send numbers. Unverified that names are accepted in requests.
+
+## Capability declaration
+
+| Capability        | Value                          | Why                                                                                    |
+| ----------------- | ------------------------------ | -------------------------------------------------------------------------------------- |
+| `labels`          | `true`                         | Pull request labels                                                                    |
+| `hiddenMarkers`   | `false`                        | Not documented that HTML comments survive in comment text; state lives in the database |
+| `threadResolve`   | `true`                         | Thread status                                                                          |
+| `drafts`          | `native`                       | `isDraft`                                                                              |
+| `mergeHeadGuard`  | `emulated`                     | See "Completing a pull request"                                                        |
+| `mergeQueue`      | `false`                        |                                                                                        |
+| `checks`          | `true`                         | Statuses and policy evaluations                                                        |
+| `approvals`       | `unbound`                      | Votes do not name a commit                                                             |
+| `webhookAuth`     | `basic-auth` or `token-header` | As configured                                                                          |
+| `editHistory`     | `false`                        |                                                                                        |
+| `reviewerRequest` | `true`                         | By identity id                                                                         |
+| `branchSync`      | `false`                        | The host merges the base locally and pushes                                            |
+
+## Conformance
+
+The shared `CodeHost` conformance suite runs against the adapter over a stub transport (`test/forge/azure-devops/conformance.test.ts`). Two things in the suite do not fit this forge and are adapted in the test, not in the adapter: the suite's two-segment repository slug is translated to a three-segment one, and the suite's request for a unified diff is answered from the file list, standing in for the host-side git diff.
+
 ## Errors and rate limits
 
 `hostErrorFromResponse` maps 401 and 403 to `forbidden`, 404 to `not_found`, 409 and 412 to `conflict`, other 4xx to `validation`, 5xx to `transient`, and 429 to `RateLimited`. The reset time is the later of `Retry-After` (seconds) and `X-RateLimit-Reset` (Unix epoch seconds); with neither, one minute. A success response without the expected JSON (the service can answer an unauthenticated call with a sign-in page) is `validation`, not an empty result.
