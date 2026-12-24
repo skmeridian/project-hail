@@ -1,0 +1,277 @@
+import { errorText } from "./retry.js";
+import { LONG_KINDS } from "./types.js";
+import type { ClaimedJob, Clock, JobKind, Logger, WorkerMode } from "./types.js";
+
+/**
+ * How many jobs one worker runs at once. `null` means no cap; `0` means the
+ * lane is closed. `long` bounds only the long (agent) kinds, so a full long
+ * lane never stops short jobs from being claimed.
+ */
+export interface WorkerCaps {
+  readonly total: number | null;
+  readonly long: number | null;
+}
+
+/** The caps used until the first successful read: one job at a time. */
+export const CONSERVATIVE_CAPS: WorkerCaps = { total: 1, long: 1 };
+
+/** A reason to hold off claiming for now, with a stable code for the log. */
+export type ClaimHold = { readonly hold: false } | { readonly hold: true; readonly reason: string };
+
+/** Everything the claim loop needs, injected so it runs without a database or an agent. */
+export interface ClaimLoopDeps {
+  /** Claims the next runnable job that is not of an excluded kind, or null when there is none. */
+  claim(excludeKinds: readonly JobKind[]): Promise<ClaimedJob | null>;
+  /** Runs one claimed job to its recorded end. Expected never to reject. */
+  runJob(claimed: ClaimedJob): Promise<unknown>;
+  /** Read before every claim, so a changed cap takes effect within one poll. */
+  caps(): WorkerCaps | Promise<WorkerCaps>;
+  /** Overload protection (memory). Consulted only while at least one job is in flight. */
+  holdClaims?(inFlight: number): ClaimHold;
+  /** Kinds to leave in the queue right now (for example long kinds while every runner is paused). */
+  excludeKinds?(): readonly JobKind[] | Promise<readonly JobKind[]>;
+  /**
+   * Polled before every claim: true means an operator or a supervisor asked
+   * this worker to stop claiming (the request lives in the store, so it
+   * reaches any host). An unreadable request is treated as absent.
+   */
+  drainRequested?(): boolean | Promise<boolean>;
+  readonly clock: Clock;
+  readonly log: Logger;
+}
+
+/** Fixed settings of one claim loop. */
+export interface ClaimLoopOptions {
+  readonly mode: WorkerMode;
+  /** Idle wait between claim attempts, in milliseconds. */
+  readonly pollMs: number;
+  /**
+   * Stop claiming at this time and let in-flight jobs finish. For hosts with
+   * a hard execution limit (a function invocation, a scheduled container).
+   */
+  readonly claimUntil?: Date;
+}
+
+/**
+ * Why the loop stopped claiming.
+ *
+ * - `stopped`: `stop()` was called.
+ * - `drain-requested`: `requestDrain()` was called or the polled drain request was set.
+ * - `once`: mode `once` claimed its one job.
+ * - `idle`: mode `once` found nothing runnable.
+ * - `drained`: mode `drain` found nothing runnable and nothing in flight.
+ * - `deadline`: `claimUntil` passed.
+ * - `paused`: mode `once` or `drain` met a total cap of zero.
+ * - `claim-error`: mode `once` or `drain` could not read the queue.
+ * - `crashed`: the loop itself failed unexpectedly; the caller should exit non-zero.
+ */
+export type ClaimLoopEnd =
+  | "stopped"
+  | "drain-requested"
+  | "once"
+  | "idle"
+  | "drained"
+  | "deadline"
+  | "paused"
+  | "claim-error"
+  | "crashed";
+
+/** What a finished claim loop reports. */
+export interface ClaimLoopSummary {
+  readonly end: ClaimLoopEnd;
+  /** Jobs this loop claimed and ran to their end. */
+  readonly claimed: number;
+}
+
+/** A running claim loop. */
+export interface ClaimLoop {
+  /** Resolves when claiming stopped and every in-flight job ended. Never rejects. */
+  readonly done: Promise<ClaimLoopSummary>;
+  /** Stops claiming. In-flight jobs are left to finish. Safe to call more than once. */
+  stop(): void;
+  /**
+   * Asks the loop to stop claiming and end once in-flight jobs finish, exactly
+   * as a polled drain request would. Unlike `stop` it is never followed by an
+   * abort of in-flight work. Safe to call more than once.
+   */
+  requestDrain(): void;
+}
+
+function normaliseCap(value: number | null): number | null {
+  if (value === null) return null;
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+}
+
+/**
+ * Starts the claim loop: read the caps, claim, start the job without waiting
+ * for it, repeat. The loop holds no state that matters: jobs, leases and caps
+ * all live in the store, so the process may stop at any point.
+ *
+ * Invariants:
+ * - A job that was claimed is always run, even when a stop arrives meanwhile.
+ * - The loop cannot be killed by a job or by a failing dependency: a claim or
+ *   caps error is logged and treated as "nothing to do now".
+ * - A full long lane excludes only long kinds; short jobs keep flowing.
+ * - `once` claims at most one job; `drain` exits only when nothing is
+ *   runnable and nothing is in flight, so follow-up jobs of a thread are run.
+ * - `done` resolves only after every started job has ended.
+ */
+export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): ClaimLoop {
+  const { clock, log } = deps;
+  const { mode } = options;
+  const inFlight = new Set<Promise<void>>();
+  let longInFlight = 0;
+  let claimedCount = 0;
+  let stopped = false;
+  let draining = false;
+  let wake: (() => void) | null = null;
+  let lastCaps = CONSERVATIVE_CAPS;
+  let heldFor: string | null = null;
+
+  /** Waits one poll, or less when a job ends or a stop arrives. */
+  const wait = async (): Promise<void> => {
+    const sleepAbort = new AbortController();
+    const woken = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    await Promise.race([
+      clock.sleep(options.pollMs, sleepAbort.signal).catch(() => undefined),
+      woken,
+    ]);
+    wake = null;
+    sleepAbort.abort();
+  };
+
+  const readCaps = async (): Promise<WorkerCaps> => {
+    try {
+      const caps = await deps.caps();
+      lastCaps = { total: normaliseCap(caps.total), long: normaliseCap(caps.long) };
+    } catch (err) {
+      log.event("worker.caps.error", { error: errorText(err) });
+    }
+    return lastCaps;
+  };
+
+  const launch = (claimed: ClaimedJob): void => {
+    const isLong = LONG_KINDS.has(claimed.job.kind);
+    if (isLong) longInFlight += 1;
+    claimedCount += 1;
+    const task: Promise<void> = Promise.resolve()
+      .then(() => deps.runJob(claimed))
+      .then(
+        () => undefined,
+        (err: unknown) => {
+          // Caught before `finally` so a task in `inFlight` can never reject.
+          log.event("job.crash", {
+            job_id: claimed.job.id,
+            kind: claimed.job.kind,
+            thread_key: claimed.job.threadKey,
+            error: errorText(err),
+          });
+        },
+      )
+      .finally(() => {
+        inFlight.delete(task);
+        if (isLong) longInFlight -= 1;
+        wake?.();
+      });
+    inFlight.add(task);
+  };
+
+  const noteHold = (reason: string | null): void => {
+    if (reason === heldFor) return;
+    if (reason === null) log.event("worker.claim.resume", { was: heldFor });
+    else log.event("worker.claim.hold", { reason, in_flight: inFlight.size });
+    heldFor = reason;
+  };
+
+  const loop = async (): Promise<ClaimLoopEnd> => {
+    for (;;) {
+      if (stopped) return "stopped";
+      if (options.claimUntil !== undefined && clock.now() >= options.claimUntil) {
+        return "deadline";
+      }
+
+      if (!draining && deps.drainRequested !== undefined) {
+        try {
+          draining = await deps.drainRequested();
+        } catch (err) {
+          log.event("worker.drain.error", { error: errorText(err) });
+        }
+      }
+      if (stopped) return "stopped";
+      if (draining) return "drain-requested";
+
+      const caps = await readCaps();
+      if (stopped) return "stopped";
+      if (draining) return "drain-requested";
+      if (caps.total !== null && inFlight.size >= caps.total) {
+        if (inFlight.size === 0 && mode !== "loop") return "paused";
+        await wait();
+        continue;
+      }
+
+      if (inFlight.size > 0) {
+        let hold: ClaimHold = { hold: false };
+        try {
+          hold = deps.holdClaims?.(inFlight.size) ?? hold;
+        } catch (err) {
+          // Overload protection must never become an outage: a broken gate does not hold.
+          log.event("worker.claim.gate.error", { error: errorText(err) });
+        }
+        if (hold.hold) {
+          noteHold(hold.reason);
+          await wait();
+          continue;
+        }
+      }
+      noteHold(null);
+
+      let claimed: ClaimedJob | null;
+      try {
+        const exclude = new Set<JobKind>((await deps.excludeKinds?.()) ?? []);
+        if (caps.long !== null && longInFlight >= caps.long) {
+          for (const kind of LONG_KINDS) exclude.add(kind);
+        }
+        claimed = await deps.claim([...exclude]);
+      } catch (err) {
+        log.event("claim.error", { error: errorText(err) });
+        if (mode !== "loop") return "claim-error";
+        await wait();
+        continue;
+      }
+
+      if (claimed === null) {
+        if (mode === "once") return "idle";
+        if (mode === "drain" && inFlight.size === 0) return "drained";
+        await wait();
+        continue;
+      }
+
+      launch(claimed);
+      if (mode === "once") return "once";
+    }
+  };
+
+  const done = loop()
+    .catch((err: unknown): ClaimLoopEnd => {
+      log.event("worker.loop.crash", { error: errorText(err) });
+      return "crashed";
+    })
+    .then(async (end) => {
+      while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+      return { end, claimed: claimedCount };
+    });
+
+  return {
+    done,
+    stop(): void {
+      stopped = true;
+      wake?.();
+    },
+    requestDrain(): void {
+      draining = true;
+      wake?.();
+    },
+  };
+}
