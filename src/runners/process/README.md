@@ -11,6 +11,7 @@
 | `tree.ts`            | Process-tree kill (process group and SIGTERM then SIGKILL; `taskkill /T /F`) and the process table   |
 | `strays.ts`          | Pure: remembers descendants across looks at the process table; working-directory sweep helpers       |
 | `lineSplitter.ts`    | Pure: chunks to lines, LF and CRLF, bounded memory                                                   |
+| `windowsJob.ts`      | Windows: the launcher that runs a child inside a kill-on-close job object, without native code       |
 | `tracked.ts`         | `withTrackedProcess`: the ledger row is written before the spawn and released after the tree is gone |
 
 ## Rules
@@ -22,10 +23,20 @@
 - **Detached descendants do not survive.** A process-group signal and `taskkill /T` reach only what is still attached, so the host also looks at the process table while the child runs, before a kill and after the exit, remembers every descendant it sees, and removes the ones still running. Inside a configured per-job work root (`sweepCwdUnder`) it additionally removes any process that started during the run and still has its working directory in the job's directory.
 - **Process ids are reused.** A pid is acted on only together with a matching start time; the host, its ancestors, pid 0 and pid 1 are never signalled.
 
-## Limits worth knowing
+## What is guaranteed on each platform
 
-- Windows has no process groups and this module uses no native code, so there is no job object. The descendant log is the equivalent: it finds descendants through parent ids, which Windows keeps after a parent exits. A descendant that starts and detaches between two looks, while its own parent exits in the same interval, can be missed on Windows; on Linux and macOS the working-directory sweep still catches it when a per-job work root is configured.
-- Reading another process's working directory uses `/proc` on Linux and `lsof` on other POSIX systems. Windows offers no equivalent without native code.
+**Windows.** Every child is started through a small launcher (`windowsJob.ts`) that uses only what ships with Windows: PowerShell and the .NET runtime it runs on. The launcher creates a job object with kill-on-close, puts itself in it, and then starts the command with the inherited standard handles. There is no native dependency.
+
+- Guaranteed: every process the command starts is a member of the job from its first instruction, however deep and however detached, because job membership is inherited and this job does not allow breaking away. Windows kills all members when the launcher ends: after the command exited by itself, and after a tree kill (`taskkill /T /F` on the launcher). A worker that dies without killing its children leaves the launcher running; the orphan sweep then kills the launcher by its ledger row, and the job takes the rest.
+- Guaranteed: the command sees exactly the environment it was given. Variables the launcher needs for itself (`SystemRoot`, a temporary directory) are lent from the host only when missing and removed again before the command starts.
+- Not guaranteed: on a host that forbids the launcher from compiling its helper (a constrained PowerShell language mode, or an application-control policy), no job can be created. The launcher then runs the command without one and the host is told through `onJobUnavailable`. The fallback is the descendant log described above, which can miss a descendant whose parent exited between two looks.
+- Not guaranteed: a process that the command asks another, already running service to start (a scheduled task, a service call) was never a descendant and is not in the job.
+- Cost: one PowerShell start per child, about one to two seconds. An agent run lasts minutes; do not use this host for sub-second helper commands.
+- `windowsJob: false` turns the launcher off (for a host without PowerShell). Then only the fallback applies.
+
+**Linux.** A tree is a process group; a kill is SIGTERM, a grace period, then SIGKILL, and the rest of the group is removed when the root exits by itself. A descendant that started its own session escapes the group; it is caught by the descendant log while its parent chain is visible, and, inside a configured per-job work root (`sweepCwdUnder`), by the working-directory sweep (`/proc`) even after the chain is gone. Without a per-job work root, a descendant that detached AND lost its parent chain between two looks can survive; configure `sweepCwdUnder` for agent work.
+
+**macOS and other POSIX.** As Linux, with working directories read through `lsof`. This path has unit tests for its parser but is not exercised by CI.
 
 ## Tests
 

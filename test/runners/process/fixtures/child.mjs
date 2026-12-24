@@ -41,6 +41,22 @@ switch (mode) {
     startGrandchild(true);
     stayAlive();
     break;
+  case "deep": {
+    // root -> middle -> leaf, all detached; the middle exits at once, so nothing links the leaf to the root.
+    const middle = spawn(process.execPath, [self, "middle"], {
+      detached: true,
+      stdio: ["ignore", "inherit", "ignore"],
+      windowsHide: true,
+    });
+    middle.unref();
+    print(`middle:${String(middle.pid)}`);
+    stayAlive();
+    break;
+  }
+  case "middle":
+    startGrandchild(true);
+    setTimeout(() => process.exit(0), 100);
+    break;
   case "orphan":
     // The root exits by itself and leaves a grandchild behind.
     startGrandchild(rest[0] === "detached");

@@ -11,6 +11,7 @@ import { DescendantLog, createCwdReader, isInsideDir, sweepCandidates } from "./
 import type { CwdReader } from "./strays.js";
 import { createTreeKiller, nodeExec } from "./tree.js";
 import type { ProcessRow, TreeKiller } from "./tree.js";
+import { JOB_UNAVAILABLE_LINE, wrapInWindowsJob } from "./windowsJob.js";
 
 /** The part of the clock the process host uses: "now" and one-shot timers. */
 export type ProcessClock = Pick<Clock, "now" | "setTimer">;
@@ -40,6 +41,16 @@ export interface NodeProcessHostOptions {
    */
   readonly sweepCwdUnder?: readonly string[];
   readonly cwdReader?: CwdReader;
+  /**
+   * Windows only: run every child inside a job object that kills all its
+   * members when the run ends. On by default; turn it off only where
+   * PowerShell is not available.
+   */
+  readonly windowsJob?: boolean;
+  /** Called when a child had to run without a job object because the host forbade creating one. */
+  readonly onJobUnavailable?: () => void;
+  /** The host's own environment, for locating Windows itself. Default: `process.env`. */
+  readonly hostEnv?: Readonly<Record<string, string | undefined>>;
 }
 
 /** A {@link ProcessHost} that can also account for what it still has running. */
@@ -141,6 +152,8 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
   const trackIntervalMs = options.trackIntervalMs ?? (platform === "win32" ? 30_000 : 10_000);
   const cwdReader = options.cwdReader ?? createCwdReader(platform, nodeExec);
   const sweepRoots = (options.sweepCwdUnder ?? []).map(realPath);
+  const useJob = platform === "win32" && options.windowsJob !== false;
+  const hostEnv = options.hostEnv ?? process.env;
 
   /** Processes started during the run whose working directory is still inside the job's own. */
   async function cwdStrays(
@@ -165,18 +178,30 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       commandFs,
     );
     if (!resolved.ok) return neverStarted({ launchError: resolved.error });
+    let start = {
+      file: resolved.file,
+      args: resolved.args,
+      verbatim: resolved.verbatim,
+      env: spec.env,
+    };
+    if (useJob) {
+      // The launcher would hide a missing command behind its own exit code; report it as a launch error here.
+      const known = resolved.via !== "direct" || commandFs.isFile(resolved.file);
+      if (!known) return neverStarted({ launchError: `spawn ${spec.command} ENOENT` });
+      start = wrapInWindowsJob(start, hostEnv);
+    }
 
     const startedAt = clock.now().getTime();
     let child: ChildProcess;
     try {
-      child = nodeSpawn(resolved.file, [...resolved.args], {
+      child = nodeSpawn(start.file, [...start.args], {
         cwd: spec.cwd,
-        env: { ...spec.env },
+        env: { ...start.env },
         stdio: ["pipe", "pipe", "pipe"],
         // POSIX: the child leads its own process group, which is what a tree kill signals.
         detached: platform !== "win32",
         windowsHide: true,
-        windowsVerbatimArguments: resolved.verbatim,
+        windowsVerbatimArguments: start.verbatim,
       });
     } catch (error) {
       return neverStarted({ launchError: describe(error) });
@@ -195,7 +220,11 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       }
     };
     const stdoutLines = new LineSplitter((line) => deliver(stdoutListeners, line));
-    const stderrLines = new LineSplitter((line) => deliver(stderrListeners, line));
+    const stderrLines = new LineSplitter((line) => {
+      // The launcher's own notice is the host's business, not the child's output.
+      if (useJob && line === JOB_UNAVAILABLE_LINE) options.onJobUnavailable?.();
+      else deliver(stderrListeners, line);
+    });
 
     let reason: KillReason | null = null;
     let exitSeen = false;
