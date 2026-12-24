@@ -1,0 +1,35 @@
+# Project Hail webhook ingest on a VM.
+# STATUS: target shape. `hail serve` is not implemented yet; names and flags may change.
+#
+# Install: copy the units to /etc/systemd/system/, create the `hail` system
+# user, put settings in /etc/hail/hail.env (mode 0600, owner root), then
+#   systemctl daemon-reload && systemctl enable --now hail-ingest.service
+[Unit]
+Description=Project Hail webhook ingest
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hail
+Group=hail
+EnvironmentFile=/etc/hail/hail.env
+ExecStart=/usr/local/bin/hail serve
+Restart=always
+RestartSec=5
+
+# Ingest keeps nothing on disk.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
