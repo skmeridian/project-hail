@@ -144,13 +144,13 @@ Limits of this protection, stated plainly: enforcement is `tool-policy`, not an 
 
 ### Bounds of the loop
 
-| Bound                        | Default | What happens at the bound                                                            |
-| ---------------------------- | ------- | ------------------------------------------------------------------------------------ |
-| Model requests (`max_turns`) | 24      | The last request tells the model to answer. If it asks for tools again, nothing runs |
-| Total tokens                 | none    | The run stops before the next request and fails with the usage spent so far          |
-| Tool calls per turn          | 8       | Further calls in that turn are answered with an error                                |
-| Characters per tool result   | 30,000  | The result is cut and marked                                                         |
-| Repair turns                 | 1       | An answer that is still unusable counts as no result                                 |
+| Bound                        | Default                                      | What happens at the bound                                                            |
+| ---------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Model requests (`max_turns`) | 24; the configuration file defaults it to 20 | The last request tells the model to answer. If it asks for tools again, nothing runs |
+| Total tokens                 | none                                         | The run stops before the next request and fails with the usage spent so far          |
+| Tool calls per turn          | 8                                            | Further calls in that turn are answered with an error                                |
+| Characters per tool result   | 30,000                                       | The result is cut and marked                                                         |
+| Repair turns                 | 1                                            | An answer that is still unusable counts as no result                                 |
 
 ## Spending few tokens
 

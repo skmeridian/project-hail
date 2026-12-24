@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+
+import { parse as parseYaml } from "yaml";
+
+import { agent as agentSchema } from "../../../src/config/schema/agents.js";
 
 import { directRunnerFromSettings } from "../../../src/runners/direct/config.js";
 import type { DirectAgentSettings } from "../../../src/runners/direct/config.js";
@@ -156,5 +162,26 @@ describe("direct runner settings", () => {
         }),
       /apply to openai-compatible/u,
     );
+  });
+});
+
+describe("direct runner settings and the configuration schema", () => {
+  it("accepts every direct agent of the example file as the schema parses it", () => {
+    const file = path.join(process.cwd(), "examples", "open-models.yaml");
+    const example = parseYaml(fs.readFileSync(file, "utf8")) as { agents: Record<string, unknown> };
+    const ids = Object.keys(example.agents);
+    assert.deepEqual(ids, ["local-review", "local-fix", "hosted-fix", "hosted-review"]);
+    for (const id of ids) {
+      const parsed = agentSchema.parse(example.agents[id]);
+      assert.equal(parsed.type, "direct");
+      if (parsed.type !== "direct") continue;
+      // No cast: the schema's output type is assignable to the runner's settings type.
+      const { options, auth } = directRunnerFromSettings(id, parsed);
+      const runner = createDirectRunner(options);
+      assert.equal(runner.id, id);
+      assert.equal(runner.local, id.startsWith("local-"));
+      assert.equal(auth.apiKeyEnv === undefined, id.startsWith("local-"));
+      assert.equal(options.toolHost !== undefined, parsed.mode === "tool-loop");
+    }
   });
 });
