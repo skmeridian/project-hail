@@ -1,0 +1,51 @@
+# STATUS: target shape; `hail worker` is not implemented yet. See README.md.
+# Short jobs need no workspace and no agent CLI: routing, gate, merge, notices.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: hail-worker-short
+  labels:
+    app.kubernetes.io/name: hail
+    app.kubernetes.io/component: worker-short
+spec:
+  schedule: "* * * * *"
+  # A drain that is still running is doing the work already.
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: hail
+            app.kubernetes.io/component: worker-short
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: worker
+              image: registry.example.org/hail:0.0.0
+              args: ["worker", "--drain", "--capabilities", "short"]
+              envFrom:
+                - secretRef:
+                    name: hail-env
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
