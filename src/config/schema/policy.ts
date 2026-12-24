@@ -1,0 +1,202 @@
+import { z } from "zod";
+import {
+  count,
+  duration,
+  glob,
+  globs,
+  id,
+  pattern,
+  positiveInt,
+  size,
+  tag,
+  text,
+} from "./primitives.js";
+
+/**
+ * Who is trusted. `maintainers` has no default on purpose: Hail refuses to
+ * start for a repository without an explicit allowlist.
+ */
+export const trust = z
+  .strictObject({
+    /** Logins whose pull requests Hail may act on and whose comments are instructions. */
+    maintainers: z.array(text).min(1).optional(),
+    /** Logins that may issue command tags. Omitted: the maintainers. */
+    command_authors: z.array(text).min(1).optional(),
+    /** Whose pull request body is trusted: the last editor's, the author's, or nobody's. */
+    body_trust: z.enum(["last-editor", "author", "none"]).default("last-editor"),
+  })
+  .prefault({});
+
+/**
+ * How a human opts a pull request in. `auto` picks `label` where the forge
+ * has pull request labels and `reviewer` elsewhere. Whatever the mode,
+ * consent is read fresh before every side effect and fails closed.
+ */
+export const consent = z
+  .discriminatedUnion("mode", [
+    z.strictObject({ mode: z.literal("auto"), label: text.default("bot") }),
+    z.strictObject({ mode: z.literal("label"), label: text.default("bot") }),
+    z.strictObject({ mode: z.literal("reviewer") }),
+    z.strictObject({
+      mode: z.literal("command"),
+      on: tag.default("bot:on"),
+      off: tag.default("bot:off"),
+    }),
+    z.strictObject({ mode: z.literal("branch"), pattern: glob }),
+  ])
+  .prefault({ mode: "auto" });
+
+/** Command tags and marker names. Tags are plain text in comments, so they work on every forge. */
+export const commands = z
+  .strictObject({
+    fix: tag.default("bot:fix"),
+    review: tag.default("bot:review"),
+    /** Body marker that holds a merge. */
+    hold: tag.default("bot:hold-merge"),
+    /** Body marker that demands evidence from the fixer. */
+    require_evidence: tag.default("bot:require-evidence"),
+    /** Namespace of the hidden markers Hail writes. */
+    marker_namespace: id.default("hail"),
+    /** Older namespaces that are still read, never written. */
+    read_namespaces: z.array(id).default([]),
+  })
+  .prefault({});
+
+/** Severities a finding may carry. Mirrors `Severity` in the pipeline contract. */
+export const SEVERITIES = ["BLOCKER", "MAJOR", "MINOR"] as const;
+
+/** The internal review by an agent in the read-only profile. */
+export const review = z
+  .strictObject({
+    enabled: z.boolean().default(true),
+    /** Re-review only the diff since the last reviewed head plus open findings. */
+    incremental: z.boolean().default(true),
+    /** With `incremental`, still review the whole pull request every N rounds. The last review before a merge is always whole. */
+    full_every_rounds: positiveInt.default(3),
+    /** Rounds in which the same finding may come back before the thread is parked for a human. */
+    max_repeated_findings: positiveInt.default(2),
+    /** Review rounds per pull request before the loop stops with one notice. */
+    max_rounds: positiveInt.default(6),
+    /** Re-runs when a run produced no valid result block. No block means the step did not happen. */
+    max_unusable_results: count.default(2),
+    /** Findings of these severities send the pull request to the fixer. */
+    blocking_severities: z.array(z.enum(SEVERITIES)).min(1).default(["BLOCKER", "MAJOR"]),
+    /** Finding categories the reviewer may use. */
+    categories: z.array(id).min(1).default(["security", "data-loss", "correctness", "ci-gate"]),
+    /** When every changed file matches, no model is called and the review passes by rule. */
+    skip_paths: globs.default([]),
+    /** The reviewer may not be the agent that wrote the change under review. */
+    distinct_from_fixer: z.boolean().default(true),
+    /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
+    max_diff_size: size.default("256KB"),
+  })
+  .prefault({});
+
+/** The fixer: an agent that commits locally; the host verifies and pushes. */
+export const fix = z
+  .strictObject({
+    enabled: z.boolean().default(true),
+    /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
+    auto_retry: count.default(1),
+    /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
+    verify_checks: z.boolean().default(true),
+    /** Paths a fixer commit may never touch; a commit that does is not pushed. */
+    protected_paths: globs.default([]),
+    /** Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides. */
+    test_paths: globs.default([]),
+    /** The most lines one fixer run may change. Omitted: no cap. */
+    max_changed_lines: positiveInt.optional(),
+  })
+  .prefault({});
+
+const reviewerPolicy = {
+  /** Requests per head before the host stops with one notice. */
+  max_summons_per_head: positiveInt.default(3),
+  /** Time without any answer before the reviewer counts as silent. Omitted: never. */
+  silence: duration.optional(),
+  summon_identity: z.enum(["bot", "operator"]).default("bot"),
+  /** The reviewer reviews every push by itself, so no summon is posted. */
+  auto_reviews_on_push: z.boolean().default(false),
+  /** Accept an approval that names no commit when it came after the head was pushed. Weaker, so opt-in. */
+  allow_time_bound_approval: z.boolean().default(false),
+};
+
+/**
+ * One external reviewer. Three kinds: an account whose comments follow
+ * recognisable patterns, an account that leaves native reviews, and a
+ * required status check.
+ */
+export const reviewer = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("comment-pattern"),
+    logins: z.array(text).min(1),
+    approve_pattern: pattern,
+    changes_pattern: pattern.optional(),
+    decline_pattern: pattern.optional(),
+    /** The comment that asks for a review. `{head}` is replaced by the commit id. */
+    summon_comment: z.string().min(1).optional(),
+    ...reviewerPolicy,
+  }),
+  z.strictObject({
+    type: z.literal("native-review"),
+    logins: z.array(text).min(1),
+    ...reviewerPolicy,
+  }),
+  z.strictObject({
+    type: z.literal("status-check"),
+    check: text,
+    ...reviewerPolicy,
+  }),
+]);
+
+/** Which external reviewers a repository uses and how their answers combine. An empty list turns the stage off. */
+export const externalReview = z
+  .strictObject({
+    reviewers: z.array(text).default([]),
+    mode: z.enum(["all", "any", "quorum"]).default("all"),
+    /** Approvals needed in `quorum` mode. */
+    quorum: positiveInt.optional(),
+  })
+  .prefault({});
+
+/** What counts as approval of a head, beyond the review verdicts. */
+export const approval = z
+  .strictObject({
+    /** Native approvals by humans required at the head. */
+    human_approvals: count.default(0),
+    /** Keep an approval across a clean base merge whose files are disjoint from the pull request's. */
+    carry_on_base_merge: z.boolean().default(true),
+  })
+  .prefault({});
+
+/** The merge gate's predicates, in evaluation order. */
+export const GATE_PREDICATES = [
+  "consent",
+  "trusted-author",
+  "hold",
+  "review-at-head",
+  "external-review",
+  "threads-resolved",
+  "checks-green",
+  "secrets-clean",
+  "vulns-within-policy",
+  "mergeable",
+  "not-draft",
+  "up-to-date",
+  "merge-window",
+  "budget",
+] as const;
+
+/**
+ * Gate tuning. Configuration can only make the gate stricter: a predicate
+ * cannot be removed, and an unreadable input can be set to `refuse` or
+ * `wait`, never to `pass`.
+ */
+export const gate = z
+  .strictObject({
+    on_unreadable: z.partialRecord(z.enum(GATE_PREDICATES), z.enum(["refuse", "wait"])).default({}),
+    /** Evaluations of a waiting gate before it stops with one notice. */
+    max_attempts: positiveInt.default(5),
+    retry_delay: duration.default("2m"),
+  })
+  .prefault({});
