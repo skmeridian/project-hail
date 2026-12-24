@@ -31,6 +31,20 @@ describe("createParser (jsonl)", () => {
     ]);
   });
 
+  it("keeps array elements in their original order across rules", () => {
+    const parser = createParser(spec);
+    const parts = [
+      { kind: "call", id: "c1", name: "read" },
+      { kind: "text", text: "after the call" },
+      { kind: "call", id: "c2", name: "list" },
+    ];
+    const events = parser.onStdout(line({ type: "message", parts }));
+    assert.deepEqual(
+      events.map((event) => event.kind),
+      ["tool", "text", "tool"],
+    );
+  });
+
   it("lets one event emit both usage and the final answer", () => {
     const parser = createParser(spec);
     const done = { type: "done", answer: "All good.", usage: { in: 120, out: 30 }, cost: 0.01 };

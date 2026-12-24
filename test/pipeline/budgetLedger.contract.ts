@@ -1,0 +1,187 @@
+// Behaviour of the budget ledger. Run over the in-memory ledger (unit test)
+// and over Postgres (integration test); the concurrency cases only prove
+// something against the real database.
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "node:test";
+
+import type { UsageAmount } from "../../src/core/types.js";
+import type { BudgetRule } from "../../src/pipeline/budget.js";
+import type { HailBudgetLedger, RunSubject } from "../../src/pipeline/budgetLedger.js";
+
+/** The rules every ledger under test is built with. */
+export const CONTRACT_RULES: readonly BudgetRule[] = [
+  {
+    id: "pr-tokens",
+    scope: "thread",
+    window: { kind: "per_pr" },
+    unit: "tokens",
+    limit: 1000,
+    softRatio: 0.8,
+  },
+  {
+    id: "day-runs",
+    scope: "global",
+    window: { kind: "per_day" },
+    unit: "agent_runs",
+    limit: 12,
+    softRatio: 0.5,
+  },
+];
+/** Reservation lifetime every ledger under test is built with. */
+export const CONTRACT_TTL_MS = 60_000;
+
+/** A clock the test moves by hand. */
+export interface TestClock {
+  now: Date;
+}
+
+const tokens = (n: number): UsageAmount => ({ inputTokens: n, outputTokens: 0, estimated: true });
+const actual = (i: number, o: number): UsageAmount => ({
+  inputTokens: i,
+  outputTokens: o,
+  estimated: false,
+});
+
+function subject(runId: string, over: Partial<RunSubject> = {}): RunSubject {
+  return {
+    runId,
+    threadKey: "octo-org/widgets#7",
+    repo: "octo-org/widgets",
+    runner: "hosted",
+    role: "fix",
+    ...over,
+  };
+}
+
+/** Registers the shared budget-ledger tests. `make` returns an empty ledger using `clock`. */
+export function budgetLedgerContract(
+  name: string,
+  make: (clock: TestClock) => Promise<HailBudgetLedger>,
+): void {
+  describe(`budget ledger contract: ${name}`, () => {
+    const clock: TestClock = { now: new Date("2026-03-01T10:00:00Z") };
+    let budget: HailBudgetLedger;
+    beforeEach(async () => {
+      clock.now = new Date("2026-03-01T10:00:00Z");
+      budget = await make(clock);
+    });
+
+    const used = async (id: string): Promise<number | undefined> =>
+      (await budget.status(subject("x"))).find((s) => "id" in s.limit && s.limit.id === id)?.used;
+
+    it("reserves within the limit and reports the hold in status", async () => {
+      const result = await budget.reserve(subject("r1"), tokens(400));
+      assert.deepEqual(result, {
+        ok: true,
+        reservation: {
+          id: "r1",
+          runId: "r1",
+          estimate: { inputTokens: 400, outputTokens: 0, estimated: true },
+          expiresAt: new Date("2026-03-01T10:01:00Z"),
+        },
+      });
+      const status = await budget.status(subject("x"));
+      assert.deepEqual(
+        status.map((s) => [s.limit.scope, s.used, s.level]),
+        [
+          ["thread", 400, "ok"],
+          ["global", 1, "ok"],
+        ],
+      );
+    });
+
+    it("refuses, without reserving anything, when a limit would be crossed", async () => {
+      await budget.reserve(subject("r1"), tokens(700));
+      const refused = await budget.reserve(subject("r2"), tokens(400));
+      assert.equal(refused.ok, false);
+      assert.deepEqual(
+        !refused.ok && [refused.status.limit.scope, refused.status.used, refused.status.level],
+        ["thread", 700, "exhausted"],
+      );
+      assert.equal(await used("pr-tokens"), 700);
+      assert.equal(await used("day-runs"), 1);
+      // Another thread is not affected by this thread's limit.
+      const other = await budget.reserve(
+        subject("r3", { threadKey: "octo-org/widgets#8" }),
+        tokens(900),
+      );
+      assert.equal(other.ok, true);
+    });
+
+    it("is idempotent per run", async () => {
+      const first = await budget.reserve(subject("r1"), tokens(400));
+      const again = await budget.reserve(subject("r1"), tokens(999_999));
+      assert.deepEqual(again, first);
+      assert.equal(await used("pr-tokens"), 400);
+      assert.equal(await used("day-runs"), 1);
+    });
+
+    it("replaces the hold with actual usage on settle; the first settle wins", async () => {
+      await budget.reserve(subject("r1"), tokens(900));
+      await budget.settle("r1", actual(100, 50), { durationMs: 2000, model: "model-a" });
+      await budget.settle("r1", actual(999, 999));
+      await budget.settle("missing", actual(1, 1));
+      assert.equal(await used("pr-tokens"), 150);
+      assert.equal((await budget.reserve(subject("r2"), tokens(800))).ok, true);
+    });
+
+    it("gives the hold back on release, and never drops a settled run", async () => {
+      await budget.reserve(subject("r1"), tokens(900));
+      await budget.release("r1");
+      await budget.release("r1");
+      assert.equal(await used("pr-tokens"), 0);
+      assert.equal(await used("day-runs"), 0);
+      await budget.reserve(subject("r2"), tokens(900));
+      await budget.settle("r2", actual(900, 0));
+      await budget.release("r2");
+      assert.equal(await used("pr-tokens"), 900);
+    });
+
+    it("stops holding budget for a reservation that expired", async () => {
+      await budget.reserve(subject("dead"), tokens(900));
+      assert.equal((await budget.reserve(subject("r2"), tokens(900))).ok, false);
+      clock.now = new Date("2026-03-01T10:01:00Z");
+      // Expiry is applied by reserve itself, so a missed tick cannot block a thread.
+      assert.equal((await budget.reserve(subject("r2"), tokens(900))).ok, true);
+      assert.equal(await budget.expire(), 0);
+      clock.now = new Date("2026-03-01T10:02:00Z");
+      assert.equal(await budget.expire(), 1);
+      assert.equal(await used("pr-tokens"), 0);
+      assert.equal(await used("day-runs"), 2); // the runs stay on record
+    });
+
+    it("lets exactly as many concurrent runs through as the limit has room for", async () => {
+      // Token limit 1000: of eight simultaneous 300-token reservations, three fit.
+      const results = await Promise.all(
+        Array.from({ length: 8 }, (_, i) => budget.reserve(subject(`c${String(i)}`), tokens(300))),
+      );
+      assert.equal(results.filter((r) => r.ok).length, 3);
+      assert.equal(await used("pr-tokens"), 900);
+    });
+
+    it("holds a global limit across threads under concurrency", async () => {
+      // Run limit 12 per day: of 20 simultaneous runs on 20 threads, 12 start.
+      const results = await Promise.all(
+        Array.from({ length: 20 }, (_, i) =>
+          budget.reserve(
+            subject(`g${String(i)}`, { threadKey: `octo-org/widgets#${String(100 + i)}` }),
+            tokens(1),
+          ),
+        ),
+      );
+      assert.equal(results.filter((r) => r.ok).length, 12);
+      const refused = results.find((r) => !r.ok);
+      assert.equal(refused !== undefined && !refused.ok && refused.status.limit.scope, "global");
+      assert.equal(await used("day-runs"), 12);
+    });
+
+    it("delivers the same run concurrently as one reservation", async () => {
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () => budget.reserve(subject("same"), tokens(300))),
+      );
+      assert.equal(results.filter((r) => r.ok).length, 8);
+      assert.equal(await used("pr-tokens"), 300);
+      assert.equal(await used("day-runs"), 1);
+    });
+  });
+}
