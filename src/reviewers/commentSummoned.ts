@@ -1,0 +1,296 @@
+import type { Sha } from "../forge/types.js";
+import {
+  actorMatcher,
+  assertPolicy,
+  commitMatchesHead,
+  compilePattern,
+  isAfter,
+  ReviewerSpecError,
+  scannable,
+  timeOf,
+  windowElapsed,
+} from "./shared.js";
+import type {
+  ExternalReviewer,
+  ExternalVerdict,
+  FindingRef,
+  PrActivity,
+  ReviewerPolicy,
+  SummonReceipt,
+} from "./types.js";
+
+/** Where a reviewer's written answer may appear. */
+export type AnswerSource = "comment" | "review";
+
+/** A phrase that means "no review happened", with the reason Hail states to humans. */
+export interface DeclineRule {
+  /** Regular expression source, matched case-insensitively. */
+  readonly match: string;
+  /** Host-written reason. The reviewer's own text is never repeated in a notice. */
+  readonly reason: string;
+  /** True when asking again may succeed. */
+  readonly retryable: boolean;
+}
+
+/**
+ * A reviewer described by data: an account that is asked through a comment or
+ * a review request and answers in comments, reviews and review threads. All
+ * phrases are configuration; Hail ships none.
+ */
+export interface CommentSummonedSpec {
+  readonly kind: "comment-summoned";
+  readonly id: string;
+  /** Accounts whose activity is this reviewer's. Compared without `[bot]` and case. */
+  readonly actors: readonly string[];
+  readonly summon: {
+    /** Posted exactly as written, with nothing added. */
+    readonly comment?: string;
+    /** Accounts to request a review from. */
+    readonly requestReview?: readonly string[];
+  };
+  readonly approved: {
+    readonly in: readonly AnswerSource[];
+    readonly match: string;
+    /** Pattern whose first capture group is the commit the reviewer says it read. */
+    readonly commit?: string;
+    /** True: a review's forge-recorded commit binds the approval when the text names none. */
+    readonly commitFromReview?: boolean;
+  };
+  readonly changes: {
+    /** Open, current review threads by the reviewer are findings. */
+    readonly unresolvedThreads: boolean;
+    /** A "changes requested" review by the reviewer is a finding. */
+    readonly changesRequestedReviews: boolean;
+    /** Optional phrase in an answer that means findings were raised. */
+    readonly match?: string;
+  };
+  readonly declined: readonly DeclineRule[];
+  /** Phrase that means "acknowledged, still working". */
+  readonly pending?: { readonly match: string };
+  /**
+   * What an answer that matches nothing means. `declined` (default) asks
+   * again within the summon budget; `pending` waits for the silence window.
+   * It is never an approval.
+   */
+  readonly unrecognised?: "declined" | "pending";
+  readonly policy: ReviewerPolicy;
+}
+
+interface Answer {
+  readonly source: AnswerSource;
+  readonly id: string;
+  readonly text: string;
+  /** Milliseconds, or null when the forge's time did not parse. */
+  readonly at: number | null;
+  readonly reviewCommit?: Sha;
+  readonly changesRequested: boolean;
+}
+
+type Binding =
+  { readonly to: "head"; readonly how: "commit" | "time" } | { readonly to: "other" | "nothing" };
+
+const OTHER_COMMIT = "the reviewer answered for a different commit";
+const NO_COMMIT = "the reviewer's approval does not say which commit it covers";
+const UNRECOGNISED = "the reviewer's answer was not recognised";
+
+/**
+ * Builds a reviewer from a {@link CommentSummonedSpec}.
+ *
+ * The verdict rules, in order:
+ * 1. an open, current thread by the reviewer is `changes`, whatever else was said;
+ * 2. findings stated after the latest approval are `changes`;
+ * 3. an approval counts only when it is bound to the head: it names the head
+ *    commit, or (only when `allowTimeBoundApproval` is set) it names no commit
+ *    and came after the head was pushed;
+ * 4. otherwise the newest answer decides between `declined` and `pending`;
+ * 5. no answer is `none`. Silence is never an approval.
+ */
+export function createCommentSummonedReviewer(spec: CommentSummonedSpec): ExternalReviewer {
+  const { id, policy } = spec;
+  assertPolicy(id, policy);
+  const isMine = actorMatcher(id, spec.actors);
+  const approved = compilePattern(id, "approved.match", spec.approved.match);
+  const commit =
+    spec.approved.commit === undefined
+      ? null
+      : compilePattern(id, "approved.commit", spec.approved.commit, 1);
+  const commitFromReview = spec.approved.commitFromReview === true;
+  const changes =
+    spec.changes.match === undefined
+      ? null
+      : compilePattern(id, "changes.match", spec.changes.match);
+  const pending =
+    spec.pending === undefined ? null : compilePattern(id, "pending.match", spec.pending.match);
+  const declined = spec.declined.map((rule, index) => ({
+    rule,
+    pattern: compilePattern(id, `declined[${String(index)}].match`, rule.match),
+  }));
+  const approvedIn = new Set<AnswerSource>(spec.approved.in);
+  const comment = spec.summon.comment;
+  const requestReview = spec.summon.requestReview ?? [];
+
+  if (approvedIn.size === 0) throw new ReviewerSpecError(id, "approved.in must list a source");
+  if (commit === null && !commitFromReview && !policy.allowTimeBoundApproval) {
+    throw new ReviewerSpecError(
+      id,
+      "no approval could ever bind to a commit: set approved.commit, approved.commitFromReview or allowTimeBoundApproval",
+    );
+  }
+  if (comment?.trim() === "") throw new ReviewerSpecError(id, "summon.comment is blank");
+  if (!policy.autoReviewsOnPush && comment === undefined && requestReview.length === 0) {
+    throw new ReviewerSpecError(id, "needs summon.comment or summon.requestReview");
+  }
+
+  const answersAfter = (activity: PrActivity, floor: number | null): Answer[] => {
+    const answers: Answer[] = [];
+    for (const c of activity.comments) {
+      const when = c.updatedAt ?? c.createdAt;
+      if (!isMine(c.author) || !isAfter(when, floor)) continue;
+      answers.push({
+        source: "comment",
+        id: c.id,
+        text: scannable(c.body),
+        at: timeOf(when),
+        changesRequested: false,
+      });
+    }
+    for (const r of activity.reviews) {
+      if (!isMine(r.author) || !isAfter(r.submittedAt, floor)) continue;
+      if (r.state === "pending" || r.state === "dismissed") continue;
+      answers.push({
+        source: "review",
+        id: r.id,
+        text: scannable(r.body),
+        at: timeOf(r.submittedAt),
+        changesRequested: r.state === "changes_requested",
+        ...(r.commit === undefined ? {} : { reviewCommit: r.commit }),
+      });
+    }
+    // Oldest first. The sort is stable, so equal or unreadable times keep the forge's order.
+    return answers.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
+  };
+
+  const bindingOf = (answer: Answer, activity: PrActivity, head: Sha): Binding => {
+    const named =
+      commit?.exec(answer.text)?.[1] ?? (commitFromReview ? answer.reviewCommit : undefined);
+    if (named !== undefined) {
+      return commitMatchesHead(named, head) ? { to: "head", how: "commit" } : { to: "other" };
+    }
+    const pushed = timeOf(activity.headPushedAt);
+    if (
+      policy.allowTimeBoundApproval &&
+      pushed !== null &&
+      answer.at !== null &&
+      answer.at > pushed
+    ) {
+      return { to: "head", how: "time" };
+    }
+    return { to: "nothing" };
+  };
+
+  const isApproval = (answer: Answer): boolean =>
+    approvedIn.has(answer.source) && approved.test(answer.text);
+
+  const raisesFindings = (answer: Answer, activity: PrActivity, head: Sha): boolean => {
+    const stated =
+      (spec.changes.changesRequestedReviews && answer.changesRequested) ||
+      (changes !== null && changes.test(answer.text));
+    // Findings that name another commit are not findings for this one; findings that name none stand.
+    return stated && bindingOf(answer, activity, head).to !== "other";
+  };
+
+  const toFinding = (answer: Answer): FindingRef => ({
+    source: answer.source,
+    id: answer.id,
+    body: answer.text,
+  });
+
+  const verdictAt = (
+    activity: PrActivity,
+    head: Sha,
+    since: SummonReceipt | null,
+  ): ExternalVerdict => {
+    if (activity.head !== head) return { kind: "none" };
+
+    if (spec.changes.unresolvedThreads) {
+      const open = activity.threads.filter(
+        (t) => !t.resolved && t.outdated !== true && t.author !== null && isMine(t.author),
+      );
+      if (open.length > 0) {
+        const findings = open.map((t): FindingRef => ({
+          source: "thread",
+          id: t.id,
+          body: t.body,
+          ...(t.path === null ? {} : { path: t.path }),
+          ...(t.line === null ? {} : { line: t.line }),
+        }));
+        return { kind: "changes", at: head, findings };
+      }
+    }
+
+    const answers = answersAfter(activity, since === null ? null : timeOf(since.at));
+    let approvalIndex = -1;
+    let how: "commit" | "time" = "commit";
+    answers.forEach((answer, index) => {
+      if (!isApproval(answer)) return;
+      const binding = bindingOf(answer, activity, head);
+      if (binding.to === "head") {
+        approvalIndex = index;
+        how = binding.how;
+      }
+    });
+
+    const later = answers.slice(approvalIndex + 1).filter((a) => raisesFindings(a, activity, head));
+    if (later.length > 0) return { kind: "changes", at: head, findings: later.map(toFinding) };
+
+    const approval = answers[approvalIndex];
+    if (approval !== undefined) {
+      return {
+        kind: "approved",
+        at: head,
+        evidenceId: `${approval.source}:${approval.id}`,
+        binding: how,
+      };
+    }
+
+    const newest = answers.at(-1);
+    if (newest === undefined) return { kind: "none" };
+    for (const { rule, pattern } of declined) {
+      if (pattern.test(newest.text)) {
+        return { kind: "declined", reason: rule.reason, retryable: rule.retryable };
+      }
+    }
+    if (isApproval(newest)) {
+      const reason = bindingOf(newest, activity, head).to === "other" ? OTHER_COMMIT : NO_COMMIT;
+      return { kind: "declined", reason, retryable: true };
+    }
+    if (pending?.test(newest.text) === true || spec.unrecognised === "pending") {
+      return { kind: "pending" };
+    }
+    return { kind: "declined", reason: UNRECOGNISED, retryable: true };
+  };
+
+  return {
+    id,
+    policy,
+    isMine,
+    async summon(context) {
+      if (!policy.autoReviewsOnPush) {
+        if (requestReview.length > 0) await context.requestReview(requestReview);
+        if (comment !== undefined)
+          await context.postComment(comment, { as: policy.summonIdentity });
+      }
+      return { head: context.head, attempt: context.attempt, at: context.now.toISOString() };
+    },
+    verdictAt,
+    isSilent(activity, receipt, now) {
+      const verdict = verdictAt(activity, receipt.head, receipt);
+      const asked = timeOf(receipt.at);
+      if (verdict.kind === "none") return windowElapsed(asked, now, policy.silenceMinutes);
+      if (verdict.kind !== "pending") return false;
+      // "Still working" is an answer only while it is fresh: the clock restarts at the last sign of life.
+      const last = answersAfter(activity, asked).at(-1)?.at ?? asked;
+      return windowElapsed(last, now, policy.silenceMinutes);
+    },
+  };
+}
