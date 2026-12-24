@@ -160,11 +160,12 @@ function humanComments(thread: WireThread): WireComment[] {
 }
 
 /**
- * Review threads: every live thread that has a status and at least one
- * comment written by an account. System threads (votes, pushes, merge
- * attempts) carry no status and are left out. A thread without a file is
- * included with a null path, because the service treats a general comment as
- * resolvable too.
+ * Review threads: every live thread that is attached to a file, has a status
+ * and holds at least one comment written by an account. System threads
+ * (votes, pushes, merge attempts) carry no status and are left out. A thread
+ * without a file is a conversation comment, not a review thread; where an
+ * organization wants those resolved too, its comment-resolution branch policy
+ * reports that through the policy checks.
  */
 export function reviewThreadsOf(
   threads: readonly WireThread[],
@@ -175,8 +176,11 @@ export function reviewThreadsOf(
     const status = thread.status ?? "";
     const comments = humanComments(thread);
     const first = comments[0];
-    if (thread.isDeleted === true || status === "" || first === undefined) continue;
     const context = thread.threadContext;
+    const path = repoPath(context?.filePath);
+    if (thread.isDeleted === true || status === "" || first === undefined || path === null) {
+      continue;
+    }
     const replies: ThreadReply[] = comments.slice(1).map((c) => ({
       author: c.author == null ? null : actorOf(c.author, source),
       body: c.content ?? "",
@@ -185,7 +189,7 @@ export function reviewThreadsOf(
     result.push({
       id: String(thread.id),
       resolved: isResolvedStatus(status),
-      path: repoPath(context?.filePath),
+      path,
       line: context?.rightFileStart?.line ?? context?.leftFileStart?.line ?? null,
       author: first.author == null ? null : actorOf(first.author, source),
       body: first.content ?? "",

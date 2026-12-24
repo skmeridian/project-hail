@@ -88,19 +88,15 @@ export class AdoClient {
     body?: unknown,
     options: AdoCallOptions = {},
   ): Promise<z.infer<T>> {
-    const response = await this.send(method, path, query, body, options);
-    if (response.json === undefined) {
-      // Azure DevOps answers some unauthenticated calls with a sign-in page and a success status.
-      throw new HostError(
-        "validation",
-        `Azure DevOps answered ${what} without a JSON body`,
-        response.status,
-      );
-    }
-    return decode(schema, response.json, what);
+    return decodeBody(schema, what, await this.send(method, path, query, body, options));
   }
 
-  /** Reads a list that the endpoint returns whole (no paging parameters documented). */
+  /**
+   * Reads a list from an endpoint that documents no paging parameters. If the
+   * service nevertheless signals that more entries exist (a continuation
+   * token header), the list is `truncated`: the adapter does not know how to
+   * read the rest, and a partial list could hide an unresolved thread.
+   */
   async list<T extends z.ZodType>(
     item: T,
     what: string,
@@ -108,8 +104,11 @@ export class AdoClient {
     query: AdoQuery = {},
     options: AdoCallOptions = {},
   ): Promise<z.infer<T>[]> {
-    const page = await this.json(listOf(item), what, "GET", path, query, undefined, options);
-    return page.value;
+    const response = await this.send("GET", path, query, undefined, options);
+    if ((response.headers[CONTINUATION_HEADER] ?? "") !== "") {
+      throw new HostError("truncated", `the service returned only part of the ${what}`);
+    }
+    return decodeBody(listOf(item), what, response).value;
   }
 
   /**
@@ -128,7 +127,8 @@ export class AdoClient {
     const all: z.infer<T>[] = [];
     for (let page = 0; page < this.limits.maxPages; page += 1) {
       const paged = { ...query, [top]: this.limits.pageSize, [skip]: all.length };
-      const items = await this.list(item, what, path, paged, options);
+      const response = await this.send("GET", path, paged, undefined, options);
+      const items = decodeBody(listOf(item), what, response).value;
       all.push(...items);
       if (items.length < this.limits.pageSize) return all;
     }
@@ -137,6 +137,25 @@ export class AdoClient {
       `more than ${String(this.limits.maxPages * this.limits.pageSize)} ${what} entries; refusing a partial list`,
     );
   }
+}
+
+/** The response header Azure DevOps uses to say a list continues. */
+export const CONTINUATION_HEADER = "x-ms-continuationtoken";
+
+function decodeBody<T extends z.ZodType>(
+  schema: T,
+  what: string,
+  response: HttpResponse,
+): z.infer<T> {
+  if (response.json === undefined) {
+    // Azure DevOps answers some unauthenticated calls with a sign-in page and a success status.
+    throw new HostError(
+      "validation",
+      `Azure DevOps answered ${what} without a JSON body`,
+      response.status,
+    );
+  }
+  return decode(schema, response.json, what);
 }
 
 /** Appends query parameters to a path. Values are percent-encoded; names are written as documented. */
