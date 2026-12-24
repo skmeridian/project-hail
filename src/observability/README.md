@@ -2,7 +2,7 @@
 
 **Responsibility:** how Hail reports what it is doing, without tying an installation to a monitoring product: the metric catalogue, the in-process metrics registry and its label guard, and exporters written by hand against open formats.
 
-**Allowed dependencies:** `src/util` and the types of `src/core` (`Logger`, `Clock`). No third-party libraries and no vendor SDKs. Node built-ins only (`node:http`, `fetch`, `node:dgram`) and only behind an interface.
+**Allowed dependencies:** `src/util`, the types of `src/core` (`Logger`, `Clock`, `LogSink`) and the core log sanitiser (`src/core/log.ts`), so logs and traces share one set of redaction rules. No third-party libraries and no vendor SDKs. Node built-ins only (`node:http`, `fetch`, `node:dgram`) and only behind an interface.
 
 **Rules:**
 
@@ -23,10 +23,9 @@
 | `statsd.ts`          | StatsD and DogStatsD line format, datagram packing                            |
 | `otlp.ts`            | OTLP/HTTP JSON: value encoding, the send-and-retry rules, a bounded buffer    |
 | `otlpMetrics.ts`     | OTLP metrics encoder and push exporter                                        |
-| `otlpLogs.ts`        | OTLP logs encoder and log sink                                                |
+| `otlpLogs.ts`        | OTLP logs encoder and a sink for the core logger                              |
 | `otlpTraces.ts`      | OTLP traces encoder and span sink                                             |
-| `logging.ts`         | The core `Logger` over `LogSink`s: levels, redaction, JSON lines              |
-| `logFile.ts`         | Log file sink with rotation by size                                           |
+| `logFile.ts`         | A sink for the core logger: file with rotation by size                        |
 | `tracing.ts`         | Minimal tracer, W3C `traceparent` parse and format, `noopTracer`              |
 | `snapshotQueries.ts` | Read-only SQL and row mappers for queue, lease, waits, breakers and resources |
 | `snapshot.ts`        | `readSnapshot`, and turning a snapshot into the database-derived gauges       |

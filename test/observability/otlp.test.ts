@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { LogRecord } from "../../src/observability/logging.js";
+import { createLogger } from "../../src/core/log.js";
 import {
   BoundedBuffer,
   otlpUrl,
@@ -9,7 +9,11 @@ import {
   toAnyValue,
   unixNanos,
 } from "../../src/observability/otlp.js";
-import { createOtlpLogSink, encodeOtlpLogs } from "../../src/observability/otlpLogs.js";
+import {
+  createOtlpLogSink,
+  encodeOtlpLogs,
+  parseLogLine,
+} from "../../src/observability/otlpLogs.js";
 import {
   createOtlpMetricsExporter,
   encodeOtlpMetrics,
@@ -244,30 +248,58 @@ describe("createOtlpMetricsExporter", () => {
 });
 
 describe("OTLP logs", () => {
-  const record = (fields: LogRecord["fields"]): LogRecord => ({
-    ts: new Date("2026-01-01T00:00:00.000Z"),
-    level: "warn",
-    event: "gate.blocked",
-    fields,
+  const LOGS_TARGET = { url: "http://collector.invalid:4318/v1/logs" };
+
+  it("reads back a line of the core logger and refuses anything else", () => {
+    assert.deepEqual(
+      parseLogLine('{"ts":"2026-01-01T00:00:00.000Z","level":"warn","event":"job.retry","n":1}'),
+      {
+        ts: new Date("2026-01-01T00:00:00.000Z"),
+        level: "warn",
+        event: "job.retry",
+        fields: { n: 1 },
+      },
+    );
+    for (const line of [
+      "",
+      "plain text",
+      "[1]",
+      "null",
+      '{"event":"x"}',
+      '{"ts":"nope","event":"x"}',
+    ]) {
+      assert.equal(parseLogLine(line), null, line);
+    }
   });
 
   it("encodes a record with severity, attributes and lifted trace ids", () => {
     const traceId = "ab".repeat(16);
     const spanId = "cd".repeat(8);
-    const body = encodeOtlpLogs(
-      [record({ reason: "checks-red", attempts: 2, trace_id: traceId, span_id: spanId })],
-      RESOURCE,
-    ) as { resourceLogs: { scopeLogs: { logRecords: unknown[] }[] }[] };
+    const record = parseLogLine(
+      JSON.stringify({
+        ts: "2026-01-01T00:00:00.000Z",
+        level: "warn",
+        event: "job.retry",
+        reason: "rate-limited",
+        attempts: 2,
+        trace_id: traceId,
+        span_id: spanId,
+      }),
+    );
+    assert.ok(record);
+    const body = encodeOtlpLogs([record], RESOURCE) as {
+      resourceLogs: { scopeLogs: { logRecords: unknown[] }[] }[];
+    };
     assert.deepEqual(body.resourceLogs[0]?.scopeLogs[0]?.logRecords, [
       {
         timeUnixNano: "1767225600000000000",
         observedTimeUnixNano: "1767225600000000000",
         severityNumber: 13,
         severityText: "WARN",
-        eventName: "gate.blocked",
-        body: { stringValue: "gate.blocked" },
+        eventName: "job.retry",
+        body: { stringValue: "job.retry" },
         attributes: [
-          { key: "reason", value: { stringValue: "checks-red" } },
+          { key: "reason", value: { stringValue: "rate-limited" } },
           { key: "attempts", value: { intValue: "2" } },
         ],
         traceId,
@@ -276,34 +308,46 @@ describe("OTLP logs", () => {
     ]);
   });
 
-  it("buffers until flush, sends in batches, and bounds the buffer", async () => {
-    const { deps, http, log } = otlpDeps();
+  it("is a sink of the core logger: buffers until flush, batches, and bounds the buffer", async () => {
+    const { deps, http, log, clock } = otlpDeps();
     const sink = createOtlpLogSink(deps, {
-      target: { url: "http://collector.invalid:4318/v1/logs" },
+      target: LOGS_TARGET,
       resource: RESOURCE,
       maxBuffered: 5,
       batchSize: 2,
     });
-    for (let n = 0; n < 7; n += 1) sink.write(record({ n }));
+    const logger = createLogger({ clock, sinks: [sink] });
+    for (let n = 0; n < 7; n += 1) logger.event("job.done", { n, api_key: "never-sent" });
     assert.equal(http.requests.length, 0);
     await sink.flush();
     assert.equal(sink.dropped(), 2);
     assert.equal(http.requests.length, 3);
-    assert.match(JSON.stringify(http.requests[0]?.body), /"intValue":"2"/u);
+    const sent = JSON.stringify(http.requests);
+    assert.match(sent, /"key":"n","value":\{"intValue":"2"\}/u);
+    assert.ok(!sent.includes('"intValue":"1"'), "the two oldest records were dropped");
+    assert.ok(!sent.includes("never-sent"));
+    assert.match(sent, /"severityNumber":9/u);
     await sink.flush();
     assert.equal(http.requests.length, 3);
     assert.deepEqual(log.events, []);
   });
 
+  it("counts a line it cannot read and sends the rest", async () => {
+    const { deps, http } = otlpDeps();
+    const sink = createOtlpLogSink(deps, { target: LOGS_TARGET, resource: RESOURCE });
+    sink.write("not a log line");
+    sink.write('{"ts":"2026-01-01T00:00:00.000Z","level":"info","event":"job.done"}');
+    await sink.flush();
+    assert.equal(sink.dropped(), 1);
+    assert.equal(http.requests.length, 1);
+  });
+
   it("stays silent about its own failures so it cannot feed itself", async () => {
-    const { deps, http, log } = otlpDeps([{ status: 400 }]);
-    const sink = createOtlpLogSink(deps, {
-      target: { url: "http://collector.invalid:4318/v1/logs" },
-      resource: RESOURCE,
-      batchSize: 1,
-    });
-    sink.write(record({ n: 1 }));
-    sink.write(record({ n: 2 }));
+    const { deps, http, log, clock } = otlpDeps([{ status: 400 }]);
+    const sink = createOtlpLogSink(deps, { target: LOGS_TARGET, resource: RESOURCE, batchSize: 1 });
+    const logger = createLogger({ clock, sinks: [sink] });
+    logger.event("job.done", { n: 1 });
+    logger.event("job.done", { n: 2 });
     await sink.flush();
     assert.equal(http.requests.length, 1);
     assert.deepEqual(log.events, []);

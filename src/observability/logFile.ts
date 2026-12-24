@@ -1,5 +1,4 @@
-import { formatJsonLine } from "./logging.js";
-import type { LogSink } from "./logging.js";
+import type { LogSink } from "../core/log.js";
 
 /**
  * The file operations the rotating sink needs. Synchronous on purpose: a log
@@ -15,7 +14,7 @@ export interface LogFileSystem {
 }
 
 /** Settings of the rotating file sink. */
-export interface FileSinkOptions {
+export interface RotatingFileSinkOptions {
   readonly fs: LogFileSystem;
   /** The active file. Rotated files are `<path>.1` (newest) to `<path>.<maxFiles>`. */
   readonly path: string;
@@ -26,15 +25,18 @@ export interface FileSinkOptions {
 }
 
 /**
- * A sink that appends JSON lines to a file and rotates it by size, so the log
- * can never use more than about `maxBytes * (maxFiles + 1)` of disk.
+ * A sink for the core logger that appends JSON lines to a file and rotates
+ * it by size, so the log can never use more than about
+ * `maxBytes * (maxFiles + 1)` of disk. The core `fileSink` appends without a
+ * bound; use this one wherever the file is not rotated by something else.
  *
  * A rotation that fails (a file held open by another program, a permission
  * error) is retried on the next write and the line is appended to the active
  * file meanwhile: a line is never dropped to keep a size promise. A failing
- * append throws to the logger, which skips this sink for that record.
+ * append throws to the logger, which skips this sink for that line. The file
+ * is a convenience copy, never state.
  */
-export function rotatingFileSink(options: FileSinkOptions): LogSink {
+export function rotatingFileSink(options: RotatingFileSinkOptions): LogSink {
   const { fs, path } = options;
   const maxBytes = Math.max(1, options.maxBytes);
   const maxFiles = Math.max(0, Math.floor(options.maxFiles));
@@ -53,8 +55,8 @@ export function rotatingFileSink(options: FileSinkOptions): LogSink {
   };
 
   return {
-    write: (record) => {
-      const text = `${formatJsonLine(record)}\n`;
+    write: (line) => {
+      const text = `${line}\n`;
       const bytes = Buffer.byteLength(text, "utf8");
       size ??= fs.size(path);
       if (size > 0 && size + bytes > maxBytes) {
@@ -68,6 +70,5 @@ export function rotatingFileSink(options: FileSinkOptions): LogSink {
       fs.append(path, text);
       size += bytes;
     },
-    flush: () => Promise.resolve(),
   };
 }

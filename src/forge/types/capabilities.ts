@@ -21,6 +21,12 @@ export interface ForgeCapabilities {
   /**
    * `native`: the merge call takes the expected head and the forge enforces it.
    * `emulated`: the adapter re-reads the head immediately before merging and verifies the result after.
+   *
+   * The emulated guard is a NARROWER guarantee: a push that lands between the
+   * re-read and the merge is merged and only detected afterwards (and then
+   * reported with a notice), not prevented. Automatic merging on such a forge
+   * therefore needs merge mode `manual` or the explicit
+   * `allow_emulated_head_guard` opt-in; see {@link headGuardAllowsAutoMerge}.
    */
   readonly mergeHeadGuard: "native" | "emulated";
   readonly mergeQueue: boolean;
@@ -37,13 +43,27 @@ export interface ForgeCapabilities {
   readonly branchSync: boolean;
 }
 
+/**
+ * Whether Hail may merge by itself on a forge with this head guard. `native`
+ * always may; `emulated` only when the operator accepted the narrower
+ * guarantee explicitly. Otherwise the configuration is refused at startup or
+ * the merge is left to a human.
+ */
+export function headGuardAllowsAutoMerge(
+  guard: ForgeCapabilities["mergeHeadGuard"],
+  allowEmulatedHeadGuard: boolean,
+): boolean {
+  return guard === "native" || allowEmulatedHeadGuard;
+}
+
 /** How a human opts a pull request in. */
 export type ConsentMode = "label" | "reviewer" | "command" | "branch";
 
 /**
  * The configured consent policy. Whatever the mode, consent is read fresh
- * before every side effect and an unreadable or ambiguous answer means
- * "no consent".
+ * immediately before every side effect and an unreadable or ambiguous answer
+ * means "no consent". A withdrawal that races a call already in flight cannot
+ * be prevented; it is detected by the read after the call and reported with a notice.
  *
  * - `label`: the pull request carries the label.
  * - `reviewer`: the bot account is a requested reviewer or assignee.

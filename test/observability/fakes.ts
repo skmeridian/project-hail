@@ -1,25 +1,9 @@
 import type { LogFileSystem } from "../../src/observability/logFile.js";
-import type { LogRecord, LogSink } from "../../src/observability/logging.js";
 import type { HttpPost, HttpResponseLike, OtlpDeps } from "../../src/observability/otlp.js";
 import type { DatagramSender } from "../../src/observability/statsd.js";
 import type { FinishedSpan, IdSource, SpanSink } from "../../src/observability/tracing.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
-
-/** A log sink that keeps records in memory. */
-export class MemorySink implements LogSink {
-  readonly records: LogRecord[] = [];
-  flushes = 0;
-
-  write(record: LogRecord): void {
-    this.records.push(record);
-  }
-
-  flush(): Promise<void> {
-    this.flushes += 1;
-    return Promise.resolve();
-  }
-}
 
 /** An in-memory file system for the rotating log sink. `failRename` simulates a file held open elsewhere. */
 export class MemoryLogFiles implements LogFileSystem {
