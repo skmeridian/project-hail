@@ -24,3 +24,22 @@ export {
   type DirectRunnerOptions,
   type ProbeDeps,
 } from "./runner.js";
+export * from "./toolHost.js";
+export { isInside, isVcsSegment, resolveWorkspacePath, type WorkspacePath } from "./paths.js";
+export { executeTool, TOOL_NAMES, toolSpecsFor } from "./tools.js";
+export {
+  DEFAULT_TOOL_LOOP_LIMITS,
+  runToolLoop,
+  RunTokenLimitError,
+  TOOL_LOOP_GUIDE,
+  type ToolLoopDeps,
+  type ToolLoopLimits,
+} from "./toolLoop.js";
+export {
+  createWorkspaceToolHost,
+  DEFAULT_TOOL_LIMITS,
+  workspaceToolHostFactory,
+  type AllowedCommand,
+  type WorkspaceToolLimits,
+  type WorkspaceToolOptions,
+} from "./workspaceToolHost.js";

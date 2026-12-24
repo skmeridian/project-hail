@@ -5,7 +5,7 @@ import {
   type ResultMarkers,
 } from "./resultCheck.js";
 import type { ModelSession } from "./session.js";
-import type { ModelReply } from "./types.js";
+import type { ModelReply, ToolSpec } from "./types.js";
 
 /**
  * How the one repair turn is sent.
@@ -27,6 +27,12 @@ export interface SettleOptions {
   readonly repair: RepairMode;
   /** Most of an unusable answer that an `answer-only` repair sends back. */
   readonly maxRepairAnswerChars: number;
+  /**
+   * The tool definitions the conversation was run with. A `continue` repair
+   * must repeat them, because a provider rejects a history that holds tool
+   * calls when the request defines no tools. The repair never RUNS a tool.
+   */
+  readonly tools?: readonly ToolSpec[];
 }
 
 /**
@@ -34,7 +40,7 @@ export interface SettleOptions {
  * ONE repair turn when the result block is missing or invalid.
  *
  * Invariants: never more than one repair request, whatever the model does;
- * the repair request offers no tools; a refusal is not argued with; and when
+ * no tool is executed for a repair reply; a refusal is not argued with; and when
  * the repair does not produce a usable block either, the original answer is
  * returned unchanged, so the host reads it as "no result" and nothing is
  * inferred from it.
@@ -47,6 +53,7 @@ export async function settleFinalAnswer(
   const first = options.check(reply.text, options.role);
   if (first.ok || options.repair === "off" || reply.stop === "refused") return reply.text;
 
+  let tools: readonly ToolSpec[] = [];
   if (options.repair === "answer-only") {
     session.restart([
       {
@@ -60,6 +67,7 @@ export async function settleFinalAnswer(
       },
     ]);
   } else {
+    tools = options.tools ?? [];
     session.addUser(
       repairMessage({
         detail: first.detail,
@@ -68,6 +76,6 @@ export async function settleFinalAnswer(
       }),
     );
   }
-  const repaired = await session.ask([]);
+  const repaired = await session.ask(tools);
   return options.check(repaired.text, options.role).ok ? repaired.text : reply.text;
 }

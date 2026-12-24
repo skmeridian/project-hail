@@ -20,6 +20,13 @@ import {
 } from "./resultCheck.js";
 import { ModelSession } from "./session.js";
 import { settleFinalAnswer, type RepairMode, type SettleOptions } from "./settle.js";
+import {
+  DEFAULT_TOOL_LOOP_LIMITS,
+  runToolLoop,
+  TOOL_LOOP_GUIDE,
+  type ToolLoopLimits,
+} from "./toolLoop.js";
+import type { ToolHostFactory } from "./toolHost.js";
 import type { ProviderClient } from "./types.js";
 
 /** The official origin of the Anthropic Messages API, used when configuration names no other. */
@@ -51,8 +58,16 @@ export interface DirectRunnerOptions {
   /**
    * `single-shot`: the host supplies all context in the prompt and the model
    * answers once, with no tools. The cheapest path.
+   *
+   * `tool-loop`: the model may ask the host to run a small, bounded set of
+   * tools inside the workspace. Needs `toolHost` and a model that supports
+   * tool calling.
    */
-  readonly mode: "single-shot";
+  readonly mode: "single-shot" | "tool-loop";
+  /** Builds the tool host for a run. Required for `tool-loop`. */
+  readonly toolHost?: ToolHostFactory;
+  /** Bounds of the tool loop; defaults apply to whatever is left out. */
+  readonly toolLimits?: Partial<ToolLoopLimits>;
   /** Default model id. Always configuration; a request's own model wins. */
   readonly model?: string;
   readonly effort?: string;
@@ -121,13 +136,16 @@ export function openDirectRun(
   const effort = request.effort ?? options.effort;
   const maxOutputTokens = request.maxOutputTokens ?? options.maxOutputTokens;
   const markers = options.resultMarkers ?? DEFAULT_RESULT_MARKERS;
+  const system = [options.system ?? "", options.mode === "tool-loop" ? TOOL_LOOP_GUIDE : ""]
+    .filter((part) => part !== "")
+    .join("\n\n");
   return {
     session: new ModelSession({
       client,
       request,
       context,
       model,
-      ...(options.system === undefined ? {} : { system: options.system }),
+      ...(system === "" ? {} : { system }),
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       ...(effort === undefined ? {} : { effort }),
       ...(apiKey === undefined ? {} : { apiKey }),
@@ -212,11 +230,26 @@ export function probeFor(
  * and returns text. Nothing it writes can touch the workspace, the host or a
  * code host, which is why the `read-only` profile is declared `sandboxed`
  * and `workspace-write` is not offered.
+ *
+ * In `tool-loop` mode both profiles are offered at `tool-policy`: the host's
+ * tool layer refuses anything outside the profile, but an allow-listed
+ * command is an ordinary process, not an operating-system sandbox.
  */
 export function createDirectRunner(options: DirectRunnerOptions): InProcessRunner {
   const client = createProviderClient(options.provider);
   const local = options.local ?? isLoopbackUrl(providerBaseUrl(options.provider));
-  const profiles: Partial<Record<CapabilityProfile, Enforcement>> = { "read-only": "sandboxed" };
+  const toolHost = options.toolHost;
+  if (options.mode === "tool-loop" && toolHost === undefined) {
+    throw new Error(`runner ${options.id}: tool-loop mode needs a tool host`);
+  }
+  const limits: ToolLoopLimits = { ...DEFAULT_TOOL_LOOP_LIMITS, ...options.toolLimits };
+  if (!Number.isInteger(limits.maxTurns) || limits.maxTurns < 1) {
+    throw new Error(`runner ${options.id}: maxTurns must be a positive integer`);
+  }
+  const profiles: Partial<Record<CapabilityProfile, Enforcement>> =
+    options.mode === "tool-loop"
+      ? { "read-only": "tool-policy", "workspace-write": "tool-policy" }
+      : { "read-only": "sandboxed" };
   return {
     family: "in-process",
     id: options.id,
@@ -234,6 +267,15 @@ export function createDirectRunner(options: DirectRunnerOptions): InProcessRunne
       }
       const run = openDirectRun(options, client, request, context);
       return reportRun(run, context, request.model ?? options.model, async () => {
+        if (options.mode === "tool-loop" && toolHost !== undefined) {
+          return runToolLoop(run.session, {
+            host: toolHost({ cwd: request.cwd, profile: request.profile }),
+            context,
+            prompt: request.prompt,
+            limits,
+            settle: run.settle,
+          });
+        }
         run.session.addUser(request.prompt);
         const reply = await run.session.ask([]);
         return settleFinalAnswer(run.session, reply, run.settle);

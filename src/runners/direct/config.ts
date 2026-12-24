@@ -1,8 +1,17 @@
 import { z } from "zod";
 
 import type { JsonObject } from "../../core/types.js";
-import type { RunnerAuth } from "../types.js";
+import type { ProcessHost, RunnerAuth } from "../types.js";
 import type { DirectProvider, DirectRunnerOptions } from "./runner.js";
+import { workspaceToolHostFactory } from "./workspaceToolHost.js";
+
+/** What composition code supplies for a `tool-loop` runner's command tool. */
+export interface DirectRunnerDeps {
+  /** Starts allow-listed commands. Absent: the command tool is not offered. */
+  readonly processHost?: ProcessHost;
+  /** The complete environment of a started command. Never a code-host credential. */
+  readonly commandEnv?: Readonly<Record<string, string>>;
+}
 
 const envName = z
   .string()
@@ -34,7 +43,23 @@ export const directRunnerConfigSchema = z.strictObject({
   api_key_env: envName.optional(),
   /** Model id. No default exists anywhere in the source. */
   model: z.string().min(1),
-  mode: z.enum(["single-shot"]).default("single-shot"),
+  mode: z.enum(["single-shot", "tool-loop"]).default("single-shot"),
+  /** `tool-loop` only: bounds of the loop and of the workspace tools. */
+  tools: z
+    .strictObject({
+      max_turns: z.number().int().positive().optional(),
+      max_total_tokens: z.number().int().positive().optional(),
+      max_tool_calls_per_turn: z.number().int().positive().optional(),
+      max_file_bytes: z.number().int().positive().optional(),
+      max_output_chars: z.number().int().positive().optional(),
+      command_timeout_ms: z.number().int().positive().optional(),
+      ignore_dirs: z.array(z.string().min(1)).optional(),
+      /** Commands a `workspace-write` run may start. Each is a command and its required leading arguments. */
+      commands: z
+        .array(z.strictObject({ command: z.string().min(1), args: z.array(z.string()).optional() }))
+        .optional(),
+    })
+    .optional(),
   effort: z.string().min(1).optional(),
   /** Overrides the loopback guess for "this endpoint has no paid allowance". */
   local: z.boolean().optional(),
@@ -74,7 +99,12 @@ function defined<T extends Record<string, unknown>>(
 export function directRunnerFromConfig(
   id: string,
   config: DirectRunnerConfig,
+  deps: DirectRunnerDeps = {},
 ): { options: DirectRunnerOptions; auth: RunnerAuth } {
+  if (config.tools !== undefined && config.mode !== "tool-loop") {
+    throw new Error(`runner ${id}: tools applies to mode tool-loop`);
+  }
+  const tools = config.tools ?? {};
   const shared = defined({
     stream: config.stream,
     sendEffort: config.send_effort,
@@ -111,6 +141,30 @@ export function directRunnerFromConfig(
       provider,
       mode: config.mode,
       model: config.model,
+      ...(config.mode === "tool-loop"
+        ? {
+            toolHost: workspaceToolHostFactory({
+              limits: defined({
+                maxFileBytes: tools.max_file_bytes,
+                maxOutputChars: tools.max_output_chars,
+                commandTimeoutMs: tools.command_timeout_ms,
+              }),
+              ...defined({
+                ignoreDirs: tools.ignore_dirs,
+                commands: tools.commands?.map((entry) => defined(entry)) as
+                  { command: string; args?: string[] }[] | undefined,
+                processHost: deps.processHost,
+                commandEnv: deps.commandEnv,
+              }),
+            }),
+            toolLimits: defined({
+              maxTurns: tools.max_turns,
+              maxTotalTokens: tools.max_total_tokens,
+              maxToolCallsPerTurn: tools.max_tool_calls_per_turn,
+              maxToolOutputChars: tools.max_output_chars,
+            }),
+          }
+        : {}),
       ...defined({
         effort: config.effort,
         local: config.local,
