@@ -4,9 +4,10 @@ import { checkRepo } from "./checks/repo.js";
 import { checkSecrets } from "./checks/secrets.js";
 import { IssueList } from "./issues.js";
 import { deepFreeze, hasPath, isPlainObject, mergeOverrides } from "./merge.js";
+import { DEFAULT_PERMISSIONS } from "./schema/access.js";
 import { repoSettings } from "./schema/root.js";
 import type { root } from "./schema/root.js";
-import type { HailConfig, RepoConfig } from "./types.js";
+import type { AuthzConfig, HailConfig, RepoConfig } from "./types.js";
 
 type Root = z.output<typeof root>;
 
@@ -81,9 +82,9 @@ export function resolveConfig(
     if (!entry.enabled && entry.mode !== undefined && entry.mode !== "off") {
       issues.add(["repos", slug, "mode"], "contradicts enabled: false; set only mode");
     }
-    const maintainers = settings.trust.maintainers;
-    if (forgeId === null || maintainers === undefined) continue;
+    if (forgeId === null) continue;
     const mode = entry.mode ?? (entry.enabled ? "live" : "off");
+    const authz = resolveAuthz(settings);
     repos[slug] = {
       ...settings,
       slug,
@@ -92,16 +93,49 @@ export function resolveConfig(
       mode,
       owned: owned === undefined || owned.includes(slug.toLowerCase()),
       trust: {
-        maintainers,
-        command_authors: settings.trust.command_authors ?? maintainers,
+        maintainers: authz.roles.maintainer.users,
+        command_authors: settings.trust.command_authors ?? authz.roles.maintainer.users,
         body_trust: settings.trust.body_trust,
       },
+      authz,
     };
   }
 
   if (!issues.empty || defaultForge === null) return { issues };
   const installation = omit(parsed, ["defaults", "repos", "default_forge"]);
   return { config: deepFreeze({ ...installation, default_forge: defaultForge, repos }) };
+}
+
+const unique = (...lists: readonly (readonly string[])[]): string[] => [...new Set(lists.flat())];
+
+/**
+ * Folds the `trust` shorthand into roles and fills in the permission matrix.
+ * `trust.maintainers` are maintainers. `trust.command_authors`, when set, are
+ * contributors who may issue the review and fix commands; nothing else is
+ * lowered, and an explicit `authz.permissions` entry always wins.
+ */
+function resolveAuthz(settings: z.output<typeof repoSettings>): AuthzConfig {
+  const { trust, authz } = settings;
+  const authors = trust.command_authors;
+  const lowered =
+    authors === undefined
+      ? {}
+      : ({ "command.review": "contributor", "command.fix": "contributor" } as const);
+  return {
+    ...authz,
+    roles: {
+      ...authz.roles,
+      contributor: {
+        ...authz.roles.contributor,
+        users: unique(authz.roles.contributor.users, authors ?? []),
+      },
+      maintainer: {
+        ...authz.roles.maintainer,
+        users: unique(trust.maintainers ?? [], authz.roles.maintainer.users),
+      },
+    },
+    permissions: { ...DEFAULT_PERMISSIONS, ...lowered, ...authz.permissions },
+  };
 }
 
 function omit<T extends object, K extends keyof T>(value: T, keys: readonly K[]): Omit<T, K> {

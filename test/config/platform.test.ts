@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ACTIONS } from "../../src/authz/types.js";
+import { buildPermissionMatrix, DEFAULT_PERMISSION_MATRIX } from "../../src/authz/matrix.js";
 import { secretDeclarations } from "../../src/config/checks/secrets.js";
 import { ConfigError } from "../../src/config/errors.js";
 import { readSecret } from "../../src/config/load.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { routeRepo } from "../../src/config/resolve.js";
+import { AUTHZ_ACTIONS, DEFAULT_PERMISSIONS } from "../../src/config/schema/access.js";
 import { parseSecretRef } from "../../src/config/schema/primitives.js";
 import { assertIssue, issuesOf, minimal, widgets } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
@@ -139,6 +142,73 @@ describe("observability, policy and supervisor", () => {
     assert.equal(config.observability.logs.sinks[0]?.type, "file");
     assert.deepEqual(config.policy.plugins, ["./policy/team-rules.mjs"]);
     assert.equal(config.supervisor.health_timeout, "2m");
+  });
+});
+
+describe("authz", () => {
+  it("mirrors the actions and defaults of the authorization module", () => {
+    assert.deepEqual([...AUTHZ_ACTIONS], [...ACTIONS]);
+    assert.deepEqual(DEFAULT_PERMISSIONS, DEFAULT_PERMISSION_MATRIX);
+  });
+
+  it("denies by default: only trust.maintainers hold a role, with the safe matrix", () => {
+    const { authz, trust } = widgets(minimal());
+    assert.deepEqual(authz.roles.maintainer.users, ["alice"]);
+    assert.deepEqual(authz.roles.contributor.users, []);
+    assert.deepEqual(authz.permissions, DEFAULT_PERMISSIONS);
+    assert.equal(authz.fork_policy, "ignore");
+    assert.equal(authz.forge_permission.enabled, false);
+    assert.deepEqual(authz.rate_limits.per_actor, { max: 10, window: "1h" });
+    assert.deepEqual(trust.command_authors, ["alice"]);
+    assert.deepEqual(buildPermissionMatrix(authz.permissions).problems, []);
+  });
+
+  it("maps trust.command_authors onto contributors who may only review and fix", () => {
+    const { authz } = widgets(
+      withDefaults({ trust: { maintainers: ["alice"], command_authors: ["bob"] } }),
+    );
+    assert.deepEqual(authz.roles.contributor.users, ["bob"]);
+    assert.equal(authz.permissions["command.fix"], "contributor");
+    assert.equal(authz.permissions["command.review"], "contributor");
+    assert.equal(authz.permissions["opt-in"], "maintainer");
+    assertIssue(
+      withDefaults({
+        trust: { maintainers: ["alice"], command_authors: ["bob"] },
+        authz: { forge_permission: { enabled: true } },
+      }),
+      "defaults.trust.command_authors",
+      /shorthand/u,
+    );
+  });
+
+  it("merges explicit roles with the shorthand and accepts a team as the only maintainer source", () => {
+    const merged = widgets(
+      withDefaults({ authz: { roles: { maintainer: { users: ["carol"] } } } }),
+    );
+    assert.deepEqual(merged.authz.roles.maintainer.users, ["alice", "carol"]);
+    const teamOnly = widgets(
+      withDefaults({ trust: {}, authz: { roles: { maintainer: { teams: ["widget-owners"] } } } }),
+    );
+    assert.deepEqual(teamOnly.trust.maintainers, []);
+    assertIssue(withDefaults({ trust: {} }), "defaults.trust.maintainers", /required/u);
+  });
+
+  it("never lets configuration lower a guarded action below maintainer", () => {
+    assertIssue(
+      withDefaults({ authz: { permissions: { "approve-merge": "contributor" } } }),
+      "defaults.authz.permissions.approve-merge",
+      /below maintainer/u,
+    );
+    assertIssue(
+      withDefaults({ authz: { permissions: { "opt-in": "none" } } }),
+      "defaults.authz.permissions.opt-in",
+      /./u,
+    );
+    assertIssue(
+      withDefaults({ authz: { permissions: { deploy: "operator" } } }),
+      "defaults.authz.permissions.deploy",
+      /./u,
+    );
   });
 });
 

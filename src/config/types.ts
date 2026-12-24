@@ -8,6 +8,7 @@
  * and secrets appear only as references.
  */
 import type { z } from "zod";
+import type { AUTHZ_ACTIONS, GrantableRole } from "./schema/access.js";
 import type { REPO_MODES } from "./schema/platform.js";
 import type { repoSettings, root } from "./schema/root.js";
 
@@ -55,7 +56,12 @@ export type SupervisorConfig = DeepReadonly<Root["supervisor"]>;
 /** The `secrets:` section as written: declarations by name, plus `providers`. */
 export type SecretsConfig = DeepReadonly<Root["secrets"]>;
 
-/** Who is trusted in one repository. After loading, both lists are always present and non-empty. */
+/**
+ * Who is trusted in one repository: the `trust` shorthand after loading.
+ * `maintainers` is every explicitly listed maintainer (from `trust` and from
+ * `authz.roles`); it is empty only when maintainers come from teams or the
+ * forge's permission levels. Authorization decisions read {@link AuthzConfig}.
+ */
 export interface TrustConfig {
   readonly maintainers: readonly string[];
   readonly command_authors: readonly string[];
@@ -63,10 +69,18 @@ export interface TrustConfig {
 }
 
 /**
+ * Authorization for one repository, with the `trust` shorthand folded into
+ * the roles and every action of the permission matrix filled in.
+ */
+export type AuthzConfig = DeepReadonly<Omit<Settings["authz"], "permissions">> & {
+  readonly permissions: Readonly<Record<(typeof AUTHZ_ACTIONS)[number], GrantableRole>>;
+};
+
+/**
  * Everything Hail knows about one repository: `defaults` with the
  * repository's overrides layered on top and every default applied.
  */
-export type RepoConfig = DeepReadonly<Omit<Settings, "trust">> & {
+export type RepoConfig = DeepReadonly<Omit<Settings, "trust" | "authz">> & {
   /** The repository's path on its forge. */
   readonly slug: string;
   /** The id of the forge instance it lives on; always a key of `forges`. */
@@ -78,6 +92,7 @@ export type RepoConfig = DeepReadonly<Omit<Settings, "trust">> & {
   /** Whether this instance serves the repository (`routing.owned_repos`). Events for others are dropped. */
   readonly owned: boolean;
   readonly trust: TrustConfig;
+  readonly authz: AuthzConfig;
 };
 
 /**

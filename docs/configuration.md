@@ -392,17 +392,40 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
 
 ### `trust`
 
 | Key               | Default       | Meaning                                                                                       |
 | ----------------- | ------------- | --------------------------------------------------------------------------------------------- |
-| `maintainers`     | **none**      | Required. The logins whose pull requests Hail may act on and whose comments are instructions. |
-| `command_authors` | `maintainers` | The logins that may issue command tags.                                                       |
+| `maintainers`     | **none**      | Shorthand for `authz.roles.maintainer.users`: the logins that hold the `maintainer` role.     |
+| `command_authors` | `maintainers` | Shorthand: logins that hold the `contributor` role and may issue the review and fix commands. |
 | `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`.                 |
 
-There is deliberately no default allowlist. A repository that ends up without `maintainers` (from `defaults` or from its own entry) is rejected.
+There is deliberately no default allowlist. A repository that ends up without any source of maintainers (`trust.maintainers`, `authz.roles.maintainer`, or a forge permission level mapped to `maintainer`) is rejected.
+
+`maintainers` and `command_authors` are the short way to write the common case; [`authz`](#authz) is the full model, and both spellings are merged. A maintainer may always do what a contributor may. Setting `command_authors` lowers the minimum role of `command.review` and `command.fix` to `contributor` for that repository and nothing else; it cannot be combined with another source of contributors, where `authz.permissions` must say what contributors may do.
+
+### `authz`
+
+Who may make Hail do work. Deny by default: an account holds a role only when a source that could be read says so, and an unreadable source grants nothing. Roles, lowest first: `contributor`, `maintainer`, `operator`; a higher role includes the lower.
+
+| Key                        | Default    | Meaning                                                                                                                                        |
+| -------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `roles.<role>.users`       | `[]`       | Logins that hold the role (`roles.contributor`, `roles.maintainer`, `roles.operator`). Never display names.                                    |
+| `roles.<role>.teams`       | `[]`       | Forge teams or groups whose members hold the role, read live.                                                                                  |
+| `blocked`                  | `[]`       | Logins that never hold a role, whatever another source says.                                                                                   |
+| `forge_permission.enabled` | `false`    | Use the forge's own permission level as a source, read live.                                                                                   |
+| `forge_permission.<level>` | see text   | The role for `admin` and `maintain` (default `maintainer`), `write` (`contributor`), `triage` and `read` (`none`). No level makes an operator. |
+| `case_sensitive_logins`    | `false`    | Compare logins exactly.                                                                                                                        |
+| `permissions`              | see text   | The minimum role per action.                                                                                                                   |
+| `edited_commands`          | `ignore`   | `ignore`: an edited comment is never a command. `trusted-editor`: it is when its last editor also holds the role.                              |
+| `fork_policy`              | `ignore`   | Pull requests from forks and from authors without a role: `ignore` or `review-only-after-maintainer-opt-in`.                                   |
+| `rate_limits.per_actor`    | 10 an hour | Commands per account: `max` and `window`.                                                                                                      |
+| `rate_limits.per_pr`       | 30 an hour | Commands per pull request: `max` and `window`.                                                                                                 |
+| `denial_notice`            | `once`     | A refused command gets one terse notice per account and pull request (`once`) or none (`silent`).                                              |
+
+`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge` and `override-finding` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
 
 ### `consent`
 
