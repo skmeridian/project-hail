@@ -2,7 +2,7 @@
 
 How Project Hail (HAIL: Human AI Loop) reports what it is doing. Hail does not depend on any monitoring product: it writes structured logs to standard output, keeps a small set of metrics in process, and offers exporters for open formats. Grafana and Prometheus appear in this repository only as examples.
 
-**Status: pre-alpha.** The metrics registry, the catalogue below and the Prometheus endpoint exist and are tested. Nothing in Hail records into them yet, because the modules that do the work are still being built, and no command serves the endpoint yet. Treat this page as the contract those modules will be written against.
+**Status: pre-alpha.** The log sinks, the metrics registry, the catalogue below, the tracer and every exporter on this page exist and are unit-tested against in-memory fakes. None has been run against a real collector, agent or scraper yet. Nothing in Hail records metrics or starts spans yet, because the modules that do the work are still being built; no command serves the scrape endpoint, and the configuration keys that choose an exporter do not exist. Treat this page as the contract those modules will be written against.
 
 ## Principles
 
@@ -11,6 +11,32 @@ How Project Hail (HAIL: Human AI Loop) reports what it is doing. Hail does not d
 - **Bounded cardinality.** No label ever carries a pull request number, a commit, a thread key, a branch or a user. Those belong in logs.
 - **Many workers, one truth.** A process-local counter is right for rates. Anything that must be right across many workers (queue depth, open breakers) is read from the database.
 - **Stable names.** Metric names, types and label names are a contract. A metric may be added; renaming or removing one is a breaking change and is listed in the changelog.
+
+## Logs
+
+Hail logs structured events, one JSON object per line, to standard output. Standard output is the one interface every log collector reads, so nothing else is needed to ship logs anywhere. The logger itself lives in `src/core/log.ts`; this module adds sinks to it.
+
+```json
+{
+  "ts": "2026-01-01T00:00:00.000Z",
+  "level": "info",
+  "event": "job.done",
+  "kind": "run.merge",
+  "duration_ms": 1200
+}
+```
+
+- `ts`, `level` and `event` always come first. `event` is a dotted lowercase name (`job.done`, `gate.blocked`, `ai.skipped`); the names are a stable contract.
+- Common fields, used with the same meaning everywhere: `thread_key`, `job_id`, `kind`, `repo`, `forge`, `runner`, `role`, `head`, `duration_ms`, `outcome`. Identifiers belong here, never in metric labels.
+- `level` is `info`, `warn` or `error` and is derived from the last segment of the event name, so it cannot disagree with it.
+- Every value is redacted before any sink sees it. Secret-shaped text is replaced by `[REDACTED:<kind>]`, and a string stored under a field whose name says it holds a credential (`token`, `password`, `authorization`, `api_key` and similar) is replaced whatever it looks like.
+
+Two optional sinks from this module plug into the same logger:
+
+- **File with rotation** (`rotatingFileSink`). Appends the same JSON lines to a file and rotates by size, keeping a fixed number of old files, so the log cannot grow without bound. If a rotation fails (for example the file is held open by another program on Windows), lines keep going to the active file and rotation is tried again on the next write.
+- **OTLP logs over HTTP** (`createOtlpLogSink`). Buffers lines and posts them to `/v1/logs` on flush. It is a second copy: standard output stays the primary log.
+
+A sink that fails is skipped; logging never fails the work being logged.
 
 ## Metrics
 
@@ -75,4 +101,39 @@ The output follows the [exposition format specification](https://prometheus.io/d
 
 The endpoint has no authentication of its own, and its output contains metric names, label values and numbers only. Expose it on an internal interface or behind your platform's access control.
 
-A scrape endpoint needs a process that stays up, so it suits the long-running roles (ingest server, loop worker). Run-once workers and serverless functions need a push exporter, which is planned next.
+A scrape endpoint needs a process that stays up, so it suits the long-running roles (ingest server, loop worker). Run-once workers and serverless functions use a push exporter.
+
+### OTLP over HTTP (JSON)
+
+The push exporter for any OpenTelemetry-compatible receiver. On each flush it posts the whole cumulative state to `/v1/metrics` as JSON; the worker flushes after each job and before it exits, so it works for run-once workers and serverless functions with no timer.
+
+- Counters are sent as monotonic cumulative sums, gauges as gauges, histograms as explicit-bucket histograms. Metric names are the catalogue names unchanged.
+- Values are cumulative per process. Give every reporting process its own `service.instance.id` resource attribute, or a backend will see one series reset again and again.
+- The exporter follows the client rules of the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/) (version 1.12.0, checked on 2026-12-24): `POST` with `Content-Type: application/json`; a 200 is success, and a partial success is reported, not retried; 408, 429, 502, 503 and 504 are retried, honouring `Retry-After` up to a cap; anything else is final. The default is two tries per flush.
+- Request headers (for example an authorization header) come from configuration and are never logged, and neither is the URL.
+- Not implemented: gzip request bodies, the binary protobuf encoding, delta temporality and exponential histograms.
+
+### StatsD and DogStatsD
+
+A push-per-event exporter over UDP. Each accepted sample becomes a line; lines are packed into datagrams of at most 1432 bytes by default and sent when a datagram is full and on flush.
+
+| Metric type | DogStatsD                           | Plain StatsD                          |
+| ----------- | ----------------------------------- | ------------------------------------- |
+| counter     | `name:<increment>\|c\|#label:value` | `name.<value>.<value>:<increment>\|c` |
+| gauge       | `name:<value>\|g\|#label:value`     | `name.<value>:<value>\|g`             |
+| histogram   | `name:<value>\|h\|#label:value`     | `name.<value>:<milliseconds>\|ms`     |
+
+Plain StatsD has no tags, so each declared label becomes one name segment (an empty value is written `none`, and characters outside letters, digits, `_` and `-` become `_`). It also has no histogram type, so a histogram is sent as a timer; a metric measured in seconds is converted to milliseconds. UDP is best effort: a lost datagram is lost.
+
+### None
+
+`noopMetrics` records nothing and `noopExporter` sends nothing, for installations that want logs only.
+
+## Traces
+
+Tracing is optional and off by default. When it is on, each job is one trace: the job is the root span, and forge calls, agent runs and git operations are child spans.
+
+- Context is propagated in the W3C `traceparent` format ([Trace Context, W3C Recommendation of 23 November 2021](https://www.w3.org/TR/trace-context/), checked on 2026-12-24). An invalid header is ignored and a new trace starts, as the specification requires.
+- Finished spans of sampled traces are buffered and posted to `/v1/traces` as OTLP JSON on flush. A span with a parent follows the parent's sampling decision.
+- Span attributes and error messages pass through the same sanitiser as log fields.
+- `tracestate` is not propagated, and there is no ratio sampler yet: new traces are either all recorded or none.

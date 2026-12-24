@@ -119,6 +119,8 @@ export function checkRepo(
   const tags: [string, string][] = [
     ["commands.fix", commands.fix],
     ["commands.review", commands.review],
+    ["commands.retry", commands.retry],
+    ["commands.approve", commands.approve],
     ["commands.hold", commands.hold],
     ["commands.require_evidence", commands.require_evidence],
   ];

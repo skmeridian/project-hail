@@ -150,8 +150,12 @@ export const SECRET_RULES: readonly SecretRule[] = [
   },
 ];
 
+/** Id of the path-based rule that reports files the configuration forbids, such as `*.pem`. */
+export const FORBIDDEN_FILE_RULE_ID = "forbidden-file";
+
 /** Every rule id, including the path-based ones. Allow-lists naming any other id are rejected. */
 export const SECRET_RULE_IDS: readonly string[] = [
   ...SECRET_RULES.map((rule) => rule.id),
   ENV_FILE_RULE_ID,
+  FORBIDDEN_FILE_RULE_ID,
 ];

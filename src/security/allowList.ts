@@ -26,6 +26,8 @@ export interface AllowList {
    * lines that already exist on the base; a pragma on an added line is ignored.
    */
   readonly inlinePragma: boolean;
+  /** The pragma word; `hail:allow-secret` when absent. */
+  readonly pragmaTag?: string;
 }
 
 /** The allow-list that allows nothing. Used when the base branch has none. */
@@ -78,16 +80,18 @@ export function isAllowed(list: AllowList, ruleId: string, path: string): boolea
   );
 }
 
-const PRAGMA = /\bhail:allow-secret((?:[ \t]+[a-z][a-z0-9-]*)+)/u;
+/** The default inline pragma word. */
+export const DEFAULT_PRAGMA_TAG = "hail:allow-secret";
 
 /**
  * Rule ids named by an inline pragma on this line, such as
  * `hail:allow-secret connection-string`. The pragma must name at least one
  * rule; a bare pragma allows nothing.
  */
-export function pragmaRules(line: string): readonly string[] {
-  const match = PRAGMA.exec(line);
-  const names = match?.[1];
+export function pragmaRules(line: string, tag: string = DEFAULT_PRAGMA_TAG): readonly string[] {
+  const at = line.indexOf(tag);
+  if (at === -1) return [];
+  const names = /^((?:[ \t]+[a-z][a-z0-9-]*)+)/u.exec(line.slice(at + tag.length))?.[1];
   if (names === undefined) return [];
   return names.trim().split(/[ \t]+/u);
 }

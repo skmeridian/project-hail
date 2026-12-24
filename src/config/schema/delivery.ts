@@ -113,6 +113,12 @@ export const merge = z
      * log what would happen.
      */
     mode: z.enum(MERGE_MODES).default("direct"),
+    /**
+     * Merge on a forge that cannot bind a merge to a commit itself, where the
+     * adapter re-reads the head immediately before and verifies after. Weaker
+     * than a native guard, so opt-in; without it such a forge refuses to merge.
+     */
+    allow_emulated_head_guard: z.boolean().default(false),
     /** Commit title and body. Omitted: the forge's default. */
     title_template: template.optional(),
     body_template: template.optional(),
