@@ -35,8 +35,10 @@ services:
     environment:
       POSTGRES_USER: hail
       POSTGRES_DB: hail
-      # Supplied by you; compose refuses to start without it.
-      POSTGRES_PASSWORD: ${HAIL_POSTGRES_PASSWORD:?set HAIL_POSTGRES_PASSWORD in deploy/compose/.env}
+    # The database credential comes from .env, which you create. The Postgres
+    # image refuses to initialise a database while it is empty.
+    env_file:
+      - .env
     volumes:
       - hail-pgdata:/var/lib/postgresql/data
     healthcheck:
