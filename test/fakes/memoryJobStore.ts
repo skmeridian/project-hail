@@ -1,11 +1,18 @@
 import {
+  REASON_ATTEMPTS_EXHAUSTED,
+  REASON_CLAIMS_ABANDONED,
   clipError,
+  exhaustedOutcome,
   requeueLimitOutcome,
   supersededOutcome,
   terminalState,
   twinOutcome,
 } from "../../src/core/jobRow.js";
-import { DEFAULT_MAX_REQUEUES } from "../../src/core/storeTypes.js";
+import {
+  DEFAULT_MAX_ABANDONED_CLAIMS,
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_REQUEUES,
+} from "../../src/core/storeTypes.js";
 import type { JobStoreExt, JobStoreOptions, RequeueResult } from "../../src/core/storeTypes.js";
 import { JOB_KINDS, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import type {
@@ -42,7 +49,8 @@ interface Row {
 /**
  * The job queue in memory, with the same rules as the Postgres store: one
  * queued row per dedupe key, one claimed row per thread, leases fenced by a
- * fresh token per claim, twin-aware re-queues, bounded "not now".
+ * fresh token per claim, twin-aware re-queues, bounded "not now", and claims
+ * that stop a used-up job instead of handing it out.
  * It runs the same behavioural suite as the Postgres store. Time comes from
  * the injected clock.
  */
@@ -54,11 +62,20 @@ export class MemoryJobStore implements JobStoreExt {
   private nextToken = 1;
   private readonly merges: PayloadMergers;
   private readonly maxRequeues: number;
+  private readonly maxAttempts: number;
+  private readonly maxAbandonedClaims: number;
+  /** Claims per (thread, head, step) that have not been given back by their holder. */
+  private readonly claimBudget = new Map<string, number>();
 
   constructor(
     private readonly clock: Pick<Clock, "now">,
-    options: JobStoreOptions = {},
+    private readonly options: JobStoreOptions = {},
   ) {
+    this.maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS));
+    this.maxAbandonedClaims = Math.max(
+      1,
+      Math.floor(options.maxAbandonedClaims ?? DEFAULT_MAX_ABANDONED_CLAIMS),
+    );
     this.merges = options.payloadMerge ?? {};
     this.maxRequeues = Math.max(0, Math.floor(options.maxRequeues ?? DEFAULT_MAX_REQUEUES));
   }
@@ -90,6 +107,29 @@ export class MemoryJobStore implements JobStoreExt {
   }
 
   claim(options: ClaimOptions): Promise<ClaimedJob | null> {
+    for (;;) {
+      const claimed = this.claimOne(options);
+      if (claimed === null) return Promise.resolve(null);
+      const row = this.held(claimed.lease);
+      if (row === undefined) return Promise.resolve(null);
+      const reason =
+        claimed.job.attempts > this.maxAttempts
+          ? REASON_ATTEMPTS_EXHAUSTED
+          : (this.claimBudget.get(scopeKey(claimed.job)) ?? 0) > this.maxAbandonedClaims
+            ? REASON_CLAIMS_ABANDONED
+            : null;
+      if (reason === null) return Promise.resolve(claimed);
+      const limit =
+        reason === REASON_ATTEMPTS_EXHAUSTED ? this.maxAttempts : this.maxAbandonedClaims;
+      row.job = { ...row.job, attempts: Math.max(0, row.job.attempts - 1) };
+      this.end(row, exhaustedOutcome(reason, limit));
+      for (const notice of this.options.onExhausted?.(claimed.job, reason) ?? []) {
+        this.upsert(notice, undefined);
+      }
+    }
+  }
+
+  private claimOne(options: ClaimOptions): ClaimedJob | null {
     const now = this.clock.now().getTime();
     const include = options.includeKinds ?? JOB_KINDS;
     const exclude = options.excludeKinds ?? [];
@@ -108,7 +148,7 @@ export class MemoryJobStore implements JobStoreExt {
     // Rows are kept in insertion order, so a stable pick of the first
     // priority row, else the first row, is "priority threads, then FIFO".
     const row = runnable.find(({ job }) => priority.includes(job.threadKey)) ?? runnable[0];
-    if (row === undefined) return Promise.resolve(null);
+    if (row === undefined) return null;
     const at = this.clock.now();
     const token = `lease-${String(this.nextToken)}`;
     this.nextToken += 1;
@@ -122,10 +162,12 @@ export class MemoryJobStore implements JobStoreExt {
       lastActivityAt: null,
       attempts: row.job.attempts + 1,
     };
-    return Promise.resolve({
+    const scope = scopeKey(row.job);
+    this.claimBudget.set(scope, (this.claimBudget.get(scope) ?? 0) + 1);
+    return {
       job: row.job,
       lease: { jobId: row.job.id, workerId: options.workerId, attempt: row.job.attempts, token },
-    });
+    };
   }
 
   heartbeat(lease: Lease, activityAt?: Date): Promise<boolean> {
@@ -294,7 +336,10 @@ export class MemoryJobStore implements JobStoreExt {
       twin.job = {
         ...twin.job,
         payload: merge(twin.job.payload, job.payload),
-        availableAt: at,
+        // The later of the two: a merge never cuts a backoff short.
+        availableAt: new Date(
+          Math.max(twin.job.availableAt.getTime(), at.getTime(), this.clock.now().getTime()),
+        ),
         deliveryId: job.deliveryId ?? twin.job.deliveryId,
       };
       return { jobId: twin.job.id, created: false };
@@ -339,7 +384,15 @@ export class MemoryJobStore implements JobStoreExt {
     );
   }
 
+  /** Gives the claim-time budget spend back: the holder released the lease by its own write. */
+  private refund(row: Row): void {
+    if (row.job.state !== "claimed") return;
+    const scope = scopeKey(row.job);
+    this.claimBudget.set(scope, Math.max(0, (this.claimBudget.get(scope) ?? 0) - 1));
+  }
+
   private end(row: Row, outcome: Outcome, error?: string): void {
+    this.refund(row);
     const state = terminalState(outcome);
     row.job = {
       ...row.job,
@@ -356,6 +409,7 @@ export class MemoryJobStore implements JobStoreExt {
       this.end(row, twinOutcome());
       return false;
     }
+    this.refund(row);
     row.job = { ...row.job, state: "queued", availableAt, error };
     return true;
   }
@@ -367,7 +421,14 @@ export class MemoryJobStore implements JobStoreExt {
       if (row.job.state !== "claimed" || !isStale(row)) continue;
       row.token = null;
       if (this.queuedTwin(row.job.dedupeKey) !== undefined) {
-        this.end(row, twinOutcome());
+        // Not this.end(): an abandoned claim keeps its budget spend.
+        row.job = {
+          ...row.job,
+          state: "done",
+          outcome: twinOutcome(),
+          error: null,
+          finishedAt: this.clock.now(),
+        };
         superseded.push(row.job.id);
         continue;
       }
@@ -384,4 +445,10 @@ export class MemoryJobStore implements JobStoreExt {
     }
     return Promise.resolve({ requeued, superseded });
   }
+}
+
+/** The retry scope of a job: thread, the head its payload names, and its kind. */
+function scopeKey(job: Job): string {
+  const head = job.payload["headSha"];
+  return JSON.stringify([job.threadKey, typeof head === "string" ? head : "", job.kind]);
 }

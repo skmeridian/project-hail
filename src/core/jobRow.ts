@@ -1,5 +1,6 @@
 import { isJobKind } from "./types.js";
 import type { ClaimedJob, Job, JobState, JsonObject, Lease, Outcome } from "./types.js";
+import type { ExhaustedReason } from "./storeTypes.js";
 import type { OutcomeBlocker } from "./types.js";
 
 /** The column list every job read uses, so a row always maps the same way. */
@@ -18,6 +19,8 @@ export interface JobRow {
   readonly state: JobState;
   readonly attempts: number;
   readonly lease_token: string | null;
+  /** Only on claim results: the step's claim budget total after this claim. */
+  readonly claims?: number | null;
   readonly available_at: Date;
   readonly claimed_by: string | null;
   readonly claimed_at: Date | null;
@@ -158,6 +161,21 @@ export function twinOutcome(): Outcome {
     summary: "superseded: a queued job with the same dedupe key carries this work",
     reason: REASON_QUEUED_TWIN,
   };
+}
+
+/** Reason code of a job stopped at claim because its attempts were used up. */
+export const REASON_ATTEMPTS_EXHAUSTED = "attempts-exhausted" satisfies ExhaustedReason;
+
+/** Reason code of a job stopped at claim because earlier claims of its step kept ending without a word. */
+export const REASON_CLAIMS_ABANDONED = "claims-abandoned" satisfies ExhaustedReason;
+
+/** The outcome stored when a claim stops a job instead of handing it out. */
+export function exhaustedOutcome(reason: ExhaustedReason, limit: number): Outcome {
+  const summary =
+    reason === REASON_ATTEMPTS_EXHAUSTED
+      ? `stopped: all ${String(limit)} attempts were used without the job finishing`
+      : `stopped: ${String(limit)} claims of this step at this commit ended without an answer from the worker`;
+  return { kind: "failed", summary, reason };
 }
 
 /** The outcome stored when a job is superseded on purpose. */

@@ -128,13 +128,120 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.equal(stats.byState.queued, 1);
     });
 
-    it("lets the newest enqueue decide when a queued job may run", async () => {
+    it("keeps the later run time when an enqueue merges into a queued job", async () => {
       const harness = await make();
+      const { store } = harness;
       const later = new Date(harness.now().getTime() + 600_000);
-      await harness.store.enqueueAt(job(T1, "run.merge"), later);
-      assert.equal(await harness.store.claim({ workerId: "w" }), null);
-      await harness.store.enqueue(job(T1, "run.merge"));
-      assert.ok(await harness.store.claim({ workerId: "w" }));
+      await store.enqueueAt(job(T1, "run.merge"), later);
+      // A plain enqueue must not cut the delay short.
+      await store.enqueue(job(T1, "run.merge", { headSha: "aaa" }));
+      assert.equal(await store.claim({ workerId: "w" }), null);
+      assert.equal((await store.list())[0]?.availableAt.getTime(), later.getTime());
+      // A later time extends it.
+      await store.enqueue(job(T2, "run.merge"));
+      await store.enqueueAt(job(T2, "run.merge"), later);
+      assert.equal(await store.claim({ workerId: "w" }), null);
+      await harness.age(700);
+      assert.ok(await store.claim({ workerId: "w" }));
+    });
+  });
+
+  describe(`${name}: jobs that never finish`, () => {
+    const notice = (stopped: { id: string; threadKey: string }, reason: string): NewJob[] => [
+      {
+        kind: "comment",
+        threadKey: stopped.threadKey,
+        dedupeKey: `${stopped.threadKey}:notice:${stopped.id}`,
+        payload: { stoppedJob: stopped.id, reason },
+      },
+    ];
+
+    /** Claims the next job and lets its worker die: no write, then the lease is reaped. */
+    async function claimAndDie(harness: JobStoreHarness): Promise<ClaimedJob> {
+      const claimed = await mustClaim(harness.store);
+      await harness.age(400);
+      await harness.store.reap(300);
+      return claimed;
+    }
+
+    it("stops a job at claim once its attempts are used up and enqueues its notice", async () => {
+      const harness = await make({ maxAttempts: 2, maxAbandonedClaims: 100, onExhausted: notice });
+      const { store } = harness;
+      const { jobId } = await store.enqueue(job(T1, "run.fixer"));
+      await claimAndDie(harness);
+      await claimAndDie(harness);
+
+      // The third claim does not hand the job out again; it hands out the notice.
+      const next = await mustClaim(store);
+      assert.equal(next.job.kind, "comment");
+      assert.deepEqual(next.job.payload, { stoppedJob: jobId, reason: "attempts-exhausted" });
+      const stopped = await store.get(jobId);
+      assert.equal(stopped?.state, "failed");
+      assert.equal(stopped.outcome?.kind, "failed");
+      assert.equal(stopped.outcome.reason, "attempts-exhausted");
+      assert.equal(stopped.attempts, 2);
+      assert.ok(stopped.finishedAt instanceof Date);
+    });
+
+    it("stops a step whose claims keep being abandoned, even for a fresh job", async () => {
+      const harness = await make({ maxAttempts: 100, maxAbandonedClaims: 2, onExhausted: notice });
+      const { store } = harness;
+      await store.enqueue(job(T1, "run.fixer", { headSha: "aaa" }));
+      await claimAndDie(harness);
+      await claimAndDie(harness);
+      await store.supersedeQueued(T1, "replaced");
+      const fresh = await store.enqueue(job(T1, "run.fixer", { headSha: "aaa" }, "again"));
+      assert.equal(fresh.created, true);
+
+      const next = await mustClaim(store);
+      assert.equal(next.job.kind, "comment");
+      assert.equal(next.job.payload["reason"], "claims-abandoned");
+      assert.equal((await store.get(fresh.jobId))?.outcome?.reason, "claims-abandoned");
+      assert.equal(await store.finish(next.lease, DONE), true);
+
+      // The budget belongs to the commit: a new head starts a fresh one,
+      // and another step at the old head has its own.
+      await store.enqueue(job(T1, "run.fixer", { headSha: "bbb" }, "new-head"));
+      assert.equal((await mustClaim(store)).job.payload["headSha"], "bbb");
+    });
+
+    it("does not count a claim whose holder answered, however it ended", async () => {
+      const harness = await make({ maxAttempts: 100, maxAbandonedClaims: 1 });
+      const { store } = harness;
+      await store.enqueue(job(T1, "run.merge", { headSha: "aaa" }));
+      for (let round = 0; round < 3; round += 1) {
+        const failed = await mustClaim(store);
+        assert.equal(await store.fail(failed.lease, { error: "x", retry: true }), true);
+        const deferred = await mustClaim(store);
+        assert.equal(
+          await store.requeueBounded(deferred.lease, { availableAt: harness.now(), reason: "y" }),
+          "requeued",
+        );
+      }
+      const last = await mustClaim(store);
+      assert.equal(await store.finish(last.lease, DONE), true);
+      for (let round = 0; round < 3; round += 1) {
+        await store.enqueue(job(T1, "run.merge", { headSha: "aaa" }));
+        const again = await mustClaim(store);
+        assert.equal(await store.supersede(again.lease.jobId, "head-moved"), true);
+      }
+      await store.enqueue(job(T1, "run.merge", { headSha: "aaa" }));
+      assert.ok(await store.claim({ workerId: "w" }));
+    });
+
+    it("reports an empty queue when every runnable job is used up", async () => {
+      const harness = await make({ maxAttempts: 1, maxAbandonedClaims: 100 });
+      const { store } = harness;
+      await store.enqueue(job(T1, "run.fixer"));
+      await store.enqueue(job(T2, "run.fixer"));
+      await mustClaim(store, "host-a:1");
+      await mustClaim(store, "host-a:2");
+      await harness.age(400);
+      await store.reap(300);
+      assert.equal(await store.claim({ workerId: "w" }), null);
+      const stats = await store.stats();
+      assert.equal(stats.byState.failed, 2);
+      assert.equal(stats.byState.queued, 0);
     });
   });
 
