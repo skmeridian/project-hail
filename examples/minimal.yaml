@@ -1,0 +1,40 @@
+# Project Hail: the smallest useful configuration.
+#
+# One forge, one agent, one repository; review, fix and merge with every
+# default. All values are invented placeholders: replace them with your own.
+# Hail is pre-alpha: this file validates against the schema, but the loop it
+# describes is not runnable yet.
+#
+# Secrets never appear here. `${env:NAME}` and `file:<path>` point at them.
+
+version: 1
+
+forges:
+  main:
+    kind: github
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: file:/run/secrets/hail-app-key.pem
+    webhook:
+      secret: ${env:HAIL_WEBHOOK_SECRET}
+
+agents:
+  helper:
+    type: cli
+    # Placeholder: the id of an agent CLI adapter.
+    adapter: example-cli
+    auth:
+      # The CLI's own signed-in session. Use `api-key` with `api_key_env` to bill an API account instead.
+      mode: subscription
+
+defaults:
+  trust:
+    # Required, and there is no default: whose pull requests Hail may act on.
+    maintainers: [alice, bob]
+  roles:
+    review: { agents: [helper] }
+    fix: { agents: [helper] }
+
+repos:
+  octo-org/widgets: {}
