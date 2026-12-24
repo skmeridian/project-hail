@@ -65,6 +65,50 @@ export interface BudgetStatus {
   readonly resetsAt: Date | null;
 }
 
+/** A hold on part of a budget, taken before a run starts and settled when it ends. */
+export interface BudgetReservation {
+  readonly id: string;
+  /** The run the reservation is for. One reservation per run. */
+  readonly runId: string;
+  readonly estimate: UsageAmount;
+  /** After this time an unsettled reservation is released by the tick, so a crashed run cannot hold budget for ever. */
+  readonly expiresAt: Date;
+}
+
+/** Result of {@link BudgetLedger.reserve}. A refusal names the limit that would be exceeded. */
+export type BudgetReserveResult =
+  | { readonly ok: true; readonly reservation: BudgetReservation }
+  | { readonly ok: false; readonly status: BudgetStatus };
+
+/** What a reservation is checked against: every configured limit that covers these ids. */
+export interface BudgetSubject {
+  readonly runId: string;
+  readonly threadKey: string;
+  readonly repo: string;
+  readonly runner: string;
+}
+
+/**
+ * Atomic budget accounting. Checking a budget and then spending against it in
+ * two steps lets two workers both pass the check; `reserve` does both in one
+ * transaction, which is what makes "`used` includes outstanding reservations"
+ * in {@link BudgetStatus} true.
+ */
+export interface BudgetLedger {
+  /**
+   * Reserves `estimate` against every limit covering `subject`, or refuses
+   * without reserving anything when one of them would be exhausted.
+   * Idempotent per `subject.runId`.
+   */
+  reserve(subject: BudgetSubject, estimate: UsageAmount): Promise<BudgetReserveResult>;
+  /** Replaces the reservation with the actual usage. Idempotent; the first settle wins. */
+  settle(reservationId: string, actual: UsageAmount): Promise<void>;
+  /** Drops a reservation for a run that never started. Idempotent. */
+  release(reservationId: string): Promise<void>;
+  /** Current spend against every limit covering `subject`. */
+  status(subject: Omit<BudgetSubject, "runId">): Promise<BudgetStatus[]>;
+}
+
 /**
  * Why agent work cannot continue as planned. Either one of Hail's own budgets
  * ran out, or a runner reported that the provider side did. `capacity` is not
