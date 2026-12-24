@@ -1,0 +1,143 @@
+# Checks
+
+Project Hail (HAIL: Human AI Loop) treats the checks on a pull request as a typed model, not as a single "CI is green" flag. This page describes that model and the rules Hail applies to it. Hail is pre-alpha: what is described here is the pure decision logic in [`src/pipeline/checks`](../src/pipeline/checks). The handlers that read checks from a code host and act on the decisions are not built yet.
+
+Everything on this page is decided by rule. No model is asked whether checks passed, whether to wait, or what kind of failure something is.
+
+## What a check is
+
+A check is one named result at one commit: a check run, a commit status, a pipeline job or a build policy, depending on the code host. Each adapter reports them in one shape, and Hail normalises every result to one of ten states:
+
+| State       | Meaning                                                                      |
+| ----------- | ---------------------------------------------------------------------------- |
+| `pending`   | Queued; not started.                                                         |
+| `running`   | In progress.                                                                 |
+| `success`   | Completed and passed.                                                        |
+| `failure`   | Completed and failed. Also used when the result is unusable (see below).     |
+| `cancelled` | Stopped before it finished.                                                  |
+| `timed-out` | Ran out of time.                                                             |
+| `skipped`   | The CI system decided not to run it.                                         |
+| `neutral`   | Completed without a pass or fail opinion.                                    |
+| `stale`     | A result exists, but for a different commit than the pull request's head.    |
+| `missing`   | The check is required and nothing has reported under its name for this head. |
+
+Rules of normalisation:
+
+- **A result binds to a commit.** A result that names another commit is `stale`, whatever it says. The comparison is exact.
+- **Unusable is not success.** A completed result with no conclusion, or one the adapter could not interpret, is a `failure` marked `unknown-conclusion`. A result waiting for a person (for example a run that needs approval) is a `failure` marked `action-required`.
+- **One result per identity.** A check's identity is its name plus the source that produced it (the app, integration or CI service the code host reports). When several results share an identity:
+  1. a higher run attempt replaces a lower one, whatever either says, so an old attempt's success does not outlive a newer attempt's failure at the same commit;
+  2. otherwise an unfinished result beats a finished one (a re-run is under way);
+  3. otherwise the latest completed result wins;
+  4. where no order can be established, the worse state wins.
+- Results from different sources never replace each other.
+
+## Which checks are required
+
+The required set for a head is:
+
+> the code host's required checks (when the adapter can read branch protection) ∪ `checks.required` − `checks.ignore`
+
+- An entry is a check name, or a glob where `*` matches any run of characters and `?` exactly one. Nothing else is special. Names the code host reports as required are always taken literally.
+- **An entry can be bound to a source.** A bound requirement is satisfied only by a result from that source. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that is not bound needs every source reporting under that name to pass: a second result can block, never unblock. Bind the checks you rely on.
+- A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
+- With `checks.scope: all`, every reported check that is not ignored is required too.
+- If the code host can report its required checks but the read fails, the whole set is unreadable. It is never quietly replaced by a smaller one.
+
+## The verdict for a head
+
+The checks verdict always names the head commit it is for and says nothing about any other commit.
+
+| Verdict      | When                                                                                             |
+| ------------ | ------------------------------------------------------------------------------------------------ |
+| `unreadable` | The checks, the required set or the head could not be read. Treated as "not green": fail closed. |
+| `red`        | At least one required check failed, was cancelled or timed out.                                  |
+| `pending`    | Nothing failed and at least one required check is queued or running.                             |
+| `missing`    | Nothing failed or is running, and at least one required check is `missing` or `stale`.           |
+| `green`      | Every required check passed for exactly this head.                                               |
+
+The first row that applies wins. Three points deserve attention:
+
+- **No checks is not green.** An empty required set gives `missing` with the reason `no-checks-configured`, unless `checks.allow_no_checks` is `true`.
+- **`skipped` and `neutral` are explicit decisions.** `checks.skipped_passes` and `checks.neutral_passes` say whether each counts as passed. Code hosts differ, and a required check that was skipped because its trigger did not fire is a well-known way for an unverified change to look verified. When a state does not count as passed, the check is treated as failing and needs a person.
+- Only `green` lets a merge proceed.
+
+## What Hail does about it
+
+| Verdict                          | Reaction                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------ |
+| `green`                          | Proceed.                                                                       |
+| `pending`                        | Wait until the deadline, resuming when a check event arrives. Then block.      |
+| `missing`                        | Wait until the deadline (the check may still start). Then block.               |
+| `missing` (no checks configured) | Block at once. Waiting cannot change it.                                       |
+| `unreadable`                     | Read again until the deadline. Then block. Never proceed.                      |
+| `red`                            | Classify each failing check, then re-run, hand to the fixer, or block (below). |
+
+### Waiting is bounded
+
+- A deadline (`checks.deadline`) belongs to one head. Evaluating the same head again never moves it, so a repeated or duplicated job cannot extend a wait. A new head starts a new deadline, and a re-run asked for by Hail gets a full waiting period of its own.
+- A wait is a row in the database with an expiry, not a timer in a process. A scheduled tick sweeps expired deadlines; it is safe to run late, twice or concurrently.
+- **Stuck checks.** A code host can leave a check queued or running forever. A required check that has been unfinished for longer than `checks.stuck_after` blocks with the reason `checks-stuck`, even before the deadline. A check whose age is unknown is bounded by the deadline instead.
+
+### Failures are classified by rule
+
+| Class            | Rule                                                                                            | Reaction                                                       |
+| ---------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `needs-human`    | Action required, unknown conclusion, or a skipped/neutral result that does not count as passed. | Block.                                                         |
+| `cancelled`      | The check's state.                                                                              | Re-run, up to `checks.max_infrastructure_reruns`.              |
+| `timed-out`      | The check's state.                                                                              | Re-run, up to the same limit.                                  |
+| `infrastructure` | The job log contains one of `checks.infrastructure_markers`.                                    | Re-run, up to the same limit.                                  |
+| `flaky`          | The name matches `checks.flaky`.                                                                | Re-run once; a second failure is treated as real.              |
+| `real`           | Everything else.                                                                                | Hand to the fixer, or block if `checks.on_failure` is `block`. |
+
+- A failure is `real` unless a rule positively says otherwise.
+- Re-runs are counted per check and per head. When the limit is used up, or the code host cannot re-run a check, the reaction is a block.
+- When several checks fail, a real failure goes to the fixer first: the fix produces a new head, and every check runs again for it.
+- **The fixer gets only what it needs.** For each real failure it receives the check's name and the failing section of that job's log, and nothing about passing checks. The log is cut to the lines around the first and last failure markers, long lines are shortened, colour codes are removed, and every cut leaves a note such as `[... 212 lines omitted ...]` so a trimmed log never reads as a complete one. The log is untrusted text and enters the prompt only inside a quoted data block.
+
+### Blocks
+
+Every block has a stable reason code and says what a person can do. The notice is posted once per reason and head.
+
+| Reason                     | Meaning                                                                           |
+| -------------------------- | --------------------------------------------------------------------------------- |
+| `checks-failed`            | Real failures, and automatic fixing of check failures is turned off.              |
+| `checks-need-human`        | A required check ended in a state only a person can settle.                       |
+| `checks-rerun-exhausted`   | Cancelled, timed-out or infrastructure failures, and the re-run limit is used up. |
+| `checks-rerun-unavailable` | The same, on a code host that offers no automatic re-run.                         |
+| `checks-timeout`           | Required checks did not finish before the deadline.                               |
+| `checks-stuck`             | A required check has been queued or running for too long.                         |
+| `checks-missing`           | Required checks never reported for this commit.                                   |
+| `no-checks-configured`     | Nothing is required and merging without checks is not allowed.                    |
+| `checks-unreadable`        | The checks could not be read before the deadline.                                 |
+| `checks-head-mismatch`     | The verdict and the waiting period are for different commits.                     |
+
+## Hail's own statuses
+
+Where the code host allows, Hail publishes two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
+
+- `hail/review`: `pending` while a review is queued or running, `success` for a recorded pass at this head (or when a rule decided no review was needed), `failure` when changes were requested, `error` when the review produced no usable result.
+- `hail/gate`: `success` when every merge condition holds for this head, `pending` while waiting, `failure` when blocked, `error` when the conditions could not be evaluated.
+
+The prefix is configurable. Descriptions are built from fixed words, counts and validated reason codes only: no pull request text, check name or model output is ever published in a status.
+
+## Configuration keys
+
+These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
+
+| Key                                | Meaning                                                            |
+| ---------------------------------- | ------------------------------------------------------------------ |
+| `checks.required`                  | Names or globs, each optionally bound to a source.                 |
+| `checks.ignore`                    | Names or globs removed from the required set.                      |
+| `checks.scope`                     | `required` or `all`.                                               |
+| `checks.allow_no_checks`           | Whether an empty required set is green. Keep it `false`.           |
+| `checks.skipped_passes`            | Whether `skipped` counts as passed.                                |
+| `checks.neutral_passes`            | Whether `neutral` counts as passed.                                |
+| `checks.deadline`                  | How long a head may wait for its checks.                           |
+| `checks.stuck_after`               | How long one check may stay unfinished.                            |
+| `checks.on_failure`                | `fix` or `block`.                                                  |
+| `checks.max_infrastructure_reruns` | Automatic re-runs per check and head.                              |
+| `checks.flaky`                     | Names or globs of checks re-run once before a failure is believed. |
+| `checks.infrastructure_markers`    | Substrings that mark a job log as an infrastructure failure.       |
+
+See also [merging](merging.md) for how the checks verdict is used at the merge point.

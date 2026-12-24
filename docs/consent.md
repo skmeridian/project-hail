@@ -1,0 +1,113 @@
+# Consent
+
+Project Hail (HAIL: Human AI Loop) acts on a pull request only when a human has opted that pull request in and its author is on the installation's trusted-author allowlist. This page describes how the opt-in is expressed on different code hosts and how Hail reads it.
+
+**Status: pre-alpha.** The decision logic in `src/pipeline/consent/` is implemented and tested. It is not yet wired into job handlers or the CLI, and the Postgres store for `command` consent is not written.
+
+## The two checks
+
+Every decision makes two checks, in this order:
+
+1. **The author is trusted.** The pull request's author must be on the allowlist. If the author is not trusted, or cannot be read, the decision ends there and no opt-in signal is examined.
+2. **The pull request is opted in** under the configured consent policy.
+
+Both must hold. There is no global switch that opts every pull request in.
+
+## Policies
+
+A consent policy has one of four modes. One policy applies per repository.
+
+| Mode       | A human opts in by                                   | Needs from the code host                  | Opts out by                           |
+| ---------- | ---------------------------------------------------- | ----------------------------------------- | ------------------------------------- |
+| `label`    | Adding the consent label (default `bot`)             | Labels on pull requests                   | Removing the label                    |
+| `reviewer` | Requesting the bot account as a reviewer or assignee | Reviewer or assignee requests for the bot | Removing the bot from the request     |
+| `command`  | A trusted author commenting `bot:on`                 | Comments (every code host has them)       | A trusted author commenting `bot:off` |
+| `branch`   | Naming the head branch to match a pattern            | Nothing                                   | Renaming is not possible; see below   |
+
+The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`.
+
+### Default policy
+
+When configuration names no policy, Hail picks one from what the code host can do:
+
+1. `label`, where pull requests can carry labels;
+2. otherwise `reviewer`, where the bot account can be requested;
+3. otherwise `command`.
+
+`branch` is never chosen by default, because it opts pull requests in without a separate act for each one.
+
+A configured policy that the code host cannot support (for example `label` on a host without pull request labels) is refused at startup with a plain message.
+
+### `label`
+
+The pull request carries the configured label. The match is exact and case-sensitive: `Bot` does not satisfy `bot`.
+
+### `reviewer`
+
+The bot's own account appears among the pull request's requested reviewers (or assignees, where the code host has no reviewer concept). Requests to other accounts do not count.
+
+Some code hosts drop an account from the requested list once it submits a review. On such a host this policy would withdraw consent after the bot's first review, so the adapter for that host must report the bot through a signal that persists, or the installation should use another policy. Each adapter's documentation states which signal it reads.
+
+### `command`
+
+A trusted author posts a comment with the `on` tag. A later comment with the `off` tag from a trusted author withdraws it.
+
+- A tag counts only when it opens a line of prose. A tag mid-sentence, in a `>` quote or inside a fenced code block is not a command.
+- Only comments by trusted authors count. A comment by anyone else is data, whatever it says, and that includes `bot:off`: a person who is not trusted cannot switch someone else's loop off with this tag. (Anyone with permission on the pull request can still stop Hail by other means, such as a hold marker or closing it.)
+- The bot's own comments are never commands.
+- A comment that contains both tags means `off`.
+- Comments are read as they are now. Editing the tag out of a comment withdraws that command.
+- The person who opted in must still be trusted when consent is checked. Removing someone from the allowlist withdraws the consent they gave.
+
+The current state is stored by Hail, one row per pull request, so checking it does not mean re-reading every comment. It is recomputed from the full comment list whenever a comment on the pull request is created, edited or deleted. The row is marked stale before the comments are read and the mark is cleared only when the new state is written; a stale row reads as "no consent". If the refresh fails half-way, consent stays closed until a later refresh succeeds.
+
+Limit: where a code host lets people other than the author edit a comment, such a person could edit a tag into a trusted author's comment. That requires write permission on the repository, which is already beyond what this policy defends against.
+
+### `branch`
+
+The head branch name matches a pattern. Patterns are a small glob, matched against the whole name, case-sensitive:
+
+| Pattern element | Matches                                      |
+| --------------- | -------------------------------------------- |
+| `*`             | any run of characters except `/`             |
+| `**`            | any run of characters, including `/`         |
+| `?`             | one character except `/`                     |
+| anything else   | itself (`.`, `+`, `[` and so on are literal) |
+
+For example `hail/*` matches `hail/widget` but not `hail/a/b` or `feature/hail/widget`.
+
+A pattern that is empty, contains whitespace, is longer than 200 characters or has more than eight wildcards is refused at startup. Branch names longer than 255 characters never match.
+
+This is the weakest policy: the opt-in is a naming convention, and it cannot be withdrawn on an open pull request without another mechanism (a hold marker, or closing the pull request). The author allowlist still applies. Prefer one of the other policies where the code host allows it.
+
+## Reading consent
+
+- **Fresh, every time.** Consent is read from the code host (and, for `command`, from Hail's store) immediately before each side effect. It is never taken from a webhook payload and never cached between side effects. A label removed a moment ago stops the next comment, push or merge.
+- **Fail closed.** If anything needed for the decision cannot be read, the answer is "no consent". That covers a code-host error, a rate limit, a list that could not be read whole, a store error, a stale `command` row, a policy that cannot be evaluated and a mode Hail does not know.
+- **A rate limit is still "not now".** The decision records it separately from other failures, with the reset time when the code host states one, so the job can be re-queued instead of being treated as a refusal.
+
+A decision carries a reason code:
+
+| Reason             | Meaning                                                                 |
+| ------------------ | ----------------------------------------------------------------------- |
+| `granted`          | The opt-in was observed and the author is trusted                       |
+| `author-untrusted` | The author is not on the allowlist                                      |
+| `not-opted-in`     | The policy's signal is absent                                           |
+| `opted-out`        | `command` mode: the newest command is the `off` tag                     |
+| `unreadable`       | A needed fact could not be read                                         |
+| `rate-limited`     | A needed fact could not be read because of a rate limit                 |
+| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode) |
+
+Only `granted` permits a side effect.
+
+## Capability table
+
+At startup Hail is designed to print, per configured code host, what the host can do and what Hail does where a capability is missing, for example:
+
+```
+forge  kind   capability  value  fallback
+-----  -----  ----------  -----  ----------------------------------------------
+main   gitea  labels      no     consent by reviewer request, command or branch
+```
+
+Every capability is listed, so a missing one is never hidden. The table contains configuration keys and capability values only.
