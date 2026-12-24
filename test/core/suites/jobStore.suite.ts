@@ -61,6 +61,10 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       const replay = await store.ingest(delivery, [job(T3, "pr.opened")]);
       assert.equal(replay.duplicate, true);
       assert.deepEqual(replay.jobs, []);
+      // The same delivery id from another forge instance is a different delivery.
+      const other = await store.ingest({ ...delivery, forgeId: "forge-b" }, []);
+      assert.equal(other.duplicate, false);
+      assert.equal((await store.ingest({ ...delivery, forgeId: "forge-b" }, [])).duplicate, true);
       const all = await store.list();
       assert.equal(all.length, 2);
       assert.ok(all.every((entry) => entry.deliveryId === "d-1"));
@@ -145,6 +149,8 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.equal(claimed.job.claimedBy, "host-a:7");
       assert.equal(claimed.lease.jobId, queued.jobId);
       assert.equal(claimed.lease.workerId, "host-a:7");
+      assert.equal(claimed.lease.attempt, 1);
+      assert.ok(typeof claimed.lease.token === "string" && claimed.lease.token !== "");
       assert.ok(claimed.job.heartbeatAt instanceof Date);
       assert.equal(await store.claim({ workerId: "host-a:7" }), null);
     });
@@ -214,13 +220,34 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       await harness.store.enqueue(job(T1, "run.fixer"));
       const { lease, job: claimed } = await mustClaim(harness.store);
       assert.equal(claimed.lastActivityAt, null);
-      const later = new Date(harness.now().getTime() + 5_000);
-      const earlier = new Date(harness.now().getTime() - 5_000);
-      assert.equal(await harness.store.heartbeat(lease, later), true);
-      assert.equal(await harness.store.heartbeat(lease, earlier), true);
+      await harness.age(100);
+      const at = new Date(harness.now().getTime() - 40_000);
+      assert.equal(await harness.store.heartbeat(lease, at), true);
+      assert.equal(await harness.store.heartbeat(lease, new Date(at.getTime() - 20_000)), true);
       assert.equal(await harness.store.heartbeat(lease), true);
       const stored = await harness.store.get(lease.jobId);
-      assert.equal(stored?.lastActivityAt?.getTime(), later.getTime());
+      assert.equal(stored?.lastActivityAt?.getTime(), at.getTime());
+    });
+
+    it("does not trust the caller's clock for activity: clamps it to claim time and now", async () => {
+      const harness = await make();
+      await harness.store.enqueue(job(T1, "run.fixer"));
+      const { lease } = await mustClaim(harness.store);
+      await harness.age(100);
+      const before = harness.now().getTime();
+      // A time before the claim counts as the claim time.
+      assert.equal(await harness.store.heartbeat(lease, new Date(before - 3_600_000)), true);
+      const early = await harness.store.get(lease.jobId);
+      assert.ok(early?.claimedAt);
+      assert.equal(early.lastActivityAt?.getTime(), early.claimedAt.getTime());
+      // A time in the future counts as now, so a silent job cannot look alive.
+      assert.equal(await harness.store.heartbeat(lease, new Date(before + 3_600_000)), true);
+      const late = await harness.store.get(lease.jobId);
+      const stamped = late?.lastActivityAt?.getTime() ?? Infinity;
+      assert.ok(stamped >= before - 1_000 && stamped <= harness.now().getTime() + 1_000);
+      await harness.age(1_000);
+      const reaped = await harness.store.reapSilent(900, ["run.fixer"]);
+      assert.deepEqual(reaped.requeued, [lease.jobId]);
     });
 
     it("stores the typed outcome and maps it to a terminal state", async () => {
@@ -276,6 +303,10 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.ok(second);
       assert.equal(await store.supersede(second.lease.jobId, "head-moved"), true);
       assert.equal(await store.finish(second.lease, DONE, [job(T2, "run.fixer")]), false);
+      assert.equal(
+        await store.finishWithFollowUps(second.lease, DONE, [job(T2, "run.fixer")]),
+        false,
+      );
       assert.equal((await store.list({ threadKey: T2, kinds: ["run.fixer"] })).length, 0);
     });
 
@@ -375,7 +406,7 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       );
       for (const lease of [a.lease, b.lease]) {
         const ended = await store.get(lease.jobId);
-        assert.equal(ended?.state, "failed");
+        assert.equal(ended?.state, "done");
         assert.equal(ended.outcome?.kind, "superseded");
         assert.equal(ended.outcome.reason, "queued-twin");
       }
@@ -394,7 +425,8 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.equal(await store.heartbeat(claimed.lease), false);
       assert.equal(await store.finish(claimed.lease, DONE), false);
       const ended = await store.get(claimed.lease.jobId);
-      assert.equal(ended?.state, "failed");
+      assert.equal(ended?.state, "done");
+      assert.equal(ended.error, null);
       assert.deepEqual(ended.outcome, {
         kind: "superseded",
         summary: "superseded: head-moved",
@@ -402,6 +434,31 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       });
       assert.equal(await store.supersede(claimed.lease.jobId, "again"), false);
       assert.equal(await store.supersede("not-a-number", "x"), false);
+    });
+
+    it("supersedes only the claim the caller saw when given a guard", async () => {
+      const harness = await make();
+      const { store } = harness;
+      await store.enqueue(job(T1, "run.fixer"));
+      const seen = await mustClaim(store, "host-a:1");
+      await harness.age(400);
+      await store.reap(300);
+      const current = await mustClaim(store, "host-a:1");
+      const id = current.lease.jobId;
+      // A decision made on the earlier claim must not end the later one.
+      assert.equal(await store.supersede(id, "stale", { token: seen.lease.token ?? "" }), false);
+      assert.equal(await store.supersede(id, "stale", { attempt: seen.lease.attempt }), false);
+      assert.equal(await store.supersede(id, "stale", { workerId: "host-b:1" }), false);
+      assert.equal(await store.heartbeat(current.lease), true);
+      assert.equal(
+        await store.supersede(id, "head-moved", {
+          token: current.lease.token ?? "",
+          attempt: current.lease.attempt,
+          workerId: "host-a:1",
+        }),
+        true,
+      );
+      assert.equal(await store.heartbeat(current.lease), false);
     });
 
     it("supersedes queued jobs of one thread, optionally only some kinds", async () => {
@@ -415,7 +472,10 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.equal(await store.supersedeQueued(T1, "pr-closed"), 0);
       const stats = await store.stats();
       assert.equal(stats.byState.queued, 1);
-      assert.equal(stats.byState.failed, 3);
+      assert.equal(stats.byState.done, 3);
+      assert.equal(stats.byState.failed, 0);
+      const ended = await store.list({ threadKey: T1 });
+      assert.ok(ended.every((entry) => entry.outcome?.kind === "superseded"));
     });
 
     it("reaps only leases whose heartbeat is stale and keeps the attempt spent", async () => {
@@ -445,10 +505,10 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       const old = await mustClaim(store, "host-a:1");
       await harness.age(400);
       await store.reap(300);
-      // The same worker id claims again: only the claim counter tells the two leases apart.
+      // The same worker id claims again: only the lease token tells the two leases apart.
       const current = await mustClaim(store, "host-a:1");
       assert.equal(current.job.id, old.job.id);
-      assert.notEqual(current.lease.attempt, old.lease.attempt);
+      assert.notEqual(current.lease.token, old.lease.token);
 
       assert.equal(await store.heartbeat(old.lease), false);
       assert.equal(await store.finish(old.lease, DONE, [job(T2, "run.merge")]), false);
@@ -479,7 +539,19 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       });
       const current = await mustClaim(store, "host-a:1");
       assert.equal(current.job.attempts, old.job.attempts);
+      // Worker id and attempt number repeat; a store that fenced on those alone would accept this.
+      assert.equal(current.lease.attempt, old.lease.attempt);
+      assert.equal(current.lease.workerId, old.lease.workerId);
       assert.equal(await store.finish(old.lease, DONE), false);
+      assert.equal(await store.heartbeat(old.lease), false);
+      // A lease without a token is never honoured.
+      const tokenless = {
+        jobId: current.lease.jobId,
+        workerId: current.lease.workerId,
+        attempt: current.lease.attempt,
+      };
+      assert.equal(await store.heartbeat(tokenless), false);
+      assert.equal(await store.finish(tokenless, DONE), false);
       assert.equal(await store.heartbeat(current.lease), true);
     });
 
@@ -492,7 +564,7 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       await harness.age(400);
       assert.deepEqual(await store.reap(300), { requeued: [], superseded: [claimed.lease.jobId] });
       const ended = await store.get(claimed.lease.jobId);
-      assert.equal(ended?.state, "failed");
+      assert.equal(ended?.state, "done");
       assert.equal(ended.outcome?.reason, "queued-twin");
       assert.equal((await mustClaim(store)).job.id, twin.jobId);
     });

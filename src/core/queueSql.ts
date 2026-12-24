@@ -1,10 +1,8 @@
 import type { Queryable } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, asJsonObject, twinOutcome } from "./jobRow.js";
-import { mergePayloadShallow } from "./storeTypes.js";
-import type { PayloadMergeByKind } from "./storeTypes.js";
-import { TransientError } from "./types.js";
-import type { EnqueueResult, JobKind, NewJob, ReapResult } from "./types.js";
+import { TransientError, mergePayloadKeepingMissing } from "./types.js";
+import type { EnqueueResult, JobKind, NewJob, PayloadMergers, ReapResult } from "./types.js";
 
 /** Name of the index that allows one queued row per dedupe key. */
 export const QUEUED_DEDUPE_INDEX = "job_queued_dedupe_key";
@@ -12,8 +10,8 @@ export const QUEUED_DEDUPE_INDEX = "job_queued_dedupe_key";
 /** Name of the index that allows one claimed row per thread. */
 export const CLAIMED_THREAD_INDEX = "job_claimed_thread_key";
 
-/** The condition every write by a lease holder carries: `$1` job id, `$2` worker, `$3` claim counter. */
-export const FENCE = `id = $1::bigint AND state = 'claimed' AND claimed_by = $2 AND lease_seq = $3`;
+/** The condition every write by a lease holder carries: `$1` job id, `$2` worker, `$3` lease token. */
+export const FENCE = `id = $1::bigint AND state = 'claimed' AND claimed_by = $2 AND lease_token = $3`;
 
 const INSERT_JOB = `
   INSERT INTO job (kind, dedupe_key, thread_key, payload, available_at, delivery_id)
@@ -69,7 +67,7 @@ export async function upsertJob(
   tx: Queryable,
   job: NewJob,
   availableAt: Date | undefined,
-  merges: PayloadMergeByKind,
+  merges: PayloadMergers,
 ): Promise<EnqueueResult> {
   const at = availableAt ?? job.availableAt ?? null;
   // The queued row can be claimed between the insert that found it and the
@@ -81,7 +79,7 @@ export async function upsertJob(
     const locked = await tx.query<{ id: string; payload: unknown }>(LOCK_QUEUED, [job.dedupeKey]);
     const queued = locked.rows[0];
     if (queued === undefined) continue;
-    const merge = merges[job.kind] ?? mergePayloadShallow;
+    const merge = merges[job.kind] ?? mergePayloadKeepingMissing;
     const payload = merge(asJsonObject(queued.payload), job.payload);
     await tx.query(MERGE_QUEUED, [queued.id, JSON.stringify(payload), at, job.deliveryId ?? null]);
     return { jobId: queued.id, created: false };
@@ -97,7 +95,7 @@ export async function upsertJob(
 export async function upsertJobs(
   tx: Queryable,
   jobs: readonly NewJob[],
-  merges: PayloadMergeByKind,
+  merges: PayloadMergers,
 ): Promise<EnqueueResult[]> {
   const order = jobs
     .map((job, index) => ({ job, index }))
@@ -115,33 +113,32 @@ export async function upsertJobs(
   return results.filter((result): result is EnqueueResult => result !== undefined);
 }
 
-/** A claimed row picked for recovery, with the claim counter it was read at. */
+/** A claimed row picked for recovery, with the lease token it was read at. */
 export interface StaleLease {
   readonly id: string;
-  readonly lease_seq: number;
+  readonly lease_token: string | null;
 }
 
 const RECOVER_TO_QUEUE = `
   UPDATE job
-  SET state = 'queued', claimed_by = NULL, claim_token = NULL, claimed_at = NULL,
-      heartbeat_at = NULL, last_activity_at = NULL, lease_seq = lease_seq + 1,
-      error = $3, updated_at = now()
-  WHERE id = $1::bigint AND state = 'claimed' AND lease_seq = $2`;
+  SET state = 'queued', claimed_by = NULL, lease_token = NULL, claimed_at = NULL,
+      heartbeat_at = NULL, last_activity_at = NULL, error = $3, updated_at = now()
+  WHERE id = $1::bigint AND state = 'claimed' AND lease_token IS NOT DISTINCT FROM $2`;
 
 const RECOVER_AS_SUPERSEDED = `
   UPDATE job
-  SET state = 'failed', outcome = $3::jsonb, error = $4, finished_at = now(),
-      lease_seq = lease_seq + 1, updated_at = now()
-  WHERE id = $1::bigint AND state = 'claimed' AND lease_seq = $2`;
+  SET state = 'done', outcome = $3::jsonb, lease_token = NULL, finished_at = now(),
+      updated_at = now()
+  WHERE id = $1::bigint AND state = 'claimed' AND lease_token IS NOT DISTINCT FROM $2`;
 
 /**
  * Takes abandoned leases away, one row per statement, check-then-act on the
- * claim counter each row was read at: a row that moved on in the meantime is
+ * lease token each row was read at: a row that moved on in the meantime is
  * left alone. A recovered job goes back to the queue with its spent attempt
  * kept (so a job that kills its worker cannot loop for ever); when a queued
  * twin already holds its dedupe key it ends as superseded instead.
  *
- * Bumping the claim counter is what fences the old holder out. The process
+ * Clearing the lease token is what fences the old holder out. The process
  * that held the lease is never touched here.
  */
 export async function recoverLeases(
@@ -153,16 +150,15 @@ export async function recoverLeases(
   const superseded: string[] = [];
   for (const lease of leases) {
     try {
-      const moved = await db.query(RECOVER_TO_QUEUE, [lease.id, lease.lease_seq, why]);
+      const moved = await db.query(RECOVER_TO_QUEUE, [lease.id, lease.lease_token, why]);
       if (moved.rowCount > 0) requeued.push(lease.id);
     } catch (err) {
       if (!isUniqueViolation(err, QUEUED_DEDUPE_INDEX)) throw err;
       const outcome = twinOutcome();
       const ended = await db.query(RECOVER_AS_SUPERSEDED, [
         lease.id,
-        lease.lease_seq,
+        lease.lease_token,
         JSON.stringify(outcome),
-        outcome.summary,
       ]);
       if (ended.rowCount > 0) superseded.push(lease.id);
     }
@@ -170,7 +166,7 @@ export async function recoverLeases(
   return { requeued, superseded };
 }
 
-/** One claim attempt. Parameters: worker, include kinds, exclude kinds, priority threads, claim token. */
+/** One claim attempt. Parameters: worker, include kinds, exclude kinds, priority threads, lease token. */
 export const CLAIM_SQL = `
   WITH candidate AS (
     SELECT q.id AS candidate_id
@@ -187,9 +183,9 @@ export const CLAIM_SQL = `
     FOR UPDATE OF q SKIP LOCKED
   )
   UPDATE job
-  SET state = 'claimed', claimed_by = $1, claim_token = $5::uuid, claimed_at = now(),
+  SET state = 'claimed', claimed_by = $1, lease_token = $5, claimed_at = now(),
       heartbeat_at = now(), last_activity_at = NULL, attempts = attempts + 1,
-      lease_seq = lease_seq + 1, updated_at = now()
+      updated_at = now()
   FROM candidate
   WHERE job.id = candidate.candidate_id
   RETURNING ${JOB_COLUMNS}`;
@@ -197,7 +193,7 @@ export const CLAIM_SQL = `
 /** Reads the row a claim call produced, by its token. */
 export const CLAIM_BY_TOKEN_SQL = `
   SELECT ${JOB_COLUMNS} FROM job
-  WHERE claim_token = $1::uuid AND state = 'claimed' AND claimed_by = $2`;
+  WHERE lease_token = $1 AND state = 'claimed' AND claimed_by = $2`;
 
 /** Kinds as plain strings for an array parameter. */
 export function kindArray(kinds: readonly JobKind[] | undefined): string[] {

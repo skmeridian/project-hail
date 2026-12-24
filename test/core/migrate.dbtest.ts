@@ -42,7 +42,7 @@ describe("migration runner", () => {
     const second = await migrate(testDb.db, shipped);
     assert.deepEqual(second.applied, []);
     assert.deepEqual(second.skipped, first.applied);
-    await testDb.db.query("SELECT id, thread_key, lease_seq, outcome FROM job LIMIT 0");
+    await testDb.db.query("SELECT id, thread_key, lease_token, outcome FROM job LIMIT 0");
   });
 
   it("applies files by number whatever order they are given in, including later low numbers", async () => {

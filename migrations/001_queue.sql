@@ -1,15 +1,19 @@
 -- The delivery log and the job queue.
 --
 -- delivery: one row per received webhook delivery (or synthesised poll event).
--- The unique delivery_guid is what makes a redelivery a no-op.
+-- A delivery is identified by the forge instance it came from and that
+-- forge's delivery id; the unique pair is what makes a redelivery a no-op and
+-- keeps two forges from colliding. forge_id '' is the default forge.
 CREATE TABLE delivery (
   id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  delivery_guid text        NOT NULL UNIQUE,
+  forge_id      text        NOT NULL DEFAULT '',
+  delivery_guid text        NOT NULL,
   event         text        NOT NULL,
   action        text,
   repo          text,
   payload       jsonb       NOT NULL DEFAULT '{}'::jsonb,
-  received_at   timestamptz NOT NULL DEFAULT now()
+  received_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (forge_id, delivery_guid)
 );
 
 -- Retention sweeps delete old deliveries in batches by age.
@@ -19,11 +23,13 @@ CREATE INDEX delivery_received_at ON delivery (received_at);
 --
 -- thread_key is the concurrency key and is written at insert; nothing derives
 -- it from dedupe_key. attempts counts the retry budget spent and can be
--- refunded; lease_seq counts claims, only ever grows, and together with
--- claimed_by fences every write a holder makes. requeues counts how often the
--- job went back to the queue with its attempt refunded, so "not now" cannot
--- repeat for ever. claim_token identifies one claim call so a claim
--- interrupted by a connection loss is found again instead of being repeated.
+-- refunded, so it is not a fence. lease_token is: a fresh unguessable value
+-- per claim that every write by the holder must present; it is cleared when a
+-- lease is taken away (reaped, superseded) and kept when the holder gives the
+-- lease up, which also lets a claim or a release interrupted by a connection
+-- loss be recognised instead of repeated. requeues counts how often the job
+-- went back to the queue with its attempt refunded, so "not now" cannot
+-- repeat for ever.
 --
 -- kind is deliberately not constrained here: a new kind ships with the code
 -- that handles it, and a worker only claims the kinds it knows.
@@ -36,11 +42,10 @@ CREATE TABLE job (
   state            text        NOT NULL DEFAULT 'queued'
                                CHECK (state IN ('queued', 'claimed', 'done', 'failed')),
   attempts         integer     NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-  lease_seq        integer     NOT NULL DEFAULT 0,
   requeues         integer     NOT NULL DEFAULT 0 CHECK (requeues >= 0),
   available_at     timestamptz NOT NULL DEFAULT now(),
   claimed_by       text,
-  claim_token      uuid,
+  lease_token      text,
   claimed_at       timestamptz,
   heartbeat_at     timestamptz,
   last_activity_at timestamptz,
@@ -66,7 +71,7 @@ CREATE INDEX job_queued_fifo ON job (id) WHERE state = 'queued';
 CREATE INDEX job_thread_state ON job (thread_key, state);
 
 -- Finding the row a claim call produced, when its answer was lost.
-CREATE INDEX job_claim_token ON job (claim_token) WHERE state = 'claimed';
+CREATE INDEX job_lease_token ON job (lease_token) WHERE state = 'claimed';
 
 -- Retention sweeps delete finished jobs in batches by age.
 CREATE INDEX job_finished_at ON job (finished_at) WHERE state IN ('done', 'failed');

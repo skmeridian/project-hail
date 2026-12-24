@@ -1,11 +1,11 @@
 import { FakeClock } from "../fakes/clock.js";
-import { FakeJobStore } from "../fakes/jobStore.js";
+import { MemoryJobStore } from "../fakes/memoryJobStore.js";
 import { jobStoreSuite } from "./suites/jobStore.suite.js";
 
-jobStoreSuite("FakeJobStore", (options) => {
+jobStoreSuite("MemoryJobStore", (options) => {
   const clock = new FakeClock();
   return Promise.resolve({
-    store: new FakeJobStore(clock, options),
+    store: new MemoryJobStore(clock, options),
     now: () => clock.now(),
     age: (seconds) => {
       clock.advance(seconds * 1000);

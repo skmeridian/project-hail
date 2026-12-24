@@ -11,17 +11,20 @@
 
 Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)). Implemented so far:
 
-| File                         | What it provides                                                                                                   |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `db.ts`, `dbErrors.ts`       | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe) |
+| File                         | What it provides                                                                                                     |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `db.ts`, `dbErrors.ts`       | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe)  |
 | `migrate.ts`                 | The migration runner: every file in `migrations/`, numeric order, one transaction per file, safe to run concurrently |
-| `queue.ts`, `queueSql.ts`    | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping            |
-| `jobRow.ts`, `storeTypes.ts` | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                |
+| `queue.ts`, `queueSql.ts`    | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping             |
+| `jobRow.ts`, `storeTypes.ts` | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                 |
 
 Queue rules worth knowing before changing the SQL:
 
 - One claimed job per thread is enforced by a partial unique index. A claimer that loses a race is told by the index and looks again.
-- A lease is `(job id, worker id, claim counter)`. The counter only grows, so a holder that was reaped or superseded can never write again, even if the same worker claims the job again.
+- A lease carries a token generated fresh for each claim, and every write by the holder presents it. A holder that was reaped or superseded can never write again, even if the same worker claims the job again with the same attempt number.
 - All times are the database's clock.
 - A write is re-sent after a connection loss only when sending it twice cannot apply it twice. `claim` carries a token so an interrupted claim is found again instead of repeated.
-- `finish` can enqueue follow-up jobs in the same transaction, so a job never ends leaving its thread with nothing queued.
+- `finish` enqueues follow-up jobs in the same transaction, so a job never ends leaving its thread with nothing queued.
+- Only an outcome of kind `failed` ends a row in state `failed`; superseded and ignored jobs end `done` with the typed outcome saying why.
+- Enqueueing onto a queued twin merges payloads per kind and never drops a field the newer payload lacks.
+- "Not now" re-queues refund the attempt but are counted and bounded per job.

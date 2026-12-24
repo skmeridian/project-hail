@@ -1,9 +1,10 @@
 import { isJobKind } from "./types.js";
-import type { ClaimedJob, Job, JobState, JsonObject, Outcome, OutcomeBlocker } from "./types.js";
+import type { ClaimedJob, Job, JobState, JsonObject, Lease, Outcome } from "./types.js";
+import type { OutcomeBlocker } from "./types.js";
 
 /** The column list every job read uses, so a row always maps the same way. */
 export const JOB_COLUMNS = `
-  id::text AS id, kind, dedupe_key, thread_key, payload, state, attempts, lease_seq,
+  id::text AS id, kind, dedupe_key, thread_key, payload, state, attempts, lease_token,
   available_at, claimed_by, claimed_at, heartbeat_at, last_activity_at, finished_at,
   error, outcome, delivery_id, created_at`;
 
@@ -16,7 +17,7 @@ export interface JobRow {
   readonly payload: unknown;
   readonly state: JobState;
   readonly attempts: number;
-  readonly lease_seq: number;
+  readonly lease_token: string | null;
   readonly available_at: Date;
   readonly claimed_by: string | null;
   readonly claimed_at: Date | null;
@@ -103,14 +104,32 @@ export function rowToJob(row: JobRow): Job | null {
 
 /**
  * Builds the claimed job and its fenced lease from the row a claim returned.
- * The lease carries the row's claim counter, which only ever grows, so a
- * lease from an earlier claim can never match a later one, even one made by
- * the same worker after the attempt was refunded.
+ * The lease carries the token generated for this claim, so a lease from an
+ * earlier claim can never match a later one, even one made by the same worker
+ * after the attempt was refunded.
  */
 export function rowToClaimed(row: JobRow): ClaimedJob | null {
   const job = rowToJob(row);
-  if (job === null || row.claimed_by === null) return null;
-  return { job, lease: { jobId: row.id, workerId: row.claimed_by, attempt: row.lease_seq } };
+  if (job === null || row.claimed_by === null || row.lease_token === null) return null;
+  return {
+    job,
+    lease: {
+      jobId: row.id,
+      workerId: row.claimed_by,
+      attempt: row.attempts,
+      token: row.lease_token,
+    },
+  };
+}
+
+/**
+ * The parameters of the lease fence, or null for a lease that can match no
+ * row: a malformed job id, or no token. This store issues a token with every
+ * claim, so a lease without one is never honoured.
+ */
+export function fenceParams(lease: Lease): readonly [string, string, string] | null {
+  if (!isJobId(lease.jobId) || lease.token === undefined || lease.token === "") return null;
+  return [lease.jobId, lease.workerId, lease.token];
 }
 
 /** True when `value` can be a job id (a decimal integer); anything else matches no row. */
@@ -157,7 +176,11 @@ export function requeueLimitOutcome(lastReason: string, limit: number): Outcome 
   };
 }
 
-/** The queue state a finished job lands in: only `done` and `ignored` count as done. */
+/**
+ * The queue state a finished job lands in. Only an outcome of kind `failed`
+ * is a `failed` row: a superseded or ignored job did nothing wrong, so it
+ * ends `done` and the typed outcome says why.
+ */
 export function terminalState(outcome: Outcome): Extract<JobState, "done" | "failed"> {
-  return outcome.kind === "done" || outcome.kind === "ignored" ? "done" : "failed";
+  return outcome.kind === "failed" ? "failed" : "done";
 }

@@ -5,14 +5,9 @@ import {
   terminalState,
   twinOutcome,
 } from "../../src/core/jobRow.js";
-import { DEFAULT_MAX_REQUEUES, mergePayloadShallow } from "../../src/core/storeTypes.js";
-import type {
-  JobStoreExt,
-  JobStoreOptions,
-  PayloadMergeByKind,
-  RequeueResult,
-} from "../../src/core/storeTypes.js";
-import { JOB_KINDS } from "../../src/core/types.js";
+import { DEFAULT_MAX_REQUEUES } from "../../src/core/storeTypes.js";
+import type { JobStoreExt, JobStoreOptions, RequeueResult } from "../../src/core/storeTypes.js";
+import { JOB_KINDS, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import type {
   ClaimOptions,
   ClaimedJob,
@@ -29,35 +24,39 @@ import type {
   NewDelivery,
   NewJob,
   Outcome,
+  PayloadMergers,
   QueueStats,
   ReapResult,
   RequeueOptions,
+  SupersedeGuard,
 } from "../../src/core/types.js";
 
 /** A job as the fake holds it: the public row plus the counters the store keeps to itself. */
 interface Row {
   job: Job;
-  leaseSeq: number;
+  /** The token of the current claim; null once the lease was taken away. */
+  token: string | null;
   requeues: number;
 }
 
 /**
  * The job queue in memory, with the same rules as the Postgres store: one
- * queued row per dedupe key, one claimed row per thread, fenced leases with a
- * claim counter that only grows, twin-aware re-queues, bounded "not now".
+ * queued row per dedupe key, one claimed row per thread, leases fenced by a
+ * fresh token per claim, twin-aware re-queues, bounded "not now".
  * It runs the same behavioural suite as the Postgres store. Time comes from
  * the injected clock.
  */
-export class FakeJobStore implements JobStoreExt {
+export class MemoryJobStore implements JobStoreExt {
   /** Recorded deliveries, in arrival order, for assertions. */
   readonly deliveries: Delivery[] = [];
   private readonly rows: Row[] = [];
   private nextId = 1;
-  private readonly merges: PayloadMergeByKind;
+  private nextToken = 1;
+  private readonly merges: PayloadMergers;
   private readonly maxRequeues: number;
 
   constructor(
-    private readonly clock: Clock,
+    private readonly clock: Pick<Clock, "now">,
     options: JobStoreOptions = {},
   ) {
     this.merges = options.payloadMerge ?? {};
@@ -65,7 +64,11 @@ export class FakeJobStore implements JobStoreExt {
   }
 
   ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult> {
-    if (this.deliveries.some((seen) => seen.deliveryId === delivery.deliveryId)) {
+    const forgeId = delivery.forgeId ?? "";
+    const known = this.deliveries.some(
+      (seen) => seen.deliveryId === delivery.deliveryId && (seen.forgeId ?? "") === forgeId,
+    );
+    if (known) {
       return Promise.resolve({ duplicate: true, deliveryId: delivery.deliveryId, jobs: [] });
     }
     this.deliveries.push({ ...delivery, receivedAt: this.clock.now() });
@@ -107,7 +110,9 @@ export class FakeJobStore implements JobStoreExt {
     const row = runnable.find(({ job }) => priority.includes(job.threadKey)) ?? runnable[0];
     if (row === undefined) return Promise.resolve(null);
     const at = this.clock.now();
-    row.leaseSeq += 1;
+    const token = `lease-${String(this.nextToken)}`;
+    this.nextToken += 1;
+    row.token = token;
     row.job = {
       ...row.job,
       state: "claimed",
@@ -119,20 +124,32 @@ export class FakeJobStore implements JobStoreExt {
     };
     return Promise.resolve({
       job: row.job,
-      lease: { jobId: row.job.id, workerId: options.workerId, attempt: row.leaseSeq },
+      lease: { jobId: row.job.id, workerId: options.workerId, attempt: row.job.attempts, token },
     });
   }
 
   heartbeat(lease: Lease, activityAt?: Date): Promise<boolean> {
     const row = this.held(lease);
     if (row === undefined) return Promise.resolve(false);
-    const previous = row.job.lastActivityAt;
-    const lastActivityAt =
-      activityAt !== undefined && (previous === null || previous < activityAt)
-        ? activityAt
-        : previous;
-    row.job = { ...row.job, heartbeatAt: this.clock.now(), lastActivityAt };
+    const now = this.clock.now();
+    let lastActivityAt = row.job.lastActivityAt;
+    if (activityAt !== undefined) {
+      // Clamp to [claim, now], and never move backwards.
+      const floor = (lastActivityAt ?? row.job.claimedAt ?? now).getTime();
+      const claimedAt = (row.job.claimedAt ?? now).getTime();
+      const clamped = Math.min(Math.max(activityAt.getTime(), claimedAt), now.getTime());
+      lastActivityAt = new Date(Math.max(floor, clamped));
+    }
+    row.job = { ...row.job, heartbeatAt: now, lastActivityAt };
     return Promise.resolve(true);
+  }
+
+  finishWithFollowUps(
+    lease: Lease,
+    outcome: Outcome,
+    followUps: readonly NewJob[],
+  ): Promise<boolean> {
+    return this.finish(lease, outcome, followUps);
   }
 
   finish(lease: Lease, outcome: Outcome, followUps: readonly NewJob[] = []): Promise<boolean> {
@@ -175,10 +192,17 @@ export class FakeJobStore implements JobStoreExt {
     return Promise.resolve("requeued");
   }
 
-  supersede(jobId: string, reason: string): Promise<boolean> {
-    const row = this.rows.find(({ job }) => job.id === jobId && job.state === "claimed");
+  supersede(jobId: string, reason: string, expected: SupersedeGuard = {}): Promise<boolean> {
+    const row = this.rows.find(
+      ({ job, token }) =>
+        job.id === jobId &&
+        job.state === "claimed" &&
+        (expected.attempt === undefined || expected.attempt === job.attempts) &&
+        (expected.token === undefined || expected.token === token) &&
+        (expected.workerId === undefined || expected.workerId === job.claimedBy),
+    );
     if (row === undefined) return Promise.resolve(false);
-    row.leaseSeq += 1;
+    row.token = null;
     this.end(row, supersededOutcome(reason));
     return Promise.resolve(true);
   }
@@ -261,7 +285,7 @@ export class FakeJobStore implements JobStoreExt {
     const at = availableAt ?? job.availableAt ?? this.clock.now();
     const twin = this.queuedTwin(job.dedupeKey);
     if (twin !== undefined) {
-      const merge = this.merges[job.kind] ?? mergePayloadShallow;
+      const merge = this.merges[job.kind] ?? mergePayloadKeepingMissing;
       twin.job = {
         ...twin.job,
         payload: merge(twin.job.payload, job.payload),
@@ -273,7 +297,7 @@ export class FakeJobStore implements JobStoreExt {
     const id = String(this.nextId);
     this.nextId += 1;
     this.rows.push({
-      leaseSeq: 0,
+      token: null,
       requeues: 0,
       job: {
         id,
@@ -305,7 +329,8 @@ export class FakeJobStore implements JobStoreExt {
         row.job.id === lease.jobId &&
         row.job.state === "claimed" &&
         row.job.claimedBy === lease.workerId &&
-        row.leaseSeq === lease.attempt,
+        row.token !== null &&
+        row.token === lease.token,
     );
   }
 
@@ -335,7 +360,7 @@ export class FakeJobStore implements JobStoreExt {
     const superseded: string[] = [];
     for (const row of this.rows) {
       if (row.job.state !== "claimed" || !isStale(row)) continue;
-      row.leaseSeq += 1;
+      row.token = null;
       if (this.queuedTwin(row.job.dedupeKey) !== undefined) {
         this.end(row, twinOutcome());
         superseded.push(row.job.id);
