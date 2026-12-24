@@ -93,8 +93,19 @@ export interface EffectStore {
   has(threadKey: string, kind: string, key: string): Promise<boolean>;
 
   /**
-   * Records an effect that happened outside {@link once} (for example one
-   * recovered from a marker). @returns true when newly recorded, false when it already existed.
+   * Records, as `confirmed`, an effect that happened outside {@link once}:
+   * one the caller has just proved by reading the forge (the comment exists,
+   * the merge happened).
+   *
+   * The table is the record; a marker in a comment is not. A marker is text
+   * on the pull request and anyone who can comment can write one, so a marker
+   * alone never justifies this call. Evidence found through a marker counts
+   * only when BOTH hold: the forge reports the bot's own account id (not a
+   * login, which can be imitated or renamed) as the author and last editor of
+   * the comment that carries it, and the comment was re-read from the forge
+   * in this job, not taken from an event payload.
+   *
+   * @returns true when newly recorded, false when it already existed.
    */
   record(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<boolean>;
 }

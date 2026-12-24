@@ -198,7 +198,7 @@ export function createPullRequestReads(client: BitbucketClient): PullRequestRead
     async files(pr) {
       return (await diffstat(pr)).map(toChangedFile);
     },
-    diff(pr) {
+    async diff(pr) {
       return client.getText(`${prPath(options, pr)}/diff`, pr.repo);
     },
   };

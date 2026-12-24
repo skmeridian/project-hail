@@ -176,6 +176,11 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         assert.deepEqual([...pr.labels], caps.labels ? [...CONFORMANCE.open.labels] : []);
         assert.notEqual(pr.hostId, "");
         assert.ok(pr.url.startsWith(host.instance), "the url is on this instance");
+        assert.notEqual(pr.inMergeQueue, true);
+        // Nobody edited the body: a forge with edit history says so, any other says nothing.
+        if (pr.bodyLastEditor !== undefined && pr.bodyLastEditor !== null) {
+          assert.equal(pr.bodyLastEditor.login, CONFORMANCE.open.author);
+        }
       });
 
       it("throws not_found for a missing pull request instead of returning a default", async () => {
@@ -222,7 +227,10 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
 
       it("reports mergeability without guessing", async () => {
         const { host, open } = await setup();
-        assert.equal((await host.prs.mergeability(open)).conflicts, "none");
+        const mergeability = await host.prs.mergeability(open);
+        assert.equal(mergeability.conflicts, "none");
+        assert.notEqual(mergeability.draft, true, "the pull request is not a draft");
+        assert.notEqual(mergeability.inMergeQueue, true, "the pull request is not queued");
       });
     });
 
@@ -272,6 +280,10 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         const runs = await host.checks.atCommit(repo, CONFORMANCE.open.headSha);
         const byName = new Map(runs.map((run) => [run.name, run]));
         assert.equal(byName.size, runs.length, "one result per name");
+        for (const run of runs) {
+          const stated = run.headSha ?? CONFORMANCE.open.headSha;
+          assert.equal(stated, CONFORMANCE.open.headSha, "a result is for the commit asked about");
+        }
         if (!caps.checks) return;
         assert.equal(byName.get("ci")?.status, "completed");
         assert.equal(byName.get("ci")?.conclusion, "success");

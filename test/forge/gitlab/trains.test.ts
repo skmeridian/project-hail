@@ -4,7 +4,8 @@ import { describe, it } from "node:test";
 import { createGitLabApi } from "../../../src/forge/gitlab/api.js";
 import { createGitLabCodeHost } from "../../../src/forge/gitlab/codeHost.js";
 import { createGitLabTokenProvider } from "../../../src/forge/gitlab/tokens.js";
-import { gitlabMergeTrains, gitlabPipelines, tailBytes } from "../../../src/forge/gitlab/trains.js";
+import { gitlabMergeTrains, gitlabPipelineReruns } from "../../../src/forge/gitlab/trains.js";
+import { gitlabPipelines, tailBytes } from "../../../src/forge/gitlab/trains.js";
 import { HostError } from "../../../src/forge/types.js";
 import { MR, PROJECT, SHA_A, mergeRequest, pr, repo } from "./fixtures.js";
 import { StubTransport, ok, okText } from "./stubTransport.js";
@@ -135,7 +136,8 @@ describe("gitlab pipelines", () => {
   it("retries a pipeline and tolerates a retry already under way", async () => {
     const path = `${PROJECT}/pipelines/88/retry`;
     const transport = new StubTransport().on("POST", path, ok({}, {}, 201));
-    const ci = gitlabPipelines(apiOver(transport));
+    const ci = gitlabPipelineReruns(apiOver(transport));
+    assert.equal("rerun" in gitlabPipelines(apiOver(transport)), false);
     await ci.rerun(repo, "88");
     transport.on("POST", path, new HostError("conflict", "running", 409));
     await ci.rerun(repo, "88");

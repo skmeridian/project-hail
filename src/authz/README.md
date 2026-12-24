@@ -9,7 +9,8 @@
 - **Deny by default.** With no configuration nobody holds a role, and role `none` is refused for every action. No setting can open an action to everyone.
 - **Roles come from positive reads only:** explicit login lists, the forge's permission level and team membership. Never a display name, an e-mail address or an association string from an event payload. An unreadable source grants nothing.
 - **Roles are read at act time.** A decision uses what the sources say now, not what they said when a comment was written.
-- **Decisions are pure functions.** The only IO is the thin role reader, which turns a failed read into an unreadable fact.
+- **Decisions are pure functions.** IO is limited to the thin role reader, which turns a failed read into an unreadable fact, and the two Postgres stores.
+- **The audit trail is append-only.** The table itself refuses updates and deletes; only the retention prune removes rows.
 - **Comment text is untrusted.** It is searched for a command tag and never interpreted otherwise.
 
 | File            | What it provides                                                                |
@@ -23,4 +24,6 @@
 
 `PermissionLookup` is an optional forge capability declared here. No adapter implements it yet; until one does, the forge-permission and team sources are reported unreadable and grant nothing.
 
-Status: pure decisions and the role reader are implemented and unit-tested. Nothing calls them yet.
+The operator guide is [docs/authorization.md](../../docs/authorization.md).
+
+Status: the decisions, the role reader and the stores are implemented and tested (the stores against real Postgres). Nothing calls them yet: the pipeline, the CLI and the configuration schema adopt them in later changes.

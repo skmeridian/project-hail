@@ -16,6 +16,8 @@ export interface SessionInit {
   readonly effort?: string;
   /** The credential value, already read from the one variable the request names. */
   readonly apiKey?: string;
+  /** The HTTP boundary for this run. Defaults to the context's own. */
+  readonly fetch?: typeof fetch;
   readonly now?: () => Date;
 }
 
@@ -107,7 +109,7 @@ export class ModelSession {
           ...(this.init.effort === undefined ? {} : { effort: this.init.effort }),
         },
         {
-          fetch: context.fetch,
+          fetch: this.init.fetch ?? context.fetch,
           signal: context.signal,
           ...(this.init.apiKey === undefined ? {} : { apiKey: this.init.apiKey }),
           ...(this.init.now === undefined ? {} : { now: this.init.now }),

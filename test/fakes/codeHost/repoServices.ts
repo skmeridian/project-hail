@@ -1,7 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 
-import { HostError } from "../../../src/forge/types.js";
-import type { Checks, CiPipelines, Comments, EditHistory } from "../../../src/forge/types.js";
+import { HostError, singleHeader } from "../../../src/forge/types.js";
+import type { Checks, CiPipelines, CiReruns } from "../../../src/forge/types.js";
+import type { Comments, EditHistory } from "../../../src/forge/types.js";
 import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
 import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
 import { copy, settled } from "./world.js";
@@ -20,6 +21,7 @@ export function fakeComments(world: World): Comments {
         author: world.actor(options?.as),
         body,
         createdAt: world.now(),
+        ...(world.config.capabilities.editHistory ? { lastEditor: null } : {}),
       };
       world.commentsOf(target).push(comment);
       return Promise.resolve(copy(comment));
@@ -262,7 +264,7 @@ export function fakeRepoGraph(world: World): RepoGraph {
   });
 }
 
-/** CI runs and failure logs from seeded data. `rerun` puts the run back in progress. */
+/** CI runs and failure logs from seeded data. Read-only. */
 export function fakeCiPipelines(world: World): CiPipelines {
   return settled<CiPipelines>({
     list: (repo, filter) => {
@@ -283,8 +285,14 @@ export function fakeCiPipelines(world: World): CiPipelines {
         bytes.length <= maxBytes ? log : bytes.subarray(bytes.length - maxBytes).toString("utf8"),
       );
     },
+  });
+}
+
+/** The CI write capability: `rerun` puts the run back in the queue. */
+export function fakeCiReruns(world: World): CiReruns {
+  return settled<CiReruns>({
     rerun: (repo, runId, options) => {
-      world.enter("ci.rerun", repo, runId, options);
+      world.enter("ciReruns.rerun", repo, runId, options);
       const runs = world.repo(repo).pipelines;
       const index = runs.findIndex((run) => run.id === runId);
       const run = runs[index];
@@ -329,7 +337,8 @@ export function fakeEditHistory(world: World): EditHistory {
 export function fakeWebhookSource(world: World): WebhookSource {
   return {
     verify: (_rawBody, headers) => {
-      const given = Buffer.from(headers[FAKE_WEBHOOK_HEADER] ?? "", "utf8");
+      // A header sent twice is refused: there is no safe choice of which value to check.
+      const given = Buffer.from(singleHeader(headers, FAKE_WEBHOOK_HEADER) ?? "", "utf8");
       const wanted = Buffer.from(world.config.webhookSecret, "utf8");
       return given.length === wanted.length && timingSafeEqual(given, wanted);
     },
