@@ -1,0 +1,184 @@
+import type {
+  Actor,
+  ApprovalSummary,
+  ChangedFile,
+  CheckRun,
+  Comment,
+  ForgeIdentity,
+} from "./domain.js";
+import type {
+  Issue,
+  IssueRef,
+  MergeMethod,
+  Mergeability,
+  PrRef,
+  PrSize,
+  PrState,
+} from "./domain.js";
+import type {
+  PullRequest,
+  RateBudget,
+  RepoRef,
+  Review,
+  ReviewThread,
+  Sha,
+  Target,
+} from "./domain.js";
+
+/** Filter for {@link PullRequests.list}. */
+export interface PrFilter {
+  readonly state?: PrState | "all";
+  readonly headBranch?: string;
+  readonly baseBranch?: string;
+  readonly label?: string;
+  /** Only pull requests updated at or after this time (used by polling ingest). */
+  readonly updatedSince?: string;
+}
+
+/** Options for {@link PullRequests.merge}. */
+export interface MergeOptions {
+  readonly method: MergeMethod;
+  /** Mandatory. The merge happens only if the head is still this commit. */
+  readonly expectedHead: Sha;
+  readonly deleteBranch?: boolean;
+}
+
+/** Pull request reads and writes. Every read throws `HostError` rather than guess. */
+export interface PullRequests {
+  get(pr: PrRef): Promise<PullRequest>;
+  /** Returns every match or throws `HostError("truncated")`; adapters paginate internally. */
+  list(repo: RepoRef, filter?: PrFilter): Promise<PullRequest[]>;
+  mergeability(pr: PrRef): Promise<Mergeability>;
+  size(pr: PrRef): Promise<PrSize>;
+  /** Every changed file, or `truncated`. */
+  files(pr: PrRef): Promise<ChangedFile[]>;
+  /** The unified diff of the pull request. */
+  diff(pr: PrRef): Promise<string>;
+  create(
+    repo: RepoRef,
+    input: { head: string; base: string; title: string; body: string; draft?: boolean },
+  ): Promise<PullRequest>;
+  update(pr: PrRef, patch: { title?: string; body?: string; baseBranch?: string }): Promise<void>;
+  /** Forges with title-prefix drafts rewrite the title. Throws `unsupported` where drafts do not exist. */
+  setDraft(pr: PrRef, draft: boolean): Promise<void>;
+  /**
+   * Merges only if the head is still `expectedHead`; otherwise throws
+   * `HostError("head_moved")`. Where the forge has no native guard the adapter
+   * re-reads the head immediately before and verifies the merged commit after.
+   */
+  merge(pr: PrRef, options: MergeOptions): Promise<{ mergeCommit?: Sha }>;
+}
+
+/** Conversation comments. */
+export interface Comments {
+  /** Posts a comment. The caller has already passed `body` through the outbound guard. */
+  post(target: Target, body: string, options?: { as?: ForgeIdentity }): Promise<Comment>;
+  /** Every comment (optionally since a time), oldest first, or `truncated`. */
+  list(target: Target, options?: { since?: string }): Promise<Comment[]>;
+  /** One comment, or null when it is gone. */
+  get(repo: RepoRef, commentId: string, target?: Target): Promise<Comment | null>;
+}
+
+/** Labels. Absent from a `CodeHost` whose forge has no pull request labels. */
+export interface Labels {
+  list(target: Target): Promise<string[]>;
+  /** Idempotent: adding a present label is not an error. */
+  add(target: Target, labels: readonly string[]): Promise<void>;
+  /** Idempotent: removing an absent label is not an error. */
+  remove(target: Target, labels: readonly string[]): Promise<void>;
+  ensure(
+    repo: RepoRef,
+    label: { name: string; color: string; description?: string },
+  ): Promise<"exists" | "created">;
+}
+
+/** Reviews and approvals. */
+export interface Reviews {
+  list(pr: PrRef): Promise<Review[]>;
+  /** Approves as the bot. With `expectedHead` the approval is refused (`head_moved`) if the head differs. */
+  approve(pr: PrRef, body: string, options?: { expectedHead?: Sha }): Promise<void>;
+  /** The forge's verdict and each approver's record, with the commit each applied to when known. */
+  approvals(pr: PrRef): Promise<ApprovalSummary>;
+  /** Asks accounts to review. Optional: absent where the forge has no reviewer requests. */
+  requestReview?(
+    pr: PrRef,
+    logins: readonly string[],
+    options?: { as?: ForgeIdentity },
+  ): Promise<void>;
+}
+
+/** Review threads. */
+export interface ReviewThreads {
+  /** Every thread, or `truncated`. A partial list would let an unresolved thread go unseen. */
+  list(pr: PrRef): Promise<ReviewThread[]>;
+  /** Replies in a thread. Resolves only once the reply is visible to others. */
+  reply(pr: PrRef, threadId: string, body: string): Promise<void>;
+  /**
+   * Marks a thread resolved or unresolved. Optional: absent where
+   * `capabilities.threadResolve` is false; the host then records resolution itself.
+   */
+  setResolved?(pr: PrRef, threadId: string, resolved: boolean): Promise<void>;
+}
+
+/** Check results. */
+export interface Checks {
+  /** The current result per check name at a commit; superseded attempts are the adapter's problem. */
+  atCommit(repo: RepoRef, sha: Sha): Promise<CheckRun[]>;
+}
+
+/** Issues. Needed only by the planned issue-to-pull-request builder. */
+export interface Issues {
+  get(issue: IssueRef): Promise<Issue | null>;
+  list(
+    repo: RepoRef,
+    filter?: { state?: "open" | "closed" | "all"; labels?: readonly string[] },
+  ): Promise<Issue[]>;
+  create(
+    repo: RepoRef,
+    input: { title: string; body: string; labels?: readonly string[] },
+  ): Promise<Issue>;
+  update(
+    issue: IssueRef,
+    patch: { title?: string; body?: string; state?: "open" | "closed" },
+  ): Promise<void>;
+}
+
+/** Something a web URL can be built for. */
+export type WebTarget =
+  | Target
+  | { readonly kind: "commit"; readonly repo: RepoRef; readonly sha: Sha }
+  | { readonly kind: "repo"; readonly repo: RepoRef };
+
+/** Repository facts and URL building. */
+export interface RepoMeta {
+  defaultBranch(repo: RepoRef): Promise<string>;
+  /** Head commit of a branch, or null when the branch does not exist. */
+  branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;
+  /** Deletes a branch. The caller has already checked that no open pull request targets it. */
+  deleteBranch(repo: RepoRef, branch: string): Promise<void>;
+  /** HTTPS clone URL with no credentials in it. */
+  cloneUrl(repo: RepoRef): string;
+  /** The fetchable ref for a pull request head, or null when the branch itself must be fetched. */
+  prHeadRefspec(pr: PrRef): string | null;
+  webUrl(target: WebTarget): string;
+}
+
+/** Credentials for `git` over HTTPS, handed to the child through its environment, never placed in a URL. */
+export interface GitCredentials {
+  readonly username: string;
+  readonly password: string;
+  readonly expiresAt?: Date;
+}
+
+/** Who the bot is on this forge, and credentials derived from that identity. */
+export interface Identity {
+  whoami(as?: ForgeIdentity): Promise<Actor>;
+  /** True for the bot's own account in any spelling the forge uses. */
+  isSelf(login: string): boolean;
+  /** True for accounts the forge knows to be automation. */
+  isBotAccount(actor: Actor): boolean;
+  /** Short-lived where the forge supports it. Used only by the host; agents never receive these. */
+  gitCredentials(repo: RepoRef, as?: ForgeIdentity): Promise<GitCredentials>;
+  /** Empty array when the forge reports no budget. */
+  rateBudget(repo?: RepoRef): Promise<RateBudget[]>;
+}

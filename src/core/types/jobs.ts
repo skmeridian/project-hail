@@ -1,0 +1,237 @@
+import type { JsonObject } from "./json.js";
+
+/**
+ * Every job kind the queue accepts. The names are a stable contract (they are
+ * stored in rows and appear in dedupe keys and log events): add, never rename.
+ */
+export const JOB_KINDS = [
+  "comment",
+  "review",
+  "pr.opened",
+  "pr.synchronize",
+  "pr.closed",
+  "pr.reopened",
+  "pr.edited",
+  "pr.labeled",
+  "pr.unlabeled",
+  "push",
+  "check_suite",
+  "workflow_run",
+  "run.fixer",
+  "run.internal-review",
+  "run.external-review",
+  "run.merge",
+  "run.resolve-conflict",
+  "run.update-branch",
+  "run.cleanup-workspace",
+  "reconcile.repo",
+] as const;
+
+/** One of {@link JOB_KINDS}. */
+export type JobKind = (typeof JOB_KINDS)[number];
+
+/** Narrows an arbitrary string (a row value, a CLI argument) to a known job kind. */
+export function isJobKind(value: string): value is JobKind {
+  return (JOB_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Queue states. `queued` waits for a claim, `claimed` is leased to one worker,
+ * `done` and `failed` are terminal. There is no other state: a retry is a
+ * `queued` row with a later `availableAt`.
+ */
+export type JobState = "queued" | "claimed" | "done" | "failed";
+
+/**
+ * What a job needs from the machine that runs it. `workspace` means a local
+ * checkout and `git`; `agent` means an agent runner can be started there.
+ * A job with no needs is a "short" job: it uses only Postgres and the code
+ * host API, needs no file system, and must fit a serverless time limit.
+ */
+export type JobNeed = "workspace" | "agent";
+
+/**
+ * Needs per job kind. A worker claims only kinds whose needs it can satisfy
+ * (see {@link canRun}), which is what lets short jobs run in a serverless
+ * function while agent jobs run where a workspace and a runner exist.
+ */
+export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
+  comment: [],
+  review: [],
+  "pr.opened": [],
+  "pr.synchronize": [],
+  "pr.closed": [],
+  "pr.reopened": [],
+  "pr.edited": [],
+  "pr.labeled": [],
+  "pr.unlabeled": [],
+  push: [],
+  check_suite: [],
+  workflow_run: [],
+  "run.fixer": ["workspace", "agent"],
+  "run.internal-review": ["workspace", "agent"],
+  "run.external-review": [],
+  "run.merge": [],
+  "run.resolve-conflict": ["workspace", "agent"],
+  "run.update-branch": ["workspace"],
+  "run.cleanup-workspace": ["workspace"],
+  "reconcile.repo": [],
+};
+
+/**
+ * Kinds that start an agent and may therefore run for a long time. The worker
+ * caps these separately so a full long lane never starves short jobs.
+ * Derived from {@link JOB_NEEDS}; never maintained by hand.
+ */
+export const LONG_KINDS: ReadonlySet<JobKind> = new Set(
+  JOB_KINDS.filter((kind) => JOB_NEEDS[kind].includes("agent")),
+);
+
+/** True when a worker offering `capabilities` can run `kind`: every need is offered. */
+export function canRun(kind: JobKind, capabilities: ReadonlySet<JobNeed>): boolean {
+  return JOB_NEEDS[kind].every((need) => capabilities.has(need));
+}
+
+/**
+ * The kinds a worker with `capabilities` may claim, in {@link JOB_KINDS}
+ * order. Pass the result as `includeKinds` to `JobStore.claim` so a worker
+ * never claims a job it cannot run.
+ */
+export function kindsRunnableWith(capabilities: ReadonlySet<JobNeed>): JobKind[] {
+  return JOB_KINDS.filter((kind) => canRun(kind, capabilities));
+}
+
+/**
+ * How a finished job ended. This is data, stored in the `outcome` column; it
+ * is never encoded in or parsed back out of the human-readable `error` text.
+ *
+ * - `done`: the handler did its work.
+ * - `failed`: the handler could not do its work and will not be retried.
+ * - `superseded`: newer work replaced this job; nothing is wrong and no notice is posted.
+ * - `ignored`: a rule decided there was nothing to do (consent absent, duplicate event).
+ */
+export type OutcomeKind = "done" | "failed" | "superseded" | "ignored";
+
+/** A machine-readable reason a job stopped short, mirrored from a gate blocker. */
+export interface OutcomeBlocker {
+  /** Stable identifier of the rule that blocked, such as `consent` or `checks-green`. */
+  readonly id: string;
+  /** Optional human-readable detail. Never contains secrets or raw untrusted text. */
+  readonly detail?: string;
+}
+
+/**
+ * The typed result every handler returns and the store persists.
+ * `summary` is one line for logs and `hail jobs`; `reason` is a stable
+ * lowercase code (`no-consent`, `head-moved`, `budget-exhausted`).
+ */
+export interface Outcome {
+  readonly kind: OutcomeKind;
+  readonly summary: string;
+  readonly reason?: string;
+  readonly blockers?: readonly OutcomeBlocker[];
+}
+
+/**
+ * A job row. `id` is the database identifier rendered as a string (a 64-bit
+ * integer does not fit a JavaScript number).
+ */
+export interface Job {
+  readonly id: string;
+  readonly kind: JobKind;
+  /** `<threadKey>:<kind>[:<discriminator>]`. Unique among `queued` rows. */
+  readonly dedupeKey: string;
+  /**
+   * The concurrency key: at most one job per `threadKey` is `claimed` at any
+   * time. It is a stored column, written at insert. Code must never derive it
+   * by splitting `dedupeKey`.
+   */
+  readonly threadKey: string;
+  readonly payload: JsonObject;
+  readonly state: JobState;
+  /** Number of claims so far. Together with `claimedBy` it fences the lease. */
+  readonly attempts: number;
+  readonly availableAt: Date;
+  readonly claimedBy: string | null;
+  readonly claimedAt: Date | null;
+  /** Last time the worker holding the lease proved it was alive. */
+  readonly heartbeatAt: Date | null;
+  /** Last time the work itself made progress (agent output); lets a hung handler be reaped. */
+  readonly lastActivityAt: Date | null;
+  readonly finishedAt: Date | null;
+  /** Human-readable failure text. Never parsed; see `outcome` for the typed result. */
+  readonly error: string | null;
+  readonly outcome: Outcome | null;
+  /** The delivery that produced this job, when it came from a webhook or a poll. */
+  readonly deliveryId: string | null;
+  readonly createdAt: Date;
+}
+
+/** Input for inserting a job. The store assigns the id, the state and the timestamps. */
+export interface NewJob {
+  readonly kind: JobKind;
+  readonly dedupeKey: string;
+  /** See {@link Job.threadKey}. For repository-level jobs this is the repository key. */
+  readonly threadKey: string;
+  readonly payload: JsonObject;
+  /** Earliest claim time. Omitted means now. */
+  readonly availableAt?: Date;
+  readonly deliveryId?: string;
+}
+
+/**
+ * One received webhook delivery (or one synthesised poll event).
+ * `deliveryId` is the code host's delivery identifier and is unique across
+ * the installation: an adapter for a non-default forge prefixes it with its
+ * forge id so two forges can never collide.
+ */
+export interface Delivery {
+  readonly deliveryId: string;
+  /** The code host's native event name, kept for diagnosis. */
+  readonly event: string;
+  readonly action: string | null;
+  /** Repository slug, or null for an event that names no repository. */
+  readonly repo: string | null;
+  /** The small normalised payload, not the raw body. */
+  readonly payload: JsonObject;
+  readonly receivedAt: Date;
+}
+
+/** Input for recording a delivery; the store stamps `receivedAt`. */
+export type NewDelivery = Omit<Delivery, "receivedAt">;
+
+/** Result of inserting one job. `created: false` means it merged into an existing queued row. */
+export interface EnqueueResult {
+  readonly jobId: string;
+  readonly created: boolean;
+}
+
+/**
+ * Result of {@link JobStore.ingest}. `duplicate: true` means the delivery id
+ * was already recorded and nothing was enqueued; the caller answers the
+ * sender with success either way.
+ */
+export interface IngestResult {
+  readonly duplicate: boolean;
+  readonly deliveryId: string;
+  readonly jobs: readonly EnqueueResult[];
+}
+
+/**
+ * A fenced lease on a claimed job. Every write a worker makes on behalf of a
+ * job presents its lease; the store applies the write only while `workerId`
+ * and `attempt` still match the row. A job that was reaped and claimed again
+ * therefore can never be finished, failed or re-queued by its old holder.
+ */
+export interface Lease {
+  readonly jobId: string;
+  readonly workerId: string;
+  /** The value of `attempts` this claim produced. */
+  readonly attempt: number;
+}
+
+/** A claimed job together with the lease that proves the claim. */
+export interface ClaimedJob {
+  readonly job: Job;
+  readonly lease: Lease;
+}

@@ -1,0 +1,130 @@
+import type { AuthMode, ChildEnvPlan } from "./auth.js";
+import type {
+  AgentEvent,
+  CapabilityProfile,
+  Enforcement,
+  FailureVerdict,
+  RunRequest,
+  UsageReport,
+} from "./run.js";
+
+/** Everything the host needs to start a CLI agent. Produced by a pure function of the request. */
+export interface LaunchPlan {
+  readonly command: string;
+  /** Passed as an argument array. Never joined into a shell command line. */
+  readonly args: readonly string[];
+  /** Delivered on stdin, which is then closed. Undefined closes stdin at once. */
+  readonly stdin?: string;
+  /** Files written under the scratch directory before the spawn (paths are relative to it). */
+  readonly files?: readonly { readonly path: string; readonly content: string }[];
+  /** The child environment, derived from the request's auth mode. */
+  readonly env: ChildEnvPlan;
+  /** Scratch-relative paths the adapter wants removed afterwards, beyond the scratch directory itself. */
+  readonly cleanup?: readonly string[];
+}
+
+/** How a process ended, plus access to files the plan said the agent would write. */
+export interface ExitInfo {
+  readonly exitCode: number | null;
+  /** Captured output, bounded by the process host. */
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly durationMs: number;
+  readonly timedOut: boolean;
+  readonly idleKilled: boolean;
+  readonly postFinalKilled: boolean;
+  /** Reads a scratch-relative file, or null when it does not exist. */
+  readFile(path: string): string | null;
+}
+
+/** Turns one run's output into events and a final answer. One parser per run; it may keep state. */
+export interface StreamParser {
+  /** One line of stdout, without its line ending (LF and CRLF are both stripped by the host). */
+  onStdout(line: string): AgentEvent[];
+  onStderr(line: string): AgentEvent[];
+  /** Called once after exit. An empty `finalMessage` means the agent gave no final answer. */
+  finish(exit: ExitInfo): { finalMessage: string; events?: AgentEvent[] };
+}
+
+/** Result of a cheap health probe. */
+export interface ProbeResult {
+  readonly ok: boolean;
+  readonly version?: string;
+  readonly detail?: string;
+}
+
+/** What every runner declares, whichever family it belongs to. */
+export interface RunnerInfo {
+  /** The runner id from configuration. */
+  readonly id: string;
+  /** Profiles this runner offers and how strongly each is enforced on this host. */
+  readonly profiles: Readonly<Partial<Record<CapabilityProfile, Enforcement>>>;
+  /** Auth modes this runner supports. */
+  readonly authModes: readonly AuthMode[];
+  /** Defaults from configuration; a request's own values win. */
+  readonly defaults: { readonly model?: string; readonly effort?: string };
+  /** True for a local endpoint: no usage breaker applies and "not loaded" is transient. */
+  readonly local: boolean;
+  /** Cheap health check used by `hail doctor` and by breaker re-probes. Starts no agent session. */
+  probe?(): Promise<ProbeResult>;
+}
+
+/**
+ * A CLI adapter. It is pure: it plans a launch and parses output, and the host
+ * owns the process (spawn, timers, tree kill, transcript, classification
+ * plumbing). An adapter never spawns anything itself.
+ */
+export interface AgentRunner extends RunnerInfo {
+  readonly family: "cli";
+  /** Pure. Throws when the profile or the auth mode is not offered. */
+  plan(request: RunRequest): LaunchPlan;
+  /** A fresh parser for one run. */
+  parser(request: RunRequest, plan: LaunchPlan): StreamParser;
+  /** Pure. Called only for a run that was not ok. */
+  classify(exit: ExitInfo): FailureVerdict;
+}
+
+/** What the host gives an in-process runner. */
+export interface InProcessContext {
+  /** Reports an event; the host writes the transcript, feeds activity and collects usage from these. */
+  emit(event: AgentEvent): void;
+  /** Aborted on timeout, supersede or shutdown. */
+  readonly signal: AbortSignal;
+  /** The HTTP boundary, injected so tests script it. */
+  readonly fetch: typeof fetch;
+  /** Reads an allowed environment variable by name (the request's auth names only); undefined when unset. */
+  secret(name: string): string | undefined;
+}
+
+/** What an in-process run returns. */
+export interface InProcessResult {
+  /** The model's final answer; empty when there was none. */
+  readonly finalMessage: string;
+  readonly usage?: UsageReport;
+  /** The model that actually answered, when the provider reports it. */
+  readonly model?: string;
+}
+
+/**
+ * A runner that calls a model API directly instead of starting a CLI. The
+ * host wraps it with the same timeout, transcript, usage accounting and
+ * failure handling as a CLI adapter. Tools, if any, are executed by the host
+ * inside the workspace; the model never gets a credential or a shell of its own.
+ */
+export interface InProcessRunner extends RunnerInfo {
+  readonly family: "in-process";
+  /** Rejects with the provider's error; the host passes it to {@link classify}. */
+  run(request: RunRequest, context: InProcessContext): Promise<InProcessResult>;
+  /** Pure. Maps a thrown error to a failure class (HTTP 429, 401, 5xx, connection refused). */
+  classify(error: unknown): FailureVerdict;
+}
+
+/** Any runner. Callers switch on `family`. */
+export type Runner = AgentRunner | InProcessRunner;
+
+/** Looks up runners by id. Built from configuration by composition code. */
+export interface RunnerRegistry {
+  /** The runner, or undefined when the id is not configured. */
+  get(id: string): Runner | undefined;
+  ids(): readonly string[];
+}

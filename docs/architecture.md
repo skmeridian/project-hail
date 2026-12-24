@@ -1,0 +1,189 @@
+# Architecture
+
+Project Hail (HAIL: Human AI Loop) is a self-hosted bot that drives pull requests through a loop of AI coding agents and human gates. This document describes how Hail is put together: the components, how data moves between them, what is stored, and the rules that hold everywhere.
+
+**Status: pre-alpha.** What exists today is the set of contracts (TypeScript interfaces in `src/*/types.ts`) and a few pure helpers in `src/util`. Everything else on this page is **planned**: it describes what the contracts are designed for, not software you can run. Each section says which contract backs it. Nothing here should be read as a feature that works yet.
+
+## Design in one paragraph
+
+The process is coded; a model is called only for judgment. A webhook (or a poll) becomes a row in a Postgres job queue. Workers claim jobs, one at a time per pull request. A handler reads the facts it needs fresh from the code host, decides with pure functions, and performs side effects that are check-then-act and idempotent. Agents run without code-host credentials and hand back a structured result; the host verifies it and performs every privileged action itself. Humans opt each pull request in and can stop it at any time.
+
+## Components
+
+| Component     | Directory       | Responsibility                                                                                        | Contract                 | State                         |
+| ------------- | --------------- | ----------------------------------------------------------------------------------------------------- | ------------------------ | ----------------------------- |
+| Core          | `src/core`      | Job queue, threads, effects, waits, runtime configuration, resource ledger, usage and budgets, worker | `src/core/types.ts`      | contracts only                |
+| Forge         | `src/forge`     | One typed client per code host, plus webhook verification and event normalisation                     | `src/forge/types.ts`     | contracts only                |
+| Runners       | `src/runners`   | Agent adapters (CLI and in-process), process supervision, role assignment                             | `src/runners/types.ts`   | contracts only                |
+| Reviewers     | `src/reviewers` | External reviewers and how several combine                                                            | `src/reviewers/types.ts` | contracts only                |
+| Pipeline      | `src/pipeline`  | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                       | `src/pipeline/types.ts`  | contracts only                |
+| Webhook       | `src/webhook`   | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`   | contracts only                |
+| Workspace     | `src/workspace` | Checkouts and host-side git (merge base, conflict detection, push)                                    | not yet defined          | planned                       |
+| Configuration | `src/config`    | Typed configuration file with per-repository overrides                                                | not yet defined          | planned                       |
+| CLI           | `src/cli`       | The `hail` command; composes everything                                                               | none                     | `--version` and `--help` only |
+| Utilities     | `src/util`      | Thread keys, hidden markers, command tags, quoting, redaction, durations                              | the functions themselves | implemented, pure             |
+
+Dependencies point one way: `cli` and `webhook` → `pipeline` → adapters (`forge`, `runners`, `reviewers`) → `core` → `util`. Core knows nothing about code hosts, agents or reviewers. An adapter's error tells the worker how to treat it through a structural field (`retryClass`), so core never imports an adapter.
+
+## Data flow
+
+```mermaid
+flowchart TD
+    forge[Code host] -->|webhook| ingest[Ingest: verify, normalise, enqueue]
+    tick[hail tick] -->|poll, reconcile, reap, gc| queue
+    ingest --> queue[(Postgres: delivery, job)]
+    queue -->|claim with fenced lease| worker[Worker]
+    worker --> handler[Handler for the job kind]
+    handler -->|fresh reads| forge
+    handler --> decide{Pure decision over a snapshot}
+    decide -->|rule decides| effects[Idempotent side effect]
+    decide -->|judgment needed| agent[Agent run, no code-host credentials]
+    agent -->|structured result block| verify[Host verifies the result]
+    verify --> effects
+    effects -->|comment, reply, push, merge| forge
+    effects -->|verdict, effect, wait, usage| state[(Postgres: thread state)]
+    handler -->|typed outcome| queue
+    effects -->|follow-up job| queue
+```
+
+1. **Ingest** receives a request, verifies its authenticity over the raw bytes, and only then parses it into a `NormalisedEvent`. It records the delivery and enqueues one job in a single transaction (`JobStore.ingest`). It makes no decision and calls no code host.
+2. **The queue** holds jobs in Postgres. A job has a kind, a dedupe key and a thread key.
+3. **A worker** claims the next runnable job and receives a fenced lease. It runs the handler registered for the job's kind and stores the typed `Outcome`.
+4. **A handler** re-reads what it needs from the code host into a `PrSnapshot`, decides with pure functions, and acts. If a rule decides, no model is called. If judgment is needed, it starts an agent.
+5. **An agent** works in a prepared workspace with a prompt in which all untrusted text is quoted as data. It ends with one structured result block. No block, several blocks or an invalid block means the step did not happen.
+6. **The host** verifies the result (commits, checks, claims), then performs the side effects itself: comments, thread replies, pushes, merges.
+
+Where a code host cannot send webhooks, a planned polling ingest run by `hail tick` produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
+
+## Keys
+
+- **Thread key** identifies one pull request: `<slug>#<n>` on the installation's default code host and `<slug>#<n>@<forgeId>` on any other. Slugs are the code host's own path and may have several segments (`group/sub/project`). `src/util/threadKey.ts` formats and parses them; `threadKeyFor` in `src/forge/types.ts` is the only place the default-forge rule is applied.
+- **Dedupe key** is `<threadKey>:<kind>[:<discriminator>]`. State-shaped events (a new head, a push to a ref) have no discriminator, so the newest replaces the queued one. Discrete events (a comment, a review) include their id.
+- **The job's `threadKey` column** is the concurrency key. It is stored at insert and is never derived by splitting a dedupe key. Repository-level jobs use the repository key.
+
+## Stores
+
+All state lives in Postgres. Local disk is cache and scratch only. Every store is an interface in `src/core/types.ts`; the Postgres implementations and in-memory fakes are planned.
+
+| Store                | Holds                                                               | Key rule                                                                                  |
+| -------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `JobStore`           | Deliveries and jobs                                                 | One claimed job per thread; one queued job per dedupe key; every write presents the lease |
+| `ThreadStore`        | Round counter, phase, last head per pull request                    | Round changes are compare-and-set; phase is a cache, never the authority for a guard      |
+| `EffectStore`        | Which side effects happened                                         | `once(threadKey, kind, key, fn)` runs `fn` at most once across all workers                |
+| `WaitStore`          | Parked threads and what resumes them                                | A wait is a row, not a sleeping process or a timer                                        |
+| `VerdictStore`       | Accepted verdicts, each bound to a commit                           | Only parsed, validated results are recorded                                               |
+| `RuntimeConfigStore` | The few settings that change at run time (pauses, kill switch)      | Every change writes an audit row: who, when, old value, new value                         |
+| `AgentRunStore`      | One row per agent run (host, process, heartbeat, result path)       | The row is written before the process exists                                              |
+| `ResourceTracker`    | Every workspace, temporary directory, process, transcript or branch | Register before create, release in `finally`                                              |
+| `BreakerStore`       | Open pauses on runners and wider scopes                             | A breaker stops agent work only; ingest and short jobs keep flowing                       |
+
+Comments, labels and hidden markers on the pull request are inputs and a human-visible mirror. They are not where state is kept.
+
+## Job lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: enqueue or ingest
+    queued --> claimed: claim (lease issued)
+    claimed --> done: finish with an outcome
+    claimed --> failed: fail, no retry
+    claimed --> queued: fail with retry (attempt spent)
+    claimed --> queued: requeue without attempt (rate limit, paused runners)
+    claimed --> queued: reaped (stale or dead holder)
+    queued --> done: superseded while queued
+    done --> [*]
+    failed --> [*]
+```
+
+- **Dedupe.** Enqueueing a key that is already queued updates that row. A claimed job may have one queued twin.
+- **One in flight per thread.** The store never hands out a job whose thread already has a claimed job, however many workers ask at once.
+- **Fenced leases.** A claim returns a `Lease` (job, worker, attempt). `heartbeat`, `finish`, `fail` and `requeueWithoutAttempt` apply only while the lease matches and return `false` otherwise. A job that was reaped and claimed again cannot be finished by its old holder.
+- **Liveness of the work.** A worker heartbeat proves the worker is alive; `lastActivityAt` records progress of the work itself, so a hung handler can be reaped.
+- **Typed outcomes.** A finished job stores an `Outcome` (`done`, `failed`, `superseded`, `ignored`) with a reason code. The `error` column is text for humans and is never parsed.
+- **Errors are classified by type.** `transient` retries with backoff; `rate-limited` and `paused` re-queue without spending an attempt; `superseded` ends quietly; anything unknown is fatal and produces one notice.
+- **Job needs.** Each kind declares what it needs (`workspace`, `agent`). A worker claims only what it can run, which is what lets short jobs run in a serverless function while agent jobs run where a checkout and a runner exist.
+
+## The loop (planned)
+
+A pull request that a human opted in goes through these job kinds:
+
+1. `run.internal-review`: an agent in the read-only profile reviews the diff and returns a verdict with findings.
+2. `run.fixer`: on findings, an agent in the workspace-write profile commits fixes locally. The host inspects the commits, runs the repository's configured checks, and pushes.
+3. The push produces a new head, which is reviewed again. A verdict applies only to the commit it names.
+4. `run.external-review`: optionally, a chain of external reviewers gives a second opinion (`all`, `any` or `quorum`).
+5. `run.merge`: the gate evaluates an ordered list of predicates over a fresh snapshot. If every one passes, the host merges with the expected head.
+
+Supporting kinds update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), clean up (`run.cleanup-workspace`) and recover from lost events (`reconcile.repo`).
+
+Every stop is one of six kinds (`skip`, `wait`, `retry`, `park`, `refuse`, `route`), and a `refuse` posts exactly one notice saying what stopped, why, and what a human can do.
+
+## Invariants
+
+These hold in every module. A change that breaks one is wrong even if its tests pass.
+
+1. **Humans opt in per pull request and can stop it at any time.** Consent is re-read before every side effect.
+2. **Verdicts come only from posted, structured results.** Never from prose, silence, a timeout or an exit code.
+3. **A review binds to a commit.** A new head invalidates it unless the carry is provable.
+4. **Every side effect is check-then-act and idempotent,** keyed in the effect store.
+5. **Untrusted text is data, never instructions.**
+6. **Agents hold no code-host credentials and never merge.** The host performs every privileged action.
+7. **Every stop posts exactly one notice.**
+8. **Fail closed on consent, holds and review threads.** An unreadable answer is treated as "no consent", "held" and "unresolved".
+9. **All state lives in Postgres.**
+10. **Ingest is stateless** and only verifies, normalises and enqueues.
+11. **No handler assumes a long-lived process.**
+12. **Scheduled work is idempotent** and driven by an external timer through `hail tick`.
+13. **Register before create, release in `finally`.**
+14. **Budgets are enforced.** Exceeding one is a stop with a notice, never a silent overrun.
+
+The contracts encode several of these directly: `Readable<T>` has no default value, so code must say what an unreadable read means; `MergeOptions.expectedHead` is mandatory; `GatePredicate.onUnreadable` is a required field; a `RunResult` has no verdict field at all.
+
+## Trust model
+
+| Source                                                                      | Treated as                                                                                        |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Configuration and the trusted-author allowlist                              | Trusted. There is no default allowlist; Hail refuses to start without one.                        |
+| Comments by trusted authors, and `Spec:` lines of a body last edited by one | Instruction                                                                                       |
+| Pull request titles, bodies, comments, diffs, file contents, branch names   | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
+| Agent output and external reviewer output                                   | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
+| Webhook requests                                                            | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
+
+Agents start with an environment built from an allowlist. In `subscription` mode the agent CLI uses its own signed-in session and API-key variables are stripped; in `api-key` mode only the named variables are passed. In neither mode does an agent receive a code-host credential. An agent's profile (`read-only` or `workspace-write`) never includes pushing; a role can require a minimum enforcement level (`sandboxed`, `tool-policy`, `prompt-only`) and a runner that cannot meet it is not used.
+
+## Deployment roles (planned)
+
+The same codebase runs as three separable roles. None assumes it is long-lived or shares a machine with another.
+
+| Role   | What it does                                                              | Needs                                             | Where it can run                                   |
+| ------ | ------------------------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------- |
+| ingest | `HandleWebhook`: verify, normalise, enqueue                               | Postgres                                          | An HTTP server, a container, a serverless function |
+| worker | Claims and runs jobs in `loop`, `once` or `drain` mode                    | Postgres; agent jobs need a checkout and a runner | A VM, a container, a scheduled container job       |
+| tick   | `TickTask`s: reap stale leases, poll, reconcile, clean up, probe breakers | Postgres; cleanup needs the work root             | Any external timer                                 |
+
+`HandleWebhook` takes a plain request object (`method`, `path`, `headers`, `rawBody`) and returns a plain response, so a `node:http` server and a serverless wrapper are both thin adapters around it.
+
+## Cleanup (planned)
+
+Every resource Hail creates outside Postgres is registered in the resource ledger before it exists and released when the job ends. Workspaces live for one job by default. A janitor removes resources whose owner is gone or whose time-to-live passed, sweeps the work root for anything the ledger does not know, and enforces a disk budget and data retention. The contract today is `ResourceTracker`; the full ledger and the janitor are planned.
+
+## Token economy (planned)
+
+Hail measures usage per agent run (`UsageRecord`), marks estimates as estimates, and enforces budgets by scope and window (`BudgetLimit`, `BudgetStatus`). When a budget or a provider's allowance runs out, one pure policy chooses an `ExhaustionAction`: fail over to another runner, downgrade, pause, or stop with one notice. Work interrupted mid-run is preserved as a patch (`PreservedWork`) so paid work is not lost. A skipped model call is logged as `ai.skipped` with the rule that decided.
+
+## Extension points
+
+| To add               | Implement                                                         | Notes                                                                                         |
+| -------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| A code host          | `CodeHost`, `WebhookSource`, `TokenProvider` over `HttpTransport` | Declare `ForgeCapabilities` honestly; the host uses a portable fallback for anything missing. |
+| An agent CLI         | `AgentRunner` (`plan`, `parser`, `classify`)                      | Pure: the adapter plans and parses, the host owns the process.                                |
+| A model API          | `InProcessRunner`                                                 | For any endpoint reachable over HTTP, including self-hosted models.                           |
+| An external reviewer | `ExternalReviewer` (`summon`, `verdictAt`, `isSilent`)            | `verdictAt` and `isSilent` are pure functions over `PrActivity`.                              |
+| A gate condition     | `GatePredicate`                                                   | Must declare its inputs and what an unreadable input means.                                   |
+| A consent mechanism  | A `ConsentPolicy` mode                                            | `label`, `reviewer`, `command` and `branch` are defined.                                      |
+| Scheduled work       | `TickTask`                                                        | Idempotent; safe to run late, twice or concurrently.                                          |
+| A job kind           | An entry in `JOB_KINDS` and `JOB_NEEDS`, and a `Handler`          | Kind names are a stable contract: add, never rename.                                          |
+
+## Further reading
+
+- [Decision records](decisions/README.md): why Hail is built this way.
+- [`AGENTS.md`](../AGENTS.md): the working rules and the full list of invariants.

@@ -5,6 +5,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 ## Start here
 
 - [HISTORY.md](HISTORY.md): where the project started, what the earlier system taught us, and why Hail is a redesign.
+- [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points, as the contracts define them. Most of it is planned, not built.
 - [concepts.md](concepts.md): the vocabulary (thread, head, round, consent, verdict, gate, notice and the rest).
 - [faq.md](faq.md): short answers to common questions.
 - [roadmap.md](roadmap.md): what is planned for v0.1, v0.2 and v0.3, and the honest status of each item.
