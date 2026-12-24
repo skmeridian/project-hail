@@ -1,0 +1,41 @@
+# Architecture decision records
+
+This directory is the project's long-term memory: the decisions that shape Hail and the reasons for them. People and AI coding agents read it before proposing a change in direction.
+
+## How ADRs work here
+
+- One decision per file, named `NNNN-short-title.md`, numbered in order.
+- Each record has a **Status**, a **Date**, the **Context** (what forced a decision), the **Decision**, and its **Consequences** (including the costs).
+- Status is one of `Proposed`, `Accepted`, or `Superseded by NNNN`.
+- **Accepted records are not rewritten.** To change a decision, add a new record that supersedes the old one, and update only the old record's status line. Typo fixes and clarifications that do not change the meaning are fine.
+- Keep records short. An ADR records a decision, not a design document.
+- Records describe decisions, not progress. A decision being accepted does not mean it is implemented; the working log in [../memory/NOTES.md](../memory/NOTES.md) tracks state.
+
+## When to write one
+
+Write an ADR when a choice is expensive to reverse, constrains many later choices, or is one a newcomer would reasonably question: a dependency, a data model, a contract other code relies on, a licensing or governance matter.
+
+## Index
+
+| No.                                                  | Title                                         | Status   |
+| ---------------------------------------------------- | --------------------------------------------- | -------- |
+| [0001](0001-name-and-scope.md)                       | Name and scope                                | Accepted |
+| [0002](0002-license.md)                              | License                                       | Accepted |
+| [0003](0003-stack.md)                                | Technology stack                              | Accepted |
+| [0004](0004-redesign-principles.md)                  | Redesign principles and stable contracts      | Accepted |
+| [0005](0005-deployment-cleanup-and-token-economy.md) | Deployment targets, cleanup and token economy | Accepted |
+
+## Template
+
+```markdown
+# NNNN. Title
+
+- Status: Proposed
+- Date: YYYY-MM-DD
+
+## Context
+
+## Decision
+
+## Consequences
+```

@@ -1,0 +1,13 @@
+# pipeline
+
+**Responsibility:** the job handlers that make up the loop: internal review, fixer, external review, merge gate, merge, and conflict resolution. Handlers decide what to do from stored state and fresh code-host facts, then ask adapters to do it.
+
+**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/util`.
+
+**Rules:**
+
+- Decision logic is pure and unit-tested; handlers are thin shells around it.
+- Rules decide first. A model is called only for judgment (reviewing a diff, writing a fix, resolving a real conflict), and the call is skipped when a rule already decides.
+- Every stop posts exactly one clear notice.
+
+Status: not implemented yet.

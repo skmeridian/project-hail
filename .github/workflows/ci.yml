@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Node 25 and later no longer bundle corepack, so it is installed explicitly
+  # (pinned) on every runner. Corepack then provides the pnpm version pinned in
+  # package.json ("packageManager").
+  COREPACK_VERSION: "0.37.0"
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Enable pnpm through corepack
+        run: npm install --global "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm typecheck
+
+  test:
+    name: test (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # CI-only credentials for a throwaway service container.
+          POSTGRES_USER: hail
+          POSTGRES_PASSWORD: hail-ci-only
+          POSTGRES_DB: hail_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hail -d hail_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      HAIL_TEST_DATABASE_URL: postgres://hail:hail-ci-only@localhost:5432/hail_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Enable pnpm through corepack
+        run: npm install --global "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm test:db
+
+  test-windows:
+    # Native Windows is a first-class host for the worker: unit tests must pass there.
+    name: test-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Enable pnpm through corepack
+        run: npm install --global "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Enable pnpm through corepack
+        run: npm install --global "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Smoke-test the built CLI
+        run: node dist/cli/main.js --version
+
+  # The single required status check. Branch rules require only the context
+  # "ci", so jobs can be added or renamed above without touching repository
+  # settings. It fails unless every job it needs succeeded.
+  ci:
+    name: ci
+    if: always()
+    needs: [lint, test, test-windows, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: ${RESULTS}"
+          if [ -z "${RESULTS}" ]; then
+            echo "no job results reported" >&2
+            exit 1
+          fi
+          for result in ${RESULTS}; do
+            if [ "${result}" != "success" ]; then
+              echo "at least one job did not succeed" >&2
+              exit 1
+            fi
+          done

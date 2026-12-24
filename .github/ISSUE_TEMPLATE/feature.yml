@@ -1,0 +1,42 @@
+name: Feature request
+description: Propose a change or a new capability.
+title: "feat: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hail is pre-alpha and the v0.1 scope is fixed (see the roadmap in the README).
+        Proposals are welcome; for open-ended ideas, GitHub Discussions is usually the better place to start.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like Hail to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Review, fix and merge loop
+        - Code host support
+        - Agent CLI support
+        - External reviewers
+        - Configuration
+        - Operations and deployment
+        - Documentation
+        - Other
+    validations:
+      required: true

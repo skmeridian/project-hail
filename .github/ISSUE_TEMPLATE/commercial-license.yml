@@ -1,0 +1,42 @@
+name: Commercial license inquiry
+description: Ask about a commercial license for use beyond the PolyForm Small Business terms.
+title: "license: commercial license inquiry"
+labels: [licensing]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form if your organization does not qualify for the free PolyForm Small Business terms (see COMMERCIAL-LICENSE.md) or you are unsure whether it does.
+
+        **This issue is public.** Do not include confidential information. Share only what you are comfortable publishing; the maintainer will arrange a private channel for anything further.
+  - type: input
+    id: organization
+    attributes:
+      label: Organization
+      description: The name of the organization that would hold the license. You may write "prefer to share privately".
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Organization size
+      description: Total individuals working as employees and independent contractors, including affiliated organizations.
+      options:
+        - Fewer than 100
+        - 100 to 999
+        - 1,000 or more
+        - Prefer to share privately
+    validations:
+      required: true
+  - type: textarea
+    id: use
+    attributes:
+      label: Intended use
+      description: Roughly how you plan to use Hail (for example internal use on your own repositories, or as part of a product or service).
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: Questions
+      description: Anything you would like to know about terms, pricing or timing.

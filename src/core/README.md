@@ -1,0 +1,12 @@
+# core
+
+**Responsibility:** the durable heart of Hail: the Postgres job queue (claim, lease, heartbeat, retry), the per-pull-request thread state machine, the resource ledger, and typed configuration loading and validation.
+
+**Allowed dependencies:** `src/util` and third-party libraries (`pg`, `zod`, `yaml`). Core depends on nothing else in this repository: it knows nothing about code hosts, agent CLIs, reviewers, webhooks or the command line.
+
+**Rules:**
+
+- State transitions are pure functions (`state + event -> state + effects`); SQL and clocks sit behind interfaces.
+- Anything touching claim or lease SQL has an integration test against real Postgres (`*.dbtest.ts`).
+
+Status: not implemented yet.

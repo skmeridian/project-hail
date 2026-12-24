@@ -1,0 +1,27 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Project-local toolchains
+.tools/
+
+# Local configuration and secrets (never commit these)
+.env
+.env.*
+!.env.example
+local/
+*.pem
+*.key
+
+# Logs
+logs/
+*.log
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

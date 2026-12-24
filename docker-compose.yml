@@ -1,0 +1,26 @@
+# Local development database only. The credentials below are DEV-ONLY
+# placeholders for a throwaway container bound to localhost; never use them
+# for anything reachable from a network.
+name: hail-dev
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: hail
+      POSTGRES_PASSWORD: hail-dev-only # DEV-ONLY
+      POSTGRES_DB: hail
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - hail-dev-pgdata:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hail -d hail"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+volumes:
+  hail-dev-pgdata:

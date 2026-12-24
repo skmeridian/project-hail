@@ -1,0 +1,64 @@
+{
+  "name": "hail",
+  "version": "0.0.0",
+  "private": true,
+  "description": "HAIL: Human AI Loop. A self-hosted bot that drives pull requests through a loop of AI coding agents and human gates.",
+  "license": "PolyForm-Small-Business-1.0.0",
+  "author": "SK Meridian LLC",
+  "homepage": "https://github.com/skmeridian/project-hail#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/skmeridian/project-hail.git"
+  },
+  "bugs": {
+    "url": "https://github.com/skmeridian/project-hail/issues"
+  },
+  "type": "module",
+  "bin": {
+    "hail": "./dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "migrations",
+    "prompts",
+    "LICENSE",
+    "COMMERCIAL-LICENSE.md"
+  ],
+  "engines": {
+    "node": ">=22.14"
+  },
+  "packageManager": "pnpm@10.34.10",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "test:db": "node scripts/test-db.mjs",
+    "db:up": "docker compose up --detach --wait postgres",
+    "db:down": "docker compose down",
+    "cli": "tsx src/cli/main.ts",
+    "dev": "tsx watch src/cli/main.ts"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.77.0"
+  },
+  "pnpm": {
+    "ignoredBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

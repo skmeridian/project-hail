@@ -1,0 +1,75 @@
+# Contributing to Hail
+
+Thank you for your interest in Hail. This page explains how to contribute and what to expect.
+
+Hail is pre-alpha and maintained by a single maintainer (see [GOVERNANCE.md](GOVERNANCE.md)). Reviews may take time.
+
+## Before you start
+
+**Licence and CLA.** Hail is source-available under the [PolyForm Small Business License 1.0.0](LICENSE), with paid commercial licenses for larger organisations ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)). To make that model possible, **pull requests are accepted only from contributors who agree to the [contributor licence agreement](CLA.md).** You keep the copyright in your work; the agreement grants SK Meridian LLC the right to use and relicense it, including under commercial terms.
+
+For now you agree by ticking the CLA checkbox in the pull request template. The agreement is a draft pending legal review; if that concerns you, open a discussion before investing time in a change.
+
+**Talk first for anything large.** Open an issue or a [discussion](https://github.com/skmeridian/project-hail/discussions) before starting a substantial change. The v0.1 scope is fixed (see the roadmap in the [README](README.md)), and a short conversation avoids wasted work.
+
+**Security problems** are reported privately, never in an issue or pull request. See [SECURITY.md](SECURITY.md).
+
+**Conduct.** Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Setting up
+
+You need Node.js 22.14 or newer, pnpm through corepack, and Docker if you want to run the integration tests.
+
+```sh
+corepack enable
+pnpm install
+pnpm test
+```
+
+For the integration tests:
+
+```sh
+pnpm db:up                      # Postgres 17 on localhost:54329, dev-only credentials
+cp .env.example .env            # then export HAIL_TEST_DATABASE_URL from it
+pnpm test:db
+```
+
+`pnpm test:db` prints a message and exits successfully when `HAIL_TEST_DATABASE_URL` is not set.
+
+## The rules
+
+[AGENTS.md](AGENTS.md) is the single source of engineering rules, for people and for AI coding agents alike. Read it before writing code. The short version:
+
+- Strict TypeScript, no `any`, no default exports.
+- Pure logic separated from IO; every IO boundary behind an interface with an in-memory fake.
+- Plain SQL migrations, no ORM; real-Postgres tests for claim and lease SQL.
+- Every behaviour change ships with a test that fails without it.
+- The design invariants are hard rules, not preferences.
+- Runtime code must work on Windows as well as Linux and macOS.
+
+## Using AI coding agents
+
+Contributions written with the help of AI agents are welcome; this project is about them, after all. You are responsible for what you submit: read it, understand it, test it, and make sure you have the right to contribute it under the CLA.
+
+## This is a public repository
+
+Never commit real names, logins, e-mail addresses, tokens, private repository names or internal identifiers. All fixtures must be invented. Do not paste real webhook payloads, comments or logs.
+
+## Pull requests
+
+1. Branch from `main`.
+2. Keep the change small: under about 500 changed lines. Split larger work into a series.
+3. Use a [Conventional Commits](https://www.conventionalcommits.org/) title, for example `feat(core): add lease heartbeat`. Common types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `ci`.
+4. Run `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test` and `pnpm build`.
+5. Update the documentation the change makes untrue, and add a line to [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
+6. Fill in the pull request checklist, including the CLA checkbox.
+
+`main` accepts changes only through pull requests with a green `ci` check.
+
+## Decisions
+
+Architectural decisions are recorded in [docs/decisions/](docs/decisions/README.md). If your change alters one, add a new decision record that supersedes it in the same pull request.
+
+## Reporting bugs and proposing features
+
+Use the [issue forms](https://github.com/skmeridian/project-hail/issues/new/choose). For questions, use [GitHub Discussions](https://github.com/skmeridian/project-hail/discussions).

@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in Hail does not behave as documented.
+title: "bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hail is pre-alpha. Thank you for taking the time to report a problem.
+
+        Do not report security vulnerabilities here; use private vulnerability reporting (see SECURITY.md).
+        Remove tokens, private repository names and personal data from anything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what did Hail do?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of steps or configuration that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: Redact secrets before pasting.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Hail version or commit
+      placeholder: "output of `hail --version`, or a commit SHA"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "operating system, Node version, Postgres version, code host, agent CLI and version"
+    validations:
+      required: true

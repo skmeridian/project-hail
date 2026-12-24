@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+.tools/
+pnpm-lock.yaml
+# Reproduced verbatim from upstream; do not reformat.
+LICENSE
+CODE_OF_CONDUCT.md
