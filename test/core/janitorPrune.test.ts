@@ -6,6 +6,7 @@ import { planJanitor } from "../../src/core/janitor.js";
 import {
   CACHE,
   DAY,
+  DEPS,
   HOUR,
   LOGS,
   MB,
@@ -35,7 +36,9 @@ const facts = (bytes: number, ageMs = HOUR) => ({
 });
 
 describe("planJanitor: transcripts", () => {
-  const limits = policy({ transcripts: { maxAgeMs: 14 * DAY, maxTotalBytes: 100 * MB } });
+  const limits = policy({
+    transcripts: { maxAgeMs: 14 * DAY, maxTotalBytes: 100 * MB, maxFileBytes: null },
+  });
 
   it("prunes transcript files older than the age limit", () => {
     const files = [
@@ -106,7 +109,9 @@ describe("planJanitor: transcripts", () => {
 
   it("applies no limit that is switched off", () => {
     const files = [file(TRANSCRIPTS, "ancient.jsonl", 900 * MB, 900 * DAY)];
-    const off = policy({ transcripts: { maxAgeMs: null, maxTotalBytes: null } });
+    const off = policy({
+      transcripts: { maxAgeMs: null, maxTotalBytes: null, maxFileBytes: null },
+    });
     assert.deepEqual(
       planJanitor(input({ roots: [listing("transcripts", files)], policy: off })).actions,
       [],
@@ -124,7 +129,9 @@ describe("planJanitor: transcripts", () => {
 });
 
 describe("planJanitor: logs", () => {
-  const limits = policy({ logs: { maxAgeMs: 7 * DAY, maxTotalBytes: 50 * MB, keepNewest: 1 } });
+  const limits = policy({
+    logs: { maxAgeMs: 7 * DAY, maxTotalBytes: 50 * MB, maxFileBytes: null, keepNewest: 1 },
+  });
 
   it("prunes old logs but never the newest file, which may be open", () => {
     const files = [
@@ -162,7 +169,7 @@ describe("planJanitor: git cache", () => {
         policy: policy({ cache: { maxIdleMs: 30 * DAY, maxTotalBytes: null } }),
       }),
     );
-    assert.deepEqual(releases(plan), ["1:cache-idle"]);
+    assert.deepEqual(releases(plan), ["1:store-idle"]);
   });
 
   it("evicts least recently used mirrors until the cache fits", () => {
@@ -173,7 +180,7 @@ describe("planJanitor: git cache", () => {
         policy: policy({ cache: { maxIdleMs: null, maxTotalBytes: 250 * MB } }),
       }),
     );
-    assert.deepEqual(releases(plan).sort(), ["2:cache-size", "4:cache-size"]);
+    assert.deepEqual(releases(plan).sort(), ["2:store-quota", "4:store-quota"]);
   });
 
   it("skips a mirror a workspace still borrows from and evicts the next one", () => {
@@ -186,7 +193,7 @@ describe("planJanitor: git cache", () => {
         policy: policy({ cache: { maxIdleMs: null, maxTotalBytes: 250 * MB } }),
       }),
     );
-    assert.deepEqual(releases(plan), ["1:cache-size"]);
+    assert.deepEqual(releases(plan), ["1:store-quota"]);
   });
 
   it("evicts a mirror together with a dead workspace that borrowed from it", () => {
@@ -197,7 +204,7 @@ describe("planJanitor: git cache", () => {
         policy: policy({ cache: { maxIdleMs: 30 * DAY, maxTotalBytes: null } }),
       }),
     );
-    assert.deepEqual(releases(plan), ["9:owner-gone", "1:cache-idle"]);
+    assert.deepEqual(releases(plan), ["9:owner-gone", "1:store-idle"]);
   });
 });
 
@@ -333,5 +340,61 @@ describe("planJanitor: disk pressure", () => {
     );
     assert.deepEqual(releases(plan), []);
     assert.deepEqual(removals(plan), ["crashed:orphan"]);
+  });
+});
+
+describe("planJanitor: dependency store and removal order", () => {
+  it("keeps the shared dependency store under its own quota, least recently used first", () => {
+    const entry = (id: string, usedAgo: number) =>
+      row({
+        id,
+        kind: "cache",
+        locator: path.join(DEPS, `store-${id}`),
+        owner: THIS_HOST,
+        lastUsedAt: ago(usedAgo),
+      });
+    const plan = planJanitor(
+      input({
+        resources: [entry("1", DAY), entry("2", 3 * DAY), entry("3", 2 * DAY)],
+        measured: new Map(["1", "2", "3"].map((id) => [id, facts(100 * MB)])),
+        roots: [listing("deps", [], { managed: true })],
+        policy: policy({
+          cache: { maxIdleMs: null, maxTotalBytes: 10 * MB },
+          depStore: { maxIdleMs: null, maxTotalBytes: 150 * MB },
+        }),
+      }),
+    );
+    assert.deepEqual(releases(plan), ["2:store-quota", "3:store-quota"]);
+  });
+
+  it("stops processes first, then removes credential files, then everything else", () => {
+    const dead = job("41");
+    const plan = planJanitor(
+      input({
+        resources: [
+          row({ id: "1", kind: "workspace", owner: dead }),
+          row({ id: "2", kind: "credential-file", owner: dead }),
+          row({ id: "3", kind: "process", locator: "4242", owner: dead }),
+          row({ id: "4", kind: "git-lock", owner: dead }),
+        ],
+      }),
+    );
+    assert.deepEqual(releases(plan), [
+      "3:owner-gone",
+      "2:owner-gone",
+      "1:owner-gone",
+      "4:owner-gone",
+    ]);
+  });
+
+  it("releases an unpublished review from any host once its owner is gone", () => {
+    const pending = row({
+      id: "1",
+      kind: "pending-review",
+      locator: "octo-org/widgets#7:review-1",
+      host: "worker-b",
+      owner: job("41"),
+    });
+    assert.deepEqual(releases(planJanitor(input({ resources: [pending] }))), ["1:owner-gone"]);
   });
 });

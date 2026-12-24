@@ -30,7 +30,7 @@ export interface BudgetRule extends BudgetLimit {
 export const DEFAULT_SOFT_RATIO = 0.8;
 
 /** What is being run; selects which rules apply and which ledger rows count. */
-export interface BudgetSubject {
+export interface BudgetTarget {
   readonly runId?: string;
   readonly threadKey?: string;
   readonly repo?: string;
@@ -144,7 +144,7 @@ export function validateBudgetRule(rule: BudgetRule): string[] {
  * Returns `null` when the subject lacks what the scope needs. Breakers use
  * the same ids.
  */
-export function subjectScopeId(scope: BudgetScope, subject: BudgetSubject): string | null {
+export function subjectScopeId(scope: BudgetScope, subject: BudgetTarget): string | null {
   switch (scope) {
     case "global":
       return "";
@@ -168,7 +168,7 @@ export function scopeKey(scope: BudgetScope, scopeId: string | undefined): strin
  * The id a rule limits for this subject, or `null` when the rule does not
  * apply: the subject lacks the scope's id, or the rule names a different one.
  */
-export function appliesTo(rule: BudgetRule, subject: BudgetSubject): string | null {
+export function appliesTo(rule: BudgetRule, subject: BudgetTarget): string | null {
   const id = subjectScopeId(rule.scope, subject);
   if (id === null) return null;
   return rule.scopeId !== undefined && rule.scopeId !== id ? null : id;
@@ -177,7 +177,7 @@ export function appliesTo(rule: BudgetRule, subject: BudgetSubject): string | nu
 /** The ledger rows a rule counts for a subject at `now`, or `null` when the rule does not apply. */
 export function usageFilterFor(
   rule: BudgetRule,
-  subject: BudgetSubject,
+  subject: BudgetTarget,
   now: Date,
 ): UsageFilter | null {
   const id = appliesTo(rule, subject);
@@ -252,7 +252,7 @@ export function budgetLevel(rule: BudgetRule, used: number, add: number): Budget
 /** Evaluates one rule for a subject. Returns `null` when the rule does not apply to it. */
 export function evaluateRule(
   rule: BudgetRule,
-  subject: BudgetSubject,
+  subject: BudgetTarget,
   usage: UsageTotals,
   estimate: RunEstimate,
   now: Date,
@@ -284,11 +284,17 @@ export function evaluateRule(
  * soft threshold. Both carry notice keys so each is reported exactly once.
  */
 export type BudgetDecision =
-  | { readonly kind: "continue"; readonly warnings: readonly BudgetLine[] }
+  | {
+      readonly kind: "continue";
+      readonly warnings: readonly BudgetLine[];
+      /** Rules below their soft threshold, for status reports. */
+      readonly clear: readonly BudgetLine[];
+    }
   | {
       readonly kind: "stop";
       readonly exhausted: readonly BudgetLine[];
       readonly warnings: readonly BudgetLine[];
+      readonly clear: readonly BudgetLine[];
     };
 
 const SCOPE_ORDER: readonly BudgetScope[] = ["run", "thread", "runner", "repo", "global"];
@@ -299,9 +305,10 @@ export function decideBudget(lines: readonly BudgetLine[]): BudgetDecision {
     SCOPE_ORDER.indexOf(a.limit.scope) - SCOPE_ORDER.indexOf(b.limit.scope);
   const exhausted = lines.filter((line) => line.level === "exhausted").sort(byScope);
   const warnings = lines.filter((line) => line.level === "soft").sort(byScope);
+  const clear = lines.filter((line) => line.level === "ok").sort(byScope);
   return exhausted.length > 0
-    ? { kind: "stop", exhausted, warnings }
-    : { kind: "continue", warnings };
+    ? { kind: "stop", exhausted, warnings, clear }
+    : { kind: "continue", warnings, clear };
 }
 
 /** Limits a runner must enforce while a run is in progress (from `run`-scoped rules). */
@@ -366,7 +373,7 @@ export function rulesFromShorthand(
  * first, then reserve: a run's own reservation must not be counted twice.
  */
 export interface BudgetPolicy {
-  check(subject: BudgetSubject, estimate: RunEstimate, now: Date): Promise<BudgetDecision>;
+  check(subject: BudgetTarget, estimate: RunEstimate, now: Date): Promise<BudgetDecision>;
 }
 
 /**

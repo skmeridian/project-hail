@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, singleHeader } from "../../../src/forge/types.js";
 import type { Checks, CiPipelines, Comments, EditHistory } from "../../../src/forge/types.js";
 import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
 import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
@@ -20,6 +20,7 @@ export function fakeComments(world: World): Comments {
         author: world.actor(options?.as),
         body,
         createdAt: world.now(),
+        ...(world.config.capabilities.editHistory ? { lastEditor: null } : {}),
       };
       world.commentsOf(target).push(comment);
       return Promise.resolve(copy(comment));
@@ -329,7 +330,8 @@ export function fakeEditHistory(world: World): EditHistory {
 export function fakeWebhookSource(world: World): WebhookSource {
   return {
     verify: (_rawBody, headers) => {
-      const given = Buffer.from(headers[FAKE_WEBHOOK_HEADER] ?? "", "utf8");
+      // A header sent twice is refused: there is no safe choice of which value to check.
+      const given = Buffer.from(singleHeader(headers, FAKE_WEBHOOK_HEADER) ?? "", "utf8");
       const wanted = Buffer.from(world.config.webhookSecret, "utf8");
       return given.length === wanted.length && timingSafeEqual(given, wanted);
     },
