@@ -65,6 +65,21 @@ export class GitHost implements HostGit {
     return line === undefined ? null : (line.split(/\s+/u)[0] ?? null);
   }
 
+  async fetchBranch(
+    workspace: Workspace,
+    branch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    assertSafeBranchName(branch, "the branch");
+    const local = at(workspace, signal);
+    await this.options.git.run(
+      ["fetch", "--no-tags", "--force", "--", auth.url, `+refs/heads/${branch}:${BASE_REF}`],
+      { ...local, auth, transfer: true },
+    );
+    return this.options.git.text(["rev-parse", "--verify", `${BASE_REF}^{commit}`], local);
+  }
+
   async predictMerge(
     repoDir: string,
     ours: string,

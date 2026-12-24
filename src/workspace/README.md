@@ -15,6 +15,8 @@
 - **History only grows.** The host merges, never rebases, and pushes without any force flag. Before every push the diff policy runs (`evaluatePushPolicy`): the new head must descend from the head the run started on; changes to protected paths, deleted tests or removed test lines, a lockfile change without a manifest change, secret-shaped added lines, git directory changes and oversized changes stop the push. A push is reported only after the remote was read back at the new head; a remote that moved is reported, never overwritten.
 - **Lockfiles are regenerated, never merged as text,** by a configured command run through an injected function.
 - **Interrupted work is preserved** as one patch that records its base commit and is applied only to that commit, and only when it applies completely.
+- **An approval is carried across a base merge only when that is provable** (`decideCarry`): every commit between the approved commit and the head is a two-parent merge with exactly one parent on the base, its tree equals a clean merge of its parents, the base's files and the pull request's files are disjoint, the chain is bounded, and it starts at a commit a real review cleared, never at a carried one.
+- **Shared dependency stores are bounded.** A package manager's store may be shared between ephemeral workspaces through `DependencyStore`; each store is a ledger resource with a time-to-live and a size limit, and is removed whole when over it.
 - **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits.
 
 | File         | What it provides                                                                |
@@ -35,8 +37,9 @@ Layout under the work root:
 <work root>/jobs/<name>/      one container per job: repo/ (working tree), home/, tmp/
 <work root>/threads/<name>/   one container per thread, only with the per-thread policy
 <work root>/cache/<name>.git  one bare mirror per repository
+<work root>/deps/<name>/      one bounded shared store per package manager
 ```
 
 Tests under `test/workspace` use real temporary git repositories and fail if a test leaves its temporary directory behind.
 
-Status: workspaces, the object cache, the git runner, host merges, guarded pushes and preserved-work capture are implemented. The approval-carry proof is not in the tree yet. The durable store behind `ArtifactWriter` belongs to the usage and budget module and is not implemented here.
+Status: workspaces, the object cache, the git runner, host merges, guarded pushes, preserved-work capture and the approval-carry proof are implemented. The durable store behind `ArtifactWriter` belongs to the usage and budget module and is not implemented here.
