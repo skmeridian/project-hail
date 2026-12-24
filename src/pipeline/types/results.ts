@@ -23,6 +23,54 @@ export interface Finding {
   readonly file?: string;
   readonly line?: number;
   readonly category?: string;
+  /** Computed by the host, never by the model; lets a finding be recognised across rounds. */
+  readonly fingerprint?: FindingFingerprint;
+}
+
+/** Where a finding came from. Internal and external findings are never merged into one. */
+export type FindingSource = "internal" | "external";
+
+/**
+ * A host-computed identity for a finding that survives rewording of the body
+ * and small line shifts, so the loop can see "the same finding came back" and
+ * park for a human instead of fixing in circles.
+ */
+export interface FindingFingerprint {
+  readonly source: FindingSource;
+  /** Repository-relative path with `/` separators, or null for a finding about no file. */
+  readonly path: string | null;
+  /** The reported line, or null. Two findings match when their lines are within the window. */
+  readonly line: number | null;
+  /** A hash of {@link normaliseFindingTitle} applied to the title. */
+  readonly titleHash: string;
+}
+
+/** Lines of drift within which two findings on the same path are still the same finding. */
+export const FINGERPRINT_LINE_WINDOW = 5;
+
+/** The title form that is hashed: lower case, punctuation and digits dropped, whitespace collapsed. Pure. */
+export function normaliseFindingTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^\p{L}\s]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * True when two fingerprints name the same finding. Never true across
+ * sources: an external reviewer's finding and an internal one stay separate
+ * even when path, line and title agree, because closing one must not close
+ * the other.
+ */
+export function sameFinding(
+  a: FindingFingerprint,
+  b: FindingFingerprint,
+  lineWindow: number = FINGERPRINT_LINE_WINDOW,
+): boolean {
+  if (a.source !== b.source || a.path !== b.path || a.titleHash !== b.titleHash) return false;
+  if (a.line === null || b.line === null) return a.line === b.line;
+  return Math.abs(a.line - b.line) <= lineWindow;
 }
 
 /** What a reviewer hands back. */
@@ -32,13 +80,18 @@ export interface ReviewResult {
   readonly head: string;
   readonly summary: string;
   readonly findings: readonly Finding[];
+  /** The run that produced the result. The host rejects a result naming any other run. */
+  readonly runId?: string;
 }
 
 /**
  * What the fixer says it did about one finding.
  * - `fixed`: changed in commit `sha`, optionally with the test that proves it.
  * - `declined`: deliberately not changed, citing the `Spec:` line that justifies it.
- * - `deferred`: left for later, with a note.
+ *   The host accepts it only when `specRef` matches a trusted `Spec:` line in
+ *   force; otherwise the finding stays open. A model cannot decline on its own word.
+ * - `deferred`: left for later, with a note and a `tracking` reference (an
+ *   issue the host can read). The host rejects a deferral without one.
  */
 export type Disposition =
   | {
@@ -53,13 +106,54 @@ export type Disposition =
       readonly reason: string;
       readonly specRef: string;
     }
-  | { readonly finding: string; readonly kind: "deferred"; readonly note: string };
+  | {
+      readonly finding: string;
+      readonly kind: "deferred";
+      readonly note: string;
+      /** Where the deferred work is tracked. Optional in the type for contract v1 results; required by the host. */
+      readonly tracking?: string;
+    };
+
+/**
+ * What the host found when it checked a `fixed` claim by running it. A claim
+ * is `verified` only when the commit is on the pushed branch, the named test
+ * exists, at least one test actually ran, and it passed at that commit.
+ *
+ * `infra-error` is a third outcome, not a failure: the suite did not load or
+ * timed out. The thread stays open and the fixer is neither failed nor retried.
+ */
+export type FixClaimCheck =
+  | {
+      readonly kind: "verified";
+      readonly finding: string;
+      readonly sha: string;
+      /** Always at least 1: a filter that matches nothing exits 0 and is not a pass. */
+      readonly testsRun: number;
+      /** True when the test was also shown to fail without the fix. Optional evidence. */
+      readonly failedFirst?: boolean;
+    }
+  | {
+      readonly kind: "refuted";
+      readonly finding: string;
+      readonly why: "sha-not-on-branch" | "test-missing" | "no-tests-ran" | "test-failed";
+      readonly detail: string;
+    }
+  | { readonly kind: "infra-error"; readonly finding: string; readonly detail: string };
 
 /** A reply the fixer wants posted in a review thread. The host posts it; the agent cannot. */
 export interface ThreadReplyRequest {
   readonly threadId: string;
   readonly body: string;
-  /** True: the fixer claims the thread is answered. The host resolves it only after the reply is published. */
+  /**
+   * True: the fixer CLAIMS the thread is answered. It is a claim, never an
+   * instruction. The host resolves the thread only when all of these hold:
+   * the reply was re-read from the code host as published (not pending); the
+   * fix the reply rests on was verified ({@link FixClaimCheck} `verified`, or
+   * a `declined` disposition accepted against a trusted `Spec:` line); and
+   * the thread was not opened by an external reviewer, unless that
+   * reviewer's policy allows the host to resolve its threads. Otherwise the
+   * reply is posted and the thread stays open.
+   */
   readonly resolves: boolean;
 }
 
@@ -75,6 +169,13 @@ export interface FixResult {
   /** Commands the fixer ran and what they showed. The host re-runs the configured checks regardless. */
   readonly evidence: readonly { readonly command: string; readonly outcome: string }[];
   readonly threadReplies: readonly ThreadReplyRequest[];
+  /**
+   * The head the fixer started from. The host refuses to push unless its own
+   * record of the run's starting head agrees and the new head descends from it.
+   */
+  readonly startHead?: string;
+  /** The run that produced the result. The host rejects a result naming any other run, so a stale file is never applied. */
+  readonly runId?: string;
 }
 
 /** What a conflict resolver hands back. */

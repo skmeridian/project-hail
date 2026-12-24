@@ -216,6 +216,18 @@ describe("gitlab comments and threads", () => {
     await assert.rejects(comments.list(target, { since: "yesterday" }), kind("validation"));
   });
 
+  it("orders comments oldest first whatever order the discussions came in", async () => {
+    const late = note(9, { created_at: "2026-01-03T00:00:00.000Z" });
+    const early = note(8, { created_at: "2026-01-01T00:00:00.000Z" });
+    const shuffled = [discussion("x", [late], true), discussion("y", [early], true)];
+    const transport = new StubTransport().on("GET", `${MR}/discussions`, ok(shuffled));
+    const all = await reads.gitlabCommentReads(apiOver(transport)).list(target);
+    assert.deepEqual(
+      all.map((c) => c.id),
+      ["8", "9"],
+    );
+  });
+
   it("reads issue comments from the notes list without system notes", async () => {
     const path = `${PROJECT}/issues/3/notes`;
     const transport = new StubTransport().on("GET", path, ok([note(1), note(2, { system: true })]));
