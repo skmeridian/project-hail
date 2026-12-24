@@ -56,8 +56,10 @@ export interface GenerationCheckIn {
   checkIn(id: string): Promise<GenerationState | null>;
 
   /**
-   * Stores the worker's health report. Applies only while the generation is
-   * `probing`. @returns false when it was not (the report is then ignored).
+   * Stores the worker's health report. Applies only before the generation is
+   * live (`starting` or `probing`), so a worker that reports before the
+   * supervisor recorded the spawn is still heard, and a late report can never
+   * rewrite what a generation was promoted on. @returns false when ignored.
    */
   reportHealth(id: string, report: HealthReport): Promise<boolean>;
 }

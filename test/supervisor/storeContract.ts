@@ -87,15 +87,17 @@ export function storeContract(label: string, open: () => ContractStores): void {
       assert.ok(stored?.finishedAt instanceof Date);
     });
 
-    it("accepts a health report only while probing", async () => {
+    it("accepts a health report only before the generation is live", async () => {
       const { generations } = open();
       const created = await generations.create({
         supervisor: freshName(),
         host: "h",
         version: "1",
       });
+      const early = { ok: false, checks: [{ name: "config", ok: false, detail: "early" }] };
       const report = { ok: true, checks: [{ name: "config", ok: true }] };
-      assert.equal(await generations.reportHealth(created.id, report), false);
+      // A fast worker may report before the supervisor recorded the spawn.
+      assert.equal(await generations.reportHealth(created.id, early), true);
       await generations.transition(created.id, "starting", "probing");
       assert.equal(await generations.reportHealth(created.id, report), true);
       assert.deepEqual((await generations.get(created.id))?.health, report);
@@ -125,6 +127,19 @@ export function storeContract(label: string, open: () => ContractStores): void {
         assert.equal(await generations.transition(id, "starting", "probing"), false);
         assert.equal(await generations.reportHealth(id, { ok: true, checks: [] }), false);
       }
+    });
+
+    it("ignores a health report for a finished generation", async () => {
+      const { generations } = open();
+      const created = await generations.create({
+        supervisor: freshName(),
+        host: "h",
+        version: "1",
+      });
+      await generations.transition(created.id, "starting", "rejected");
+      const report = { ok: true, checks: [{ name: "config", ok: true }] };
+      assert.equal(await generations.reportHealth(created.id, report), false);
+      assert.equal((await generations.get(created.id))?.health, null);
     });
 
     it("lists newest first, filtered by supervisor and state", async () => {

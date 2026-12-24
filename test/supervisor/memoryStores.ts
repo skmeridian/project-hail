@@ -84,7 +84,9 @@ export class MemoryGenerationStore implements GenerationStore {
 
   reportHealth(id: string, report: HealthReport): Promise<boolean> {
     const row = this.find(id);
-    if (row === undefined || row.state !== "probing") return Promise.resolve(false);
+    if (row === undefined || (row.state !== "starting" && row.state !== "probing")) {
+      return Promise.resolve(false);
+    }
     this.replace({ ...row, health: report, heartbeatAt: this.clock.now() });
     return Promise.resolve(true);
   }

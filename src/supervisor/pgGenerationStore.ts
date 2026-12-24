@@ -104,7 +104,7 @@ export class PgGenerationStore implements GenerationStore {
     const result = await this.db.query(
       `UPDATE worker_generation
           SET health = $2::jsonb, heartbeat_at = now()
-        WHERE id = $1::bigint AND state = 'probing'`,
+        WHERE id = $1::bigint AND state IN ('starting', 'probing')`,
       [id, JSON.stringify(report)],
     );
     return result.rowCount === 1;
