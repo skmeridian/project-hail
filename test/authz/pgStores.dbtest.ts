@@ -30,7 +30,9 @@ describe("authz Postgres stores", () => {
     for (const file of [...MIGRATIONS, ...MIGRATIONS]) {
       await pool.query(await readFile(file, "utf8"));
     }
-    const dropped = await pool.query("SELECT to_regclass('authz_counter') AS t");
+    const dropped = await pool.query<{ t: string | null }>(
+      "SELECT to_regclass('authz_counter')::text AS t",
+    );
     assert.equal(dropped.rows[0]?.t, null);
     db = {
       query: (text, values) => pool.query(text, [...values]),
