@@ -1,0 +1,113 @@
+import { chmod, lstat, readdir, rm, unlink } from "node:fs/promises";
+import path from "node:path";
+
+import { isInside } from "./paths.js";
+
+/** How hard to try when a file is briefly held by another process. */
+export interface RemoveOptions {
+  /** Retries on a busy or locked entry. Defaults to 8. */
+  readonly retries?: number;
+  /** Delay before the first retry; it grows linearly. Defaults to 100 ms. */
+  readonly retryDelayMs?: number;
+}
+
+/**
+ * Removes a directory tree that lives inside the work root.
+ *
+ * - It refuses any path that is not strictly inside `root`, so a bad name can
+ *   never delete something else.
+ * - It never deletes through a symbolic link or junction: a link is
+ *   unlinked, its target is left alone.
+ * - It retries while the platform reports an entry busy (a virus scanner, an
+ *   indexer, a pack file still mapped), which is the usual reason a checkout
+ *   cannot be deleted at the first attempt on Windows.
+ * - When entries are read-only (pack files, some package caches) it clears
+ *   the read-only bits inside the tree and tries again.
+ *
+ * Removing something that is already gone succeeds, so a repeated cleanup is
+ * harmless.
+ */
+export async function removeTree(
+  root: string,
+  target: string,
+  options: RemoveOptions = {},
+): Promise<void> {
+  if (!isInside(root, target)) {
+    throw new Error("refusing to remove a path outside the work root");
+  }
+  const attempt = (): Promise<void> =>
+    rm(target, {
+      recursive: true,
+      force: true,
+      maxRetries: options.retries ?? 8,
+      retryDelay: options.retryDelayMs ?? 100,
+    });
+  try {
+    await attempt();
+  } catch {
+    await makeWritable(target);
+    await attempt();
+  }
+}
+
+/**
+ * Gives the owner write access to every directory and file in a tree so it
+ * can be deleted. A link is never followed and never changed: only what is
+ * really inside the tree is touched.
+ */
+async function makeWritable(target: string): Promise<void> {
+  let info;
+  try {
+    info = await lstat(target);
+  } catch {
+    return;
+  }
+  if (info.isSymbolicLink()) return;
+  await chmod(target, info.isDirectory() ? 0o700 : 0o600).catch(() => undefined);
+  if (!info.isDirectory()) return;
+  for (const name of await readdir(target).catch(() => [])) {
+    await makeWritable(path.join(target, name));
+  }
+}
+
+/** True when something (a file, a directory or a link) exists at `target`. */
+export async function pathExists(target: string): Promise<boolean> {
+  try {
+    await lstat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const LOCK_NAMES = ["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "shallow.lock"];
+
+/**
+ * Removes lock and temporary files a killed `git` left in a git directory:
+ * the well-known `*.lock` files, `refs/**.lock` and unfinished packs. Call it
+ * only while holding the directory's lock, when no git process of ours can
+ * be running there: any lock file found is then stale by construction.
+ * These files live inside a registered resource, so the ledger covers them.
+ */
+export async function clearStaleGitLocks(gitDir: string): Promise<number> {
+  let removed = 0;
+  const drop = async (file: string): Promise<void> => {
+    try {
+      await unlink(file);
+      removed += 1;
+    } catch {
+      // Not there, which is the normal case.
+    }
+  };
+  for (const name of LOCK_NAMES) await drop(path.join(gitDir, name));
+  const walk = async (dir: string, match: (name: string) => boolean): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full, match);
+      else if (entry.isFile() && match(entry.name)) await drop(full);
+    }
+  };
+  await walk(path.join(gitDir, "refs"), (name) => name.endsWith(".lock"));
+  await walk(path.join(gitDir, "objects", "pack"), (name) => name.startsWith("tmp_"));
+  return removed;
+}
