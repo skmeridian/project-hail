@@ -1,0 +1,373 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import { describe, it } from "node:test";
+
+import type { PreservedWork } from "../../../src/core/types.js";
+import { RESULT_FILE_ENV, RESULT_FILE_NAME } from "../../../src/runners/process/cliRun.js";
+import { createAgentExecutor } from "../../../src/runners/process/executor.js";
+import type {
+  ExecutorDeps,
+  HostRunRequest,
+  InterruptedRun,
+} from "../../../src/runners/process/executorTypes.js";
+import type { InProcessRunner, RunResult } from "../../../src/runners/types.js";
+import { FakeClock } from "../../fakes/clock.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { FakeProcessHost } from "../../fakes/processHost.js";
+import type { FakeProcess } from "../../fakes/processHost.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
+import { MemoryScratchFs } from "../../fakes/scratchFs.js";
+import { lineRunner } from "./lineRunner.js";
+
+// Absolute, as the host always passes it; nothing here touches a real disk.
+const SCRATCH = path.resolve("scratch", "run-1");
+const RESULT_PATH = path.join(SCRATCH, RESULT_FILE_NAME);
+const TRANSCRIPT = path.join("transcripts", "run-1.log");
+
+function request(overrides: Partial<HostRunRequest> = {}): HostRunRequest {
+  return {
+    runId: "run-1",
+    threadKey: "octo-org/widgets#7",
+    role: "fix",
+    profile: "workspace-write",
+    cwd: path.join("work", "job-1"),
+    prompt: "Fix the quoted finding.",
+    auth: { mode: "api-key", apiKeyEnv: ["WIDGET_API_KEY"] },
+    timeoutMs: 600_000,
+    scratchDir: SCRATCH,
+    transcriptPath: TRANSCRIPT,
+    ...overrides,
+  };
+}
+
+function setup(overrides: Partial<ExecutorDeps> = {}) {
+  const host = new FakeProcessHost();
+  const ledger = new MemoryResourceTracker();
+  const fs = new MemoryScratchFs();
+  const log = new MemoryLogger();
+  const clock = new FakeClock();
+  const preserved: InterruptedRun[] = [];
+  const work: PreservedWork = {
+    id: "work-1",
+    threadKey: "octo-org/widgets#7",
+    headSha: "0".repeat(40),
+    runId: "run-1",
+    bytes: 512,
+    createdAt: new Date("2026-01-01T00:00:00.000Z"),
+  };
+  const executor = createAgentExecutor({
+    host,
+    ledger,
+    hostName: "worker-a",
+    clock,
+    log,
+    hostEnv: { PATH: "/usr/bin", WIDGET_API_KEY: "widget-key-value", GH_TOKEN: "host-credential" },
+    fs,
+    preserveWork: (run) => {
+      preserved.push(run);
+      return Promise.resolve(work);
+    },
+    ...overrides,
+  });
+  /** Runs with a scripted child; `script` drives it once it has been spawned. */
+  const run = async (
+    script: (child: FakeProcess) => void,
+    req: HostRunRequest = request(),
+    runner = lineRunner(),
+  ): Promise<RunResult> => {
+    // After the current turn, so the executor has attached its listeners.
+    host.onSpawn = (child) => void setImmediate(() => script(child));
+    return executor.run(runner, req);
+  };
+  return { host, ledger, fs, log, clock, preserved, work, executor, run };
+}
+
+describe("agent executor (CLI runners)", () => {
+  it("runs to a final answer: spawn spec, events, usage, transcript, ledger", async () => {
+    const { host, ledger, fs, log, run } = setup();
+    let activity = 0;
+    const result = await run(
+      (child) => {
+        child.printOut("INIT widget-large", "SAY Reading the file.", "TOOL read src/a.ts");
+        child.printOut("USAGE 1200 80", "FINAL All done.");
+        assert.equal(child.finalMarked, true, "the final signal arms the post-final watchdog");
+        child.end({ exitCode: 0, durationMs: 4_000 });
+      },
+      request({ onActivity: () => (activity += 1), idleTimeoutMs: 90_000 }),
+    );
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.failure, { class: "none" });
+    assert.equal(result.finalMessage, "All done.");
+    assert.equal(result.model, "widget-large");
+    assert.equal(result.durationMs, 4_000);
+    assert.deepEqual(result.usage, { inputTokens: 1200, outputTokens: 80, estimated: false });
+    assert.equal(result.transcriptPath, TRANSCRIPT);
+    assert.ok(activity >= 5);
+
+    const spec = host.spawned[0]?.spec;
+    assert.equal(spec?.command, "widget-agent");
+    assert.deepEqual(spec.args, ["--print"]);
+    assert.equal(spec.stdin, "Fix the quoted finding.");
+    assert.equal(spec.cwd, path.join("work", "job-1"));
+    assert.equal(spec.limits?.wallClockMs, 600_000);
+    assert.equal(spec.limits.idleMs, 90_000);
+    assert.ok((spec.limits.postFinalMs ?? 0) > 0);
+    assert.ok((spec.limits.maxStdoutBytes ?? 0) > 0);
+
+    assert.equal(spec.env["WIDGET_API_KEY"], "widget-key-value");
+    assert.equal(spec.env["GH_TOKEN"], undefined);
+    assert.equal(spec.env["HOME"], path.join(SCRATCH, "home"));
+    assert.equal(spec.env["TMP"], path.join(SCRATCH, "tmp"));
+    assert.equal(spec.env[RESULT_FILE_ENV], RESULT_PATH);
+    assert.ok(fs.dirs.includes(path.join(SCRATCH, "home")), "the per-job directories exist");
+
+    assert.deepEqual(ledger.journal, ["register:res-1", "locator:res-1=5000", "release:res-1"]);
+    assert.deepEqual(ledger.rows.get("res-1")?.owner, { kind: "run", id: "run-1" });
+    assert.deepEqual(host.livePids(), []);
+
+    const transcript = fs.files.get(TRANSCRIPT) ?? "";
+    assert.match(transcript, /# hail transcript run=run-1 .*runner=widget-cli/u);
+    assert.match(transcript, /tool {8}read src\/a.ts/u);
+    assert.match(transcript, /# end ok=true failure=none exit=0/u);
+    assert.deepEqual(log.names(), ["agent.start", "agent.done"]);
+  });
+
+  it("takes the result from the result file, and never a stale one", async () => {
+    const { fs, run } = setup();
+    fs.files.set(RESULT_PATH, "left over from an earlier run");
+    const stale = await run((child) => {
+      child.printOut("FINAL printed answer");
+      child.end();
+    });
+    assert.equal(stale.finalMessage, "printed answer", "the stale file was removed before the run");
+    assert.ok(fs.removed.includes(RESULT_PATH));
+
+    const written = await run((child) => {
+      fs.files.set(RESULT_PATH, "answer from the file\n");
+      child.printOut("SAY I wrote the result file.");
+      child.end();
+    });
+    assert.equal(written.ok, true);
+    assert.equal(written.finalMessage, "answer from the file\n");
+  });
+
+  it("does not call a silent zero exit a success, and estimates missing usage", async () => {
+    const { run } = setup();
+    const result = await run((child) => child.end({ exitCode: 0 }));
+    assert.equal(result.ok, false);
+    assert.equal(result.failure.class, "failed");
+    assert.equal(result.usage.estimated, true);
+    assert.equal(result.usage.inputTokens, Math.ceil("Fix the quoted finding.".length / 4));
+    assert.equal(result.model, "widget-default");
+  });
+
+  it("classifies only a run that exited by itself, and offers its work on exhaustion", async () => {
+    const calls: unknown[] = [];
+    const runner = lineRunner({
+      classifyCalls: calls as never[],
+      classify: (exit) =>
+        /^error: usage limit/mu.test(exit.stderr)
+          ? { class: "usage-exhausted", resetAt: new Date("2026-01-01T05:00:00.000Z") }
+          : { class: "none" },
+    });
+    const first = setup();
+    const exhausted = await first.run(
+      (child) => {
+        child.printErr("error: usage limit reached");
+        child.end({ exitCode: 1 });
+      },
+      request(),
+      runner,
+    );
+    assert.equal(exhausted.failure.class, "usage-exhausted");
+    assert.deepEqual(exhausted.failure.resetAt, new Date("2026-01-01T05:00:00.000Z"));
+    assert.deepEqual(exhausted.preservedWork, first.work);
+    assert.equal(first.preserved[0]?.reason, "usage-exhausted");
+    assert.equal(calls.length, 1);
+
+    const second = setup();
+    const killed = await second.run(
+      (child) => {
+        child.printErr("error: usage limit reached");
+        child.end({ exitCode: null, timedOut: true });
+      },
+      request(),
+      runner,
+    );
+    assert.equal(killed.failure.class, "failed", "a killed run never opens a breaker");
+    assert.equal(killed.timedOut, true);
+    assert.equal(second.preserved[0]?.reason, "timeout");
+    assert.equal(calls.length, 1, "the adapter was not asked about the killed run");
+  });
+
+  it("kills a looping agent and offers its work", async () => {
+    const { host, preserved, log, run } = setup({ limits: { loop: { maxRepeatedToolCalls: 3 } } });
+    const result = await run((child) => {
+      for (let i = 0; i < 3; i += 1) child.printOut("TOOL run pnpm test");
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.failure.detail, "the same tool call was made 3 times in a row");
+    assert.equal(host.spawned[0]?.killCalls, 2, "once by the guard, once by the tracked spawn");
+    assert.equal(preserved[0]?.reason, "loop");
+    assert.deepEqual(host.livePids(), []);
+    assert.ok(log.names().includes("agent.work-preserved"));
+  });
+
+  it("keeps the run's result when the preserve hook fails", async () => {
+    const { log, run } = setup({ preserveWork: () => Promise.reject(new Error("no git")) });
+    const result = await run((child) => child.end({ exitCode: null, idleKilled: true }));
+    assert.equal(result.idleKilled, true);
+    assert.equal(result.preservedWork, undefined);
+    assert.ok(log.names().includes("agent.preserve-failed"));
+  });
+
+  it("does not preserve after a completed or ordinarily failed run", async () => {
+    const { preserved, run } = setup();
+    await run((child) => {
+      child.printOut("FINAL done");
+      child.end({ exitCode: null, postFinalKilled: true });
+    });
+    await run((child) => child.end({ exitCode: 3 }));
+    assert.deepEqual(preserved, []);
+  });
+
+  it("reports a launch failure, releases the ledger row, and never throws", async () => {
+    const { host, ledger, executor } = setup();
+    host.failNextLaunch = "spawn widget-agent ENOENT";
+    const result = await executor.run(lineRunner(), request());
+    assert.deepEqual(result.failure, { class: "launch", detail: "spawn widget-agent ENOENT" });
+    assert.deepEqual(ledger.active(), []);
+
+    ledger.failNextRegister = new Error("database unavailable");
+    const second = await executor.run(lineRunner(), request());
+    assert.equal(second.failure.class, "launch");
+    assert.equal(host.spawned.length, 1, "nothing was started without a ledger row");
+  });
+
+  it("writes plan files inside the scratch directory and refuses an escape", async () => {
+    const inside = setup();
+    const runner = lineRunner({
+      plan: {
+        files: [{ path: "settings.json", content: "{}" }],
+        cleanup: ["settings.json", "../x"],
+      },
+    });
+    await inside.run((child) => child.end(), request(), runner);
+    assert.deepEqual(inside.fs.removed, [RESULT_PATH, path.join(SCRATCH, "settings.json")]);
+
+    const outside = setup();
+    const escaping = lineRunner({ plan: { files: [{ path: "../../etc/widget", content: "x" }] } });
+    const result = await outside.executor.run(escaping, request());
+    assert.equal(result.ok, false);
+    assert.equal(result.failure.class, "failed");
+    assert.equal(outside.host.spawned.length, 0);
+    assert.equal(outside.fs.files.size, 1, "only the transcript was written");
+  });
+
+  it("survives a throwing parser and a failing transcript", async () => {
+    const { fs, log, run } = setup();
+    fs.failAppends = new Error("disk full");
+    const result = await run((child) => {
+      child.printOut("BROKEN", "BROKEN", "FINAL still here");
+      child.end();
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.finalMessage, "still here");
+    assert.equal(log.names().filter((name) => name === "agent.parser-error").length, 1);
+  });
+
+  it("logs refused variable names, never values", async () => {
+    const { log, run } = setup();
+    const runner = lineRunner({ plan: { env: { inherit: ["GH_TOKEN"], set: {}, strip: [] } } });
+    await run((child) => child.end(), request(), runner);
+    const refused = log.events.find((entry) => entry.name === "agent.env-refused");
+    assert.deepEqual(refused?.fields["names"], ["GH_TOKEN"]);
+    assert.ok(!JSON.stringify(log.events).includes("host-credential"));
+  });
+});
+
+describe("agent executor (in-process runners)", () => {
+  const base = {
+    family: "in-process",
+    id: "widget-api",
+    profiles: { "read-only": "prompt-only" },
+    authModes: ["api-key"],
+    defaults: {},
+    local: true,
+    classify: (error: unknown) =>
+      error instanceof Error && error.message === "429"
+        ? { class: "usage-exhausted" as const }
+        : { class: "none" as const },
+  } satisfies Omit<InProcessRunner, "run">;
+
+  it("returns the answer with reported usage, and gates secrets by name", async () => {
+    const { executor, fs, ledger } = setup();
+    const seen: (string | undefined)[] = [];
+    const runner: InProcessRunner = {
+      ...base,
+      run: (_request, context) => {
+        seen.push(context.secret("WIDGET_API_KEY"), context.secret("GH_TOKEN"));
+        context.emit({ kind: "text", text: "thinking aloud" });
+        return Promise.resolve({
+          finalMessage: "the answer",
+          usage: { inputTokens: 30, outputTokens: 4 },
+          model: "widget-small",
+        });
+      },
+    };
+    const result = await executor.run(runner, request());
+    assert.equal(result.ok, true);
+    assert.equal(result.finalMessage, "the answer");
+    assert.equal(result.model, "widget-small");
+    assert.deepEqual(result.usage, { inputTokens: 30, outputTokens: 4, estimated: false });
+    assert.deepEqual(seen, ["widget-key-value", undefined]);
+    assert.deepEqual(ledger.journal, [], "no process, so no process row");
+    assert.match(fs.files.get(TRANSCRIPT) ?? "", /say {9}thinking aloud/u);
+  });
+
+  it("stops waiting at the wall-clock limit even if the runner ignores the signal", async () => {
+    const { executor, clock, preserved } = setup();
+    const runner: InProcessRunner = { ...base, run: () => new Promise(() => undefined) };
+    const pending = executor.run(runner, request({ timeoutMs: 5_000 }));
+    clock.advance(5_000);
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.equal(result.timedOut, true);
+    assert.equal(result.failure.class, "failed");
+    assert.equal(preserved[0]?.reason, "timeout");
+    assert.equal(clock.pendingTimers, 0);
+  });
+
+  it("classifies a provider error and treats an empty answer as a failure", async () => {
+    const { executor } = setup();
+    const failing: InProcessRunner = { ...base, run: () => Promise.reject(new Error("429")) };
+    assert.equal((await executor.run(failing, request())).failure.class, "usage-exhausted");
+
+    const other: InProcessRunner = { ...base, run: () => Promise.reject(new Error("boom")) };
+    assert.deepEqual((await executor.run(other, request())).failure, {
+      class: "failed",
+      detail: "boom",
+    });
+
+    const empty: InProcessRunner = { ...base, run: () => Promise.resolve({ finalMessage: " " }) };
+    const result = await executor.run(empty, request());
+    assert.equal(result.ok, false);
+    assert.equal(result.usage.estimated, true);
+  });
+
+  it("aborts with the caller's signal", async () => {
+    const { executor } = setup();
+    const controller = new AbortController();
+    const runner: InProcessRunner = {
+      ...base,
+      run: (_request, context) =>
+        new Promise((_, reject) => {
+          context.signal.addEventListener("abort", () => reject(new Error("stopped")));
+          controller.abort();
+        }),
+    };
+    const result = await executor.run(runner, request({ signal: controller.signal }));
+    assert.equal(result.failure.detail, "the run was aborted");
+  });
+});

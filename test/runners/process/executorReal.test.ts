@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+
+import { createAgentExecutor } from "../../../src/runners/process/executor.js";
+import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
+import { nodeScratchFs } from "../../../src/runners/process/scratchFs.js";
+import { createTreeKiller } from "../../../src/runners/process/tree.js";
+import type { RunRequest } from "../../../src/runners/types.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
+import { lineRunner } from "./lineRunner.js";
+import { CHILD_SCRIPT, assertAllGone, tempDir } from "./support.js";
+
+const work = tempDir("hail-executor-");
+const host = createNodeProcessHost({
+  killer: createTreeKiller({ termGraceMs: 300 }),
+  sweepCwdUnder: [work.dir],
+});
+const ledger = new MemoryResourceTracker();
+const log = new MemoryLogger();
+const pids: number[] = [];
+const preservedWhileAlive: boolean[] = [];
+
+const executor = createAgentExecutor({
+  host,
+  ledger,
+  hostName: "worker-a",
+  clock: {
+    now: () => new Date(),
+    setTimer: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      return { cancel: () => clearTimeout(timer) };
+    },
+  },
+  log,
+  hostEnv: {
+    ...process.env,
+    GH_TOKEN: "host-credential",
+    HAIL_WEBHOOK_SECRET: "host-secret",
+    WIDGET_API_KEY: "widget-key-value",
+    DEPLOY_PASSWORD: "host-secret",
+  },
+  fs: nodeScratchFs,
+  preserveWork: () => {
+    const pid = Number(ledger.journal.at(-1)?.split("=")[1]);
+    pids.push(pid);
+    preservedWhileAlive.push(host.isAlive(pid));
+    return Promise.resolve(undefined);
+  },
+});
+
+function request(id: string, overrides: Partial<RunRequest> = {}): RunRequest {
+  const cwd = path.join(work.dir, id, "workspace");
+  mkdirSync(cwd, { recursive: true });
+  return {
+    runId: id,
+    threadKey: "octo-org/widgets#7",
+    role: "fix",
+    profile: "workspace-write",
+    cwd,
+    prompt: "Fix the quoted finding.",
+    auth: { mode: "subscription", apiKeyEnv: ["WIDGET_API_KEY"] },
+    timeoutMs: 60_000,
+    scratchDir: path.join(work.dir, id, "scratch"),
+    transcriptPath: path.join(work.dir, id, "transcript.log"),
+    ...overrides,
+  };
+}
+
+const runner = (mode: string) =>
+  lineRunner({ plan: { command: process.execPath, args: [CHILD_SCRIPT, mode] } });
+
+after(async () => {
+  assert.deepEqual(host.activePids(), []);
+  assert.deepEqual(ledger.active(), [], "every process row was released");
+  await assertAllGone((pid) => host.isAlive(pid), pids);
+  work.remove();
+});
+
+describe("agent executor with a real child", () => {
+  it("starves the child of credentials, redirects its home and reads the result file", async () => {
+    const req = request("run-real-1");
+    const result = await executor.run(runner("agent"), req);
+    assert.equal(result.ok, true, JSON.stringify(result.failure));
+    assert.equal(result.finalMessage, "answer to: Fix the quoted finding.");
+    assert.equal(result.exitCode, 0);
+
+    const transcript = readFileSync(path.join(work.dir, "run-real-1", "transcript.log"), "utf8");
+    const envLine = /stdout +ENV (\{.*\})$/mu.exec(transcript);
+    assert.ok(envLine?.[1] !== undefined, transcript);
+    assert.ok(!transcript.includes("host-credential") && !transcript.includes("host-secret"));
+    const env = JSON.parse(envLine[1]) as Record<string, string>;
+    for (const name of ["GH_TOKEN", "HAIL_WEBHOOK_SECRET", "WIDGET_API_KEY", "DEPLOY_PASSWORD"]) {
+      assert.equal(env[name], undefined, `${name} must not reach the child`);
+    }
+    const home = env["HOME"] ?? env["USERPROFILE"] ?? "";
+    assert.equal(home, path.join(req.scratchDir, "home"));
+    assert.equal(env["TMP"], path.join(req.scratchDir, "tmp"));
+    assert.ok(existsSync(path.join(req.scratchDir, "home")));
+  });
+
+  it("offers the work of a timed-out run only after its process tree is gone", async () => {
+    const result = await executor.run(runner("tree"), request("run-real-2", { timeoutMs: 3_000 }));
+    assert.equal(result.ok, false);
+    assert.equal(result.timedOut, true);
+    assert.equal(result.failure.class, "failed");
+    assert.deepEqual(preservedWhileAlive, [false]);
+  });
+});

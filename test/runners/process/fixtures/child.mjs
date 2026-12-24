@@ -1,5 +1,6 @@
 // A tiny child process for the process-host tests. The first argument picks a behaviour.
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { setInterval, setTimeout } from "node:timers";
 import { fileURLToPath } from "node:url";
 
@@ -26,6 +27,18 @@ switch (mode) {
     process.stdin.on("data", (chunk) => (stdin += chunk));
     process.stdin.on("end", () => {
       print(JSON.stringify({ args: rest, stdin, env: process.env, cwd: process.cwd() }));
+    });
+    break;
+  }
+  case "agent": {
+    // A pretend agent: answers through the result file and reports the environment it was given.
+    let prompt = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => (prompt += chunk));
+    process.stdin.on("end", () => {
+      print(`ENV ${JSON.stringify(process.env)}`);
+      writeFileSync(process.env.HAIL_RESULT_FILE, `answer to: ${prompt}`);
+      print("SAY result written");
     });
     break;
   }
