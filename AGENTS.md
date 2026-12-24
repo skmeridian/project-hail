@@ -4,7 +4,7 @@ Instructions for AI coding agents and humans working in this repository. This fi
 
 ## What this project is
 
-**Hail** (HAIL: Human AI Loop) is a self-hosted, configurable, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates: an AI reviewer reviews a pull request, an AI fixer answers the findings, an optional external reviewer gives a second opinion, and a merge gate merges only when explicit, checkable conditions hold. It is webhook-driven with a durable Postgres job queue. Any agent CLI can be configured per role; GitHub is the first code host, behind a provider interface.
+**Project Hail** (HAIL: Human AI Loop), called Hail below, is a self-hosted, configurable, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates: an AI reviewer reviews a pull request, an AI fixer answers the findings, an optional external reviewer gives a second opinion, and a merge gate merges only when explicit, checkable conditions hold. It is webhook-driven with a durable Postgres job queue. Any agent CLI can be configured per role; GitHub is the first code host, behind a provider interface.
 
 **Status: pre-alpha.** The repository holds the foundation only. Do not describe a feature as existing unless its code and tests are in the tree.
 

@@ -5,7 +5,7 @@
 
 ## Context
 
-Hail is a long-running service that receives webhooks, keeps a durable queue, talks to code-host APIs, and supervises child processes on Linux, macOS and Windows. It should be easy to self-host and easy for contributors, including AI coding agents, to work on.
+Project Hail is a long-running service that receives webhooks, keeps a durable queue, talks to code-host APIs, and supervises child processes on Linux, macOS and Windows. It should be easy to self-host and easy for contributors, including AI coding agents, to work on.
 
 ## Decision
 

@@ -1,8 +1,8 @@
-# Hail
+# Project Hail
 
 [![CI](https://github.com/skmeridian/project-hail/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skmeridian/project-hail/actions/workflows/ci.yml)
 
-**Hail is a self-hosted, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates.**
+**Project Hail is a self-hosted, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates.**
 
 HAIL stands for **Human AI Loop**. An AI reviewer reviews a pull request, an AI fixer answers the findings, an optional external reviewer gives a second opinion, and a merge gate merges only when explicit, checkable conditions hold. Humans opt each pull request in and can stop it at any time.
 
@@ -19,6 +19,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 - [Where it runs](#where-it-runs)
 - [Planned support](#planned-support)
 - [Roadmap](#roadmap)
+- [Documentation](#documentation)
 - [How Hail compares](#how-hail-compares)
 - [Quick start](#quick-start)
 - [Development](#development)
@@ -132,7 +133,21 @@ Code hosts sit behind a provider interface, and any agent can be configured per 
 | **v0.2** | Issue to pull request: a builder role that turns an opted-in issue into a pull request, which enters the loop. |
 | **v0.3** | Orchestrator: queue ranking and a work-in-progress floor and ceiling.                                          |
 
-There are no dates. The working log in [docs/memory/NOTES.md](docs/memory/NOTES.md) shows the current state.
+There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap.md), and the working log in [docs/memory/NOTES.md](docs/memory/NOTES.md) shows the current state.
+
+## Documentation
+
+| Document                                     | What it covers                                                                      |
+| -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [docs/HISTORY.md](docs/HISTORY.md)           | Where the project started, what the earlier system taught us, and why it was built. |
+| [docs/concepts.md](docs/concepts.md)         | The vocabulary: thread, head, round, consent, verdict, gate, notice and the rest.   |
+| [docs/threat-model.md](docs/threat-model.md) | What Hail protects, from whom, and what it does not defend against.                 |
+| [docs/faq.md](docs/faq.md)                   | Short answers to common questions.                                                  |
+| [docs/roadmap.md](docs/roadmap.md)           | v0.1, v0.2 and v0.3, with the status of each item.                                  |
+| [docs/decisions/](docs/decisions/README.md)  | Architecture decision records: why Hail is built the way it is.                     |
+| [docs/README.md](docs/README.md)             | The full documentation index.                                                       |
+
+These pages describe a design under construction. User documentation (installation, configuration, operations) will come with v0.1.
 
 ## How Hail compares
 

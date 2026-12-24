@@ -1,0 +1,121 @@
+# Threat model
+
+Project Hail holds credentials that can push to and merge into repositories, and it runs AI coding agents on text written by strangers. This page states what it protects, from whom, and what it does not protect against.
+
+Hail is pre-alpha. This is the model the implementation is held to, not a description of tested defences. The enforceable rules are in [AGENTS.md](../AGENTS.md); the reporting policy is in [SECURITY.md](../SECURITY.md).
+
+## Assets
+
+| Asset                                    | Why it matters                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ |
+| The protected branches of served repos   | A wrong merge ships code nobody approved.                                            |
+| Code-host credentials of the bot         | They can comment, push, label and merge on every repository the bot serves.          |
+| Model credentials and signed-in sessions | They can be used to spend the operator's money or allowance.                         |
+| The webhook secret                       | Whoever holds it can make the bot believe events happened.                           |
+| The database                             | It holds pull request state, the queue, the audit trail and the resource ledger.     |
+| Repository content                       | Private source code passes through workspaces, prompts, transcripts and model calls. |
+| The token and cost budget                | Work that should not run still costs money.                                          |
+| The host                                 | Disk, processes and network position of the machine the worker runs on.              |
+
+## Actors
+
+- **Operator.** Installs and configures Hail and holds its secrets. Trusted completely.
+- **Trusted author.** A person on the allowlist. May opt pull requests in, issue commands, place and lift holds, and rule on disagreements.
+- **Contributor.** Anyone else who can open a pull request or write a comment. Untrusted. On a public repository this is anyone on the internet.
+- **Agent.** A model, and the tool that runs it. Not malicious by default, but it reads untrusted text and can be talked into things. Treated as untrusted for every decision that matters.
+- **External reviewer.** Another service that posts a second opinion. Its output is untrusted text.
+- **Network attacker.** Can send requests to the webhook endpoint. Cannot read the webhook secret.
+
+## Trust boundaries
+
+1. **Internet to ingest.** Nothing is believed until its signature is verified.
+2. **Code host to host process.** Content read from the code host is authentic (it came over an authenticated API) but mostly untrusted in meaning: a comment really was posted, and its author may still be hostile.
+3. **Host process to agent.** The host holds credentials and makes decisions. The agent holds neither. What crosses the boundary inward is a prompt with quoted data; what crosses outward is a structured result that the host validates.
+4. **Host process to code host.** Everything posted outward passes one guard.
+
+## Threats and defences
+
+### Forged or replayed webhooks
+
+Anyone can send a request to a webhook endpoint.
+
+- The signature (or the code host's equivalent shared secret) is verified over the raw request bytes, with a constant-time comparison, before the body is parsed. A request that fails is rejected and enqueues nothing.
+- Deliveries are deduplicated by their delivery identifier.
+- A replayed genuine delivery is harmless because every side effect is idempotent and every decision re-reads current state from the code host.
+- Webhook payloads are hints about what to look at. Consent and other facts that gate an action are read fresh, never taken from the payload.
+
+### Prompt injection through pull request content
+
+Titles, descriptions, comments, diffs, file contents, branch names and commit messages are attacker-controlled. A hostile contributor will write text that tries to instruct the agent.
+
+- Untrusted text enters a prompt only inside clearly delimited, quoted blocks, and the prompt says it is data.
+- Only text from trusted authors acts as instruction.
+- The design does not depend on the model resisting injection. An agent that has been fully subverted still cannot merge, approve, label, close, resolve a review thread or edit the pull request description, because it has no credentials and the host performs none of those on an agent's say-so.
+- A verdict is accepted only as a structured, validated result bound to a commit SHA. Prose that claims a pass is not a pass.
+- The host records a pull request's title and description before an agent runs and restores them if the agent changed them.
+- The fixer's commits are inspected by the host before they are pushed.
+
+What remains: a subverted reviewer can return a false pass, and a subverted fixer can write bad code. The first is why the gate has other conditions and why an external reviewer can be required. The second is why every new head is reviewed again.
+
+### Credential theft by an agent
+
+An agent runs arbitrary tool calls in a workspace that contains attacker-influenced files.
+
+- **Credential starvation.** Agent processes receive no code-host credentials. Pushes, comments, labels and merges are done by the host, using short-lived tokens where the code host offers them.
+- Agent processes get an allowlisted environment, not the host's. Arguments are passed as arrays; no shell command line is built from untrusted text.
+- The one secret an agent holds is its own model credential or signed-in session. That is the cost of running it at all.
+- Workspaces are ephemeral: created for a job and deleted after it.
+
+### Impersonating a trusted person or the bot
+
+A contributor posts text that looks like a ruling, a hold being lifted, or one of the bot's own markers.
+
+- Trust is decided by who the code host says wrote something, never by what the text says.
+- Hail's state lives in its database. Its comments and markers are mirrors for people to read, so forging one does not change what Hail believes.
+- Model-written text is defanged before posting: mentions and marker-shaped strings are neutralised so that an agent cannot trigger other automation or imitate a command.
+
+### Secrets leaking outward
+
+A model may repeat something it saw; a failing command may print an environment variable.
+
+- Everything Hail posts to a code host passes through one outbound guard that redacts secret-shaped strings and limits length.
+- Secrets are never logged and environment values are never echoed. Logs name a setting, not its value.
+- Transcripts may contain repository content. They are subject to retention and removed by the janitor.
+
+### Merging the wrong commit
+
+A commit is pushed between approval and merge.
+
+- A review binds to a commit SHA, and approval is void when the head moves, unless the move is a provably unrelated base merge.
+- The merge names the head it expects. If the head moved, the merge fails or is refused.
+- Hail merges; it never rebases, amends or force-pushes.
+
+### Running up cost or filling the host
+
+Hostile or merely unlucky input makes the loop run long, or makes jobs crash and leave things behind.
+
+- Rounds per pull request are bounded. Token, cost and run budgets stop a thread with one notice.
+- Every resource is registered before creation. The janitor removes what crashed jobs left, and a disk budget stops new agent work before the disk is full.
+- Rate limits from the code host mean "not now": the job waits. It does not retry in a tight loop.
+
+### Failure of a check
+
+A read fails, times out or returns something ambiguous.
+
+- Consent, holds and review threads fail closed: consent is treated as absent, a hold as present, a thread as unresolved.
+- The stop is reported with one notice.
+
+## What Hail does not defend against
+
+- **A compromised host, database or operator account.** Whoever controls these controls the bot. Protecting them is the operator's job.
+- **A malicious or careless trusted author.** Trusted means trusted. Choose the allowlist accordingly, and keep branch protection and human review where your risk requires them.
+- **A compromised code host or model provider.**
+- **Bad code that passes review.** An AI review is not a proof of correctness or security. Hail reduces the chance of an unreviewed merge; it does not make reviewed code safe.
+- **Data sent to model providers.** Repository content is sent to whichever model you configure. If that is unacceptable for a repository, use a model you host, or do not serve that repository.
+- **Agent escape from the workspace by default.** Out of the box an agent is an ordinary child process with the worker's file-system and network access, minus credentials. Containers, restricted users and network egress limits are deployment choices that the design allows and the operator must make.
+- **Supply-chain compromise** of agent tools, of Hail's dependencies, or of the repository's own build scripts, which run when the host executes the repository's checks.
+- **Denial of service** against the webhook endpoint beyond rejecting unverified requests cheaply.
+
+## Reporting
+
+Report vulnerabilities privately, as described in [SECURITY.md](../SECURITY.md). Do not open a public issue.
