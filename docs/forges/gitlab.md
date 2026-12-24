@@ -237,6 +237,14 @@ Lists are read 100 items at a time. The adapter follows the `Link` header's `rel
 - Older self-managed versions may lack `detailed_merge_status`, `…/reviewers`, `raw_diffs` or `approved_at`. A missing field or endpoint is an error, not a guess. The minimum supported GitLab version has not been established.
 - The username pattern for group access token bot users (`group_{id}_bot_{random}`) is assumed by analogy with the documented project pattern.
 
+## How it is tested
+
+- Unit tests with invented fixtures, shaped after the documented responses, through a stub transport.
+- Webhook signature tests with a vector computed independently of the adapter.
+- The shared `CodeHost` conformance suite (`test/forge/conformance.ts`) over a stub that serves GitLab-shaped answers and enforces the head guards. The stub replays canned answers, so the tests that read back after a write are skipped for this adapter.
+
+None of this replaces a run against a real instance.
+
 ## Sources
 
 Read on 2026-12-24, all under `https://docs.gitlab.com`:
