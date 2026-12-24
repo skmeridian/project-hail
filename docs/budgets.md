@@ -2,7 +2,7 @@
 
 Project Hail measures every agent run and enforces limits on what it spends. This page describes every budget setting, the single policy that decides what happens when something runs out, and what an operator sees. The reasoning behind spending few tokens in the first place is in [token-economy.md](token-economy.md).
 
-> **Status (pre-alpha).** The decision logic on this page is implemented and unit-tested as pure functions: `src/core/usage.ts`, `src/core/breakers.ts`, `src/pipeline/budget.ts`, `src/pipeline/exhaustion.ts` and `src/pipeline/exhaustionNotice.ts`. It is **not yet wired** into job handlers, the configuration file or the command line: `hail usage`, `hail budget status` and `hail runner resume` do not exist yet. The YAML below shows the intended configuration shape; each entry maps one-to-one onto a typed rule in the code.
+> **Status (pre-alpha).** The decision logic on this page is implemented and unit-tested as pure functions (`src/core/usage.ts`, `src/core/breakers.ts`, `src/pipeline/budget.ts`, `src/pipeline/exhaustion.ts`, `src/pipeline/exhaustionNotice.ts`), and the usage ledger, breakers and preserved work have Postgres stores with integration tests (`src/core/usageStore.ts`, `src/core/breakerStore.ts`, `src/core/artifacts.ts`; migrations `110` to `112`). It is **not yet wired** into job handlers, the configuration file or the command line: `hail usage`, `hail budget status` and `hail runner resume` do not exist yet. The YAML below shows the intended configuration shape; each entry maps one-to-one onto a typed rule in the code.
 
 ## Two things can run out
 
@@ -72,7 +72,8 @@ Accounting is conservative and visible.
 
 - **Reserve, then settle.** A ledger row with the estimate is written before the run starts and replaced with the real numbers when it ends. Until then the estimate counts as spend, so a crashed run still counts and two concurrent runs cannot both squeeze under a limit.
 - **Idempotent.** A run is recorded once however many times its job is delivered; settling twice changes nothing.
-- **Abandoned runs stay counted.** If a run dies without settling, its reservation is marked abandoned and its estimate remains in the totals.
+- **Reservations expire.** Every reservation carries an expiry time. If a run dies without settling, a periodic tick gives the held estimate back, so a crashed run cannot block a pull request for ever; the run itself stays on record with unknown usage. A run that never started releases its reservation at once.
+- **Atomic.** The budget check and the reservation happen in one transaction (`BudgetLedger.reserve`), so two workers starting at the same moment cannot both pass a limit that has room for only one of them.
 - **Estimated versus reported.** When a runner reports token counts, they are used as they are. When it does not, Hail estimates from the size of the prompt and of the output (three characters per token, deliberately high) and marks the row `estimated`. Totals that include an estimate say so.
 - **Rounds come from verdicts.** A round is counted from recorded review verdicts; a run that failed or hung is not a round. When the verdict count is not supplied, the ledger's own count of rounds is used, which can only be higher.
 - **Per head and step.** Each ledger row carries the head commit and the role, so spend can be reported and limited per thread, head and step. Retry limits are counted the same way; see [token-economy.md](token-economy.md).
@@ -169,6 +170,16 @@ Each notice states three things: **what ran out**, **what was preserved**, and *
 ## Paid work is never lost
 
 When exhaustion, or any kill, cuts a run short before it produced a valid result, the decision carries `preserveWork: true`: the host must capture the workspace's uncommitted and unpushed changes as a patch tied to the pull request and its head commit before the workspace is released. The next run, on the same runner or a failover runner, is told the patch exists and may apply it.
+
+The patch is stored in the database, not on disk, because the next run may be on another host. It is kept with the head commit it was made on, the commit it applies to, its size and a SHA-256 digest, and it is checked before it is offered:
+
+- a patch whose digest no longer matches is treated as absent;
+- a patch is offered only while the pull request's head is still the head it was made on, or a descendant of it; unknown ancestry counts as moved;
+- a patch over the size cap (5 MiB by default) is not offered;
+- a patch is handed to exactly one later run;
+- old patches are removed by retention in bounded batches.
+
+Each breaker open, replacement and close is written to an audit table with the actor.
 
 ## Worked examples
 
