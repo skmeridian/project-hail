@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
@@ -7,8 +7,10 @@ import type { CarryFacts, CarryHop, CarryOptions } from "../../src/workspace/car
 import { decideCarry, readCarryFacts } from "../../src/workspace/carry.js";
 import type { Origin, TempRoot } from "./support/harness.js";
 import { makeOrigin, makeTempRoot, TEST_IDENTITY } from "./support/harness.js";
+import type { HostRig } from "./support/rig.js";
+import { makeHostRig } from "./support/rig.js";
 
-const OPTIONS: CarryOptions = { maxHops: 2, acceptedAnchors: ["external-review"] };
+const OPTIONS: CarryOptions = { maxHops: 2 };
 const sha = (letter: string): string => letter.repeat(40);
 
 const hop = (commit: string, prParent: string, overrides: Partial<CarryHop> = {}): CarryHop => ({
@@ -43,29 +45,20 @@ describe("decideCarry", () => {
     assert.deepEqual(decideCarry(facts([], { head: sha("a") }), OPTIONS), { carry: true, hops: 0 });
   });
 
-  it("starts only from an anchor a real, accepted review cleared", () => {
+  it("starts only from an externally approved anchor", () => {
     const one = [hop(sha("c"), sha("a"))];
     for (const origin of ["internal-review", "carried"] as const) {
       assert.deepEqual(decideCarry(facts(one, { anchor: { sha: sha("a"), origin } }), OPTIONS), {
         carry: false,
         reason: "anchor-not-accepted",
       });
+      // Not even for a head that is the anchor itself.
+      assert.equal(
+        decideCarry(facts([], { head: sha("a"), anchor: { sha: sha("a"), origin } }), OPTIONS)
+          .carry,
+        false,
+      );
     }
-    const lenient: CarryOptions = {
-      maxHops: 2,
-      acceptedAnchors: ["external-review", "internal-review"],
-    };
-    assert.equal(
-      decideCarry(facts(one, { anchor: { sha: sha("a"), origin: "internal-review" } }), lenient)
-        .carry,
-      true,
-    );
-    // A carried anchor is refused even if a caller lists it by mistake.
-    const wrong = { maxHops: 2, acceptedAnchors: ["carried"] } as unknown as CarryOptions;
-    assert.equal(
-      decideCarry(facts(one, { anchor: { sha: sha("a"), origin: "carried" } }), wrong).carry,
-      false,
-    );
   });
 
   it("refuses each way a hop can fail", () => {
@@ -101,27 +94,44 @@ describe("decideCarry", () => {
 describe("readCarryFacts", () => {
   let root: TempRoot;
   let origin: Origin;
+  let rig: HostRig;
   let anchor: string;
 
-  const git = (args: string[]): Promise<string> => root.git.text(args, { cwd: origin.seed });
-  /** Merges `main` into the checked-out branch in the seed clone and returns the merge commit. */
-  const mergeMain = async (): Promise<string> => {
+  const seed = (args: string[]): Promise<string> => root.git.text(args, { cwd: origin.seed });
+  /** Merges `main` into the checked-out branch of the seed clone, pushes it, and returns the merge commit. */
+  const mergeMain = async (branch: string): Promise<string> => {
+    await root.git.run(["checkout", "--quiet", branch], { cwd: origin.seed });
     await root.git.run(["merge", "--no-ff", "--no-edit", "--quiet", "main"], {
       cwd: origin.seed,
       identity: TEST_IDENTITY,
     });
-    return git(["rev-parse", "HEAD"]);
-  };
-  const decide = async (head: string, maxHops = 2): Promise<string> => {
-    const read = await readCarryFacts(root.git, {
-      repoDir: origin.seed,
-      head,
-      anchor: { sha: anchor, origin: "external-review" },
-      baseTip: await git(["rev-parse", "main"]),
-      maxHops,
+    await root.git.run(["push", "--quiet", "origin", `HEAD:refs/heads/${branch}`], {
+      cwd: origin.seed,
     });
-    const decision = decideCarry(read, { maxHops, acceptedAnchors: ["external-review"] });
-    return decision.carry ? `carried:${String(decision.hops)}` : decision.reason;
+    return seed(["rev-parse", "HEAD"]);
+  };
+  /** Checks the branch out in a workspace and decides the carry there, in the host's git directory. */
+  const decide = async (
+    branch: string,
+    head: string,
+    from = anchor,
+    maxHops = 2,
+  ): Promise<string> => {
+    const lease = await rig.checkout(branch, head);
+    try {
+      const baseTip = await rig.host.fetchBranch(lease.workspace, "main", { url: origin.url });
+      const read = await readCarryFacts(root.git, {
+        workspace: lease.workspace,
+        head,
+        anchor: { sha: from, origin: "external-review" },
+        baseTip,
+        maxHops,
+      });
+      const decision = decideCarry(read, { maxHops });
+      return decision.carry ? `carried:${String(decision.hops)}` : decision.reason;
+    } finally {
+      await lease.release();
+    }
   };
 
   before(async () => {
@@ -138,23 +148,23 @@ describe("readCarryFacts", () => {
       { "src/feature.txt": "feature\n" },
       "the reviewed commit",
     );
+    rig = await makeHostRig(root, origin, "work");
   });
   after(async () => {
+    assert.deepEqual(rig.tracker.active(), []);
     await root.dispose();
   });
 
   it("proves a carry across one and two disjoint base merges", async () => {
     await origin.commit("main", { "docs/guide.md": "guide v2\n" }, "base: docs");
     await origin.branch("carry-ok", anchor);
-    const first = await mergeMain();
-    assert.equal(await decide(first), "carried:1");
+    const first = await mergeMain("carry-ok");
+    assert.equal(await decide("carry-ok", first), "carried:1");
 
     await origin.commit("main", { "docs/more.md": "more\n" }, "base: more docs");
-    await root.git.run(["checkout", "--quiet", "carry-ok"], { cwd: origin.seed });
-    const second = await mergeMain();
-    assert.equal(await decide(second), "carried:2");
-    assert.equal(await decide(second, 1), "too-many-hops");
-    assert.equal(await decide(anchor), "carried:0");
+    const second = await mergeMain("carry-ok");
+    assert.equal(await decide("carry-ok", second), "carried:2");
+    assert.equal(await decide("carry-ok", second, anchor, 1), "too-many-hops");
   });
 
   it("refuses a plain commit on top of the anchor", async () => {
@@ -164,11 +174,11 @@ describe("readCarryFacts", () => {
       { "src/feature.txt": "changed\n" },
       "new work",
     );
-    assert.equal(await decide(next), "not-a-merge");
+    assert.equal(await decide("carry-commit", next), "not-a-merge");
   });
 
   it("refuses a merge that was edited by hand", async () => {
-    await origin.branch("carry-evil", anchor);
+    await origin.branch("carry-edited", anchor);
     await root.git.run(["merge", "--no-ff", "--no-commit", "--quiet", "main"], {
       cwd: origin.seed,
       identity: TEST_IDENTITY,
@@ -179,7 +189,13 @@ describe("readCarryFacts", () => {
       cwd: origin.seed,
       identity: TEST_IDENTITY,
     });
-    assert.equal(await decide(await git(["rev-parse", "HEAD"])), "not-a-clean-merge");
+    await root.git.run(["push", "--quiet", "origin", "HEAD:refs/heads/carry-edited"], {
+      cwd: origin.seed,
+    });
+    assert.equal(
+      await decide("carry-edited", await seed(["rev-parse", "HEAD"])),
+      "not-a-clean-merge",
+    );
   });
 
   it("refuses when the base changed a file the pull request also changed, even if it merged cleanly", async () => {
@@ -194,33 +210,102 @@ describe("readCarryFacts", () => {
       { "src/widget.txt": "a\nb\nc\nd\ne\nf\ng\nH\n" },
       "base edits the last line",
     );
-    await root.git.run(["checkout", "--quiet", "overlap"], { cwd: origin.seed });
-    const merged = await mergeMain();
-    const read = await readCarryFacts(root.git, {
-      repoDir: origin.seed,
-      head: merged,
-      anchor: { sha: reviewed, origin: "external-review" },
-      baseTip: await git(["rev-parse", "main"]),
-      maxHops: 2,
+    const merged = await mergeMain("overlap");
+    assert.equal(await decide("overlap", merged, reviewed), "files-overlap");
+    await origin.commit("main", { "src/widget.txt": "a\nb\nc\nd\ne\nf\ng\nh\n" }, "restore");
+  });
+
+  it("does not run a planted merge driver and does not carry across the merge it would forge", async () => {
+    // The pull request names a merge driver for its files and conflicts with the base.
+    await origin.branch("forged", "main");
+    const reviewed = await origin.commit(
+      "forged",
+      { ".gitattributes": "*.txt merge=evil\n", "src/widget.txt": "pull request side\n" },
+      "reviewed, with attributes",
+    );
+    await origin.commit("main", { "src/widget.txt": "base side\n" }, "base rewrites the file");
+    // A hand-made merge commit that keeps the pull request's side, as the driver would.
+    await root.git.run(["checkout", "--quiet", "forged"], { cwd: origin.seed });
+    await root.git.run(["merge", "--no-ff", "--no-commit", "main"], {
+      cwd: origin.seed,
+      identity: TEST_IDENTITY,
+      okExitCodes: [0, 1],
     });
-    assert.equal(read.hops[0]?.treeIsCleanMerge, true);
-    assert.deepEqual(decideCarry(read, OPTIONS), {
-      carry: false,
-      reason: "files-overlap",
-      at: merged,
+    await writeFile(path.join(origin.seed, "src", "widget.txt"), "pull request side\n", "utf8");
+    await root.git.run(["add", "--all"], { cwd: origin.seed });
+    await root.git.run(["commit", "--quiet", "--no-edit"], {
+      cwd: origin.seed,
+      identity: TEST_IDENTITY,
     });
+    await root.git.run(["push", "--quiet", "origin", "HEAD:refs/heads/forged"], {
+      cwd: origin.seed,
+    });
+    const forged = await seed(["rev-parse", "HEAD"]);
+    const baseSha = await seed(["rev-parse", "main"]);
+
+    const lease = await rig.checkout("forged", forged);
+    try {
+      const ws = lease.workspace;
+      const slash = (file: string): string => file.split(path.sep).join("/");
+      const marker = path.join(ws.container, "driver-ran");
+      const script = path.join(ws.container, "driver.js");
+      await writeFile(
+        script,
+        `require("fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`,
+        "utf8",
+      );
+      const command = `\\"${slash(process.execPath)}\\" \\"${slash(script)}\\"`;
+      const config = path.join(ws.path, ".git", "config");
+      await writeFile(
+        config,
+        `[core]\n\tbare = false\n[merge "evil"]\n\tdriver = "${command}"\n`,
+        "utf8",
+      );
+
+      // Control: in the agent's own repository the driver runs and the merge looks clean.
+      const inAgentRepo = await root.git.run(
+        ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", reviewed, baseSha],
+        { cwd: ws.path, okExitCodes: [0, 1] },
+      );
+      assert.equal(inAgentRepo.exitCode, 0);
+      assert.equal((await readdir(ws.container)).includes("driver-ran"), true);
+      await rm(marker);
+
+      const baseTip = await rig.host.fetchBranch(ws, "main", { url: origin.url });
+      const read = await readCarryFacts(root.git, {
+        workspace: ws,
+        head: forged,
+        anchor: { sha: reviewed, origin: "external-review" },
+        baseTip,
+        maxHops: 2,
+      });
+      assert.equal((await readdir(ws.container)).includes("driver-ran"), false);
+      assert.equal(read.hops[0]?.treeIsCleanMerge, false);
+      assert.deepEqual(decideCarry(read, OPTIONS), {
+        carry: false,
+        reason: "not-a-clean-merge",
+        at: forged,
+      });
+    } finally {
+      await lease.release();
+    }
   });
 
   it("rejects anything that is not a full commit id", async () => {
-    await assert.rejects(
-      readCarryFacts(root.git, {
-        repoDir: origin.seed,
-        head: "HEAD",
-        anchor: { sha: anchor, origin: "external-review" },
-        baseTip: anchor,
-        maxHops: 2,
-      }),
-      TypeError,
-    );
+    const lease = await rig.checkout("topic", anchor);
+    try {
+      await assert.rejects(
+        readCarryFacts(root.git, {
+          workspace: lease.workspace,
+          head: "HEAD",
+          anchor: { sha: anchor, origin: "external-review" },
+          baseTip: anchor,
+          maxHops: 2,
+        }),
+        TypeError,
+      );
+    } finally {
+      await lease.release();
+    }
   });
 });

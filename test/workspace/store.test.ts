@@ -9,7 +9,7 @@ import { pathExists } from "../../src/workspace/remove.js";
 import { DependencyStore } from "../../src/workspace/store.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import type { TempRoot } from "./support/harness.js";
-import { makeTempRoot, MemoryTracker, systemClock } from "./support/harness.js";
+import { makeTempRoot, memoryAdvisory, MemoryTracker, systemClock } from "./support/harness.js";
 
 describe("DependencyStore", () => {
   let root: TempRoot;
@@ -30,7 +30,7 @@ describe("DependencyStore", () => {
     };
     const store = new DependencyStore({
       layout: await resolveWorkRoot(workRoot),
-      lock: new KeyedLock(),
+      lock: new KeyedLock(memoryAdvisory()),
       tracker,
       clock: systemClock,
       log: new MemoryLogger(),

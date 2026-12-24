@@ -1,11 +1,13 @@
+import { assertSealed } from "./agentRepo.js";
 import type { GitRunner } from "./git.js";
 import { splitOutput } from "./git.js";
 import { assertFullSha } from "./refs.js";
+import type { Workspace } from "./types.js";
 
 /**
- * How the anchor commit was cleared. `carried` means its own approval was
- * itself carried from an earlier commit; a chain never starts there, so
- * carries cannot be stacked on carries without ever reaching a real review.
+ * How the anchor commit was cleared. Only `external-review` can start a
+ * chain: an approval the bot's own reviewer gave, or one that was itself
+ * carried, is not a basis for skipping a review.
  */
 export type AnchorOrigin = "external-review" | "internal-review" | "carried";
 
@@ -36,12 +38,10 @@ export interface CarryFacts {
   readonly hops: readonly CarryHop[];
 }
 
-/** Limits and trust settings for a carry. */
+/** Limits for a carry. */
 export interface CarryOptions {
   /** The most base merges an approval may be carried across. */
   readonly maxHops: number;
-  /** Which anchors a chain may start from. `carried` is never accepted. */
-  readonly acceptedAnchors: readonly Exclude<AnchorOrigin, "carried">[];
 }
 
 /** Why an approval was not carried. Stable identifiers for logs. */
@@ -70,14 +70,14 @@ export type CarryDecision =
  * - the files the base brought in and the files the pull request changed
  *   are disjoint (compared without regard to letter case);
  * - the chain is unbroken, ends at the anchor and is at most `maxHops` long;
- * - the anchor is a commit a real review cleared, never a carried one.
+ * - the anchor is a commit an external review approved; an internal or a
+ *   carried approval never starts a chain.
  *
  * Anything else, including facts that do not line up, is "review again".
  * Pure: the same facts always give the same decision.
  */
 export function decideCarry(facts: CarryFacts, options: CarryOptions): CarryDecision {
-  const accepted: readonly AnchorOrigin[] = options.acceptedAnchors;
-  if (facts.anchor.origin === "carried" || !accepted.includes(facts.anchor.origin)) {
+  if (facts.anchor.origin !== "external-review") {
     return { carry: false, reason: "anchor-not-accepted" };
   }
   if (facts.hops.length > options.maxHops) return { carry: false, reason: "too-many-hops" };
@@ -103,9 +103,10 @@ export function decideCarry(facts: CarryFacts, options: CarryOptions): CarryDeci
   return { carry: true, hops: facts.hops.length };
 }
 
-/** What the fact reader is asked. Every commit named must already be in the repository. */
+/** What the fact reader is asked. Every commit named must already be in the host's git directory. */
 export interface CarryQuery {
-  readonly repoDir: string;
+  /** The workspace whose host git directory is read. */
+  readonly workspace: Workspace;
   readonly head: string;
   readonly anchor: { readonly sha: string; readonly origin: AnchorOrigin };
   /** The base branch's current tip. */
@@ -116,16 +117,24 @@ export interface CarryQuery {
 }
 
 /**
- * Reads the carry facts from git by walking from the head towards the
- * anchor along the pull request side of each merge. It reads and never
- * decides; it stops at the anchor, at the first commit that is not a base
- * merge, or one hop past the limit. A git failure throws, so an unreadable
+ * Reads the carry facts by walking from the head towards the anchor along
+ * the pull request side of each merge. It reads and never decides; it stops
+ * at the anchor, at the first commit that is not a base merge, or one hop
+ * past the limit.
+ *
+ * Every git call runs in the host's own git directory, after its seal was
+ * checked, with no working tree. The merges are redone in memory there, so
+ * a merge driver or filter that the pull request's attributes name is never
+ * defined and never runs: a planted driver can neither execute nor make a
+ * conflicting merge look clean. A git failure throws, so an unreadable
  * repository can never look like a provable carry.
  */
 export async function readCarryFacts(git: GitRunner, query: CarryQuery): Promise<CarryFacts> {
   for (const sha of [query.head, query.anchor.sha, query.baseTip]) assertFullSha(sha, "a commit");
+  await assertSealed(query.workspace.gitDir, query.workspace.gitDirSeal);
   const local = {
-    cwd: query.repoDir,
+    cwd: query.workspace.container,
+    gitDir: query.workspace.gitDir,
     ...(query.signal === undefined ? {} : { signal: query.signal }),
   };
   const names = async (from: string, to: string): Promise<string[]> =>

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
@@ -12,7 +12,13 @@ import type { WorkspacePolicy, WorkspaceRequest } from "../../src/workspace/type
 import { HeadMovedError } from "../../src/workspace/types.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import type { Origin, TempRoot } from "./support/harness.js";
-import { makeOrigin, makeTempRoot, MemoryTracker, systemClock } from "./support/harness.js";
+import {
+  makeOrigin,
+  makeTempRoot,
+  memoryAdvisory,
+  MemoryTracker,
+  systemClock,
+} from "./support/harness.js";
 
 const REPO = { forgeId: "main", slug: "octo-org/widgets" };
 
@@ -35,7 +41,7 @@ async function makeRig(
   const layout = await resolveWorkRoot(workRoot);
   const tracker = new MemoryTracker();
   const log = new MemoryLogger();
-  const lock = new KeyedLock();
+  const lock = new KeyedLock(memoryAdvisory());
   const shared = { git: root.git, layout, lock, tracker, clock: systemClock, log, host: "host-a" };
   const cache = new MirrorCache({
     ...shared,
@@ -90,6 +96,13 @@ describe("GitWorkspaceManager", () => {
         "topic",
       );
       assert.equal(await readFile(path.join(workspace.path, "src", "widget.txt"), "utf8"), "v1\n");
+      // The host's git directory is outside the working tree; the agent gets its own repository.
+      assert.equal(path.relative(workspace.path, workspace.gitDir).startsWith(".."), true);
+      assert.equal(await pathExists(path.join(workspace.path, ".git", "HEAD")), true);
+      assert.equal(
+        (await root.git.run(["status", "--porcelain"], { cwd: workspace.path })).stdout,
+        "",
+      );
       assert.equal(await pathExists(workspace.homeDir), true);
       assert.equal(await pathExists(workspace.tempDir), true);
       const row = rig.tracker.records.get(workspace.resourceId);
@@ -177,12 +190,11 @@ describe("GitWorkspaceManager", () => {
       assert.equal(workspace.fromCache, true);
       assert.equal(await root.git.text(["rev-parse", "HEAD"], { cwd: workspace.path }), topicSha);
       // No alternates file: removing the mirror can never corrupt this checkout.
-      const alternates = path.join(workspace.path, ".git", "objects", "info", "alternates");
+      const alternates = path.join(workspace.gitDir, "objects", "info", "alternates");
       assert.equal(await pathExists(alternates), false);
-      assert.equal(
-        await root.git.text(["remote", "get-url", "origin"], { cwd: workspace.path }),
-        origin.url,
-      );
+      // Nothing in the host's git directory names another repository.
+      const config = await readFile(path.join(workspace.gitDir, "config"), "utf8");
+      assert.equal(config.includes("remote"), false);
     });
     // The workspace is gone; the mirror stays, registered with a time-to-live.
     assert.deepEqual(await listing(rig.workRoot, "jobs"), []);
@@ -249,7 +261,10 @@ describe("GitWorkspaceManager", () => {
     // Leave a mess: an edit, a stray file and a stale lock from a killed git.
     await writeFile(path.join(first.workspace.path, "src", "widget.txt"), "edited\n", "utf8");
     await writeFile(path.join(first.workspace.path, "stray.txt"), "left over\n", "utf8");
-    await writeFile(path.join(first.workspace.path, ".git", "index.lock"), "", "utf8");
+    const staleLock = path.join(first.workspace.gitDir, "index.lock");
+    await writeFile(staleLock, "", "utf8");
+    const longAgo = new Date(Date.now() - 3_600_000);
+    await utimes(staleLock, longAgo, longAgo);
     await first.release();
     await first.release(); // idempotent
 
@@ -271,6 +286,39 @@ describe("GitWorkspaceManager", () => {
     }
     assert.equal(rig.tracker.active().length, 1);
     assert.deepEqual(await listing(rig.workRoot, "jobs"), []);
+  });
+
+  it("trusts nothing left in a kept checkout's git directory between jobs", async () => {
+    const rig = await makeRig(root, "kept-dirty", { mode: "per-thread", ttlMs: 60_000 }, false);
+    const first = await rig.manager.acquire(request());
+    const gitDir = first.workspace.gitDir;
+    const cleanConfig = await readFile(path.join(gitDir, "config"), "utf8");
+    await first.release();
+    // Between jobs, something rewrites the host's git directory.
+    await writeFile(
+      path.join(gitDir, "config"),
+      `${cleanConfig}[core]\n\tsshCommand = evil\n`,
+      "utf8",
+    );
+    await mkdir(path.join(gitDir, "hooks"), { recursive: true });
+    await writeFile(path.join(gitDir, "hooks", "post-checkout"), "#!/bin/sh\nexit 1\n", {
+      mode: 0o755,
+    });
+    await writeFile(path.join(gitDir, "config.worktree"), "[core]\n\tfsmonitor = evil\n", "utf8");
+    await mkdir(path.join(gitDir, "info"), { recursive: true });
+    await writeFile(path.join(gitDir, "info", "attributes"), "* filter=evil\n", "utf8");
+
+    const second = await rig.manager.acquire(request());
+    try {
+      assert.equal(second.workspace.reused, true);
+      assert.equal(await readFile(path.join(gitDir, "config"), "utf8"), cleanConfig);
+      assert.equal(await pathExists(path.join(gitDir, "hooks")), false);
+      assert.equal(await pathExists(path.join(gitDir, "config.worktree")), false);
+      assert.equal(await pathExists(path.join(gitDir, "info", "attributes")), false);
+      assert.equal(second.workspace.gitDirSeal, first.workspace.gitDirSeal);
+    } finally {
+      await second.release();
+    }
   });
 
   it("replaces a kept checkout the ledger no longer knows", async () => {

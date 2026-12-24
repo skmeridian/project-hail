@@ -1,34 +1,7 @@
-import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import path from "node:path";
-
 import { findSecrets } from "../util/redact.js";
 import type { GitRunner } from "./git.js";
 import { splitOutput } from "./git.js";
-import type { PushedFile, PushFacts, SecretHit } from "./policy.js";
-
-/**
- * A digest of the parts of a git directory that can make host git run code
- * or behave differently: the configuration, the attributes file and the
- * hooks. The host takes it before an agent runs and compares it afterwards;
- * a difference means the workspace is no longer trusted for host git.
- */
-export async function fingerprintGitDir(repoDir: string): Promise<string> {
-  const gitDir = path.join(repoDir, ".git");
-  const hash = createHash("sha256");
-  const add = async (label: string, file: string): Promise<void> => {
-    const content = await readFile(file).catch(() => null);
-    hash.update(`${label}\0${content === null ? "absent" : "present"}\0`);
-    if (content !== null) hash.update(content);
-  };
-  await add("config", path.join(gitDir, "config"));
-  await add("attributes", path.join(gitDir, "info", "attributes"));
-  const hooks = (await readdir(path.join(gitDir, "hooks")).catch(() => []))
-    .filter((name) => !name.endsWith(".sample"))
-    .sort();
-  for (const name of hooks) await add(`hook:${name}`, path.join(gitDir, "hooks", name));
-  return hash.digest("hex");
-}
+import type { LineRef, PushedFile, PushFacts, SecretHit } from "./policy.js";
 
 const STATUS: Readonly<Record<string, PushedFile["status"]>> = {
   A: "added",
@@ -39,31 +12,35 @@ const STATUS: Readonly<Record<string, PushedFile["status"]>> = {
 
 /** What `readPushFacts` is told about the run. */
 export interface PushFactsInput {
-  readonly repoDir: string;
+  /** The host's git directory and the working tree. */
+  readonly gitDir: string;
+  readonly workTree: string;
+  readonly cwd: string;
   readonly expectedBranch: string;
+  /** The branch the agent's repository is on, or null. */
+  readonly branch: string | null;
   readonly startHead: string;
   readonly remoteHead: string;
-  /** The value of {@link fingerprintGitDir} taken before the agent ran. */
-  readonly gitDirFingerprint: string;
+  /** The commit to push; its objects are already verified and in the host's git directory. */
+  readonly newHead: string;
   readonly signal?: AbortSignal;
 }
 
 /**
- * Reads from git everything the push policy judges. The comparison is
- * between the remote head and the local head, without rename detection, so
- * a renamed test counts as a deletion plus an addition and cannot slip past
- * the test rules. Any git failure throws: facts are never guessed.
+ * Reads from the host's git directory everything the push policy judges.
+ * The comparison is between the remote head and the new head, without
+ * rename detection, so a renamed test counts as a deletion plus an addition
+ * and cannot slip past the test rules. Binary files are scanned as text.
+ * Any git failure throws: facts are never guessed.
  */
 export async function readPushFacts(git: GitRunner, input: PushFactsInput): Promise<PushFacts> {
   const local = {
-    cwd: input.repoDir,
+    cwd: input.cwd,
+    gitDir: input.gitDir,
+    workTree: input.workTree,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   };
-  const newHead = await git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
-  const symbolic = await git.run(["symbolic-ref", "--short", "--quiet", "HEAD"], {
-    ...local,
-    okExitCodes: [0, 1],
-  });
+  const newHead = input.newHead;
   const range = [input.remoteHead, newHead];
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
 
@@ -85,7 +62,8 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
 
   const pending: { file: Omit<PushedFile, "bytes">; blob: string | null }[] = [];
   for (let i = 0; i + 1 < raw.length; i += 2) {
-    const [, newMode = "", , newBlob = "", letter = ""] = (raw[i] ?? "").split(" ");
+    const [oldField = "", newMode = "", , newBlob = "", letter = ""] = (raw[i] ?? "").split(" ");
+    const oldMode = oldField.replace(/^:/u, "");
     const filePath = raw[i + 1] ?? "";
     const status = STATUS[letter.charAt(0)] ?? "modified";
     const counts = numstat.get(filePath);
@@ -94,6 +72,7 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
         path: filePath,
         status,
         mode: status === "deleted" ? null : newMode,
+        oldMode: status === "added" ? null : oldMode,
         addedLines: counts?.added ?? null,
         deletedLines: counts?.deleted ?? null,
       },
@@ -115,9 +94,11 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
   }
 
   const patch = await git.run(
-    [...diff, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", ...range],
+    // `--text`: a file git considers binary is still scanned line by line.
+    [...diff, "--text", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", ...range],
     local,
   );
+  const scanned = scanAddedLines(patch.stdout);
   return {
     startHead: input.startHead,
     remoteHead: input.remoteHead,
@@ -130,24 +111,38 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
       ["merge-base", "--is-ancestor", input.remoteHead, newHead],
       local,
     ),
-    branch: symbolic.exitCode === 0 ? symbolic.stdout.replace(/\r?\n$/u, "") : null,
+    branch: input.branch,
     expectedBranch: input.expectedBranch,
-    gitDirChanged: (await fingerprintGitDir(input.repoDir)) !== input.gitDirFingerprint,
     files: pending.map(({ file, blob }) => ({
       ...file,
       bytes: blob === null ? 0 : (sizes.get(blob) ?? 0),
     })),
-    secrets: scanAddedLines(patch.stdout),
+    secrets: scanned.secrets,
+    disableMarkers: scanned.disableMarkers,
   };
 }
 
+// Ways a test is switched off without deleting it: skip/only/todo markers of
+// common test frameworks, and a bare `return` that ends a test early.
+const DISABLE_MARKER =
+  /\b(?:it|test|describe|context|suite|specify)\.(?:skip|only|todo)\b|\b(?:xit|xtest|xdescribe|xcontext|fit|fdescribe)\s*\(|@(?:skip|ignore|disabled)\b|\bt\.Skip(?:Now|f)?\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bunittest\.skip|#\[ignore\]|^\s*return\s*;?\s*$/iu;
+
+/** What the added lines of a diff contain that the push policy cares about. */
+export interface AddedLineScan {
+  readonly secrets: SecretHit[];
+  /** Added lines that look like a way to disable a test, in any file; the policy keeps those in test paths. */
+  readonly disableMarkers: LineRef[];
+}
+
 /**
- * Finds secret-shaped text on the added lines of a zero-context unified
- * diff. Hunk line counts are followed exactly, so an added line that itself
- * looks like a diff header is still treated as content. Pure.
+ * Scans the added lines of a zero-context unified diff for secret-shaped
+ * text and for test-disabling markers. Hunk line counts are followed
+ * exactly, so an added line that itself looks like a diff header is still
+ * treated as content. Pure.
  */
-export function scanAddedLines(patch: string): SecretHit[] {
+export function scanAddedLines(patch: string): AddedLineScan {
   const hits: SecretHit[] = [];
+  const disableMarkers: LineRef[] = [];
   let file = "";
   let oldLeft = 0;
   let newLeft = 0;
@@ -155,9 +150,11 @@ export function scanAddedLines(patch: string): SecretHit[] {
   for (const line of patch.split(/\r?\n/u)) {
     if (oldLeft > 0 || newLeft > 0) {
       if (line.startsWith("+") && newLeft > 0) {
-        for (const secret of findSecrets(line.slice(1))) {
+        const text = line.slice(1);
+        for (const secret of findSecrets(text)) {
           hits.push({ path: file, line: lineNo, kind: secret.kind });
         }
+        if (DISABLE_MARKER.test(text)) disableMarkers.push({ path: file, line: lineNo });
         newLeft -= 1;
         lineNo += 1;
         continue;
@@ -181,7 +178,7 @@ export function scanAddedLines(patch: string): SecretHit[] {
       newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
     }
   }
-  return hits;
+  return { secrets: hits, disableMarkers };
 }
 
 /** Turns the `b/path` of a diff header into a repository path; a C-quoted name is unquoted on a best effort. */

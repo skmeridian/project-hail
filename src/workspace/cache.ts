@@ -62,8 +62,8 @@ export class MirrorCache {
   }
 
   /**
-   * Creates `dest` as a repository holding the mirror's objects, with
-   * `origin` pointing at the real remote. Returns false when the cache is
+   * Creates `dest` as a bare git directory holding the mirror's objects,
+   * with no remote configured. Returns false when the cache is
    * off or could not be used; the caller then fetches from the remote
    * directly. A cache problem is never a job failure.
    */
@@ -88,11 +88,18 @@ export class MirrorCache {
               { cwd: mirror, auth, transfer: true, ...run },
             );
           }
-          await git.run(["clone", "--local", "--no-checkout", "--", mirror, dest], {
+          // A bare clone: the destination is a git directory the host owns,
+          // kept apart from the working tree an agent will write in.
+          await git.run(["clone", "--local", "--bare", "--no-tags", "--", mirror, dest], {
             cwd: layout.cache,
             ...run,
           });
-          await git.run(["remote", "set-url", "origin", auth.url], { cwd: dest, ...run });
+          // Keep nothing that names another repository: every transfer passes its URL explicitly.
+          await git.run(["remote", "remove", "origin"], {
+            cwd: layout.cache,
+            gitDir: dest,
+            ...run,
+          });
           return true;
         } catch (error) {
           if (signal?.aborted === true) throw error;
@@ -117,8 +124,8 @@ export class MirrorCache {
     const known = await readStamp(stamp);
     if (known !== null && (await pathExists(path.join(mirror, "HEAD")))) {
       try {
-        // The mirror's lock is held, so any git lock file found here is stale.
-        await clearStaleGitLocks(mirror);
+        // The mirror's lock is held; old lock files of a killed git are dropped.
+        await clearStaleGitLocks(mirror, clock.now());
         await tracker.extend(known, expiresAt);
         await utimes(stamp, clock.now(), clock.now());
         return;
