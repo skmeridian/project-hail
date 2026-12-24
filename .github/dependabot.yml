@@ -1,3 +1,7 @@
+# Version updates are grouped (one pull request per ecosystem and week) and
+# wait out a cooldown, so a freshly published, possibly compromised release is
+# never proposed. The cooldown applies to version updates only; Dependabot
+# security updates are not delayed. See docs/supply-chain.md.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -5,6 +9,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     commit-message:
       prefix: chore
       include: scope
@@ -16,19 +23,33 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: ci
     groups:
-      actions-minor-and-patch:
-        update-types: [minor, patch]
+      actions:
+        patterns: ["*"]
 
-  # Container images referenced from docker-compose.yml.
+  # Container images referenced from the Compose files.
   - package-ecosystem: docker-compose
-    directory: /
+    directories: ["/", "/deploy/compose"]
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
     groups:
       docker-minor-and-patch:
         update-types: [minor, patch]
+
+  # The base image of the Dockerfile.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore

@@ -1,0 +1,23 @@
+# pnpm settings for this repository (there are no workspace packages).
+# These are supply-chain controls; scripts/check-supply-chain.mjs fails CI if
+# they are removed or loosened. See docs/supply-chain.md before changing one.
+
+# Cooldown: never resolve a version published less than 7 days ago (minutes).
+# A security fix inside the window is exempted by exact version through
+# minimumReleaseAgeExclude, with the advisory linked in the pull request.
+minimumReleaseAge: 10080
+
+# Dependencies do not run install scripts. An unreviewed build script fails
+# the install instead of being skipped with a warning.
+strictDepBuilds: true
+allowBuilds:
+  # tsx's bundler ships prebuilt binaries as optional packages; its
+  # postinstall is not needed.
+  esbuild: false
+
+# Transitive dependencies must come from the registry, never git or a URL.
+blockExoticSubdeps: true
+
+# Fail if a package that used to be published with provenance or trusted
+# publishing loses it in a newer version.
+trustPolicy: no-downgrade
