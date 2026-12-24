@@ -1,5 +1,5 @@
 import { HostError, isHostError } from "../types.js";
-import type { CiPipelines, MergeQueue, MergeQueueEntry } from "../types.js";
+import type { CiPipelines, CiReruns, MergeQueue, MergeQueueEntry } from "../types.js";
 import type { PipelineRun, PrRef, RepoRef } from "../types.js";
 import type { GitLabApi } from "./api.js";
 import { checkStateOf } from "./map.js";
@@ -100,17 +100,41 @@ export function tailBytes(text: string, maxBytes: number): string {
   return `${note}${bytes.subarray(start).toString("utf8")}`;
 }
 
+function pipelinePathOf(api: GitLabApi, repo: RepoRef, runId: string): string {
+  if (!/^\d+$/u.test(runId)) throw new HostError("validation", "not a pipeline id");
+  return api.project(repo, `/pipelines/${runId}`);
+}
+
 /**
- * Reading and re-running GitLab CI pipelines. `failedLog` returns the end of
- * each failed job's log, the whole answer bounded by `maxBytes`; job logs are
- * untrusted text. `rerun` retries the failed and cancelled jobs of a
- * pipeline, which is the only retry GitLab offers for a whole pipeline.
+ * Re-running GitLab CI pipelines: the write half, kept apart from the reads.
+ * `rerun` retries the failed and cancelled jobs of a pipeline, which is the
+ * only retry GitLab offers for a whole pipeline.
+ */
+export function gitlabPipelineReruns(api: GitLabApi): CiReruns {
+  return {
+    rerun: async (repo, runId) => {
+      try {
+        await api.json({
+          method: "POST",
+          path: `${pipelinePathOf(api, repo, runId)}/retry`,
+          repo,
+        });
+      } catch (err) {
+        // 409: a retry of this pipeline is already under way.
+        if (isHostError(err) && err.status === 409 && err.retryClass === "fatal") return;
+        throw err;
+      }
+    },
+  };
+}
+
+/**
+ * Reading GitLab CI pipelines. `failedLog` returns the end of each failed
+ * job's log, the whole answer bounded by `maxBytes`; job logs are untrusted
+ * text. Read-only: see {@link gitlabPipelineReruns} for the retry.
  */
 export function gitlabPipelines(api: GitLabApi): CiPipelines {
-  const pipelinePath = (repo: RepoRef, runId: string): string => {
-    if (!/^\d+$/u.test(runId)) throw new HostError("validation", "not a pipeline id");
-    return api.project(repo, `/pipelines/${runId}`);
-  };
+  const pipelinePath = (repo: RepoRef, runId: string): string => pipelinePathOf(api, repo, runId);
   return {
     list: async (repo, filter) => {
       const items = await api.all({
@@ -148,15 +172,6 @@ export function gitlabPipelines(api: GitLabApi): CiPipelines {
         parts.push(header + tailBytes(log, Math.max(0, share - Buffer.byteLength(header) - 1)));
       }
       return tailBytes(parts.join("\n"), maxBytes);
-    },
-    rerun: async (repo, runId) => {
-      try {
-        await api.json({ method: "POST", path: `${pipelinePath(repo, runId)}/retry`, repo });
-      } catch (err) {
-        // 409: a retry of this pipeline is already under way.
-        if (isHostError(err) && err.status === 409 && err.retryClass === "fatal") return;
-        throw err;
-      }
     },
   };
 }

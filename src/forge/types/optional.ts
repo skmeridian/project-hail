@@ -39,9 +39,13 @@ export interface PipelineRun {
 }
 
 /**
- * Reading and driving a CI system. Separate from `Checks` on purpose: reading
- * results is portable, driving CI is not. Hail runs the repository's
+ * Reading a CI system. Separate from `Checks` on purpose: reading results is
+ * portable, reading failure output is not. Hail runs the repository's
  * configured checks on the host; this is only for reading failure output.
+ *
+ * Read-only: nothing here changes the forge. Starting CI again is the
+ * separate {@link CiReruns} capability, so a credential or a code path that
+ * may only read cannot re-run anything.
  */
 export interface CiPipelines {
   list(
@@ -50,6 +54,17 @@ export interface CiPipelines {
   ): Promise<PipelineRun[]>;
   /** Log text of the failed part of a run, already bounded in size by the adapter. */
   failedLog(repo: RepoRef, runId: string, maxBytes: number): Promise<string>;
+}
+
+/**
+ * The WRITE half of CI: starting a run again. A side effect on the forge that
+ * spends the repository's CI minutes, so it is a capability of its own
+ * (`CodeHost.ciReruns`), needs a credential with that permission, and goes
+ * through consent and the effect table like every other write. Absent: the
+ * forge cannot re-run, or the installation did not grant it; the check
+ * reaction then hands the failure to a human or the fixer instead.
+ */
+export interface CiReruns {
   rerun(repo: RepoRef, runId: string, options?: { failedOnly?: boolean }): Promise<void>;
 }
 

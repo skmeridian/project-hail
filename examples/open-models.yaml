@@ -1,0 +1,102 @@
+# Project Hail: review and fix on open and API models, with no agent CLI.
+#
+# Four agents that call a model API directly: two local, two hosted. The
+# roles below mix them. See docs/open-models.md for what each setting means.
+#
+# Hail is pre-alpha: this file validates against the schema, but the loop it
+# describes is not runnable yet.
+#
+# Every model id below is a placeholder. Hail has no built-in model name;
+# replace each `<...>` with an id your endpoint serves.
+#
+# Keys are referenced by the NAME of an environment variable, never by value.
+# A local endpoint needs no key: leave `auth` out.
+
+version: 1
+
+forges:
+  main:
+    kind: github
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: file:/run/secrets/hail-app-key.pem
+    webhook:
+      secret: ${env:HAIL_WEBHOOK_SECRET}
+
+agents:
+  # Review on a local model through Ollama. One prompt, one answer, no tools.
+  local-review:
+    type: direct
+    api: openai-compatible
+    base_url: http://localhost:11434/v1
+    model: <a model you have pulled>
+    mode: single-shot
+    local: true
+    max_output_tokens: 4096
+
+  # Fix on a local model through vLLM. The host runs a bounded tool set for it.
+  # Start vLLM with tool calling enabled (see docs/open-models.md).
+  local-fix:
+    type: direct
+    api: openai-compatible
+    base_url: http://localhost:8000/v1
+    model: <the model vLLM serves>
+    mode: tool-loop
+    local: true
+    tools:
+      max_turns: 20
+      # Each entry is a command and the arguments an invocation must start
+      # with. No shell is involved. Keep this list short.
+      commands:
+        - [git, add]
+        - [git, commit]
+        - [pnpm, test]
+
+  # A stronger hosted model behind an OpenAI-compatible gateway.
+  hosted-fix:
+    type: direct
+    api: openai-compatible
+    base_url: https://gateway.example.com/v1
+    model: <model id at the gateway>
+    mode: tool-loop
+    auth:
+      mode: api-key
+      api_key_env: [EXAMPLE_GATEWAY_KEY]
+    tools:
+      commands:
+        - [git, add]
+        - [git, commit]
+
+  # The Anthropic Messages API, single-shot.
+  hosted-review:
+    type: direct
+    api: anthropic-messages
+    model: <model id>
+    mode: single-shot
+    auth:
+      mode: api-key
+      api_key_env: [EXAMPLE_API_KEY]
+
+defaults:
+  trust:
+    # Required, and there is no default: whose pull requests Hail may act on.
+    maintainers: [alice, bob]
+  roles:
+    # Fully local: both roles on your own hardware.
+    #   review: { agents: [local-review] }
+    #   fix:    { agents: [local-fix] }
+    #
+    # Mixed, as configured below: frequent review rounds stay local, fixes go to
+    # the stronger model, and review fails over to a hosted model when the local
+    # server is down.
+    review:
+      agents: [local-review]
+      failover: [hosted-review]
+    fix:
+      agents: [hosted-fix]
+      failover: [local-fix]
+      min_enforcement: tool-policy
+
+repos:
+  octo-org/widgets: {}

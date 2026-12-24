@@ -36,7 +36,8 @@ export type FakeOp =
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
-  | `ci.${"list" | "failedLog" | "rerun"}`
+  | `ci.${"list" | "failedLog"}`
+  | "ciReruns.rerun"
   | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue"}`
   | `editHistory.${"lastEditors" | "labelAddedAt"}`;
 
@@ -58,7 +59,7 @@ export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
   "issues.create",
   "issues.update",
   "branchSync.updateFromBase",
-  "ci.rerun",
+  "ciReruns.rerun",
   "mergeQueue.enqueue",
   "mergeQueue.dequeue",
 ]);
@@ -94,6 +95,8 @@ export interface PrRecord {
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
   bodyEditor: Actor | null;
+  /** The body was changed after the pull request was opened. */
+  bodyEdited: boolean;
   titleEditor: Actor | null;
   labelAddedAt: Map<string, string>;
   /** The forge demands an approval before merging (drives `review_required`). */
@@ -223,6 +226,21 @@ export class World {
     return record;
   }
 
+  /**
+   * The pull request as the forge reports it now: the stored facts plus the
+   * ones derived from other state (who last edited the body, queue membership).
+   * A forge without edit history leaves `bodyLastEditor` undefined, which
+   * callers must treat as "body not trusted".
+   */
+  prView(record: PrRecord): PullRequest {
+    const caps = this.config.capabilities;
+    return copy({
+      ...record.pr,
+      ...(caps.editHistory ? { bodyLastEditor: record.bodyEdited ? record.bodyEditor : null } : {}),
+      ...(caps.mergeQueue ? { inMergeQueue: record.queue !== null } : {}),
+    });
+  }
+
   /** The issue record, or `not_found`. */
   issue(ref: { repo: RepoRef; number: number }): IssueRecord {
     const record = this.repo(ref.repo).issues.get(ref.number);
@@ -332,6 +350,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     threads: [],
     queue: null,
     bodyEditor: pr.author,
+    bodyEdited: false,
     titleEditor: pr.author,
     labelAddedAt: new Map(pr.labels.map((label) => [label, at])),
     reviewRequired: false,

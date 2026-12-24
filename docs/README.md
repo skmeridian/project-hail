@@ -16,6 +16,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 
 - [threat-model.md](threat-model.md): what Hail protects, from whom, and what it does not defend against.
 - [authorization.md](authorization.md): who may make Hail do work: roles, the permission matrix, command rules, forks, rate limits and the audit trail.
+- [security-gate.md](security-gate.md): how Hail keeps secrets and known vulnerabilities out of the pull requests it drives.
 - [supply-chain.md](supply-chain.md): the supply-chain rules, which of them CI enforces, and how to add a dependency.
 - [../SECURITY.md](../SECURITY.md): how to report a vulnerability.
 

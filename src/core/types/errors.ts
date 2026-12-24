@@ -6,11 +6,15 @@
  * - `rate-limited`: "not now". Re-queue after `retryAt` without spending an attempt.
  * - `paused`: the needed runner or scope is paused. Re-queue without spending an attempt.
  * - `superseded`: newer work replaced this job. End quietly, no notice.
+ * - `replan`: the plan was made on facts that have since changed (the head
+ *   moved under a guarded write). Nothing is wrong and nothing was written:
+ *   end the job quietly and plan again from a fresh read. Not a failure, no
+ *   notice, no attempt spent.
  * - `lease-lost`: another worker owns the job now. Stop and write nothing more.
  * - `fatal`: fail the job and tell a human once.
  */
 export type RetryClass =
-  "transient" | "rate-limited" | "paused" | "superseded" | "lease-lost" | "fatal";
+  "transient" | "rate-limited" | "paused" | "superseded" | "replan" | "lease-lost" | "fatal";
 
 /**
  * Implemented by any error that knows its own retry class. Errors defined in
@@ -98,6 +102,7 @@ const RETRY_CLASSES: readonly string[] = [
   "rate-limited",
   "paused",
   "superseded",
+  "replan",
   "lease-lost",
   "fatal",
 ];

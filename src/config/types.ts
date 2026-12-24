@@ -8,6 +8,7 @@
  * and secrets appear only as references.
  */
 import type { z } from "zod";
+import type { REPO_MODES } from "./schema/platform.js";
 import type { repoSettings, root } from "./schema/root.js";
 
 export { ConfigError } from "./errors.js";
@@ -47,6 +48,13 @@ export type MergeConfig = DeepReadonly<Settings["merge"]>;
 /** The consent policy as configured; `auto` is settled against the forge's capabilities at startup. */
 export type ConsentConfig = DeepReadonly<Settings["consent"]>;
 
+/** The observability settings of the installation. */
+export type ObservabilityConfig = DeepReadonly<Root["observability"]>;
+/** The supervisor (hot reload) settings. */
+export type SupervisorConfig = DeepReadonly<Root["supervisor"]>;
+/** The `secrets:` section as written: declarations by name, plus `providers`. */
+export type SecretsConfig = DeepReadonly<Root["secrets"]>;
+
 /** Who is trusted in one repository. After loading, both lists are always present and non-empty. */
 export interface TrustConfig {
   readonly maintainers: readonly string[];
@@ -63,7 +71,12 @@ export type RepoConfig = DeepReadonly<Omit<Settings, "trust">> & {
   readonly slug: string;
   /** The id of the forge instance it lives on; always a key of `forges`. */
   readonly forge: string;
+  /** False exactly when `mode` is `off`. */
   readonly enabled: boolean;
+  /** `live`: act. `shadow`: decide and log every effect, write nothing. `off`: ignore. */
+  readonly mode: (typeof REPO_MODES)[number];
+  /** Whether this instance serves the repository (`routing.owned_repos`). Events for others are dropped. */
+  readonly owned: boolean;
   readonly trust: TrustConfig;
 };
 
