@@ -26,6 +26,14 @@ export const CONTRACT_RULES: readonly BudgetRule[] = [
     limit: 12,
     softRatio: 0.5,
   },
+  {
+    id: "day-usd",
+    scope: "repo",
+    window: { kind: "per_day" },
+    unit: "cost_usd",
+    limit: 0.5,
+    softRatio: 0.8,
+  },
 ];
 /** Reservation lifetime every ledger under test is built with. */
 export const CONTRACT_TTL_MS = 60_000;
@@ -36,6 +44,7 @@ export interface TestClock {
 }
 
 const tokens = (n: number): UsageAmount => ({ inputTokens: n, outputTokens: 0, estimated: true });
+const priced = (costUsd: number): UsageAmount => ({ ...tokens(1), costUsd });
 const actual = (i: number, o: number): UsageAmount => ({
   inputTokens: i,
   outputTokens: o,
@@ -85,6 +94,7 @@ export function budgetLedgerContract(
         status.map((s) => [s.limit.scope, s.used, s.level]),
         [
           ["thread", 400, "ok"],
+          ["repo", 0, "ok"],
           ["global", 1, "ok"],
         ],
       );
@@ -118,9 +128,12 @@ export function budgetLedgerContract(
 
     it("replaces the hold with actual usage on settle; the first settle wins", async () => {
       await budget.reserve(subject("r1"), tokens(900));
-      await budget.settle("r1", actual(100, 50), { durationMs: 2000, model: "model-a" });
-      await budget.settle("r1", actual(999, 999));
-      await budget.settle("missing", actual(1, 1));
+      const details = { durationMs: 2000, model: "model-a" };
+      assert.equal(await budget.settle("r1", actual(100, 50), details), true);
+      // A repeat is harmless and still reports the usage as on record.
+      assert.equal(await budget.settle("r1", actual(999, 999)), true);
+      // No reservation: the figures were not recorded, and the caller is told.
+      assert.equal(await budget.settle("missing", actual(1, 1)), false);
       assert.equal(await used("pr-tokens"), 150);
       assert.equal((await budget.reserve(subject("r2"), tokens(800))).ok, true);
     });
@@ -137,17 +150,59 @@ export function budgetLedgerContract(
       assert.equal(await used("pr-tokens"), 900);
     });
 
-    it("stops holding budget for a reservation that expired", async () => {
+    it("counts an expired reservation as estimated spend instead of refunding it", async () => {
       await budget.reserve(subject("dead"), tokens(900));
-      assert.equal((await budget.reserve(subject("r2"), tokens(900))).ok, false);
-      clock.now = new Date("2026-03-01T10:01:00Z");
-      // Expiry is applied by reserve itself, so a missed tick cannot block a thread.
-      assert.equal((await budget.reserve(subject("r2"), tokens(900))).ok, true);
-      assert.equal(await budget.expire(), 0);
       clock.now = new Date("2026-03-01T10:02:00Z");
       assert.equal(await budget.expire(), 1);
-      assert.equal(await used("pr-tokens"), 0);
-      assert.equal(await used("day-runs"), 2); // the runs stay on record
+      assert.equal(await budget.expire(), 0);
+      // The dead run may have spent all of it: the hold still counts.
+      assert.equal(await used("pr-tokens"), 900);
+      assert.equal(await used("day-runs"), 1);
+      assert.equal((await budget.reserve(subject("r2"), tokens(900))).ok, false);
+    });
+
+    it("records a settle that arrives after the reservation expired", async () => {
+      await budget.reserve(subject("slow"), tokens(900));
+      clock.now = new Date("2026-03-01T10:02:00Z");
+      assert.equal(await budget.expire(), 1);
+      assert.equal(await budget.settle("slow", actual(300, 50)), true);
+      assert.equal(await used("pr-tokens"), 350);
+      // Applied once: a repeat does not replace the recorded figures.
+      assert.equal(await budget.settle("slow", actual(1, 1)), true);
+      assert.equal(await used("pr-tokens"), 350);
+    });
+
+    it("holds the estimated cost of a reservation against a cost limit", async () => {
+      const first = await budget.reserve(subject("u1"), priced(0.3));
+      assert.equal(first.ok && first.reservation.estimate.costUsd, 0.3);
+      assert.equal(await used("day-usd"), 0.3);
+      const refused = await budget.reserve(
+        subject("u2", { threadKey: "octo-org/widgets#8" }),
+        priced(0.3),
+      );
+      assert.equal(refused.ok, false);
+      assert.equal(
+        !refused.ok && "id" in refused.status.limit && refused.status.limit.id,
+        "day-usd",
+      );
+      // Settling replaces the held cost with the reported one.
+      await budget.settle("u1", { ...actual(1, 0), costUsd: 0.125 });
+      assert.equal(await used("day-usd"), 0.125);
+    });
+
+    it("lets only as many concurrent runs through as a cost limit has room for", async () => {
+      // Cost limit 0.5 per day for the repository: of eight simultaneous runs
+      // on eight threads, each estimated at 0.25, two fit.
+      const results = await Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          budget.reserve(
+            subject(`u${String(i)}`, { threadKey: `octo-org/widgets#${String(200 + i)}` }),
+            priced(0.25),
+          ),
+        ),
+      );
+      assert.equal(results.filter((r) => r.ok).length, 2);
+      assert.equal(await used("day-usd"), 0.5);
     });
 
     it("lets exactly as many concurrent runs through as the limit has room for", async () => {

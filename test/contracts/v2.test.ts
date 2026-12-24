@@ -414,7 +414,7 @@ describe("contracts v2: budgets, classification, headers and two-phase resources
     const reservation = { id: "r-1", runId: "run-1", estimate: usage, expiresAt: new Date(1) };
     const ledger: Pick<BudgetLedger, "reserve" | "settle"> = {
       reserve: () => Promise.resolve({ ok: true, reservation }),
-      settle: () => Promise.resolve(),
+      settle: () => Promise.resolve(true),
     };
     const reserved = await ledger.reserve(subject, usage);
     assert.ok(reserved.ok && reserved.reservation.runId === "run-1");
