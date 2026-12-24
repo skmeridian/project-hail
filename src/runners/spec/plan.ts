@@ -23,6 +23,16 @@ function unique(names: readonly string[]): string[] {
   return [...new Set(names)];
 }
 
+/** Expands `{scratch}` and `{scratch:<path>}` in a fixed environment value; everything else is literal. */
+function expandScratch(value: string, scratchDir: string): string {
+  const expanded = expandTemplate(value, (use) => {
+    if (use.name !== "scratch")
+      return `{${use.name}${use.argument === undefined ? "" : `:${use.argument}`}}`;
+    return use.argument === undefined ? scratchDir : join(scratchDir, use.argument);
+  });
+  return expanded ?? value;
+}
+
 /**
  * The child environment for one run. Only adapter-specific names appear; the
  * process host adds its own base allowlist (PATH and the like) and never a
@@ -39,7 +49,10 @@ export function planEnv(spec: AdapterSpec, request: RunRequest): ChildEnvPlan {
   const configHome = request.auth.configHomeEnv ?? spec.auth.config_home_env;
   const known = [...spec.auth.api_key_env, ...(request.auth.apiKeyEnv ?? [])];
   const passthrough = [...mode.inherit, ...(request.auth.passthroughEnv ?? [])];
-  const set: Record<string, string> = { ...mode.set, ...profileEnv };
+  const set: Record<string, string> = {};
+  for (const [name, value] of Object.entries({ ...mode.set, ...profileEnv })) {
+    set[name] = expandScratch(value, request.scratchDir);
+  }
 
   if (request.auth.mode === "subscription") {
     const inherit = configHome === undefined ? passthrough : [configHome, ...passthrough];

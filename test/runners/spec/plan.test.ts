@@ -124,6 +124,27 @@ describe("planEnv", () => {
     assert.deepEqual(env.strip, ["EXAMPLE_API_KEY", "EXAMPLE_ALT_KEY"]);
   });
 
+  it("expands scratch paths in fixed values and leaves other brace text alone", () => {
+    const withSet = parseAdapterSpec({
+      ...exampleSpec,
+      auth: {
+        subscription: { set: { EXAMPLE_DATA: "{scratch:data}", EXAMPLE_FMT: "{model}-{x}" } },
+      },
+    });
+    assert.deepEqual(planEnv(withSet, request()).set, {
+      EXAMPLE_DATA: join("scratch", "data"),
+      EXAMPLE_FMT: "{model}-{x}",
+    });
+    assert.throws(
+      () =>
+        parseAdapterSpec({
+          ...exampleSpec,
+          auth: { subscription: { set: { EXAMPLE_DATA: "{scratch:../../etc}" } } },
+        }),
+      /must stay inside scratch/u,
+    );
+  });
+
   it("adds the profile's fixed environment", () => {
     const env = planEnv(spec, request({ profile: "workspace-write" }));
     assert.deepEqual(env.set, { EXAMPLE_WRITE: "1" });

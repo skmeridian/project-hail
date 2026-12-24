@@ -116,7 +116,7 @@ Every adapter can offer both modes; a runner is configured with one.
 | `subscription` | The CLI's own signed-in session. The variable named by `config_home_env` is passed through when set, and **every** variable in `api_key_env` is stripped, so the CLI cannot silently bill an API account.                                                       |
 | `api-key`      | Only the key variables the runner's configuration names. With `isolate_config_home: true` the CLI gets a throwaway configuration home under the scratch directory. With no variable named it gets no credential, which is the normal case for a local endpoint. |
 
-Each mode may add `args`, extra `inherit` names and fixed `set` values. The plan lists only adapter-specific variables; the process host adds its base allowlist and nothing else. Values of variables never appear in a spec, a plan or a log, only their names.
+Each mode may add `args`, extra `inherit` names and fixed `set` values. A fixed value may use `{scratch}` or `{scratch:<path>}` to point the CLI at a per-run directory. The plan lists only adapter-specific variables; the process host adds its base allowlist and nothing else. Values of variables never appear in a spec, a plan or a log, only their names.
 
 ### Output
 

@@ -36,7 +36,7 @@ const profileSchema = z.strictObject({
   enforcement,
   /** Arguments spliced in where the argument list says `{profile}`. */
   args: z.array(z.string()).default([]),
-  /** Fixed child environment values for this profile. Never credentials. */
+  /** Fixed child environment values for this profile. Never credentials. `{scratch}` and `{scratch:<path>}` expand. */
   env: z.record(envName, z.string()).default({}),
 });
 
@@ -45,7 +45,7 @@ const authModeSchema = z.strictObject({
   args: z.array(z.string()).default([]),
   /** Extra variable names the child inherits in this mode. */
   inherit: z.array(envName).default([]),
-  /** Fixed child environment values in this mode. */
+  /** Fixed child environment values in this mode. `{scratch}` and `{scratch:<path>}` expand. */
   set: z.record(envName, z.string()).default({}),
   /** Point `config_home_env` at a throwaway directory under the scratch directory. */
   isolate_config_home: z.boolean().default(false),
@@ -206,6 +206,17 @@ export const adapterSpecSchema = z
     }
     for (const template of nested) {
       if (/\{(?:profile|auth)\}/u.test(template)) fail("{profile} and {auth} cannot nest");
+    }
+    const fixed = [
+      ...Object.values(spec.profiles).flatMap((profile) => Object.values(profile?.env ?? {})),
+      ...Object.values(spec.auth.subscription?.set ?? {}),
+      ...Object.values(spec.auth["api-key"]?.set ?? {}),
+    ];
+    for (const value of fixed) {
+      for (const use of placeholdersIn(value)) {
+        if (use.name !== "scratch" || use.argument === undefined) continue;
+        if (!isConfinedRelativePath(use.argument)) fail(`{scratch:…} must stay inside scratch`);
+      }
     }
   });
 
