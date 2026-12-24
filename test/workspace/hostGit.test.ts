@@ -265,7 +265,6 @@ describe("GitHost", () => {
           "\tsslVerify = false",
           `[url "${slash(path.join(ws.container, "nowhere"))}"]`,
           `\tinsteadOf = ${slash(origin.url)}`,
-          `\tinsteadOf = ${origin.url}`,
           "[include]",
           `\tpath = ${slash(included)}`,
           "",
