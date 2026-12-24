@@ -23,7 +23,7 @@ The redesign fixes those structural choices at the start, and separately fixes a
 
 These names and formats are contracts. They may be added to; existing ones are not renamed or repurposed without a superseding ADR.
 
-- **Job kinds** are dotted, lowercase, verb-first: `run.fixer`, `run.internal-review`, `run.external-review`, `run.merge`, `run.resolve-conflict`.
+- **Job kinds** are dotted, lowercase, verb-first: `run.fixer`, `run.internal-review`, `run.external-review`, `run.merge`, `run.resolve-conflict`. (Clarification: this describes the step kinds. Kinds that mirror a code-host event, such as `comment`, `push` and `check_suite`, keep the event's name.)
 - **Log events** are dotted lowercase names with structured fields, such as `job.done`.
 - **Thread key:** `owner/name#n`, for example `octo-org/widgets#123`. Implemented in `src/util/threadKey.ts`.
 - **Tag and marker wording is configurable**, with these defaults: the labels `bot:fix` and `bot:review`, and the hold marker `<!-- bot:hold-merge -->`.

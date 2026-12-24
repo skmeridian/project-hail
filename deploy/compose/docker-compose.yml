@@ -1,0 +1,97 @@
+# Project Hail on Docker Compose: every role as a container, state in Postgres.
+#
+# STATUS: target shape, not runnable yet. The image builds and `hail --version`
+# works; the commands below (`migrate`, `serve`, `worker`, `tick`) are not
+# implemented, and their names, flags and the ingest port are placeholders.
+#
+# Usage, from the repository root:
+#   cp deploy/compose/.env.example deploy/compose/.env   # then fill it in (git ignores .env)
+#   docker compose -f deploy/compose/docker-compose.yml up --detach
+#
+# Scheduled work: nothing in Hail needs an in-process timer. Run the tick from
+# any scheduler on the host, for example every minute from cron:
+#   docker compose -f deploy/compose/docker-compose.yml run --rm tick
+name: hail
+
+x-hail: &hail
+  image: hail:local
+  build:
+    context: ../..
+  env_file:
+    - .env
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hail
+      POSTGRES_DB: hail
+    # The database credential comes from .env, which you create. The Postgres
+    # image refuses to initialise a database while it is empty.
+    env_file:
+      - .env
+    volumes:
+      - hail-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hail -d hail"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # One-shot: apply SQL migrations, then exit.
+  migrate:
+    <<: *hail
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Stateless webhook ingest. Scale it freely; it holds nothing in memory.
+  ingest:
+    <<: *hail
+    command: ["serve"]
+    environment:
+      HAIL_HEALTHCHECK_URL: http://127.0.0.1:8080/health
+    ports:
+      - "127.0.0.1:8080:8080" # put a TLS-terminating reverse proxy in front
+
+  # Short jobs: routing, gate, merge, notices. No workspace, no agent CLI.
+  worker-short:
+    <<: *hail
+    command: ["worker", "--loop", "--capabilities", "short"]
+    tmpfs:
+      - /tmp
+
+  # Agent jobs: review, fix, conflict resolution. Needs a workspace and the
+  # agent CLIs, which the base image does not contain: build an image FROM
+  # hail:local that installs the CLIs you configured, and use it here.
+  worker-agent:
+    <<: *hail
+    command: ["worker", "--loop", "--capabilities", "agent"]
+    tmpfs:
+      - /tmp
+    volumes:
+      # Cache and scratch only. Safe to delete at any time.
+      - hail-work:/var/lib/hail
+
+  # One idempotent scheduler tick (reconcile, reap, janitor), then exit.
+  # Not started by `up`; run it from a scheduler (see the header).
+  tick:
+    <<: *hail
+    command: ["tick"]
+    restart: "no"
+    profiles: [tick]
+
+volumes:
+  hail-pgdata:
+  hail-work:

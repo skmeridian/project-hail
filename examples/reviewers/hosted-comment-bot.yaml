@@ -1,0 +1,34 @@
+# ILLUSTRATION ONLY. Invented account, command and phrases.
+# Verify against the product's current behaviour before use.
+#
+# A hosted reviewer that is asked with a comment and answers with a comment
+# that names the commit it read. Findings arrive as review threads.
+kind: comment-summoned
+id: hosted-comment-bot
+actors: ["review-helper[bot]"]
+summon:
+  # Posted exactly as written. Many products read everything after the
+  # command as an instruction, so add nothing else.
+  comment: "/review-helper review"
+approved:
+  in: [comment, review]
+  match: "no blocking issues found"
+  # First capture group: the commit the reviewer read. Compared with the head as a prefix.
+  commit: "reviewed commit:\\s*`?([0-9a-f]{7,40})`?"
+changes:
+  unresolved_threads: true
+  changes_requested_reviews: true
+declined:
+  - match: "could not complete (this|the) review"
+    reason: "the reviewer reported that it could not complete the review"
+    retryable: true
+  - match: "is not enabled for this repository"
+    reason: "the reviewer is not enabled for this repository"
+    retryable: false
+pending:
+  match: "review in progress"
+policy:
+  max_summons_per_head: 4
+  silence_minutes: 20
+  # Some products ignore requests posted by bot accounts; "operator" posts as a human account.
+  summon_identity: bot
