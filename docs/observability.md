@@ -130,6 +130,46 @@ Plain StatsD has no tags, so each declared label becomes one name segment (an em
 
 `noopMetrics` records nothing and `noopExporter` sends nothing, for installations that want logs only.
 
+## State from the database, and `hail status`
+
+Some numbers must be right however many workers run, and must be available to people with no metrics stack at all: how deep the queue is and how old its oldest due job is, the oldest lease heartbeat, how many threads are parked and why, which breakers are open, and how many ledger resources are not yet released. These are read from Postgres with five small read-only queries ([`src/observability/snapshotQueries.ts`](../src/observability/snapshotQueries.ts)), plus free disk space measured on the host.
+
+The same snapshot feeds two things:
+
+- the gauges marked "Read from the database" in the table above, refreshed before a scrape or a push;
+- the plain-text report that the planned `hail status` command prints (the formatter exists; the command does not yet):
+
+```text
+Hail status at 2026-01-01T00:00:00.000Z
+
+Queue
+  kind       queued  claimed  oldest due
+  run.fixer       3        1       2m 5s
+  run.merge       0        2           -
+
+Oldest lease heartbeat: 42s ago
+
+Parked threads
+  reason          threads
+  checks-pending        4
+
+Open breakers
+  scope   reason           open
+  runner  usage-exhausted     1
+
+Resources not yet released
+  kind       state   count
+  workspace  active      2
+
+Disk free: 1.5 GiB
+```
+
+A section that cannot be read is shown as unavailable, never as empty, and its gauges keep their last values.
+
+Because every process reports the same value for these gauges, aggregate them with `max`, not `sum`.
+
+The database schema does not exist in the repository yet. The queries assume table names `job`, `wait`, `breaker` and `resource` with columns named after the store contracts, and were checked for validity against Postgres 17 using temporary tables of that shape. They must be re-checked when the migrations land.
+
 ## Traces
 
 Tracing is optional and off by default. When it is on, each job is one trace: the job is the root span, and forge calls, agent runs and git operations are child spans.
@@ -138,3 +178,21 @@ Tracing is optional and off by default. When it is on, each job is one trace: th
 - Finished spans of sampled traces are buffered and posted to `/v1/traces` as OTLP JSON on flush. A span with a parent follows the parent's sampling decision.
 - Span attributes and error messages pass through the same redactor as logs.
 - `tracestate` is not propagated, and there is no ratio sampler yet: new traces are either all recorded or none.
+
+## Dashboards, alerts and other backends
+
+[`deploy/observability/`](../deploy/observability/README.md) holds an example Grafana dashboard, example Prometheus alert rules, a scrape job and an OpenTelemetry Collector configuration. They are examples: a test keeps them consistent with the metric catalogue, but none has been loaded into a real Grafana, Prometheus or collector.
+
+Hail speaks three open formats, and that is the whole integration surface. Which one to use:
+
+| You run                                                                     | Use                                                                                     | Notes                                                                                                                     |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Prometheus, or anything that scrapes the Prometheus text format             | the `/metrics` endpoint                                                                 | Long-running roles only.                                                                                                  |
+| Any backend with an OTLP/HTTP endpoint, or an OpenTelemetry Collector       | the OTLP exporter (metrics, and optionally logs and traces)                             | The only choice for run-once workers and serverless functions besides StatsD. The endpoint must accept the JSON encoding. |
+| A StatsD or DogStatsD agent (for example a Datadog agent)                   | the StatsD exporter                                                                     | Metrics only. Use the `dogstatsd` dialect when the agent supports tags.                                                   |
+| A cloud monitoring service (for example Amazon CloudWatch or Azure Monitor) | the OTLP exporter into an OpenTelemetry Collector that has an exporter for that service | Hail does not talk to these services directly and contains none of their SDKs. Credentials stay in the collector.         |
+| Nothing                                                                     | standard output and `hail status`                                                       | Logs carry every event; the status report carries the state.                                                              |
+
+For logs, the simplest path on every platform is to let the platform collect standard output, which container runtimes, systemd and serverless platforms all do.
+
+None of these combinations has been verified end to end yet. If you try one, the result is worth a discussion post.
