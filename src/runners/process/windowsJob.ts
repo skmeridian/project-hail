@@ -10,59 +10,63 @@ const ARGS_ENV = "HAIL_JOB_ARGS";
 const DROP_ENV = "HAIL_JOB_DROP";
 
 /**
- * C# compiled by the launcher. It creates a job object that kills every
- * member when its last handle closes, and puts the launcher itself in it.
- * 9 is JobObjectExtendedLimitInformation; 0x2000 is KILL_ON_JOB_CLOSE, at
- * offset 16 of the structure, whose size differs between 32 and 64 bit.
- */
-const JOB_SOURCE = `
-using System;
-using System.Runtime.InteropServices;
-public static class HailJob {
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-  static extern IntPtr CreateJobObject(IntPtr attributes, string name);
-  [DllImport("kernel32.dll")]
-  static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
-  [DllImport("kernel32.dll")]
-  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-  [DllImport("kernel32.dll")]
-  static extern IntPtr GetCurrentProcess();
-  public static bool Enter() {
-    IntPtr job = CreateJobObject(IntPtr.Zero, null);
-    if (job == IntPtr.Zero) return false;
-    int size = IntPtr.Size == 8 ? 144 : 112;
-    IntPtr info = Marshal.AllocHGlobal(size);
-    for (int i = 0; i < size; i++) Marshal.WriteByte(info, i, 0);
-    Marshal.WriteInt32(info, 16, 0x2000);
-    return SetInformationJobObject(job, 9, info, (uint)size)
-      && AssignProcessToJobObject(job, GetCurrentProcess());
-  }
-}
-`;
-
-/**
- * The launcher script. It enters the job, removes its own helper variables
+ * The launcher script. It declares four kernel32 functions through
+ * reflection (no compiler runs, no temporary file is written, and no cmdlet
+ * is used, so PowerShell loads no module and starts in a fraction of a
+ * second), creates a job object that kills every member when its last handle
+ * closes, and puts itself in it. Then it removes its own helper variables
  * from the environment, starts the real command with the inherited standard
  * handles (so input and output pass through untouched) and exits with the
  * command's exit code. When the launcher ends, for whatever reason, the job's
  * last handle closes and Windows kills everything still in the job.
+ *
+ * 9 is JobObjectExtendedLimitInformation; 0x2000 is KILL_ON_JOB_CLOSE, at
+ * offset 16 of the structure, whose size differs between 32 and 64 bit.
  */
 export const JOB_LAUNCHER_SCRIPT = `
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $file = $env:${FILE_ENV}
 $line = $env:${ARGS_ENV}
 $entered = $false
 try {
-  Add-Type -TypeDefinition @'
-${JOB_SOURCE}
-'@
-  $entered = [HailJob]::Enter()
+  $name = [System.Reflection.AssemblyName]::new('HailJob')
+  $access = [System.Reflection.Emit.AssemblyBuilderAccess]::Run
+  $assembly = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($name, $access)
+  $builder = $assembly.DefineDynamicModule('HailJob').DefineType('HailJob', 'Public,Class')
+  $ptr = [IntPtr]
+  $signatures = @{
+    CreateJobObjectW = @($ptr, @($ptr, $ptr))
+    SetInformationJobObject = @([bool], @($ptr, [int], $ptr, [uint32]))
+    AssignProcessToJobObject = @([bool], @($ptr, $ptr))
+    GetCurrentProcess = @($ptr, @())
+  }
+  foreach ($entry in $signatures.GetEnumerator()) {
+    $method = $builder.DefinePInvokeMethod(
+      $entry.Key, 'kernel32.dll',
+      [System.Reflection.MethodAttributes]'Public,Static,PinvokeImpl',
+      [System.Reflection.CallingConventions]::Standard,
+      $entry.Value[0], [Type[]]$entry.Value[1],
+      [System.Runtime.InteropServices.CallingConvention]::Winapi,
+      [System.Runtime.InteropServices.CharSet]::Unicode)
+    $method.SetImplementationFlags([System.Reflection.MethodImplAttributes]::PreserveSig)
+  }
+  $kernel = $builder.CreateType()
+  $job = $kernel::CreateJobObjectW([IntPtr]::Zero, [IntPtr]::Zero)
+  if ($job -ne [IntPtr]::Zero) {
+    $size = if ([IntPtr]::Size -eq 8) { 144 } else { 112 }
+    $info = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($size)
+    for ($i = 0; $i -lt $size; $i++) { [System.Runtime.InteropServices.Marshal]::WriteByte($info, $i, 0) }
+    [System.Runtime.InteropServices.Marshal]::WriteInt32($info, 16, 0x2000)
+    $entered = $kernel::SetInformationJobObject($job, 9, $info, [uint32]$size) -and
+      $kernel::AssignProcessToJobObject($job, $kernel::GetCurrentProcess())
+  }
 } catch { }
 if (-not $entered) { [Console]::Error.WriteLine('${JOB_UNAVAILABLE_LINE}') }
 foreach ($name in ($env:${DROP_ENV} -split ';')) {
   if ($name) { [Environment]::SetEnvironmentVariable($name, $null) }
 }
-$start = New-Object System.Diagnostics.ProcessStartInfo($file, $line)
+$start = [System.Diagnostics.ProcessStartInfo]::new($file, $line)
 $start.UseShellExecute = $false
 try {
   $child = [System.Diagnostics.Process]::Start($start)
@@ -98,7 +102,7 @@ function hasName(env: Readonly<Record<string, string>>, name: string): boolean {
  * Windows kills all of them when the launcher ends, whether the command
  * exited by itself or the tree was killed. What it
  * does not: when the launcher cannot create the job (a locked-down host
- * that forbids compiling the helper), it says so on stderr with
+ * that restricts what PowerShell may call), it says so on stderr with
  * {@link JOB_UNAVAILABLE_LINE} and runs the command without one.
  *
  * The launcher needs a few variables to start at all (`SystemRoot`, a
@@ -139,6 +143,8 @@ export function wrapInWindowsJob(
       "-NonInteractive",
       "-ExecutionPolicy",
       "Bypass",
+      "-OutputFormat",
+      "Text",
       "-EncodedCommand",
       Buffer.from(JOB_LAUNCHER_SCRIPT, "utf16le").toString("base64"),
     ],

@@ -65,7 +65,15 @@ describe("wrapInWindowsJob", () => {
 
   it("asks for kill-on-close and exits with the command's code", () => {
     assert.match(JOB_LAUNCHER_SCRIPT, /0x2000/u);
-    assert.match(JOB_LAUNCHER_SCRIPT, /AssignProcessToJobObject\(job, GetCurrentProcess\(\)\)/u);
+    assert.match(
+      JOB_LAUNCHER_SCRIPT,
+      /AssignProcessToJobObject\(\$job, \$kernel::GetCurrentProcess\(\)\)/u,
+    );
+    assert.doesNotMatch(
+      JOB_LAUNCHER_SCRIPT,
+      /Add-Type|New-Object/u,
+      "no cmdlet, so no module load",
+    );
     assert.match(JOB_LAUNCHER_SCRIPT, /exit \$child\.ExitCode/u);
   });
 });
