@@ -1,0 +1,260 @@
+/**
+ * The Postgres usage ledger.
+ *
+ * Invariants protected here: a run is recorded once however often its job is
+ * delivered (`reserve` is an insert that does nothing on conflict); a row is
+ * settled only from `reserved`; a reservation counts as spend until settled.
+ * Every statement is a single idempotent statement, so a replay after a lost
+ * connection cannot double-count.
+ */
+import type {
+  LedgerEntry,
+  UsageFilter,
+  UsageLedger,
+  UsageReservation,
+  UsageRollup,
+  UsageSettlement,
+  UsageTotals,
+} from "./usage.js";
+
+/**
+ * The one thing these stores need from a database: run a parameterised
+ * statement. A `pg` pool or client fits; so does a transaction wrapper.
+ */
+export interface Queryable {
+  query(
+    text: string,
+    values?: readonly unknown[],
+  ): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+}
+
+const WHERE = `
+  ($1::text IS NULL OR run_id = $1)
+  AND ($2::text IS NULL OR thread_key = $2)
+  AND ($3::text IS NULL OR repo = $3)
+  AND ($4::text IS NULL OR runner = $4)
+  AND ($5::text IS NULL OR head_sha = $5)
+  AND ($6::text IS NULL OR role = $6)
+  AND ($7::timestamptz IS NULL OR started_at >= $7)`;
+
+// Sums are cast to float8 so the driver returns numbers, not strings.
+const SUMS = `
+  COALESCE(SUM(input_tokens), 0)::float8 AS input_tokens,
+  COALESCE(SUM(output_tokens), 0)::float8 AS output_tokens,
+  COALESCE(SUM(cost_usd), 0)::float8 AS cost_usd,
+  COUNT(*)::int AS agent_runs,
+  (COUNT(DISTINCT (thread_key, round)) FILTER (WHERE round IS NOT NULL))::int AS rounds,
+  COALESCE(SUM(duration_ms), 0)::float8 AS duration_ms,
+  COALESCE(bool_or(estimated), false) AS estimated`;
+
+function params(filter: UsageFilter): unknown[] {
+  return [
+    filter.runId ?? null,
+    filter.threadKey ?? null,
+    filter.repo ?? null,
+    filter.runner ?? null,
+    filter.headSha ?? null,
+    filter.role ?? null,
+    filter.since ?? null,
+  ];
+}
+
+function num(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function totalsFrom(row: Record<string, unknown> | undefined): UsageTotals {
+  const inputTokens = num(row?.["input_tokens"]);
+  const outputTokens = num(row?.["output_tokens"]);
+  return {
+    tokens: inputTokens + outputTokens,
+    inputTokens,
+    outputTokens,
+    costUsd: num(row?.["cost_usd"]),
+    agentRuns: num(row?.["agent_runs"]),
+    rounds: num(row?.["rounds"]),
+    wallClockSeconds: Math.round(num(row?.["duration_ms"]) / 1000),
+    estimated: row?.["estimated"] === true,
+  };
+}
+
+function rollups(rows: Record<string, unknown>[]): UsageRollup[] {
+  return rows.map((row) => ({ key: String(row["key"]), ...totalsFrom(row) }));
+}
+
+function entryFrom(row: Record<string, unknown>): LedgerEntry {
+  const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
+  const date = (value: unknown): Date | null => (value instanceof Date ? value : null);
+  const state = text(row["state"]);
+  return {
+    runId: String(row["run_id"]),
+    threadKey: String(row["thread_key"]),
+    repo: String(row["repo"]),
+    role: String(row["role"]),
+    runner: String(row["runner"]),
+    model: text(row["model"]),
+    round: typeof row["round"] === "number" ? row["round"] : null,
+    headSha: text(row["head_sha"]),
+    state: state === "settled" || state === "expired" ? state : "reserved",
+    inputTokens: num(row["input_tokens"]),
+    outputTokens: num(row["output_tokens"]),
+    ...(row["cached_input_tokens"] === null
+      ? {}
+      : { cachedInputTokens: num(row["cached_input_tokens"]) }),
+    ...(row["cost_usd"] === null ? {} : { costUsd: num(row["cost_usd"]) }),
+    durationMs: num(row["duration_ms"]),
+    estimated: row["estimated"] === true,
+    at: date(row["started_at"]) ?? new Date(0),
+    expiresAt: date(row["expires_at"]) ?? new Date(0),
+    settledAt: date(row["settled_at"]),
+  };
+}
+
+/**
+ * A database that can run several statements as one transaction. The callback
+ * gets a connection bound to the transaction; it commits when the callback
+ * resolves and rolls back when it throws.
+ */
+export interface TransactionalDb extends Queryable {
+  transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>;
+}
+
+/** Builds the usage ledger over a database connection. Requires `migrations/110_usage.sql`. */
+export function createUsageLedger(db: Queryable): UsageLedger {
+  return {
+    async reserve(r: UsageReservation): Promise<boolean> {
+      const result = await db.query(
+        `INSERT INTO usage_ledger
+           (run_id, thread_key, repo, role, runner, model, round, head_sha,
+            state, input_tokens, estimated, started_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'reserved', $9, true, $10, $11)
+         ON CONFLICT (run_id) DO NOTHING`,
+        [
+          r.runId,
+          r.threadKey,
+          r.repo,
+          r.role,
+          r.runner,
+          r.model,
+          r.round,
+          r.headSha,
+          Math.max(0, Math.round(r.estimatedTokens)),
+          r.at,
+          r.expiresAt,
+        ],
+      );
+      return result.rowCount === 1;
+    },
+
+    async settle(runId: string, s: UsageSettlement, settledAt: Date): Promise<boolean> {
+      const result = await db.query(
+        `UPDATE usage_ledger
+            SET state = 'settled',
+                input_tokens = $2,
+                output_tokens = $3,
+                cached_input_tokens = $4,
+                cost_usd = $5,
+                duration_ms = $6,
+                estimated = $7,
+                model = COALESCE($8, model),
+                settled_at = $9
+          WHERE run_id = $1 AND state = 'reserved'`,
+        [
+          runId,
+          s.usage.inputTokens,
+          s.usage.outputTokens,
+          s.usage.cachedInputTokens ?? null,
+          s.usage.costUsd ?? null,
+          Math.max(0, Math.round(s.durationMs)),
+          s.usage.estimated,
+          s.model,
+          settledAt,
+        ],
+      );
+      return result.rowCount === 1;
+    },
+
+    async release(runId: string): Promise<boolean> {
+      const result = await db.query(
+        `DELETE FROM usage_ledger WHERE run_id = $1 AND state = 'reserved'`,
+        [runId],
+      );
+      return result.rowCount === 1;
+    },
+
+    async expireReservations(now: Date): Promise<number> {
+      const result = await db.query(
+        `UPDATE usage_ledger
+            SET state = 'expired', input_tokens = 0, output_tokens = 0, settled_at = $1
+          WHERE state = 'reserved' AND expires_at <= $1`,
+        [now],
+      );
+      return result.rowCount ?? 0;
+    },
+
+    async get(runId: string): Promise<LedgerEntry | null> {
+      const result = await db.query(
+        `SELECT run_id, thread_key, repo, role, runner, model, round, head_sha, state,
+                input_tokens::float8 AS input_tokens, output_tokens::float8 AS output_tokens,
+                cached_input_tokens::float8 AS cached_input_tokens, cost_usd::float8 AS cost_usd,
+                duration_ms::float8 AS duration_ms, estimated, started_at, expires_at, settled_at
+           FROM usage_ledger WHERE run_id = $1`,
+        [runId],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : entryFrom(row);
+    },
+
+    async totals(filter: UsageFilter): Promise<UsageTotals> {
+      const result = await db.query(
+        `SELECT ${SUMS} FROM usage_ledger WHERE ${WHERE}`,
+        params(filter),
+      );
+      return totalsFrom(result.rows[0]);
+    },
+
+    async byDay(filter: UsageFilter): Promise<UsageRollup[]> {
+      const result = await db.query(
+        `SELECT to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS key, ${SUMS}
+           FROM usage_ledger WHERE ${WHERE}
+          GROUP BY 1 ORDER BY 1`,
+        params(filter),
+      );
+      return rollups(result.rows);
+    },
+
+    async byThread(filter: UsageFilter): Promise<UsageRollup[]> {
+      const result = await db.query(
+        `SELECT thread_key AS key, ${SUMS}
+           FROM usage_ledger WHERE ${WHERE}
+          GROUP BY thread_key
+          ORDER BY SUM(input_tokens + output_tokens) DESC, thread_key`,
+        params(filter),
+      );
+      return rollups(result.rows);
+    },
+  };
+}
+
+/**
+ * Runs a block with exclusive access to the ledger: at most one such block is
+ * in progress at a time across every worker and host, and what it writes
+ * commits or rolls back as a whole. This is what lets a budget be checked and
+ * reserved without another worker slipping in between.
+ */
+export type ExclusiveLedger = <T>(fn: (ledger: UsageLedger) => Promise<T>) => Promise<T>;
+
+/**
+ * Exclusive ledger access on Postgres: a transaction holding a
+ * transaction-scoped advisory lock, which is released on commit or rollback
+ * even if the worker dies. Reservations are rare (one per agent run), so one
+ * lock for the whole ledger costs nothing measurable.
+ */
+export function exclusiveLedger(db: TransactionalDb): ExclusiveLedger {
+  return (fn) =>
+    db.transaction(async (tx) => {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtext('hail.usage_ledger'))");
+      return fn(createUsageLedger(tx));
+    });
+}
