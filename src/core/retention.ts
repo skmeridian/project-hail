@@ -1,0 +1,205 @@
+/**
+ * Database retention: deletes rows that are finished and older than their
+ * table's limit, in bounded batches so a large backlog never holds a long
+ * lock or a long transaction. Run by the janitor (`hail gc`, `hail tick`).
+ *
+ * Only rows that are final are ever eligible: a queued or claimed job, a
+ * running agent run and a live resource row are never deleted, whatever
+ * their age.
+ */
+import type { CleanupLog } from "./resourceTracking.js";
+import type { Queryable } from "./resourcesPg.js";
+
+/** How one table is pruned. Identifiers and `where` are code constants, never user input. */
+export interface RetentionRule {
+  readonly table: string;
+  /** The timestamp a row's age is measured from. */
+  readonly timeColumn: string;
+  /** Extra SQL condition restricting deletion to final rows. */
+  readonly where?: string;
+  /** Rows older than this many days are deleted. `null` keeps everything. */
+  readonly keepDays: number | null;
+}
+
+/** Days to keep each kind of finished row. `null` keeps it for ever. */
+export interface RetentionDays {
+  readonly delivery: number | null;
+  readonly job: number | null;
+  readonly agentRun: number | null;
+  readonly effect: number | null;
+  readonly audit: number | null;
+  readonly resource: number | null;
+}
+
+/** Defaults: long enough to debug last month's pull request, short enough to stay small. */
+export const DEFAULT_RETENTION_DAYS: RetentionDays = {
+  delivery: 30,
+  job: 30,
+  agentRun: 90,
+  effect: 180,
+  audit: 365,
+  resource: 30,
+};
+
+/**
+ * The per-table rules. Agent runs come before jobs so that a run row never
+ * outlives the job row it refers to by more than one pass.
+ *
+ * Deleting old deliveries also forgets their ids, so a webhook redelivered
+ * after the limit would be accepted again; keep `delivery` at least as long
+ * as the code host may redeliver.
+ */
+export function retentionRules(days: RetentionDays): RetentionRule[] {
+  return [
+    { table: "delivery", timeColumn: "received_at", keepDays: days.delivery },
+    {
+      table: "agent_run",
+      timeColumn: "finished_at",
+      where: "finished_at IS NOT NULL",
+      keepDays: days.agentRun,
+    },
+    {
+      table: "job",
+      timeColumn: "finished_at",
+      where: "state IN ('done', 'failed')",
+      keepDays: days.job,
+    },
+    { table: "effect", timeColumn: "created_at", keepDays: days.effect },
+    { table: "runtime_config_audit", timeColumn: "changed_at", keepDays: days.audit },
+    {
+      table: "resource",
+      timeColumn: "released_at",
+      where: "state = 'released'",
+      keepDays: days.resource,
+    },
+  ];
+}
+
+/** Bounds and switches for one retention pass. */
+export interface RetentionOptions {
+  readonly now?: () => Date;
+  /** Rows deleted per statement. Default 1000. */
+  readonly batchSize?: number;
+  /** Statements per table per pass; the rest waits for the next pass. Default 20. */
+  readonly maxBatches?: number;
+  /** Count what would be deleted; delete nothing. */
+  readonly dryRun?: boolean;
+  readonly signal?: AbortSignal;
+  readonly log?: CleanupLog;
+}
+
+/** What happened to one table. */
+export interface RetentionResult {
+  readonly table: string;
+  /** Rows deleted, or for a dry run the rows that would be. */
+  readonly rows: number;
+  /**
+   * - `done`: everything eligible is gone (or counted).
+   * - `more`: the batch bound was reached; the next pass continues.
+   * - `off`: the rule keeps everything.
+   * - `skipped`: the table or column does not exist in this database.
+   * - `failed`: the database refused; see `error`.
+   */
+  readonly status: "done" | "more" | "off" | "skipped" | "failed";
+  readonly error?: string;
+}
+
+const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
+const UNDEFINED_TABLE = "42P01";
+const UNDEFINED_COLUMN = "42703";
+const DAY_MS = 24 * 60 * 60_000;
+
+function sqlState(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return typeof error.code === "string" ? error.code : undefined;
+  }
+  return undefined;
+}
+
+async function prune(
+  db: Queryable,
+  rule: RetentionRule & { keepDays: number },
+  options: RetentionOptions,
+): Promise<RetentionResult> {
+  const { table, timeColumn } = rule;
+  const cutoff = new Date((options.now ?? (() => new Date()))().getTime() - rule.keepDays * DAY_MS);
+  const condition = `${timeColumn} < $1${rule.where === undefined ? "" : ` AND (${rule.where})`}`;
+  if (options.dryRun === true) {
+    const result = await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${condition}`, [
+      cutoff,
+    ]);
+    const first = result.rows[0];
+    const n = typeof first === "object" && first !== null ? (first as { n?: unknown }).n : 0;
+    return { table, rows: Number(n), status: "done" };
+  }
+  const batchSize = options.batchSize ?? 1000;
+  let rows = 0;
+  for (let batch = 0; batch < (options.maxBatches ?? 20); batch += 1) {
+    if (options.signal?.aborted === true) return { table, rows, status: "more" };
+    // Oldest first, skipping rows another session holds, so two janitors
+    // pruning at once split the work instead of waiting on each other.
+    const result = await db.query(
+      `WITH doomed AS (
+         SELECT ctid FROM ${table} WHERE ${condition}
+         ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
+       )
+       DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`,
+      [cutoff, batchSize],
+    );
+    const deleted = result.rowCount ?? 0;
+    rows += deleted;
+    if (deleted < batchSize) return { table, rows, status: "done" };
+  }
+  return { table, rows, status: "more" };
+}
+
+/**
+ * Applies every rule once. A rule that fails (or whose table is not part of
+ * this installation) is reported and does not stop the others. Idempotent
+ * and safe to run concurrently from several hosts.
+ *
+ * @throws {TypeError} for a rule whose identifiers are not plain lowercase
+ *   names or whose limit is not a positive number: a bad rule must not run.
+ */
+export async function runRetention(
+  db: Queryable,
+  rules: readonly RetentionRule[],
+  options: RetentionOptions = {},
+): Promise<RetentionResult[]> {
+  for (const rule of rules) {
+    if (!IDENTIFIER.test(rule.table) || !IDENTIFIER.test(rule.timeColumn)) {
+      throw new TypeError(`retention rule for ${rule.table} has an invalid identifier`);
+    }
+    if (rule.keepDays !== null && !(Number.isFinite(rule.keepDays) && rule.keepDays > 0)) {
+      throw new TypeError(`retention for ${rule.table} must be a positive number of days or null`);
+    }
+  }
+  const results: RetentionResult[] = [];
+  for (const rule of rules) {
+    let result: RetentionResult;
+    if (rule.keepDays === null) {
+      result = { table: rule.table, rows: 0, status: "off" };
+    } else {
+      try {
+        result = await prune(db, { ...rule, keepDays: rule.keepDays }, options);
+      } catch (error) {
+        const code = sqlState(error);
+        const missing = code === UNDEFINED_TABLE || code === UNDEFINED_COLUMN;
+        result = {
+          table: rule.table,
+          rows: 0,
+          status: missing ? "skipped" : "failed",
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+    results.push(result);
+    options.log?.event("retention.table", {
+      table: result.table,
+      rows: result.rows,
+      status: result.status,
+      dryRun: options.dryRun === true,
+    });
+  }
+  return results;
+}

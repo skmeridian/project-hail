@@ -1,0 +1,508 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { classifyError } from "../../src/core/types.js";
+import { HostError, RateLimited } from "../../src/forge/types.js";
+import type { CodeHost, ForgeCapabilities, HostErrorKind } from "../../src/forge/types.js";
+import type { PrRef, RepoRef, Target } from "../../src/forge/types.js";
+
+/**
+ * The shared conformance suite for `CodeHost` implementations.
+ *
+ * It states the behavioural contract of `src/forge/types.ts` as tests, so the
+ * in-memory fake and every real adapter are held to the same promises and
+ * pipeline code tested against the fake behaves the same against a forge.
+ *
+ * An adapter runs it over a stub transport: its factory builds a `CodeHost`
+ * whose stub serves the fixed world in {@link CONFORMANCE}, in the forge's own
+ * wire format. Call {@link describeCodeHostConformance} from a `*.test.ts`
+ * file; this file registers nothing by itself.
+ */
+
+/** The world every conformance subject starts from. All values are invented. */
+export const CONFORMANCE = {
+  slug: "octo-org/widgets",
+  defaultBranch: "main",
+  /** Head of the default branch. */
+  baseSha: "c".repeat(40),
+  /** A branch that does not exist. */
+  missingBranch: "no-such-branch",
+  /** A pull request number that does not exist. */
+  missingPr: 404,
+  /** A commit that is not the head of any pull request. */
+  staleSha: "b".repeat(40),
+  /** An open, non-draft, mergeable pull request by `alice` with no approval yet. */
+  open: {
+    number: 7,
+    title: "Add a widget",
+    body: "Adds the first widget.",
+    author: "alice",
+    headBranch: "feature/widget",
+    headSha: "a".repeat(40),
+    /** Present only where the forge has pull request labels. */
+    labels: ["bot"],
+    files: [
+      {
+        path: "src/widget.ts",
+        status: "added",
+        patch: "@@ -0,0 +1,2 @@\n+export const widget = 1;\n+",
+      },
+      { path: "docs/widget.md", status: "modified", patch: "@@ -1 +1 @@\n-old\n+new" },
+    ],
+    /** Conversation comments, oldest first. */
+    comments: [
+      { author: "alice", body: "First comment." },
+      { author: "bob", body: "Second comment." },
+    ],
+    /** Review threads: one unresolved, one resolved (where the forge can resolve). */
+    threads: [
+      {
+        author: "bob",
+        path: "src/widget.ts",
+        line: 1,
+        body: "Please rename this.",
+        resolved: false,
+      },
+      { author: "bob", path: "docs/widget.md", line: 1, body: "Typo.", resolved: true },
+    ],
+    /** Check results at the head commit. */
+    checks: [
+      { name: "ci", status: "completed", conclusion: "success" },
+      { name: "lint", status: "in_progress" },
+    ],
+  },
+  /** A closed, unmerged pull request by `bob`. */
+  closed: { number: 8, title: "Abandoned change", author: "bob", headBranch: "feature/abandoned" },
+} as const;
+
+/** A forge-side failure a subject can arrange for its next request. */
+export type ConformanceFailure = "rate_limited" | "transient" | "forbidden" | "truncated";
+
+/** One freshly built implementation under test, serving the {@link CONFORMANCE} world. */
+export interface ConformanceSubject {
+  readonly host: CodeHost;
+  /**
+   * Makes the next forge request fail the way the forge itself would: a rate
+   * limit answer, a server error, a permission error, or (for `truncated`) a
+   * list the adapter cannot read to the end. Omit it and those tests are skipped.
+   */
+  failNext?(failure: ConformanceFailure): void;
+}
+
+/** What {@link describeCodeHostConformance} needs to know about an implementation. */
+export interface ConformanceOptions {
+  /** Shown in the test names. */
+  readonly name: string;
+  /** The capability declaration the implementation is expected to make. */
+  readonly capabilities: ForgeCapabilities;
+  /** Builds a fresh subject. Called once per test, so tests never share state. */
+  readonly create: () => ConformanceSubject | Promise<ConformanceSubject>;
+  /**
+   * True (the default) when a write changes what later reads return. A stub
+   * transport that only replays canned answers sets false; the tests that
+   * read back after a write are then skipped, the refusal tests still run.
+   */
+  readonly statefulWrites?: boolean;
+}
+
+async function rejectsWith(promise: Promise<unknown>, kind: HostErrorKind): Promise<HostError> {
+  let thrown: unknown;
+  try {
+    await promise;
+  } catch (err) {
+    thrown = err;
+  }
+  assert.ok(thrown instanceof HostError, `expected HostError(${kind}), got ${String(thrown)}`);
+  assert.equal(thrown.kind, kind);
+  return thrown;
+}
+
+/**
+ * Registers the conformance tests for one `CodeHost` implementation. Every
+ * test protects a promise of the contract: answers are complete or an error,
+ * guarded writes refuse a stale head, idempotent writes are harmless twice,
+ * and optional members match the capability declaration.
+ */
+export function describeCodeHostConformance(options: ConformanceOptions): void {
+  const caps = options.capabilities;
+  const stateless = options.statefulWrites === false ? "the subject does not keep writes" : false;
+  const setup = async (): Promise<{
+    host: CodeHost;
+    repo: RepoRef;
+    open: PrRef;
+    target: Target;
+    subject: ConformanceSubject;
+  }> => {
+    const subject = await options.create();
+    const repo: RepoRef = { forgeId: subject.host.forgeId, slug: CONFORMANCE.slug };
+    const open: PrRef = { repo, number: CONFORMANCE.open.number };
+    return { host: subject.host, repo, open, target: { kind: "pr", ...open }, subject };
+  };
+
+  describe(`CodeHost conformance: ${options.name}`, () => {
+    describe("declaration", () => {
+      it("declares the expected capabilities", async () => {
+        const { host } = await setup();
+        assert.deepEqual(host.capabilities, caps);
+        assert.match(host.instance, /^https?:\/\//u);
+        assert.notEqual(host.forgeId, "");
+      });
+
+      it("offers an optional member exactly when its capability is declared", async () => {
+        const { host } = await setup();
+        assert.equal(host.labels !== undefined, caps.labels, "labels");
+        assert.equal(host.branchSync !== undefined, caps.branchSync, "branchSync");
+        assert.equal(host.mergeQueue !== undefined, caps.mergeQueue, "mergeQueue");
+        assert.equal(host.editHistory !== undefined, caps.editHistory, "editHistory");
+        assert.equal(host.threads.setResolved !== undefined, caps.threadResolve, "threadResolve");
+        assert.equal(host.reviews.requestReview !== undefined, caps.reviewerRequest, "reviewer");
+      });
+    });
+
+    describe("pull request reads", () => {
+      it("reads a pull request with its head commit and branches", async () => {
+        const { host, open } = await setup();
+        const pr = await host.prs.get(open);
+        assert.deepEqual(pr.ref, open);
+        assert.equal(pr.state, "open");
+        assert.equal(pr.draft, false);
+        assert.equal(pr.title, CONFORMANCE.open.title);
+        assert.equal(pr.body, CONFORMANCE.open.body);
+        assert.equal(pr.author.login, CONFORMANCE.open.author);
+        assert.equal(pr.headSha, CONFORMANCE.open.headSha);
+        assert.equal(pr.headBranch, CONFORMANCE.open.headBranch);
+        assert.equal(pr.baseBranch, CONFORMANCE.defaultBranch);
+        assert.equal(pr.headIsFork, false);
+        assert.deepEqual([...pr.labels], caps.labels ? [...CONFORMANCE.open.labels] : []);
+        assert.notEqual(pr.hostId, "");
+        assert.ok(pr.url.startsWith(host.instance), "the url is on this instance");
+        assert.notEqual(pr.inMergeQueue, true);
+        // Nobody edited the body: a forge with edit history says so, any other says nothing.
+        if (pr.bodyLastEditor !== undefined && pr.bodyLastEditor !== null) {
+          assert.equal(pr.bodyLastEditor.login, CONFORMANCE.open.author);
+        }
+      });
+
+      it("throws not_found for a missing pull request instead of returning a default", async () => {
+        const { host, repo } = await setup();
+        const missing = { repo, number: CONFORMANCE.missingPr };
+        await rejectsWith(host.prs.get(missing), "not_found");
+        await rejectsWith(host.threads.list(missing), "not_found");
+      });
+
+      it("lists pull requests by state", async () => {
+        const { host, repo } = await setup();
+        const numbers = async (state: "open" | "closed" | "all"): Promise<number[]> =>
+          (await host.prs.list(repo, { state })).map((pr) => pr.ref.number).sort((a, b) => a - b);
+        assert.deepEqual(await numbers("open"), [CONFORMANCE.open.number]);
+        assert.deepEqual(await numbers("closed"), [CONFORMANCE.closed.number]);
+        assert.deepEqual(await numbers("all"), [
+          CONFORMANCE.open.number,
+          CONFORMANCE.closed.number,
+        ]);
+      });
+
+      it("filters the list by head branch", async () => {
+        const { host, repo } = await setup();
+        const found = await host.prs.list(repo, { headBranch: CONFORMANCE.open.headBranch });
+        assert.deepEqual(
+          found.map((pr) => pr.ref.number),
+          [CONFORMANCE.open.number],
+        );
+        assert.deepEqual(await host.prs.list(repo, { headBranch: CONFORMANCE.missingBranch }), []);
+      });
+
+      it("reports every changed file, and a size that agrees with the file list", async () => {
+        const { host, open } = await setup();
+        const files = await host.prs.files(open);
+        assert.deepEqual(
+          files.map((file) => [file.path, file.status]).sort(),
+          CONFORMANCE.open.files.map((file) => [file.path, file.status]).sort(),
+        );
+        const size = await host.prs.size(open);
+        assert.equal(size.changedFiles, files.length);
+        const diff = await host.prs.diff(open);
+        for (const file of CONFORMANCE.open.files) assert.ok(diff.includes(file.path), file.path);
+      });
+
+      it("reports mergeability without guessing", async () => {
+        const { host, open } = await setup();
+        const mergeability = await host.prs.mergeability(open);
+        assert.equal(mergeability.conflicts, "none");
+        assert.notEqual(mergeability.draft, true, "the pull request is not a draft");
+        assert.notEqual(mergeability.inMergeQueue, true, "the pull request is not queued");
+      });
+    });
+
+    describe("conversation, reviews and checks", () => {
+      it("lists comments oldest first", async () => {
+        const { host, target } = await setup();
+        const comments = await host.comments.list(target);
+        assert.deepEqual(
+          comments.map((entry) => [entry.author.login, entry.body]),
+          CONFORMANCE.open.comments.map((entry) => [entry.author, entry.body]),
+        );
+        const ids = new Set(comments.map((entry) => entry.id));
+        assert.equal(ids.size, comments.length, "comment ids are unique");
+      });
+
+      it("returns null, not an error, for a comment that is gone", async () => {
+        const { host, repo, target } = await setup();
+        assert.equal(await host.comments.get(repo, "999999999", target), null);
+        const [first] = await host.comments.list(target);
+        assert.ok(first !== undefined);
+        assert.equal((await host.comments.get(repo, first.id, target))?.body, first.body);
+      });
+
+      it("lists every review thread with its resolution state", async () => {
+        const { host, open } = await setup();
+        const threads = await host.threads.list(open);
+        assert.deepEqual(
+          threads.map((thread) => [thread.path, thread.body]).sort(),
+          CONFORMANCE.open.threads.map((thread) => [thread.path, thread.body]).sort(),
+        );
+        if (!caps.threadResolve) return;
+        assert.deepEqual(
+          threads.filter((thread) => thread.resolved).map((thread) => thread.body),
+          CONFORMANCE.open.threads.filter((thread) => thread.resolved).map((thread) => thread.body),
+        );
+      });
+
+      it("reports no approval when nobody approved", async () => {
+        const { host, open } = await setup();
+        const summary = await host.reviews.approvals(open);
+        assert.notEqual(summary.state, "approved");
+        assert.deepEqual(summary.approvers, []);
+      });
+
+      it("reports one current result per check name at a commit", async () => {
+        const { host, repo } = await setup();
+        const runs = await host.checks.atCommit(repo, CONFORMANCE.open.headSha);
+        const byName = new Map(runs.map((run) => [run.name, run]));
+        assert.equal(byName.size, runs.length, "one result per name");
+        for (const run of runs) {
+          const stated = run.headSha ?? CONFORMANCE.open.headSha;
+          assert.equal(stated, CONFORMANCE.open.headSha, "a result is for the commit asked about");
+        }
+        if (!caps.checks) return;
+        assert.equal(byName.get("ci")?.status, "completed");
+        assert.equal(byName.get("ci")?.conclusion, "success");
+        assert.notEqual(byName.get("lint")?.status, "completed");
+        assert.notEqual(byName.get("lint")?.conclusion, "success");
+      });
+    });
+
+    describe("repository and identity", () => {
+      it("reads the default branch and branch heads, with null for a missing branch", async () => {
+        const { host, repo } = await setup();
+        assert.equal(await host.repo.defaultBranch(repo), CONFORMANCE.defaultBranch);
+        assert.equal(
+          await host.repo.branchHead(repo, CONFORMANCE.defaultBranch),
+          CONFORMANCE.baseSha,
+        );
+        assert.equal(
+          await host.repo.branchHead(repo, CONFORMANCE.open.headBranch),
+          CONFORMANCE.open.headSha,
+        );
+        assert.equal(await host.repo.branchHead(repo, CONFORMANCE.missingBranch), null);
+      });
+
+      it("builds clone and web URLs that carry no credential", async () => {
+        const { host, repo, target } = await setup();
+        const clone = new URL(host.repo.cloneUrl(repo));
+        assert.equal(clone.username, "");
+        assert.equal(clone.password, "");
+        assert.equal(clone.search, "");
+        for (const url of [host.repo.webUrl(target), host.repo.webUrl({ kind: "repo", repo })]) {
+          const parsed = new URL(url);
+          assert.equal(parsed.username + parsed.password, "");
+        }
+      });
+
+      it("recognises its own account", async () => {
+        const { host } = await setup();
+        const me = await host.identity.whoami();
+        assert.notEqual(me.login, "");
+        assert.equal(host.identity.isSelf(me.login), true);
+        assert.equal(host.identity.isSelf(CONFORMANCE.open.author), false);
+        assert.equal(
+          host.identity.isBotAccount({ login: CONFORMANCE.open.author, isBot: false }),
+          false,
+        );
+      });
+
+      it("rejects an unauthenticated webhook without throwing", async () => {
+        const { host } = await setup();
+        const body = new TextEncoder().encode("{not json");
+        assert.equal(host.webhooks.verify(body, {}), false);
+        assert.equal(host.webhooks.verify(new Uint8Array(), { authorization: "Basic !!" }), false);
+      });
+    });
+
+    describe("guarded writes", () => {
+      it("refuses to merge when the head is not the expected commit", async () => {
+        const { host, open } = await setup();
+        const merge = host.prs.merge(open, {
+          method: "squash",
+          expectedHead: CONFORMANCE.staleSha,
+        });
+        await rejectsWith(merge, "head_moved");
+        assert.equal((await host.prs.get(open)).state, "open");
+      });
+
+      it("refuses to approve when the head is not the expected commit", async () => {
+        const { host, open } = await setup();
+        const approve = host.reviews.approve(open, "ok", { expectedHead: CONFORMANCE.staleSha });
+        await rejectsWith(approve, "head_moved");
+        assert.notEqual((await host.reviews.approvals(open)).state, "approved");
+      });
+
+      it("refuses a server-side branch update from a stale head", async (t) => {
+        const { host, open } = await setup();
+        if (host.branchSync === undefined) return t.skip("no branchSync capability");
+        await rejectsWith(host.branchSync.updateFromBase(open, CONFORMANCE.staleSha), "head_moved");
+      });
+
+      it("refuses to enqueue a stale head", async (t) => {
+        const { host, open } = await setup();
+        if (host.mergeQueue === undefined) return t.skip("no mergeQueue capability");
+        await rejectsWith(host.mergeQueue.enqueue(open, CONFORMANCE.staleSha), "head_moved");
+      });
+
+      it("throws unsupported for drafts where the forge has none", async (t) => {
+        const { host, open } = await setup();
+        if (caps.drafts !== "none") return t.skip("the forge has drafts");
+        await rejectsWith(host.prs.setDraft(open, true), "unsupported");
+      });
+    });
+
+    describe("writes that are read back", { skip: stateless }, () => {
+      it("merges at the expected head and reports the pull request merged", async () => {
+        const { host, open } = await setup();
+        await host.prs.merge(open, { method: "squash", expectedHead: CONFORMANCE.open.headSha });
+        assert.equal((await host.prs.get(open)).state, "merged");
+        const again = host.prs.merge(open, {
+          method: "squash",
+          expectedHead: CONFORMANCE.open.headSha,
+        });
+        await assert.rejects(again, HostError, "a second merge is an error, never a second merge");
+      });
+
+      it("approves at the expected head", async (t) => {
+        const { host, open } = await setup();
+        if (caps.approvals === "none") return t.skip("the forge has no approvals");
+        await host.reviews.approve(open, "ok", { expectedHead: CONFORMANCE.open.headSha });
+        const summary = await host.reviews.approvals(open);
+        assert.equal(summary.state, "approved");
+        const [record] = summary.approvers;
+        assert.ok(record !== undefined);
+        assert.equal(host.identity.isSelf(record.approver.login), true);
+        if (caps.approvals === "commit-bound")
+          assert.equal(record.commit, CONFORMANCE.open.headSha);
+      });
+
+      it("posts a comment that later reads return, after the existing ones", async () => {
+        const { host, repo, target } = await setup();
+        const posted = await host.comments.post(target, "A notice.");
+        const bodies = (await host.comments.list(target)).map((entry) => entry.body);
+        assert.equal(bodies.at(-1), "A notice.");
+        assert.equal(bodies.length, CONFORMANCE.open.comments.length + 1);
+        assert.equal((await host.comments.get(repo, posted.id, target))?.body, "A notice.");
+        assert.equal(host.identity.isSelf(posted.author.login), true);
+      });
+
+      it("adds and removes labels idempotently", async (t) => {
+        const { host, target } = await setup();
+        const labels = host.labels;
+        if (labels === undefined) return t.skip("no labels capability");
+        await labels.add(target, ["ready"]);
+        await labels.add(target, ["ready"]);
+        assert.deepEqual((await labels.list(target)).sort(), ["bot", "ready"]);
+        await labels.remove(target, ["ready"]);
+        await labels.remove(target, ["ready"]);
+        assert.deepEqual(await labels.list(target), ["bot"]);
+      });
+
+      it("replies in a review thread and resolves it where the forge can", async () => {
+        const { host, open } = await setup();
+        const before = (await host.threads.list(open)).find((thread) => !thread.resolved);
+        assert.ok(before !== undefined);
+        await host.threads.reply(open, before.id, "Renamed.");
+        const replied = (await host.threads.list(open)).find((thread) => thread.id === before.id);
+        assert.deepEqual(
+          replied?.replies.map((reply) => [reply.body, reply.published]),
+          [["Renamed.", true]],
+        );
+        if (host.threads.setResolved === undefined) return;
+        await host.threads.setResolved(open, before.id, true);
+        const after = (await host.threads.list(open)).find((thread) => thread.id === before.id);
+        assert.equal(after?.resolved, true);
+      });
+
+      it("toggles the draft flag where the forge has drafts", async (t) => {
+        const { host, open } = await setup();
+        if (caps.drafts === "none") return t.skip("the forge has no drafts");
+        await host.prs.setDraft(open, true);
+        assert.equal((await host.prs.get(open)).draft, true);
+        await host.prs.setDraft(open, false);
+        const pr = await host.prs.get(open);
+        assert.equal(pr.draft, false);
+        assert.equal(pr.title, CONFORMANCE.open.title);
+      });
+    });
+
+    describe("failures", () => {
+      const withFailure = async (
+        t: { skip(reason: string): void },
+        failure: ConformanceFailure,
+        run: (host: CodeHost, open: PrRef) => Promise<unknown>,
+      ): Promise<unknown> => {
+        const { host, open, subject } = await setup();
+        if (subject.failNext === undefined) {
+          t.skip("the subject cannot inject failures");
+          return undefined;
+        }
+        subject.failNext(failure);
+        try {
+          await run(host, open);
+        } catch (err) {
+          return err;
+        }
+        return assert.fail(`expected the call to fail with ${failure}`);
+      };
+
+      it("surfaces a rate limit as RateLimited with a reset time", async (t) => {
+        const err = await withFailure(t, "rate_limited", (host, open) => host.prs.get(open));
+        if (err === undefined) return;
+        assert.ok(err instanceof RateLimited);
+        assert.ok(!Number.isNaN(err.resetAt.getTime()), "resetAt is a real time");
+        assert.deepEqual(classifyError(err), { retryClass: "rate-limited", retryAt: err.resetAt });
+      });
+
+      it("surfaces a server error as transient", async (t) => {
+        const err = await withFailure(t, "transient", (host, open) => host.prs.get(open));
+        if (err === undefined) return;
+        assert.ok(err instanceof HostError);
+        assert.equal(err.kind, "transient");
+        assert.equal(classifyError(err).retryClass, "transient");
+      });
+
+      it("surfaces a permission error as forbidden, which is final", async (t) => {
+        const err = await withFailure(t, "forbidden", (host, open) =>
+          host.comments.post({ kind: "pr", ...open }, "A notice."),
+        );
+        if (err === undefined) return;
+        assert.ok(err instanceof HostError);
+        assert.equal(err.kind, "forbidden");
+        assert.equal(classifyError(err).retryClass, "fatal");
+      });
+
+      it("throws truncated rather than return a partial thread list", async (t) => {
+        const err = await withFailure(t, "truncated", (host, open) => host.threads.list(open));
+        if (err === undefined) return;
+        assert.ok(err instanceof HostError);
+        assert.equal(err.kind, "truncated");
+      });
+    });
+  });
+}

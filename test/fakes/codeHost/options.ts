@@ -1,0 +1,62 @@
+import type { Actor, ChangedFile, ForgeCapabilities } from "../../../src/forge/types.js";
+import type { ForgeKind, PullRequest, Sha } from "../../../src/forge/types.js";
+
+/** Capabilities of the fake unless a test overrides them: everything on, so a test opts out of a feature on purpose. */
+export const FULL_CAPABILITIES: ForgeCapabilities = {
+  labels: true,
+  hiddenMarkers: true,
+  threadResolve: true,
+  drafts: "native",
+  mergeHeadGuard: "native",
+  mergeQueue: true,
+  checks: true,
+  approvals: "commit-bound",
+  webhookAuth: "token-header",
+  editHistory: true,
+  reviewerRequest: true,
+  branchSync: true,
+};
+
+/** Construction options for {@link FakeCodeHost}. Every field has an invented default. */
+export interface FakeCodeHostOptions {
+  readonly kind?: ForgeKind;
+  readonly forgeId?: string;
+  readonly instance?: string;
+  /** Overrides on top of {@link FULL_CAPABILITIES}. Optional services appear exactly when their capability is on. */
+  readonly capabilities?: Partial<ForgeCapabilities>;
+  readonly botLogin?: string;
+  readonly operatorLogin?: string;
+  readonly webhookSecret?: string;
+  /** Source of timestamps. Without it each stamped event is one second after the previous one. */
+  readonly now?: () => Date;
+  /** Optional services that no capability flag governs. All default to true. */
+  readonly services?: {
+    readonly issues?: boolean;
+    readonly graph?: boolean;
+    readonly ci?: boolean;
+  };
+}
+
+/** What a test states about a pull request it seeds; the rest is defaulted. */
+export interface SeedPr {
+  readonly slug?: string;
+  readonly number?: number;
+  readonly state?: PullRequest["state"];
+  readonly draft?: boolean;
+  readonly title?: string;
+  readonly body?: string;
+  readonly author?: string | Actor;
+  readonly headBranch?: string;
+  readonly headSha?: Sha;
+  readonly headIsFork?: boolean;
+  readonly baseBranch?: string;
+  readonly labels?: readonly string[];
+  readonly requestedReviewers?: readonly string[];
+  readonly files?: readonly ChangedFile[];
+  readonly autoMerge?: boolean;
+  readonly maintainerCanModify?: boolean;
+}
+
+/** Accepts a login or a full actor. */
+export const asActor = (value: string | Actor): Actor =>
+  typeof value === "string" ? { login: value } : value;

@@ -1,0 +1,366 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { Comment } from "../../../src/forge/types.js";
+import {
+  MAX_BODY_ITEMS,
+  MAX_BODY_ITEM_CHARS,
+  assessBody,
+  isInstructionSource,
+  isSelf,
+  isTrustedAuthor,
+  readCommands,
+} from "../../../src/pipeline/trust.js";
+import type { Account, BodyProvenance, TrustPolicy } from "../../../src/pipeline/trust.js";
+
+const policy: TrustPolicy = {
+  trustedAuthors: [
+    { login: "alice" },
+    { login: "Carol" },
+    { login: "dana", id: "u-104" },
+    { login: "hail-bot[bot]" },
+    { login: "deps-bot[bot]" },
+  ],
+  selfAccounts: [{ login: "hail-bot[bot]", id: "u-900" }, { login: "hail-operator" }],
+};
+const alice = { login: "alice" };
+const bob = { login: "bob" };
+const dana: Account = { login: "dana", id: "u-104" };
+const self = { login: "hail-bot[bot]", isBot: true };
+const depsBot = { login: "deps-bot[bot]", isBot: true };
+
+describe("trusted authors and instruction sources", () => {
+  it("trusts allowlisted logins without regard to case", () => {
+    assert.equal(isTrustedAuthor(alice, policy), true);
+    assert.equal(isTrustedAuthor({ login: "ALICE" }, policy), true);
+    assert.equal(isTrustedAuthor({ login: "carol" }, policy), true);
+    assert.equal(isTrustedAuthor(depsBot, policy), true);
+  });
+
+  it("fails closed for unknown accounts and an empty allowlist", () => {
+    assert.equal(isTrustedAuthor(bob, policy), false);
+    assert.equal(isTrustedAuthor(null, policy), false);
+    assert.equal(isTrustedAuthor(undefined, policy), false);
+    assert.equal(isTrustedAuthor({ login: "" }, policy), false);
+    assert.equal(isTrustedAuthor({ login: "alice2" }, policy), false);
+    assert.equal(isTrustedAuthor(alice, { trustedAuthors: [], selfAccounts: [] }), false);
+    const blank = { trustedAuthors: [{ login: " " }], selfAccounts: [] };
+    assert.equal(isTrustedAuthor({ login: " " }, blank), false);
+  });
+
+  it("binds an entry with an account id to that account, not to its name", () => {
+    assert.equal(isTrustedAuthor(dana, policy), true);
+    // The trusted account was renamed: still the same account.
+    assert.equal(isTrustedAuthor({ login: "dana-renamed", id: "u-104" }, policy), true);
+    // Someone else registered the old name: a different account.
+    assert.equal(isTrustedAuthor({ login: "dana", id: "u-777" }, policy), false);
+    // The forge did not report an id: cannot be shown to be that account.
+    assert.equal(isTrustedAuthor({ login: "dana" }, policy), false);
+    assert.equal(isInstructionSource({ login: "dana", id: "u-777" }, policy), false);
+  });
+
+  it("never treats the bot's own identities or any bot as an instruction source", () => {
+    assert.equal(isInstructionSource(alice, policy), true);
+    assert.equal(isSelf(self, policy), true);
+    assert.equal(isInstructionSource(self, policy), false);
+    assert.equal(isInstructionSource({ login: "Hail-Bot[bot]" }, policy), false);
+    assert.equal(isInstructionSource(depsBot, policy), false);
+    assert.equal(isInstructionSource(bob, policy), false);
+    const operatorListed = { ...policy, trustedAuthors: [{ login: "hail-operator" }] };
+    assert.equal(isInstructionSource({ login: "hail-operator" }, operatorListed), false);
+  });
+
+  it("recognises its own account by id or by login", () => {
+    assert.equal(isSelf({ login: "renamed-bot", id: "u-900" }, policy), true);
+    assert.equal(isSelf({ login: "hail-bot[bot]", id: "u-other" }, policy), true);
+    assert.equal(isSelf(alice, policy), false);
+    assert.equal(isSelf(null, policy), false);
+  });
+});
+
+const body = (text: string, over: Partial<BodyProvenance> = {}): BodyProvenance => ({
+  body: text,
+  author: alice,
+  lastEditor: null,
+  editHistoryKnown: true,
+  stored: null,
+  ...over,
+});
+
+describe("assessBody: trust", () => {
+  const text =
+    "Adds a widget cache.\n\nSpec: keep the v1 response shape\nSpec:   no new dependencies  ";
+
+  it("takes Spec lines from a body whose author is trusted and that nobody edited", () => {
+    const trust = assessBody(body(text), policy);
+    assert.equal(trust.trusted, true);
+    assert.equal(trust.lastEditor, "alice");
+    assert.deepEqual(trust.specLines, ["keep the v1 response shape", "no new dependencies"]);
+  });
+
+  it("follows the last editor, in both directions", () => {
+    const voided = assessBody(body(text, { lastEditor: bob }), policy);
+    assert.equal(voided.trusted, false);
+    assert.equal(voided.lastEditor, "bob");
+    assert.deepEqual(voided.specLines, []);
+    const adopted = assessBody(body(text, { author: bob, lastEditor: alice }), policy);
+    assert.equal(adopted.trusted, true);
+    assert.equal(adopted.specLines.length, 2);
+  });
+
+  it("does not trust a body last written by another bot", () => {
+    for (const lastEditor of [depsBot]) {
+      const trust = assessBody(body(text, { lastEditor }), policy);
+      assert.equal(trust.trusted, false);
+      assert.deepEqual(trust.specLines, []);
+    }
+    assert.equal(assessBody(body(text, { author: depsBot }), policy).trusted, false);
+  });
+
+  it("does not trust a body when the forge cannot say who edited it", () => {
+    const stored = { trusted: true, specLines: ["old"], holds: [] };
+    const trust = assessBody(body(text, { editHistoryKnown: false, stored }), policy);
+    assert.equal(trust.trusted, false);
+    assert.equal(trust.lastEditor, null);
+    assert.deepEqual(trust.specLines, []);
+  });
+
+  it("does not trust a body with no known author", () => {
+    assert.equal(assessBody(body(text, { author: null }), policy).trusted, false);
+  });
+});
+
+describe("assessBody: the host's own edits", () => {
+  const stored = { trusted: true, specLines: ["keep the v1 response shape"], holds: [] };
+  const rewritten = "Status: in review.\n\nSpec: planted by whatever the host wrote";
+
+  it("keeps the Spec lines on record when the host edited the body", () => {
+    for (const lastEditor of [self, { login: "hail-operator" }]) {
+      const trust = assessBody(body(rewritten, { lastEditor, stored }), policy);
+      assert.equal(trust.trusted, true);
+      assert.deepEqual(trust.specLines, ["keep the v1 response shape"]);
+    }
+  });
+
+  it("reads no instruction from text the host wrote", () => {
+    const trust = assessBody(body(rewritten, { lastEditor: self, stored }), policy);
+    assert.ok(!trust.specLines.some((line) => line.includes("planted")));
+  });
+
+  it("does not let a host edit launder an untrusted body", () => {
+    const untrusted = { trusted: false, specLines: [], holds: [] };
+    for (const record of [untrusted, null]) {
+      const trust = assessBody(body(rewritten, { lastEditor: self, stored: record }), policy);
+      assert.equal(trust.trusted, false);
+      assert.deepEqual(trust.specLines, []);
+    }
+    // A record that claims lines without trust yields none.
+    const odd = { trusted: false, specLines: ["x"], holds: [] };
+    assert.deepEqual(
+      assessBody(body(rewritten, { lastEditor: self, stored: odd }), policy).specLines,
+      [],
+    );
+  });
+});
+
+describe("assessBody: holds are sticky", () => {
+  const held = '<!-- bot:hold-merge reason="waiting for the design review" -->';
+  const stored = { trusted: true, specLines: [], holds: ["waiting for the design review"] };
+
+  it("keeps a recorded hold when an untrusted editor deletes the marker", () => {
+    const trust = assessBody(body("Marker removed.", { lastEditor: bob, stored }), policy);
+    assert.deepEqual(trust.holds, ["waiting for the design review"]);
+  });
+
+  it("keeps a recorded hold when the host or an unknown editor rewrote the body", () => {
+    for (const over of [
+      { lastEditor: self },
+      { editHistoryKnown: false },
+      { lastEditor: depsBot },
+    ]) {
+      const trust = assessBody(body("Rewritten.", { ...over, stored }), policy);
+      assert.deepEqual(trust.holds, ["waiting for the design review"]);
+    }
+  });
+
+  it("lets a trusted human lift a hold by removing the marker", () => {
+    assert.deepEqual(assessBody(body("Ready.", { lastEditor: alice, stored }), policy).holds, []);
+    assert.deepEqual(assessBody(body("Ready.", { stored }), policy).holds, []);
+  });
+
+  it("lets anyone add a hold, and keeps earlier ones beside it", () => {
+    const added = assessBody(body("<!-- bot:hold-merge -->", { lastEditor: bob, stored }), policy);
+    assert.deepEqual(added.holds, ["waiting for the design review", ""]);
+    assert.deepEqual(assessBody(body(held, { lastEditor: bob, stored }), policy).holds, [
+      "waiting for the design review",
+    ]);
+    assert.deepEqual(assessBody(body(held, { lastEditor: bob }), policy).holds, [
+      "waiting for the design review",
+    ]);
+  });
+});
+
+describe("assessBody: parsing", () => {
+  it("reads Spec lines only from prose, with LF or CRLF endings", () => {
+    const text = [
+      "Spec: first",
+      "  Spec: indented",
+      "> Spec: quoted from someone else",
+      "see Spec: mid-line",
+      "spec: wrong case",
+      "Spec:",
+      "```",
+      "Spec: inside a fence",
+      "```",
+      "~~~~",
+      "Spec: inside another fence",
+      "```",
+      "Spec: still inside, the fence characters differ",
+      "~~~~",
+      "Spec: last",
+    ];
+    const expected = ["first", "indented", "last"];
+    assert.deepEqual(assessBody(body(text.join("\n")), policy).specLines, expected);
+    assert.deepEqual(assessBody(body(text.join("\r\n")), policy).specLines, expected);
+  });
+
+  it("bounds the number and length of Spec lines", () => {
+    const many = Array.from({ length: MAX_BODY_ITEMS + 5 }, (_, i) => `Spec: rule ${String(i)}`);
+    assert.equal(assessBody(body(many.join("\n")), policy).specLines.length, MAX_BODY_ITEMS);
+    const long = assessBody(body(`Spec: ${"x".repeat(1000)}`), policy).specLines[0] ?? "";
+    assert.equal(long.length, MAX_BODY_ITEM_CHARS);
+  });
+
+  it("reads holds in every spelling a human might use", () => {
+    const text = [
+      'Text <!-- bot:hold-merge reason="waiting for the design review" --> more',
+      "<!-- bot:hold-merge -->",
+      "<!--bot:hold-merge waiting on a release-->",
+    ].join("\r\n");
+    const expected = ["waiting for the design review", "", "waiting on a release"];
+    assert.deepEqual(assessBody(body(text), policy).holds, expected);
+    assert.deepEqual(assessBody(body(text, { lastEditor: bob }), policy).holds, expected);
+  });
+
+  it("does not read examples or other tags as holds", () => {
+    const text = [
+      "```",
+      '<!-- bot:hold-merge reason="example" -->',
+      "```",
+      '> <!-- bot:hold-merge reason="quoted" -->',
+      "<!-- bot:hold-merge-later -->",
+      "bot:hold-merge without a comment",
+    ].join("\n");
+    assert.deepEqual(assessBody(body(text), policy).holds, []);
+  });
+
+  it("reads required evidence and ignores empty requirements", () => {
+    const text =
+      '<!-- bot:require-evidence "pnpm test output" -->\n<!-- bot:require-evidence -->\n<!-- bot:require-evidence "screenshot" -->';
+    assert.deepEqual(assessBody(body(text, { lastEditor: bob }), policy).requiredEvidence, [
+      "pnpm test output",
+      "screenshot",
+    ]);
+  });
+
+  it("uses configured markers", () => {
+    const markers = { hold: "loop:wait", requireEvidence: "loop:prove", specPrefix: "Rule:" };
+    const trust = assessBody(
+      body("Rule: stay small\nSpec: ignored\n<!-- loop:wait -->\n<!-- bot:hold-merge -->"),
+      policy,
+      markers,
+    );
+    assert.deepEqual(trust.specLines, ["stay small"]);
+    assert.deepEqual(trust.holds, [""]);
+  });
+});
+
+const T0 = "2026-01-01T00:00:00Z";
+const T1 = "2026-01-01T00:05:00Z";
+
+/** A comment as a forge that reports edits returns it: never edited unless said otherwise. */
+const comment = (text: string, over: Partial<Comment> = {}): Comment => ({
+  id: "c1",
+  author: alice,
+  body: text,
+  createdAt: T0,
+  lastEditor: null,
+  ...over,
+});
+
+function reading(input: Comment): string {
+  const result = readCommands(input, policy);
+  return result.kind === "commands" ? result.commands.join(",") : `none:${result.reason}`;
+}
+
+describe("readCommands", () => {
+  it("reads a tag that opens a prose line of a trusted human's comment", () => {
+    assert.equal(reading(comment("bot:fix")), "fix");
+    assert.equal(reading(comment("Please.\r\n  bot:review now\r\n")), "review");
+    assert.equal(reading(comment("bot:retry")), "retry");
+    assert.equal(reading(comment("bot:review\nbot:fix the null check")), "fix,review");
+  });
+
+  it("does not read mentions, quotes, fences or longer words as commands", () => {
+    for (const text of [
+      "I would not use bot:fix here",
+      "> bot:fix",
+      "```\nbot:fix\n```",
+      "bot:fixes",
+      "`bot:fix`",
+      "",
+    ]) {
+      assert.equal(reading(comment(text)), "none:no-tag");
+    }
+  });
+
+  it("never reads the bot's own comments as commands, even when its login is allowlisted", () => {
+    assert.equal(reading(comment("bot:fix", { author: self })), "none:self");
+    assert.equal(reading(comment("bot:fix", { author: { login: "hail-operator" } })), "none:self");
+  });
+
+  it("never reads another bot's comment as a command", () => {
+    assert.equal(reading(comment("bot:fix", { author: depsBot })), "none:bot");
+  });
+
+  it("ignores untrusted authors", () => {
+    assert.equal(reading(comment("bot:fix", { author: bob })), "none:untrusted-author");
+  });
+
+  it("needs a trusted last editor on an edited comment", () => {
+    const edited = { updatedAt: T1 };
+    assert.equal(reading(comment("bot:fix", { ...edited, lastEditor: alice })), "fix");
+    assert.equal(reading(comment("bot:fix", { ...edited, lastEditor: { login: "carol" } })), "fix");
+    assert.equal(
+      reading(comment("bot:fix", { ...edited, lastEditor: bob })),
+      "none:untrusted-editor",
+    );
+    assert.equal(reading(comment("bot:fix", { ...edited, lastEditor: self })), "none:self");
+    assert.equal(reading(comment("bot:fix", { ...edited, lastEditor: depsBot })), "none:bot");
+  });
+
+  it("fails closed when the forge does not say whether or by whom a comment was edited", () => {
+    // Neither an editor nor an update time: the edit state is unknown.
+    const unknown: Comment = { id: "c1", author: alice, body: "bot:fix", createdAt: T0 };
+    assert.equal(reading(unknown), "none:edit-unknown");
+    // Edited, but the forge does not name the editor.
+    assert.equal(reading({ ...unknown, updatedAt: T1 }), "none:edit-unknown");
+    // An update time equal to the creation time shows it was never edited.
+    assert.equal(reading({ ...unknown, updatedAt: T0 }), "fix");
+  });
+
+  it("ignores hidden comments", () => {
+    assert.equal(reading(comment("bot:fix", { minimized: true })), "none:minimized");
+  });
+
+  it("uses configured tags", () => {
+    const tags = { fix: "loop:fix", review: "loop:review", retry: "loop:again" };
+    assert.deepEqual(readCommands(comment("loop:again"), policy, tags), {
+      kind: "commands",
+      commands: ["retry"],
+    });
+    assert.equal(readCommands(comment("bot:fix"), policy, tags).kind, "none");
+    const broken = { fix: "", review: "has space", retry: "loop:again" };
+    assert.equal(readCommands(comment("has space\n\n"), policy, broken).kind, "none");
+  });
+});

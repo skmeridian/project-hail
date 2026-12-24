@@ -1,0 +1,64 @@
+-- Authorization audit trail and command rate-limit counters.
+-- Re-runnable: every statement is idempotent.
+
+-- One row per authorization decision and per operator change. Append-only:
+-- rows are never updated, and are deleted only by the retention prune.
+CREATE TABLE IF NOT EXISTS audit (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  at timestamptz NOT NULL DEFAULT now(),
+  -- A forge login, an operator name, or 'system'. Never an e-mail address.
+  actor text NOT NULL,
+  actor_kind text NOT NULL CHECK (actor_kind IN ('forge', 'operator', 'system')),
+  role text,
+  action text NOT NULL,
+  outcome text NOT NULL CHECK (outcome IN ('allowed', 'denied', 'changed')),
+  -- Stable reason code for a denial.
+  reason text,
+  forge_id text,
+  repo text,
+  pr integer,
+  thread_key text,
+  -- For 'changed' rows: the value before and after. Never a secret.
+  old_value jsonb,
+  new_value jsonb,
+  detail jsonb
+);
+
+CREATE INDEX IF NOT EXISTS audit_at_idx ON audit (at);
+CREATE INDEX IF NOT EXISTS audit_thread_idx ON audit (thread_key, id) WHERE thread_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS audit_actor_idx ON audit (actor, id);
+
+-- Refuses every UPDATE and TRUNCATE, and every DELETE that is not the
+-- retention prune (which sets hail.audit_prune locally to its own transaction).
+CREATE OR REPLACE FUNCTION audit_append_only() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' AND current_setting('hail.audit_prune', true) = 'on' THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'audit is append-only (% refused)', TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS audit_append_only_row ON audit;
+CREATE TRIGGER audit_append_only_row
+  BEFORE UPDATE OR DELETE ON audit
+  FOR EACH ROW EXECUTE FUNCTION audit_append_only();
+
+DROP TRIGGER IF EXISTS audit_append_only_truncate ON audit;
+CREATE TRIGGER audit_append_only_truncate
+  BEFORE TRUNCATE ON audit
+  FOR EACH STATEMENT EXECUTE FUNCTION audit_append_only();
+
+-- Fixed-window counters behind the per-actor and per-pull-request command
+-- limits. One row per (key, window); expired rows are pruned.
+CREATE TABLE IF NOT EXISTS authz_counter (
+  key text NOT NULL,
+  window_start timestamptz NOT NULL,
+  count integer NOT NULL CHECK (count > 0),
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (key, window_start)
+);
+
+CREATE INDEX IF NOT EXISTS authz_counter_expires_idx ON authz_counter (expires_at);
