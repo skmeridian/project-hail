@@ -1,0 +1,159 @@
+import type { z } from "zod";
+import type { repoSettings, root } from "../schema/root.js";
+
+type Root = z.output<typeof root>;
+type Settings = z.output<typeof repoSettings>;
+
+/** Records a problem at a path inside one repository's settings. */
+export type RepoIssueSink = (path: readonly PropertyKey[], message: string) => void;
+
+function isTimeZone(name: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: name });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function checkRoles(settings: Settings, config: Root, report: RepoIssueSink): void {
+  const { roles } = settings;
+  if (settings.review.enabled && roles.review === undefined) {
+    report(["roles", "review"], "is required while review is enabled: name the agents that review");
+  }
+  if (settings.fix.enabled && roles.fix === undefined) {
+    report(["roles", "fix"], "is required while fix is enabled: name the agents that fix");
+  }
+  for (const name of ["review", "fix", "resolve"] as const) {
+    const role = roles[name];
+    if (role === undefined) continue;
+    const known = (agentId: string): boolean => Object.hasOwn(config.agents, agentId);
+    role.agents.forEach((agentId, index) => {
+      if (!known(agentId)) {
+        report(
+          ["roles", name, "agents", index],
+          "names an agent that is not configured under agents",
+        );
+      }
+    });
+    role.failover.forEach((agentId, index) => {
+      if (!known(agentId)) {
+        report(
+          ["roles", name, "failover", index],
+          "names an agent that is not configured under agents",
+        );
+      }
+    });
+    if (role.pinned !== undefined && !role.agents.includes(role.pinned)) {
+      report(["roles", name, "pinned"], "must be one of the role's agents");
+    }
+  }
+}
+
+function checkExternalReview(
+  settings: Settings,
+  config: Root,
+  forge: Root["forges"][string] | undefined,
+  report: RepoIssueSink,
+): void {
+  const chain = settings.external_review;
+  chain.reviewers.forEach((reviewerId, index) => {
+    const reviewer = config.reviewers[reviewerId];
+    if (!Object.hasOwn(config.reviewers, reviewerId) || reviewer === undefined) {
+      report(
+        ["external_review", "reviewers", index],
+        "names a reviewer that is not configured under reviewers",
+      );
+    } else if (reviewer.summon_identity === "operator" && forge?.operator_token === undefined) {
+      report(
+        ["external_review", "reviewers", index],
+        "summons as the operator, but the repository's forge has no operator_token",
+      );
+    }
+  });
+  if (new Set(chain.reviewers).size !== chain.reviewers.length) {
+    report(["external_review", "reviewers"], "lists a reviewer more than once");
+  }
+  if ((chain.mode === "quorum") !== (chain.quorum !== undefined)) {
+    report(
+      ["external_review", "quorum"],
+      "is required in quorum mode and not allowed in any other",
+    );
+  } else if (chain.quorum !== undefined && chain.quorum > chain.reviewers.length) {
+    report(
+      ["external_review", "quorum"],
+      "is larger than the number of reviewers, so it could never be met",
+    );
+  }
+}
+
+/**
+ * Rules that span several settings of one repository's resolved view. Pure;
+ * it only records problems. They run on the resolved view because an
+ * override may break a rule that `defaults` alone satisfies.
+ */
+export function checkRepo(
+  settings: Settings,
+  config: Root,
+  forge: Root["forges"][string] | undefined,
+  report: RepoIssueSink,
+): void {
+  if (settings.trust.maintainers === undefined) {
+    report(
+      ["trust", "maintainers"],
+      "is required and has no default: list the logins whose pull requests Hail may act on",
+    );
+  }
+  checkRoles(settings, config, report);
+  checkExternalReview(settings, config, forge, report);
+
+  if (
+    settings.consent.mode === "reviewer" &&
+    forge !== undefined &&
+    forge.bot_login === undefined
+  ) {
+    report(["consent", "mode"], "reviewer consent needs bot_login on the repository's forge");
+  }
+
+  const { commands, consent } = settings;
+  const tags: [string, string][] = [
+    ["commands.fix", commands.fix],
+    ["commands.review", commands.review],
+    ["commands.hold", commands.hold],
+    ["commands.require_evidence", commands.require_evidence],
+  ];
+  if (consent.mode === "command")
+    tags.push(["consent.on", consent.on], ["consent.off", consent.off]);
+  const firstUse = new Map<string, string>();
+  for (const [name, value] of tags) {
+    const earlier = firstUse.get(value.toLowerCase());
+    if (earlier === undefined) firstUse.set(value.toLowerCase(), name);
+    else report(name.split("."), `uses the same tag as ${earlier}; every tag must be distinct`);
+  }
+
+  settings.security.vulnerabilities.sources.forEach((source, index) => {
+    if (source.type !== "command") return;
+    if ((source.format === undefined) === (source.mapping === undefined)) {
+      report(
+        ["security", "vulnerabilities", "sources", index],
+        "must set exactly one of format and mapping",
+      );
+    }
+  });
+  const riskIds = settings.security.risky_changes.map((rule) => rule.id);
+  riskIds.forEach((ruleId, index) => {
+    if (riskIds.indexOf(ruleId) !== index) {
+      report(
+        ["security", "risky_changes", index, "id"],
+        "is used by an earlier rule; ids must be unique",
+      );
+    }
+  });
+
+  if (!isTimeZone(settings.merge.timezone)) {
+    report(["merge", "timezone"], "is not a known IANA time zone");
+  }
+  if (settings.merge.mode === "manual" && settings.merge.delete_branch) {
+    report(["merge", "delete_branch"], "has no effect in manual mode, where a human merges");
+  }
+}

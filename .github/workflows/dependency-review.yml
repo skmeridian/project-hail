@@ -12,6 +12,8 @@ concurrency:
 
 jobs:
   dependency-review:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -21,3 +23,6 @@ jobs:
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
+          # Development dependencies run on maintainers' machines and in CI,
+          # so they are held to the same bar as runtime ones.
+          fail-on-scopes: runtime, development, unknown
