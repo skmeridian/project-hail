@@ -2,7 +2,7 @@
 
 Project Hail's webhook ingest is one stateless function: verify the signature over the raw bytes, normalise the event, insert a job into Postgres, answer. [`src/deploy/azureFunctions.ts`](../../src/deploy/azureFunctions.ts) adapts that function to an HTTP trigger of the Azure Functions **Node.js v4 programming model**. Only ingest runs here. Workers run elsewhere (see [`docs/deployment.md`](../../docs/deployment.md)).
 
-**Status:** the wrapper is implemented and unit-tested with invented requests. The ingest function it wraps is not in the tree yet, and nothing here has been deployed to an Azure subscription.
+**Status:** the wrapper is implemented and unit-tested with invented requests. The ingest function it wraps is not implemented yet (only its contract, `HandleWebhook` in `src/webhook/types.ts`), and nothing here has been deployed to an Azure subscription.
 
 ## What the wrapper does
 
@@ -15,7 +15,7 @@ Project Hail's webhook ingest is one stateless function: verify the signature ov
 | `headers` (a fetch `Headers`) | `headers`, names lower-cased                                     |
 | `arrayBuffer()`               | `rawBody`: the bytes as delivered; read once, never via `text()` |
 
-The answer is returned as an `HttpResponseInit`: `{ status, headers, body }`, where `body` is a string or a `Uint8Array`. `status` is always set.
+The answer is returned as an `HttpResponseInit`: `{ status, headers, body }`, where `body` is a string. `status` is always set.
 
 Refusals made by the wrapper itself, without calling the ingest function:
 
@@ -33,9 +33,10 @@ The deployment package contains Hail's compiled `dist/` directory, its productio
 import { app } from "@azure/functions";
 import { createAzureFunctionsHandler } from "../../dist/deploy/azureFunctions.js";
 
-// The framework-free ingest function from src/webhook, built once per worker
-// process from application settings. Not available yet.
-const handleWebhook = /* createIngest(process.env) */ undefined;
+// The framework-free ingest function (HandleWebhook in src/webhook/types.ts),
+// built once per worker process from application settings. Its factory is not
+// implemented yet.
+const handleWebhook = undefined;
 
 const handler = createAzureFunctionsHandler(handleWebhook, {
   stripPathPrefix: "api", // remove this line if host.json sets routePrefix to ""

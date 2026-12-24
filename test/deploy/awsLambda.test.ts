@@ -176,14 +176,6 @@ describe("createLambdaHandler", () => {
     assert.equal(result.statusCode, 500);
   });
 
-  it("base64-encodes a binary response body and respects the view's offset", async () => {
-    const backing = Uint8Array.from([9, 9, 0xff, 0x00, 0x01, 9]);
-    const fake = recorder({ status: 200, headers: {}, body: backing.subarray(2, 5) });
-    const result = await createLambdaHandler(fake.handle)(event());
-    assert.equal(result.isBase64Encoded, true);
-    assert.deepEqual(Buffer.from(result.body, "base64"), Buffer.from([0xff, 0x00, 0x01]));
-  });
-
   it("replaces an impossible handler status with 500", async () => {
     const fake = recorder({ status: 0, headers: {}, body: "x" });
     assert.equal((await createLambdaHandler(fake.handle)(event())).statusCode, 500);

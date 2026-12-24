@@ -1,4 +1,4 @@
-import type { HandleWebhook, WebhookRequest, WebhookResponse } from "../../src/deploy/types.js";
+import type { HandleWebhook, WebhookRequest, WebhookResponse } from "../../src/webhook/types.js";
 
 /** A fake ingest handler that records what it was called with. */
 export interface Recorder {

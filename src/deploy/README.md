@@ -12,11 +12,11 @@
 
 | File                 | What it is                                                              |
 | -------------------- | ----------------------------------------------------------------------- |
-| `types.ts`           | The ingest contract the wrappers adapt to, and the wrapper options      |
+| `types.ts`           | Options shared by the wrappers (prefix stripping, body cap, error sink) |
 | `shared.ts`          | Pure helpers: header and path normalisation, wrapper-made responses     |
 | `awsLambda.ts`       | Lambda function URL / API Gateway HTTP API (payload format 2.0) wrapper |
 | `azureFunctions.ts`  | Azure Functions Node.js v4 HTTP trigger wrapper                         |
 | `healthcheck.ts`     | Container health decision and the HTTP probe behind an interface        |
 | `healthcheckMain.ts` | Process entry point for the Dockerfile `HEALTHCHECK`                    |
 
-Status: the wrappers and the health check are implemented and unit-tested. The ingest function they wrap (`handleWebhook` in `src/webhook`) is not in the tree yet; `types.ts` declares its contract locally until it is.
+Status: the wrappers and the health check are implemented and unit-tested. The ingest function they wrap is not implemented yet: its contract (`HandleWebhook` in `src/webhook/types.ts`) exists, and the wrappers are written against it.
