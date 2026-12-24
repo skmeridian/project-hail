@@ -1,0 +1,103 @@
+# Cleanup: the resource ledger and the janitor
+
+Project Hail creates things outside its database while it works: checkouts, temporary directories, transcripts, child processes, branches. A bot that forgets them fills the disk. Hail's rule is that nothing is created without a record, and that one component, the janitor, can always remove everything.
+
+**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. The `hail gc` command and the `hail tick` task that call them are wiring in `src/cli` and are not in the tree yet; this page describes the behaviour they will expose.
+
+## The three rules
+
+1. **Register before create.** A resource gets a row in the `resource` table before it exists. A crash at any later point leaves a row the janitor can act on.
+2. **Release in `finally`.** The code that created a resource removes it when the job ends, on success and on failure. Releasing never throws and never hides the job's own result.
+3. **The janitor can clean everything.** Whatever the owner did not release (it crashed, was killed, lost its lease) the janitor removes. A resource the janitor cannot find or cannot remove is a bug in the code that created it.
+
+## The ledger
+
+One row per resource, in `resource` (migration `100_resource.sql`):
+
+| Field                        | Meaning                                                                                                                                                                    |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                       | `workspace`, `worktree`, `tempdir`, `jobhome`, `transcript`, `cache`, `depstore`, `lockfile`, `credfile`, `process`, `container`, `branch`, `pending-review`               |
+| `locator`                    | Absolute path, process id, container id, or `repo:branch`, by kind                                                                                                         |
+| `host`                       | The machine that created it. Local kinds are only removed there                                                                                                            |
+| `owner`                      | Who answers for it: a `job` or `run` (these hold a lease), or a `thread` or `host` (these do not). A job owner carries its attempt number, so a retry is a different owner |
+| `holder`                     | Who is using it right now, when that is not the owner (a job working in a checkout kept for its pull request)                                                              |
+| `depends_on`                 | Another resource this one needs (a checkout needs the object cache it borrows from)                                                                                        |
+| `expires_at`                 | Hard ceiling. Never null: a creator that names no expiry gets a per-kind default                                                                                           |
+| `state`                      | `active`, `releasing` (removal in progress or failed and waiting for a retry), `released`                                                                                  |
+| `version`                    | Incremented by every change, so a decision is only carried out on the row it was made for                                                                                  |
+| `attempts`, `error`          | Failed removal attempts and the last reason, for humans                                                                                                                    |
+| `last_used_at`, `size_bytes` | For least-recently-used eviction and for reports                                                                                                                           |
+
+Two live rows never share a `(host, kind, locator)`; a unique index enforces it. The `resource_host` table records when each machine's janitor last ran and whether that machine currently refuses agent work for lack of disk.
+
+## Creating things
+
+Code never calls `mkdir` or spawns a process for a durable resource directly. It uses the helpers in `src/core/resourceTracking.ts`:
+
+- `withTempDir(deps, { root, host, owner }, fn)`: a fresh tracked directory for the duration of `fn`.
+- `withJobDirs(...)` (`src/core/jobDirs.ts`): a tracked per-job directory with `home`, `tmp` and `cache`, plus the environment (`HOME`, `USERPROFILE`, `TMPDIR`, `TMP`, `TEMP`, the XDG directories, common package-manager cache variables) that points a child process at it. A child that inherits the machine's home and temp directory writes where no ledger row names it; this is how that is prevented. Chosen cache variables can instead point at the bounded shared dependency store.
+- `withResource(deps, spec, create, use)` and `registerResource(deps, spec)`: the general form, for checkouts, processes, containers and branches.
+
+By default a checkout lives for one job. Keeping one per pull request is an explicit choice: the row is then owned by the thread, has an expiry, and each job that uses it records itself as the holder.
+
+`CappedFile` (`src/core/cappedFile.ts`) is the writer for transcripts and logs: a transcript is cut at its cap with one marker line and the rest is dropped; a log rotates through a fixed number of generations. Neither can grow without bound.
+
+## What the janitor removes
+
+The decision is one pure function, `planJanitor` in `src/core/janitor.ts`. Given the ledger rows, the live leases, a listing of the managed directories, free disk space and the policy, it returns a list of actions. The executor, `runJanitor`, gathers those facts and carries the actions out.
+
+| Rule                                        | Removes                                                                                                                                          |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `owner-gone`                                | A resource whose owning job or run no longer holds a lease, once it is older than a short grace period                                           |
+| `expired`                                   | A resource past its expiry                                                                                                                       |
+| `retry-release`                             | A removal that was interrupted or failed, after a delay that doubles per attempt                                                                 |
+| `orphan`                                    | Anything in a managed directory that no ledger row names and that has not been written for the orphan grace period (default one hour)            |
+| `prune-age`, `prune-size`, `prune-oversize` | Transcripts and logs past their age limit, beyond their total size (oldest first), or over the per-file cap. The newest log file is never pruned |
+| `store-idle`, `store-quota`                 | Entries of the shared git object cache and the shared dependency store that are idle too long or over quota, least recently used first           |
+| `disk-pressure`                             | When still over the disk budget: idle kept checkouts first, then shared store entries, least recently used first                                 |
+| `host-gone`                                 | Nothing on disk: rows of a machine whose janitor has been silent for a week are marked released, because nobody can reach that disk any more     |
+
+Processes and containers are stopped before files are removed, and credential files are removed before anything else.
+
+## What the janitor never does
+
+- **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. If leases cannot be read, every leased owner counts as alive.
+- **It never deletes outside a managed directory.** Removal is confined to the configured roots; a ledger row that points elsewhere is refused and reported, not followed.
+- **It never follows a link.** A symbolic link or junction is unlinked and its destination is left alone, so a link from a checkout into a shared store cannot wipe the store. A path that reaches outside a root through a link is refused.
+- **It never sweeps a directory it was not given.** Untracked entries are only removed from a directory that carries the marker file `.hail-root`, which Hail writes only into a directory that was empty or new. A mistyped root that points at a directory holding other files is refused at start-up and is never swept.
+- **It never acts on stale facts.** The ledger is read before the leases. A release is skipped if the row changed since the plan was made. An untracked path is re-checked against the ledger and for new writes immediately before it is deleted.
+- **It never hides a failure.** A removal that fails stays in the ledger as `releasing` with its error and attempt count, is logged as `gc.failed`, and is retried.
+
+Deletion itself (`src/util/fsRemove.ts`) retries `EPERM`, `EBUSY` and `ENOTEMPTY` with bounded backoff, clears read-only bits before retrying, and works on paths longer than 260 characters on Windows.
+
+## Disk budget
+
+Two limits: a budget for everything under the managed directories together, and a floor for free space on the file system. When either is broken the janitor evicts what is safe to evict. If that is not enough, the machine refuses agent jobs (reviews and fixes, which need a checkout) while short jobs keep flowing. The refusal is stored per host and logged exactly once as `disk.blocked`, and once as `disk.recovered` when it clears, however many workers notice.
+
+## Database retention
+
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effect and audit rows, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped.
+
+Deleting old deliveries also forgets their ids. Keep the delivery limit at least as long as your code host may redeliver a webhook.
+
+## Running it
+
+The janitor is idempotent and safe to run late, twice, or on several machines at once. It is meant to run when a worker starts, periodically from an external timer, and on demand. A dry run performs every read, changes nothing (not even a heartbeat) and prints each planned removal with its reason and byte count:
+
+```text
+hail gc (dry run: nothing was changed) on worker-a
+  would remove: workspace /var/lib/hail/work/ws-41 (owner-gone, 412.0 MiB)
+  would remove: untracked work entry /var/lib/hail/work/tmp-old (orphan, 3.1 MiB)
+total: dry run: 2 removals planned, 415.1 MiB
+disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
+```
+
+## Log events
+
+`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.maintenance.failed`, `gc.done`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
+
+## Adding a new kind of resource
+
+1. Add the kind to `RESOURCE_KINDS` in `src/core/resources.ts` and to the check constraint in a new migration.
+2. If it is not a path, supply a remover for it. A remover must be idempotent and must verify the thing is really the one that was tracked: a process remover checks the process identity, not only the process id; a branch remover never deletes a branch that an open pull request targets, and declines when it cannot tell.
+3. Create it only through `registerResource` or `withResource`.

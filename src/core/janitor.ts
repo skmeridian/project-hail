@@ -17,7 +17,7 @@
 import type { DiskSpace } from "../util/diskSpace.js";
 import { Planning } from "./janitorPlanning.js";
 import {
-  pruneCache,
+  pruneStores,
   pruneFiles,
   relieveDiskPressure,
   sweepOrphans,
@@ -115,6 +115,16 @@ function keepWhatIsNeeded(plan: Planning): void {
     }
   }
 }
+/**
+ * Among unrelated resources: stop processes and containers first (a live
+ * process keeps files open and rewrites what is being deleted), then remove
+ * credential files (the shortest-lived secret-bearing thing), then the rest.
+ */
+function kindRank(row: ResourceRecord): number {
+  if (row.kind === "process" || row.kind === "container") return 0;
+  return row.kind === "credfile" ? 1 : 2;
+}
+
 /** Orders releases so that a resource always precedes the one it depends on. */
 function orderReleases(plan: Planning): ResourceRecord[] {
   const chosen = plan.local.filter((row) => plan.selected.has(row.id));
@@ -128,6 +138,7 @@ function orderReleases(plan: Planning): ResourceRecord[] {
   return chosen.sort(
     (a, b) =>
       (depths.get(b.id) ?? 0) - (depths.get(a.id) ?? 0) ||
+      kindRank(a) - kindRank(b) ||
       a.createdAt.getTime() - b.createdAt.getTime() ||
       a.id.localeCompare(b.id),
   );
@@ -157,7 +168,7 @@ export function planJanitor(input: JanitorInput): JanitorPlan {
   selectByLeaseAndExpiry(plan);
   keepWhatIsNeeded(plan);
   pruneFiles(plan, sweepableRoots);
-  pruneCache(plan);
+  pruneStores(plan);
   sweepOrphans(plan, sweepableRoots);
   relieveDiskPressure(plan, usedBytes);
 
@@ -165,8 +176,9 @@ export function planJanitor(input: JanitorInput): JanitorPlan {
   for (const row of orderReleases(plan)) {
     const reason = plan.selected.get(row.id);
     if (reason === undefined) continue;
-    const { id: resourceId, kind, locator } = row;
-    actions.push({ type: "release", resourceId, kind, locator, reason, bytes: plan.bytesOf(row) });
+    const { id: resourceId, kind, locator, version } = row;
+    const bytes = plan.bytesOf(row);
+    actions.push({ type: "release", resourceId, kind, locator, reason, version, bytes });
   }
   actions.push(...[...plan.pathActions].sort((a, b) => a.path.localeCompare(b.path)));
   for (const row of plan.remote) {

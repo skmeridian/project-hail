@@ -18,6 +18,18 @@ export const ROOT_MARKER = ".hail-root";
 export interface PruneLimits {
   readonly maxAgeMs: number | null;
   readonly maxTotalBytes: number | null;
+  /**
+   * Cap for one file. A finished file over the cap is removed whatever its
+   * age: writers cap their own output, so an oversized file means a writer
+   * escaped its cap, and one runaway file must not eat the whole budget.
+   */
+  readonly maxFileBytes: number | null;
+}
+
+/** Limits for a shared store: evicted when idle, and least recently used first when over quota. */
+export interface StoreLimits {
+  readonly maxIdleMs: number | null;
+  readonly maxTotalBytes: number | null;
 }
 
 /** Everything the janitor's decision can be tuned by. All durations in ms. */
@@ -39,8 +51,10 @@ export interface JanitorPolicy {
   readonly transcripts: PruneLimits;
   /** Log files; the newest `keepNewest` are never pruned (one may be open). */
   readonly logs: PruneLimits & { readonly keepNewest: number };
-  /** The shared git object cache: evicted by idle time and total size, least recently used first. */
-  readonly cache: { readonly maxIdleMs: number | null; readonly maxTotalBytes: number | null };
+  /** The shared git object cache. */
+  readonly cache: StoreLimits;
+  /** The shared dependency store that ephemeral workspaces borrow from. */
+  readonly depStore: StoreLimits;
   readonly disk: {
     /** Budget for everything under the managed roots together. */
     readonly maxBytes: number | null;
@@ -59,9 +73,10 @@ export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
   orphanGraceMs: HOUR,
   releaseRetryMs: 5 * MINUTE,
   hostGoneAfterMs: 7 * DAY,
-  transcripts: { maxAgeMs: 14 * DAY, maxTotalBytes: 2 * 1024 ** 3 },
-  logs: { maxAgeMs: 14 * DAY, maxTotalBytes: 1024 ** 3, keepNewest: 1 },
+  transcripts: { maxAgeMs: 14 * DAY, maxTotalBytes: 2 * 1024 ** 3, maxFileBytes: 256 * 1024 ** 2 },
+  logs: { maxAgeMs: 14 * DAY, maxTotalBytes: 1024 ** 3, maxFileBytes: null, keepNewest: 1 },
   cache: { maxIdleMs: 30 * DAY, maxTotalBytes: 20 * 1024 ** 3 },
+  depStore: { maxIdleMs: 14 * DAY, maxTotalBytes: 10 * 1024 ** 3 },
   disk: { maxBytes: null, minFreeBytes: 2 * 1024 ** 3 },
 };
 
@@ -93,10 +108,10 @@ export interface RootEntry extends PathFacts {
 
 /**
  * What a managed root is for.
- * - `work`, `cache`: untracked entries are orphans.
+ * - `work`, `cache`, `deps`: untracked entries are orphans.
  * - `transcripts`, `logs`: files are pruned by age and total size.
  */
-export type RootRole = "work" | "cache" | "transcripts" | "logs";
+export type RootRole = "work" | "cache" | "deps" | "transcripts" | "logs";
 
 /** The scan of one managed root. */
 export interface RootListing {
@@ -109,7 +124,7 @@ export interface RootListing {
   /** Size of everything under the root, for the disk budget. */
   readonly totalBytes: number;
   /**
-   * `work`/`cache`: the entries that are candidates for the orphan sweep (the
+   * `work`/`cache`/`deps`: the entries that are candidates for the orphan sweep (the
    * root's children, and the children of any directory that contains a
    * tracked resource). `transcripts`/`logs`: every file, at any depth.
    */
@@ -141,12 +156,13 @@ export type ReleaseReason =
   | "retry-release"
   | "prune-age"
   | "prune-size"
-  | "cache-idle"
-  | "cache-size"
+  | "prune-oversize"
+  | "store-idle"
+  | "store-quota"
   | "disk-pressure";
 
 /** Why an untracked path is being removed. */
-export type RemovePathReason = "orphan" | "prune-age" | "prune-size";
+export type RemovePathReason = "orphan" | "prune-age" | "prune-size" | "prune-oversize";
 
 /** One thing the janitor will do. */
 export type JanitorAction =
@@ -157,6 +173,8 @@ export type JanitorAction =
       readonly kind: ResourceKind;
       readonly locator: string;
       readonly reason: ReleaseReason;
+      /** The row version the decision was made on; the release is skipped if it changed. */
+      readonly version: number;
       /** Expected bytes freed; null when unknown or not a path. */
       readonly bytes: number | null;
     }
