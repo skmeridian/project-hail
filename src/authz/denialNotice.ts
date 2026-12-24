@@ -1,4 +1,4 @@
-import type { DenyReason, Readable } from "./types.js";
+import type { Account, DenyReason, Readable } from "./types.js";
 
 /** `once`: at most one terse notice per actor per pull request. `silent`: never. */
 export type DenialNoticeMode = "once" | "silent";
@@ -8,11 +8,11 @@ export const DENIAL_NOTICE_EFFECT = "authz.denial-notice";
 
 /**
  * The effect key for the one denial notice an actor can get on a pull
- * request. The same account always maps to the same key, so a second denial
- * finds the first one's record.
+ * request: the stable account id, so renaming an account does not earn it
+ * a second notice. Null when the account has no id; no notice is posted then.
  */
-export function denialNoticeKey(login: string, caseSensitiveLogins: boolean): string {
-  return caseSensitiveLogins ? login : login.toLowerCase();
+export function denialNoticeKey(account: Account): string | null {
+  return account.id === "" ? null : account.id;
 }
 
 /** What the notice rule reads. */

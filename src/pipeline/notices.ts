@@ -1,4 +1,5 @@
 import { formatMarker } from "../util/markers.js";
+import { guardOutbound } from "./outboundGuard.js";
 import { defangTags } from "../util/tags.js";
 import type { Blocker, Notice, NoticeKind } from "./types.js";
 
@@ -74,7 +75,12 @@ export interface NoticeRenderOptions {
   readonly commandTags: readonly string[];
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
   readonly markerNamespace: string | null;
+  /** Longest `what`, `why` or action posted, in characters. Defaults to {@link MAX_NOTICE_FIELD_CHARS}. */
+  readonly maxFieldChars?: number;
 }
+
+/** Default cap for one field of a notice. A notice is read at a glance or not at all. */
+export const MAX_NOTICE_FIELD_CHARS = 1_000;
 
 const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "gate-blocked": "Merge blocked",
@@ -95,36 +101,45 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
  * Renders a notice as the comment the host posts.
  *
  * Invariants:
+ * - Every field of the notice passes the outbound guard as untrusted text.
+ *   A notice is built by host code, but its `why` routinely carries what a
+ *   failing step reported (an error detail, a model's sentence), so no field
+ *   is taken on trust: secrets are redacted, hidden-marker delimiters and
+ *   mentions are defanged, and each field is capped. Only the heading, the
+ *   layout and the marker below are host text.
  * - No line of the result opens with a command tag, so a notice can never
  *   restart the loop it reports on. Hints such as a retry tag are written
- *   inline in backticks by the caller; a tag that would still open a line is
- *   defanged here.
+ *   inline in backticks by the caller.
  * - The hidden marker, where the forge keeps one, is a human-visible mirror
- *   of the idempotency key. The key itself lives in the effect store.
+ *   of the idempotency key, written by the host after the guard so no field
+ *   can forge or break it. The key itself lives in the effect store.
  *
  * Uses `\n` line endings.
  */
 export function renderNotice(notice: Notice, options: NoticeRenderOptions): string {
+  const guard = (text: string): string =>
+    guardOutbound(text.replace(/\s+/gu, " ").trim(), {
+      origin: "untrusted",
+      maxChars: options.maxFieldChars ?? MAX_NOTICE_FIELD_CHARS,
+      commandTags: options.commandTags,
+    }).text.replace(/\s*\n\s*/gu, " ");
   const lines = [
-    `**${HEADINGS[notice.kind]}** at \`${notice.head.slice(0, 12)}\``,
+    `**${HEADINGS[notice.kind]}** at \`${notice.head.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12)}\``,
     "",
-    `- What: ${notice.what}`,
-    `- Why: ${notice.why}`,
+    `- What: ${guard(notice.what)}`,
+    `- Why: ${guard(notice.why)}`,
   ];
   if (notice.actions.length > 0) {
-    lines.push("", "What you can do:", ...notice.actions.map((action) => `- ${action}`));
+    lines.push("", "What you can do:", ...notice.actions.map((action) => `- ${guard(action)}`));
   }
-  if (options.markerNamespace !== null) {
-    lines.push(
-      "",
-      formatMarker(options.markerNamespace, "notice", {
-        kind: notice.kind,
-        reason: notice.reason,
-        head: notice.head,
-      }),
-    );
-  }
-  return defangTags(lines.join("\n"), options.commandTags);
+  const body = defangTags(lines.join("\n"), options.commandTags);
+  if (options.markerNamespace === null) return body;
+  const marker = formatMarker(options.markerNamespace, "notice", {
+    kind: notice.kind,
+    reason: notice.reason,
+    head: notice.head,
+  });
+  return `${body}\n\n${marker}`;
 }
 
 /** Formats a command tag for use inside a notice sentence: in backticks, so it is never read as a command. */

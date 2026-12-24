@@ -7,9 +7,9 @@ import { MemoryAuditStore } from "../fakes/authzStores.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 
-import { REPO } from "./support.js";
+import { REPO, alice, mallory } from "./support.js";
 
-const CONTEXT = { actor: "mallory", repo: REPO, pr: 7, threadKey: "octo-org/widgets#7" };
+const CONTEXT = { actor: mallory, repo: REPO, pr: 7, threadKey: "octo-org/widgets#7" };
 const DENIED: Decision = {
   allowed: false,
   action: "command.fix",
@@ -32,6 +32,7 @@ describe("recordDecision", () => {
         name: "authz.denied",
         fields: {
           actor: "mallory",
+          actor_id: "u-666",
           role: "none",
           action: "command.fix",
           forge: "main",
@@ -46,12 +47,13 @@ describe("recordDecision", () => {
     assert.equal(row?.outcome, "denied");
     assert.equal(row?.reason, "role-too-low");
     assert.equal(row?.actorKind, "forge");
+    assert.equal(row?.actorId, "u-666");
     assert.deepEqual(row?.repo, REPO);
   });
 
   it("logs authz.allowed and appends an allowed row", async () => {
     const d = deps();
-    await recordDecision(d, ALLOWED, { ...CONTEXT, actor: "alice" });
+    await recordDecision(d, ALLOWED, { ...CONTEXT, actor: alice });
     assert.deepEqual(d.log.names(), ["authz.allowed"]);
     assert.equal(d.log.events[0]?.fields["reason"], undefined);
     const rows = await d.audit.list({ outcome: "allowed" });

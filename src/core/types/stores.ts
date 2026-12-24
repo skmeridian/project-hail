@@ -27,6 +27,14 @@ export interface Thread {
   readonly phase: ThreadPhase;
   /** The last head commit the bot acted on, or null before the first read. */
   readonly headSha: string | null;
+  /**
+   * The forge's immutable id of the repository, where it has one. The slug in
+   * `threadKey` changes when a repository is renamed or transferred; this id
+   * does not, so the store can see that `new-name#7` is the thread it already
+   * knows as `old-name#7` (see {@link ThreadStore.ensure}). Absent or null:
+   * the forge has no such id or the adapter did not report one.
+   */
+  readonly repoId?: string | null;
   readonly updatedAt: Date;
 }
 
@@ -51,8 +59,18 @@ export interface ThreadStore {
   /** Reads a thread, or null when it has never been seen. */
   get(threadKey: string): Promise<Thread | null>;
 
-  /** Creates the thread at cycle 0, phase `idle` if it is absent; returns the stored row either way. */
-  ensure(threadKey: string, repo: string, pr: number): Promise<Thread>;
+  /**
+   * Creates the thread at cycle 0, phase `idle` if it is absent; returns the stored row either way.
+   *
+   * With a `repoId`, identity is `(forge, repoId, pr)` before it is the key:
+   * when a row with that identity exists under another key (the repository
+   * was renamed or transferred), the store re-keys that row to `threadKey` in
+   * one transaction, together with the thread's waits, holds, effects and
+   * queued jobs, and returns it. A rename therefore never forks a thread into
+   * two with separate verdicts and notices. Callers pass `RepoRef.id`
+   * whenever the adapter reports one.
+   */
+  ensure(threadKey: string, repo: string, pr: number, repoId?: string): Promise<Thread>;
 
   /**
    * Starts the next round: sets `cycle` to `expectedCycle + 1` only if it is
@@ -67,8 +85,15 @@ export interface ThreadStore {
    */
   setPhase(threadKey: string, phase: ThreadPhase, guard?: PhaseGuard): Promise<boolean>;
 
-  /** Records the head commit the bot last acted on. */
-  setHead(threadKey: string, headSha: string): Promise<void>;
+  /**
+   * Records the head commit the bot last acted on. Compare-and-set: the write
+   * applies only while the stored head is still `expectedPrevious` (null: no
+   * head recorded yet), so two workers that read different heads cannot
+   * overwrite each other and a late writer cannot move the record backwards.
+   * @returns false when the stored head differed or the thread is unknown;
+   * the caller then re-reads the forge and re-decides.
+   */
+  setHead(threadKey: string, headSha: string, expectedPrevious: string | null): Promise<boolean>;
 
   /** Lists threads, most recently updated first. */
   list(filter?: ThreadFilter): Promise<Thread[]>;
@@ -233,11 +258,16 @@ export interface WaitStore {
   ): Promise<void>;
 
   /**
-   * Removes and returns the thread's waits that listen for `trigger`. Atomic:
-   * each wait is returned to exactly one caller, and each wait's `followUp`
-   * job is enqueued in the same transaction.
+   * Removes the thread's waits that listen for `trigger` and returns those
+   * that were decided on `head`, the thread's current head as the caller just
+   * read it. A matching wait at any other head is stale: it is removed in the
+   * same statement, its `followUp` is NOT enqueued and it is not returned, so
+   * a decision parked at an old commit can never resume against a new one.
+   *
+   * Atomic: each wait is returned to exactly one caller, and each returned
+   * wait's `followUp` job is enqueued in the same transaction.
    */
-  resume(threadKey: string, trigger: WaitTrigger): Promise<WaitRecord[]>;
+  resume(threadKey: string, trigger: WaitTrigger, head: string): Promise<WaitRecord[]>;
 
   /** Current waits of a thread. */
   list(threadKey: string): Promise<WaitRecord[]>;
@@ -246,11 +276,74 @@ export interface WaitStore {
    * Removes and returns waits whose `expiresAt` has passed, in bounded
    * batches. A wait with `onExpiry: "resume"` (or none) has its `followUp`
    * enqueued in the same transaction; with `"notice"` the caller posts the notice.
+   *
+   * Atomic: selecting and removing are one statement (or one transaction that
+   * locks the rows and skips rows another caller has locked), so concurrent
+   * ticks on several hosts each get disjoint batches and no expired wait is
+   * returned twice or enqueued twice. "Expired" is judged by the store's own
+   * clock when it has one; `now` is the caller's view for the in-memory fake.
    */
   takeExpired(now: Date, limit: number): Promise<WaitRecord[]>;
 
   /** Drops every wait of a thread (the pull request closed or consent was withdrawn). */
   clear(threadKey: string): Promise<number>;
+}
+
+/** Who placed or lifted a hold: the forge's stable account id, with the login kept for display only. */
+export interface HoldActor {
+  /** Stable account id as the forge issues it. Trust is decided on this, never on the login. */
+  readonly id: string;
+  /** Login at the time of the action. Display only: logins can be renamed and reused. */
+  readonly login: string;
+}
+
+/** A merge hold on one thread. */
+export interface HoldRecord {
+  readonly threadKey: string;
+  /** Stable id of the hold within the thread, so two holds can be told apart and lifted separately. */
+  readonly id: string;
+  /** Host-bounded reason text. Untrusted when shown: it came from a human's marker or command. */
+  readonly reason: string;
+  readonly placedBy: HoldActor;
+  readonly placedAt: Date;
+  /** Null while the hold is in force. */
+  readonly liftedBy: HoldActor | null;
+  readonly liftedAt: Date | null;
+}
+
+/**
+ * Durable merge holds.
+ *
+ * A hold marker in a pull request body is how a trusted actor ASKS for a
+ * hold; this table is where the hold LIVES. The host records a hold when it
+ * sees the marker in a body whose last editor is trusted, and from then on
+ * the hold does not depend on the body: editing the marker out, by anyone,
+ * does not lift it. That closes the hole where an untrusted editor (or an
+ * agent) removes a hold by rewriting the description.
+ *
+ * Invariants:
+ * - Only a trusted actor places a hold and only a trusted actor lifts one.
+ *   The CALLER establishes trust (role read now, stable account id) before
+ *   calling; the store records who it was.
+ * - Fail closed: when holds cannot be read, the gate treats the thread as held.
+ * - Rows are never deleted while the thread is open; a lifted hold stays as
+ *   an audit record.
+ */
+export interface HoldStore {
+  /**
+   * Records a hold. Idempotent per `(threadKey, id)`: a repeat returns the
+   * stored record unchanged and never re-opens a hold that was lifted.
+   */
+  place(threadKey: string, id: string, reason: string, by: HoldActor): Promise<HoldRecord>;
+  /**
+   * Lifts a hold. @returns false when there is no such hold in force.
+   * Idempotent: lifting twice keeps the first lifter.
+   */
+  lift(threadKey: string, id: string, by: HoldActor): Promise<boolean>;
+  /** The holds in force on a thread. Throws when unreadable; it never returns an empty list in place of an answer. */
+  active(threadKey: string): Promise<HoldRecord[]>;
+  /** Every hold of a thread, lifted ones included, oldest first. */
+  history(threadKey: string): Promise<HoldRecord[]>;
 }
 
 /** One change to a runtime configuration key: who, when, old and new value. */
