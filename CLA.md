@@ -2,7 +2,7 @@
 
 > **Draft pending legal review.** This text has not yet been reviewed by a lawyer and may change. Until a signing process exists, you indicate agreement by ticking the CLA checkbox in the pull request template. If the text changes materially, contributors will be asked to agree to the new version for future contributions.
 
-Thank you for contributing to Hail. This agreement sets out the terms under which you contribute. It is a licence grant, not a transfer: **you keep the copyright in your contributions.**
+Thank you for contributing to Project Hail. This agreement sets out the terms under which you contribute. It is a licence grant, not a transfer: **you keep the copyright in your contributions.**
 
 "**The Company**" means SK Meridian LLC. "**You**" means the person or legal entity making a contribution. "**Contribution**" means any work of authorship, including code, documentation, tests and other material, that you intentionally submit to the Hail project, for example through a pull request.
 

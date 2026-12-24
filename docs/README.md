@@ -1,7 +1,25 @@
 # Documentation
 
-- [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points. Describes the contracts; most of it is planned, not built.
+The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most of these pages describe a design that is still being built.
+
+## Start here
+
+- [HISTORY.md](HISTORY.md): where the project started, what the earlier system taught us, and why Hail is a redesign.
+- [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points, as the contracts define them. Most of it is planned, not built.
+- [concepts.md](concepts.md): the vocabulary (thread, head, round, consent, verdict, gate, notice and the rest).
+- [faq.md](faq.md): short answers to common questions.
+- [roadmap.md](roadmap.md): what is planned for v0.1, v0.2 and v0.3, and the honest status of each item.
+
+## Security
+
+- [threat-model.md](threat-model.md): what Hail protects, from whom, and what it does not defend against.
+- [../SECURITY.md](../SECURITY.md): how to report a vulnerability.
+
+## For contributors and maintainers
+
 - [decisions/](decisions/README.md): architecture decision records (ADRs), the durable record of why Hail is built the way it is.
 - [memory/NOTES.md](memory/NOTES.md): the dated working log for maintainers and agents: current state, next steps, open questions.
+- [../AGENTS.md](../AGENTS.md): the working rules for people and AI coding agents.
+- [../CONTRIBUTING.md](../CONTRIBUTING.md): how to contribute.
 
 User documentation (installation, configuration, operations) will be added with v0.1.

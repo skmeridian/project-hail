@@ -15,7 +15,8 @@ concurrency:
 env:
   # Node 25 and later no longer bundle corepack, so it is installed explicitly
   # (pinned) on every runner. Corepack then provides the pnpm version pinned in
-  # package.json ("packageManager").
+  # package.json ("packageManager"). --force lets it replace package-manager
+  # shims that some runner images preinstall.
   COREPACK_VERSION: "0.37.0"
 
 jobs:
@@ -31,7 +32,7 @@ jobs:
         with:
           node-version: 24
       - name: Enable pnpm through corepack
-        run: npm install --global "corepack@${COREPACK_VERSION}" && corepack enable
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm format:check
@@ -70,7 +71,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Enable pnpm through corepack
-        run: npm install --global "corepack@${COREPACK_VERSION}" && corepack enable
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm test:db
@@ -91,7 +92,7 @@ jobs:
         with:
           node-version: 24
       - name: Enable pnpm through corepack
-        run: npm install --global "corepack@${COREPACK_VERSION}" && corepack enable
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
@@ -107,7 +108,7 @@ jobs:
         with:
           node-version: 24
       - name: Enable pnpm through corepack
-        run: npm install --global "corepack@${COREPACK_VERSION}" && corepack enable
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Smoke-test the built CLI
