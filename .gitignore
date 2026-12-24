@@ -25,3 +25,7 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Agent tooling: local worktrees and per-user settings
+.claude/worktrees/
+.claude/settings.local.json
