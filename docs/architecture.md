@@ -145,7 +145,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 20. **Trust follows provenance, not login.** Bot-authored text is never a command; a command needs a trusted author and a trusted last editor (`commandAuthors`).
 21. **Hail's own writes never trigger work by themselves.**
 22. **A branch another open pull request targets is never deleted.**
-23. **One merge-eligibility predicate** (`MergeEligibility`) serves the gate, reconcile, routing and re-drive.
+23. **One merge-eligibility predicate** (`mergeEligibility`, in `src/pipeline/merge` and re-exported from `src/pipeline/types.ts`) serves the gate, reconcile, routing and re-drive.
 
 [`AGENTS.md`](../AGENTS.md) holds the binding list with its own numbering; [design-notes/failure-modes.md](design-notes/failure-modes.md) explains the failure modes behind items 15 to 23.
 

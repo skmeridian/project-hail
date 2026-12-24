@@ -1,6 +1,6 @@
 import { byNameOrder, checkIdentity, normaliseChecks, worstOf } from "./normalise.js";
 import type { RequiredSet } from "./required.js";
-import type { ChecksConfig, ChecksVerdict, NormalisedCheck, RawCheck, Readable } from "./types.js";
+import type { ChecksConfig, ChecksVerdict, NormalisedCheck, RawCheck, Read } from "./types.js";
 
 type Bucket = "passed" | "failing" | "waiting" | "absent";
 
@@ -28,8 +28,22 @@ function bucketOf(
   }
 }
 
-function unreadableVerdict(head: string, reason: string): ChecksVerdict {
-  return { verdict: "unreadable", head, reason, checks: [], failing: [], waiting: [], absent: [] };
+function unreadableVerdict(head: string, reason: string, transient = false): ChecksVerdict {
+  return {
+    verdict: "unreadable",
+    head,
+    reason,
+    ...(transient ? { transient: true } : {}),
+    checks: [],
+    failing: [],
+    waiting: [],
+    absent: [],
+  };
+}
+
+/** A failed read that should pass by itself: a rate limit or a transient error. */
+function passes(read: { readonly why: "unreadable" | "rate-limited" | "transient" }): boolean {
+  return read.why !== "unreadable";
 }
 
 /**
@@ -40,22 +54,26 @@ function unreadableVerdict(head: string, reason: string): ChecksVerdict {
  * - An unreadable input, or no head, is `unreadable`; the caller fails closed.
  * - A required check that never reported, or reported for another commit, is
  *   not success: the verdict is `missing` (or `pending` while others still run).
- * - A requirement bound to a source is satisfied only by a result from that
- *   source; one that is not bound needs every source reporting under the name
- *   to pass, so a second result under the same name can block but never unblock.
+ * - A requirement bound to a producer id is satisfied only by a result from
+ *   that producer. A requirement with no producer id is never satisfied (the
+ *   verdict is `missing` with reason `required-unbound`), and a result with
+ *   no producer id satisfies nothing.
+ * - A result that names no commit is not for this head.
+ * - An unreadable input that should pass by itself (a rate limit, a transient
+ *   error) is marked `transient`: still unreadable, but a retry, not a stop.
  * - No required checks at all is green only when `allowNoChecks` is true.
  * - Precedence is unreadable, red, pending, missing, green: a known failure is
  *   reported at once, and "nothing reported yet" waits while anything runs.
  */
 export function checksVerdict(
-  runs: Readable<readonly RawCheck[]>,
-  required: Readable<RequiredSet>,
+  runs: Read<readonly RawCheck[]>,
+  required: Read<RequiredSet>,
   headSha: string,
   config: Pick<ChecksConfig, "allowNoChecks" | "skippedPasses" | "neutralPasses">,
 ): ChecksVerdict {
   if (headSha === "") return unreadableVerdict(headSha, "head-unknown");
-  if (!runs.ok) return unreadableVerdict(headSha, "checks-unreadable");
-  if (!required.ok) return unreadableVerdict(headSha, "required-unreadable");
+  if (!runs.ok) return unreadableVerdict(headSha, "checks-unreadable", passes(runs));
+  if (!required.ok) return unreadableVerdict(headSha, "required-unreadable", passes(required));
 
   const reported = normaliseChecks(runs.value, headSha);
   const seen = new Set<string>();
@@ -64,16 +82,15 @@ export function checksVerdict(
     const key = checkIdentity(spec);
     if (seen.has(key)) continue;
     seen.add(key);
-    const candidates = reported.filter(
-      (c) => c.name === spec.name && (spec.source === undefined || c.source === spec.source),
-    );
-    checks.push(
-      worstOf(candidates) ?? {
-        name: spec.name,
-        state: "missing",
-        ...(spec.source === undefined ? {} : { source: spec.source }),
-      },
-    );
+    const { sourceId } = spec;
+    if (sourceId === undefined) {
+      // Nobody in particular is named, so nobody's result is accepted.
+      checks.push({ name: spec.name, state: "missing", detail: "unbound" });
+      continue;
+    }
+    // A result with no producer id matches no requirement.
+    const candidates = reported.filter((c) => c.name === spec.name && c.sourceId === sourceId);
+    checks.push(worstOf(candidates) ?? { name: spec.name, state: "missing", sourceId });
   }
   checks.sort(byNameOrder);
 
@@ -88,6 +105,10 @@ export function checksVerdict(
       : { ...result, verdict: "missing", reason: "no-checks-configured" };
   }
   if (failing.length > 0) return { ...result, verdict: "red", reason: "checks-failed" };
+  // An unbound requirement will not resolve by waiting: say so before "pending".
+  if (absent.some((c) => c.detail === "unbound")) {
+    return { ...result, verdict: "missing", reason: "required-unbound" };
+  }
   if (waiting.length > 0) return { ...result, verdict: "pending", reason: "checks-pending" };
   if (absent.length > 0) return { ...result, verdict: "missing", reason: "checks-missing" };
   return { ...result, verdict: "green", reason: "checks-green" };

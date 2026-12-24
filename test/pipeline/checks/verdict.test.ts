@@ -8,14 +8,14 @@ import type {
   RequiredSet,
 } from "../../../src/pipeline/checks/index.js";
 import { checksVerdict } from "../../../src/pipeline/checks/index.js";
-import { CONFIG, done, HEAD, ok, OTHER_HEAD, UNREADABLE } from "./fixtures.js";
+import { CI, CONFIG, done, HEAD, ok, OTHER_HEAD, UNREADABLE } from "./fixtures.js";
 
 function req(...names: string[]): Readable<RequiredSet> {
-  return ok({ entries: names.map((name) => ({ name })) });
+  return ok({ entries: names.map((name) => ({ name, sourceId: CI })) });
 }
 
-const RUNNING: RawCheck = { name: "test", status: "in_progress" };
-const QUEUED: RawCheck = { name: "test", status: "queued" };
+const RUNNING: RawCheck = { name: "test", status: "in_progress", headSha: HEAD, sourceId: CI };
+const QUEUED: RawCheck = { name: "test", status: "queued", headSha: HEAD, sourceId: CI };
 
 describe("checksVerdict", () => {
   const cases: readonly (readonly [
@@ -65,7 +65,7 @@ describe("checksVerdict", () => {
     ["an unknown conclusion is red", [done("build", "unknown")], ["build"], "red", "checks-failed"],
     [
       "completed without a conclusion is red",
-      [{ name: "build", status: "completed" }],
+      [{ name: "build", status: "completed", headSha: HEAD, sourceId: CI }],
       ["build"],
       "red",
       "checks-failed",
@@ -187,14 +187,14 @@ describe("checksVerdict", () => {
   });
 
   describe("source binding", () => {
-    const real = { ...done("build", "failure"), source: "ci" };
-    const spoof = { ...done("build", "success"), source: "other-app" };
-    const bound = ok({ entries: [{ name: "build", source: "ci" }] });
+    const real = { ...done("build", "failure"), sourceId: "ci" };
+    const spoof = { ...done("build", "success"), sourceId: "other-app" };
+    const bound = ok({ entries: [{ name: "build", sourceId: "ci" }] });
 
     it("a result from another source does not satisfy a bound requirement", () => {
       const result = checksVerdict(ok([spoof]), bound, HEAD, CONFIG);
       assert.equal(result.verdict, "missing");
-      assert.deepEqual(result.absent, [{ name: "build", state: "missing", source: "ci" }]);
+      assert.deepEqual(result.absent, [{ name: "build", state: "missing", sourceId: "ci" }]);
     });
 
     it("a result from another source cannot hide the bound source's failure", () => {
@@ -203,22 +203,78 @@ describe("checksVerdict", () => {
     });
 
     it("the bound source's success is green whatever others report", () => {
-      const good = { ...done("build", "success"), source: "ci" };
-      const noise = { ...done("build", "failure"), source: "other-app" };
+      const good = { ...done("build", "success"), sourceId: "ci" };
+      const noise = { ...done("build", "failure"), sourceId: "other-app" };
       assert.equal(checksVerdict(ok([good, noise]), bound, HEAD, CONFIG).verdict, "green");
     });
 
-    it("an unbound requirement needs every source under the name to pass", () => {
-      assert.equal(checksVerdict(ok([real, spoof]), req("build"), HEAD, CONFIG).verdict, "red");
-      const good = { ...done("build", "success"), source: "ci" };
-      assert.equal(checksVerdict(ok([good, spoof]), req("build"), HEAD, CONFIG).verdict, "green");
+    it("a requirement that names no producer is never satisfied, by anyone", () => {
+      const unbound = ok({ entries: [{ name: "build" }] });
+      const good = { ...done("build", "success"), sourceId: "ci" };
+      const anonymous: RawCheck = {
+        name: "build",
+        status: "completed",
+        conclusion: "success",
+        headSha: HEAD,
+      };
+      for (const runs of [[good], [spoof], [anonymous], [good, spoof, anonymous]]) {
+        const result = checksVerdict(ok(runs), unbound, HEAD, CONFIG);
+        assert.equal(result.verdict, "missing");
+        assert.equal(result.reason, "required-unbound");
+        assert.deepEqual(result.absent, [{ name: "build", state: "missing", detail: "unbound" }]);
+      }
+      // It does not hide behind "pending" either: waiting cannot fix it.
+      const mixed = ok({ entries: [{ name: "build" }, { name: "test", sourceId: CI }] });
+      assert.equal(checksVerdict(ok([QUEUED]), mixed, HEAD, CONFIG).reason, "required-unbound");
+      // A known failure is still reported first.
+      const red = checksVerdict(ok([done("test", "failure")]), mixed, HEAD, CONFIG);
+      assert.equal(red.verdict, "red");
     });
 
-    it("a result with no source does not satisfy a bound requirement", () => {
+    it("a result with no producer id satisfies nothing and collapses nothing", () => {
+      const anonymous = (conclusion: "success" | "failure"): RawCheck => ({
+        name: "build",
+        status: "completed",
+        conclusion,
+        headSha: HEAD,
+        completedAt: conclusion === "success" ? "2026-01-02T05:00:00Z" : "2026-01-02T04:00:00Z",
+      });
       assert.equal(
-        checksVerdict(ok([done("build", "success")]), bound, HEAD, CONFIG).verdict,
+        checksVerdict(ok([anonymous("success")]), bound, HEAD, CONFIG).verdict,
         "missing",
       );
+      // Two source-less results under one name are two results, not "the latest of one".
+      const both = checksVerdict(
+        ok([anonymous("failure"), anonymous("success")]),
+        bound,
+        HEAD,
+        CONFIG,
+      );
+      assert.equal(both.verdict, "missing");
+    });
+
+    it("a result that names no commit does not satisfy the head", () => {
+      const commitless: RawCheck = {
+        name: "build",
+        status: "completed",
+        conclusion: "success",
+        sourceId: "ci",
+      };
+      const result = checksVerdict(ok([commitless]), bound, HEAD, CONFIG);
+      assert.equal(result.verdict, "missing");
+      assert.equal(result.absent[0]?.detail, "no-commit");
+      // And it never hides the failure that is for the head.
+      assert.equal(checksVerdict(ok([real, commitless]), bound, HEAD, CONFIG).verdict, "red");
+    });
+
+    it("marks a rate-limited or transient unreadable input as transient, a lasting one not", () => {
+      const transient = { ok: false, why: "transient" } as const;
+      const limited = { ok: false, why: "rate-limited" } as const;
+      assert.equal(checksVerdict(transient, bound, HEAD, CONFIG).transient, true);
+      assert.equal(checksVerdict(ok([]), limited, HEAD, CONFIG).transient, true);
+      const lasting = checksVerdict(UNREADABLE, bound, HEAD, CONFIG);
+      assert.equal(lasting.verdict, "unreadable");
+      assert.equal(lasting.transient, undefined);
     });
   });
 
@@ -239,8 +295,8 @@ describe("checksVerdict", () => {
 
   it("never reports green while any required check is not passed", () => {
     const states: readonly RawCheck[] = [
-      { name: "x", status: "queued" },
-      { name: "x", status: "in_progress" },
+      { name: "x", status: "queued", headSha: HEAD, sourceId: CI },
+      { name: "x", status: "in_progress", headSha: HEAD, sourceId: CI },
       done("x", "failure"),
       done("x", "cancelled"),
       done("x", "timed_out"),
