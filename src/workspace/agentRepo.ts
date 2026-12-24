@@ -8,12 +8,14 @@ import { isFullSha } from "./refs.js";
 /**
  * The split between the host's repository and the agent's.
  *
- * A workspace container holds two git directories:
+ * A workspace container has two halves, `host/` and `agent/`, and a git
+ * directory in each. A runner confines an agent to `agent/`; nothing under
+ * `host/` is inside the working tree or any directory an agent is given.
  *
- * - `<container>/git` belongs to the host. Host git always names it
+ * - `<container>/host/git` belongs to the host. Host git always names it
  *   explicitly and never discovers a repository from a working directory.
  *   Its configuration is written by the host only.
- * - `<container>/repo/.git` belongs to the agent. It is a throwaway
+ * - `<container>/agent/repo/.git` belongs to the agent. It is a throwaway
  *   repository written here file by file, sharing the host's objects
  *   read-only through an alternates file, so the agent can inspect history
  *   and commit. The host never runs git inside it. What the agent commits is
@@ -42,6 +44,9 @@ const SEALED_FILES = [
   path.join("info", "exclude"),
   path.join("objects", "info", "alternates"),
   path.join("objects", "info", "http-alternates"),
+  // Ways to make git see a different history than the objects say.
+  path.join("info", "grafts"),
+  "shallow",
 ];
 
 /**
@@ -68,6 +73,16 @@ export async function sealGitDir(gitDir: string): Promise<string> {
     .filter((name) => !name.endsWith(".sample"))
     .sort();
   for (const name of hooks) await add(`hook:${name}`, path.join(gitDir, "hooks", name));
+  // Replacement refs swap one object for another. The host never creates
+  // any, so the seal records that there are none, loose or packed.
+  const replace = await readdir(path.join(gitDir, "refs", "replace"), { recursive: true }).catch(
+    () => [],
+  );
+  const packed = await readFile(path.join(gitDir, "packed-refs"), "utf8").catch(() => "");
+  const packedReplace = packed.split(/\r?\n/u).filter((line) => line.includes(" refs/replace/"));
+  hash.update(
+    `replace\0${JSON.stringify([...replace].sort())}\0${JSON.stringify(packedReplace)}\0`,
+  );
   return hash.digest("hex");
 }
 
@@ -91,19 +106,19 @@ export async function assertSealed(gitDir: string, seal: string): Promise<void> 
 }
 
 /**
- * Writes the agent's throwaway repository into `<container>/repo/.git`,
+ * Writes the agent's throwaway repository into `<repoDir>/.git`,
  * positioned on `branch` at `headSha`, without running git: a `HEAD`, the
  * branch ref, a minimal configuration, an alternates file naming the host's
  * object store, and a copy of the host's index so the working tree shows as
  * clean. Called only right after the host checked the working tree out.
  */
 export async function writeAgentRepo(
-  container: string,
+  repoDir: string,
+  hostGit: string,
   branch: string,
   headSha: string,
 ): Promise<void> {
-  const hostGit = path.join(container, "git");
-  const agentGit = path.join(container, "repo", ".git");
+  const agentGit = path.join(repoDir, ".git");
   const ref = path.join(agentGit, "refs", "heads", ...branch.split("/"));
   await mkdir(path.join(agentGit, "objects", "info"), { recursive: true });
   await mkdir(path.join(agentGit, "refs", "tags"), { recursive: true });

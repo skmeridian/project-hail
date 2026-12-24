@@ -11,8 +11,8 @@
 - **A workspace is at the exact commit the job names,** verified after checkout. A different remote head is a `HeadMovedError`; an unreachable remote is an ordinary failure, never a quiet end.
 - **Speed comes from a shared object cache,** not from kept checkouts: one bare mirror per repository under the work root. A workspace hard-links (or copies) the mirror's objects and never borrows them, so removing a mirror cannot corrupt a workspace. Each mirror is a ledger resource with a time-to-live, and `MirrorCache.prune` bounds the count and total size.
 - **Credentials reach `git` only through the child environment,** as an HTTP header scoped to the remote's origin. Never in a URL, an argument, a config file or a log line. No credential helper and no helper file is ever written.
-- **Host git uses a git directory the host owns.** A workspace container has two repositories: `git/` belongs to the host and sits outside the working tree; `repo/.git` is a throwaway repository written for the agent, sharing the host's objects read-only. Every host git call names the host's directory explicitly and never discovers a repository from a working directory, so configuration, hooks, filters, merge drivers, proxies or URL rewrites an agent writes into its repository are never read by host git. Hooks, the file-system monitor, credential helpers, prompts, and user or system configuration are also switched off on every call. What an agent committed is read back as data: a ref file is parsed, the new objects are re-packed, re-indexed with strict checks, and only then used.
-- **The host's git directory is sealed.** A digest of its configuration, hooks, attributes and alternates is taken when the workspace is prepared and checked before every host git operation, not only before a push. A mismatch stops the operation before any git process starts.
+- **Host git uses a git directory the host owns.** A workspace container has two halves. `host/` holds the host's git directory and scratch space; `agent/` holds the working tree, a home and a temporary directory, and is the only directory a runner hands to an agent. `agent/repo/.git` is a throwaway repository written for the agent, sharing the host's objects read-only. Every host git call names the host's directory explicitly and never discovers a repository from a working directory, so configuration, hooks, filters, merge drivers, proxies or URL rewrites an agent writes into its repository are never read by host git. Hooks, the file-system monitor, credential helpers, prompts, and user or system configuration are also switched off on every call. What an agent committed is read back as data: a ref file is parsed, the new objects are re-packed, re-indexed with strict checks, and only then used.
+- **The host's git directory is sealed.** Replacement refs and grafts are switched off for every host git call. A digest of the directory's configuration, hooks, attributes, alternates, grafts, shallow file and replacement refs is taken when the workspace is prepared and checked before every host git operation, not only before a push. A mismatch stops the operation before any git process starts.
 - **Arguments are arrays;** branch names, refs and commit ids are validated before any process starts.
 - **History only grows.** The host merges, never rebases, and pushes without any force flag. Before every push the diff policy runs (`evaluatePushPolicy`): the new head must descend from the head the run started on; changes to protected paths, deleted tests or removed test lines, added skip or only markers and early returns in tests, changed file modes, a lockfile change without a manifest change, secret-shaped added lines (binary files included) and oversized changes stop the push. A push is reported only after the remote was read back at the new head; a remote that moved is reported, never overwritten.
 - **Lockfiles are regenerated, never merged as text,** by a configured command run through an injected function.
@@ -40,11 +40,15 @@
 Layout under the work root:
 
 ```
-<work root>/jobs/<name>/      one container per job: git/ (host's git directory), repo/ (working tree), home/, tmp/
+<work root>/jobs/<name>/      one container per job:
+                                host/git (host's git directory), host/tmp
+                                agent/repo (working tree), agent/home, agent/tmp
 <work root>/threads/<name>/   one container per thread, only with the per-thread policy
 <work root>/cache/<name>.git  one bare mirror per repository
 ```
 
 Tests under `test/workspace` use real temporary git repositories and fail if a test leaves its temporary directory behind.
+
+**What the split does and does not give.** Host git cannot be steered by anything inside `agent/`. Keeping an agent from writing outside `agent/` is the job of the runner's sandbox or of a separate operating-system user; where neither exists, an agent process can reach the host's half like any other file of that user. The seal then detects a change to what steers git, and every object the host pushes is re-read and checked against its id, but detection is not isolation.
 
 Status: workspaces, the object cache, the git runner, host merges, guarded pushes and preserved-work capture are implemented. The approval-carry proof is not in the tree yet. The durable store behind `ArtifactWriter` belongs to the usage and budget module and is not implemented here.

@@ -104,15 +104,27 @@ export interface Workspace {
    * every host git operation; a mismatch means the directory is not trusted.
    */
   readonly gitDirSeal: string;
-  /** The directory registered in the ledger. It holds the working tree and host-only scratch files. */
+  /** The directory registered in the ledger. It holds `agentDir` and `hostDir`, and is removed as one. */
   readonly container: string;
   /**
-   * A home directory for child processes of this job, inside the container.
+   * Everything an agent may write: the working tree, `homeDir` and
+   * `tempDir`. A runner that can confine an agent confines it to this
+   * directory; nothing the host relies on is inside it.
+   */
+  readonly agentDir: string;
+  /**
+   * The host's half of the container: its git directory and scratch space.
+   * It is outside `agentDir`, is never handed to an agent, and is the
+   * working directory of every host git call.
+   */
+  readonly hostDir: string;
+  /**
+   * A home directory for child processes of this job, inside `agentDir`.
    * Pointing a child's home and cache variables here keeps everything it
    * writes within the registered resource, so it is removed with the job.
    */
   readonly homeDir: string;
-  /** A temporary directory for child processes of this job, inside the container. */
+  /** A temporary directory for child processes of this job, inside `agentDir`. */
   readonly tempDir: string;
   readonly repo: RepoRef;
   readonly threadKey: string;
