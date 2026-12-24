@@ -1,0 +1,216 @@
+# Project Hail: a configuration that uses most of what the schema offers.
+#
+# Two forges, three agents (two CLI agents that rotate, one local model),
+# an external reviewer, budgets, the security gate, checks and merge windows.
+# All values are invented placeholders, including every model id: replace
+# them with your own. Hail is pre-alpha: this file validates against the
+# schema, but the loop it describes is not runnable yet.
+#
+# See docs/configuration.md for every setting and its default.
+
+version: 1
+
+# The forge whose thread keys carry no suffix. Required with more than one forge.
+default_forge: main
+
+forges:
+  main:
+    kind: github
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: file:/run/secrets/hail-app-key.pem
+    bot_login: hail-bot[bot]
+    # A human account, used only where a reviewer ignores bot accounts.
+    operator_token: ${env:HAIL_OPERATOR_TOKEN}
+    webhook:
+      secret: ${env:HAIL_WEBHOOK_SECRET}
+  internal:
+    kind: gitlab
+    base_url: https://git.example.test/api/v4
+    auth:
+      type: token
+      token: ${env:HAIL_INTERNAL_TOKEN}
+    bot_login: hail-bot
+    # No inbound webhooks here: poll instead.
+    webhook: { enabled: false }
+    polling: { enabled: true, interval: 3m }
+
+agents:
+  # A vendor CLI on its own signed-in session.
+  alpha:
+    type: cli
+    adapter: example-cli-a
+    model: example-model-large
+    effort: high
+    auth: { mode: subscription }
+  # Another CLI billed to an API account. Only the variable's name appears here.
+  beta:
+    type: cli
+    adapter: example-cli-b
+    model: example-model-medium
+    auth:
+      mode: api-key
+      api_key_env: [EXAMPLE_BETA_API_KEY]
+    timeout: 45m
+  # A self-hosted model behind an OpenAI-compatible endpoint. No key, no CLI.
+  local:
+    type: direct
+    api: openai-compatible
+    base_url: http://localhost:8080/v1
+    model: example-local-model
+    mode: single-shot
+    local: true
+
+reviewers:
+  second-opinion:
+    type: comment-pattern
+    logins: [review-service]
+    approve_pattern: "^No issues found at [0-9a-f]{40}"
+    changes_pattern: "^Found [0-9]+ issues?"
+    summon_comment: "Please review {head}."
+    summon_identity: operator
+    silence: 30m
+    max_summons_per_head: 2
+
+budgets:
+  soft_ratio: 0.8
+  limits:
+    - { scope: thread, window: per_pr, unit: tokens, limit: 3000000 }
+    - { scope: thread, window: per_pr, unit: rounds, limit: 6 }
+    - { scope: run, window: per_run, unit: wall_clock, limit: 45m }
+    - { scope: runner, id: beta, window: per_day, unit: cost_usd, limit: 40 }
+    - { scope: global, window: per_month, unit: cost_usd, limit: 800, soft_ratio: 0.6 }
+
+exhaustion:
+  # A runner says its usage window or credits are gone.
+  provider:
+    - failover
+    - pause: { until: reset }
+  # A runner's own budget ran out: move to the local model, else wait.
+  runner:
+    - failover: [local]
+    - pause: { until: reset }
+  # A pull request's budget ran out: stop with one notice.
+  thread: [stop]
+  global:
+    - pause: { until: manual }
+
+workspace:
+  mode: ephemeral
+  max_disk: 40GB
+  min_free_disk: 5GB
+  cache: { max_size: 10GB }
+
+cleanup:
+  orphan_grace: 30m
+  transcripts: { max_age: 7d, max_total_size: 2GB }
+  delete_merged_branches: true
+
+retention:
+  deliveries: 7d
+  jobs: 30d
+
+jobs:
+  concurrency: 3
+
+defaults:
+  trust:
+    maintainers: [alice, bob]
+    body_trust: last-editor
+
+  consent:
+    mode: label
+    label: bot
+
+  roles:
+    # Reviewers rotate every round; the reviewer is never the agent that wrote the fix.
+    review:
+      agents: [alpha, beta]
+      rotate_every_rounds: 1
+      failover: [local]
+      min_enforcement: tool-policy
+    fix:
+      agents: [beta, alpha]
+      rotate_every_rounds: 2
+
+  review:
+    max_rounds: 6
+    # Documentation-only changes pass by rule; no model is called.
+    skip_paths: ["docs/**", "*.md"]
+
+  external_review:
+    reviewers: [second-opinion]
+    mode: all
+
+  checks:
+    required: [build, "test-*"]
+    ignore: ["optional-*"]
+    wait_timeout: 45m
+    rerun:
+      infrastructure: 2
+      flaky: [test-browser]
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: lint, run: [pnpm, lint] }
+      - { name: test, run: [pnpm, test], timeout: 20m }
+
+  security:
+    secret_scan:
+      allow:
+        - path: "docs/examples/**"
+          rule: assigned-secret
+          reason: Documentation placeholders, reviewed by a maintainer.
+    vulnerabilities:
+      block_severity: high
+      sources:
+        - type: forge-alerts
+        - { type: command, name: audit, run: [pnpm, audit, --json], format: pnpm-audit }
+    risky_changes:
+      - { id: ci-config, paths: [".ci/**"], action: require-approval }
+      - { id: lockfile-only, detect: lockfile-without-manifest, action: finding, severity: BLOCKER }
+      - { id: new-dependency, detect: dependency-added, action: finding, severity: MINOR }
+
+  merge:
+    strategy: squash
+    # The forge's merge queue is not used here; `queue` would turn it on.
+    mode: direct
+    title_template: "{title} (#{number})"
+    delete_branch: true
+    timezone: Europe/Amsterdam
+    windows:
+      - { days: [mon, tue, wed, thu], from: "09:00", to: "16:30" }
+    freeze:
+      - {
+          from: "2027-12-24T00:00:00+01:00",
+          to: "2028-01-02T00:00:00+01:00",
+          reason: Year-end freeze,
+        }
+
+  sync:
+    policy: merge-base
+    require_up_to_date: true
+    lockfiles:
+      - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
+
+repos:
+  octo-org/widgets: {}
+
+  # Overrides are layered over `defaults`: mappings merge, lists and scalars replace.
+  octo-org/gadgets:
+    merge:
+      mode: manual
+      delete_branch: false
+      ready_label: ready-to-merge
+    checks:
+      allow_no_checks: true
+
+  # A repository on the second forge. It has no label consent or external reviewer.
+  octo-group/tools/gears:
+    forge: internal
+    consent: { mode: reviewer }
+    external_review: { reviewers: [] }
+    roles:
+      review: { agents: [local] }
+      fix: { agents: [beta] }

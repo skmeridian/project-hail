@@ -71,19 +71,19 @@ A finding:
 
 The host derives the verdict from the parsed result, the commit it asked to have reviewed, and what the reviewer was given and read. The `verdict` field is one input, not the answer. The first matching row decides.
 
-| Condition                                                            | Verdict       |
-| -------------------------------------------------------------------- | ------------- |
-| No valid block                                                       | `unparseable` |
-| `head` is not the commit the host asked to have reviewed             | `unparseable` |
-| Any `BLOCKER` or `MAJOR` finding (whatever `verdict` says)           | `changes`     |
-| `verdict: "changes"` with no `BLOCKER` or `MAJOR` finding            | `unparseable` |
-| The prompt was truncated and the run did not read every omitted file | `unparseable` |
-| The prompt held no material and the run read nothing                 | `unparseable` |
-| `verdict: "pass"`                                                    | `pass`        |
+| Condition                                                               | Verdict       |
+| ----------------------------------------------------------------------- | ------------- |
+| No valid block                                                          | `unparseable` |
+| `head` is not the commit the host asked to have reviewed                | `unparseable` |
+| Any `BLOCKER` or `MAJOR` finding (whatever `verdict` says)              | `changes`     |
+| `verdict: "changes"` with no `BLOCKER` or `MAJOR` finding               | `unparseable` |
+| The files changed by the diff could not be listed                       | `unparseable` |
+| A changed file was neither held whole in the prompt nor read by the run | `unparseable` |
+| `verdict: "pass"`                                                       | `pass`        |
 
 `MINOR` findings are reported and never block. `unparseable` is never a pass: the review is run again, a bounded number of times, and then the loop stops with a notice.
 
-Read coverage comes from the run's recorded tool events, not from the reviewer's own account. Partial context can show a problem, so findings stand whatever the coverage; it cannot show the absence of one, so a pass needs the whole material.
+A pass has to rest on the whole change: every changed file must have been in the prompt in full or read by the run. Reading some other file, or only some of the changed files, does not make up for the rest. Read coverage comes from the run's recorded tool events, not from the reviewer's own account. Partial context can show a problem, so findings stand whatever the coverage; it cannot show the absence of one.
 
 ### Fingerprints
 
@@ -105,13 +105,13 @@ A disposition is one of:
 | `kind`     | Other fields                      | Meaning                                                                                                                    |
 | ---------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `fixed`    | `finding`, `sha`, optional `test` | Changed in commit `sha`; `test` names the test that proves it.                                                             |
-| `declined` | `finding`, `reason`, `specRef`    | Deliberately not changed. `specRef` cites a trusted instruction line by its id (`S2`) or its text.                         |
+| `declined` | `finding`, `reason`, `specRef`    | Deliberately not changed. `specRef` cites a trusted instruction line by its id (such as `S-3fa9c1d2`) or its text.         |
 | `deferred` | `finding`, `note`, `tracking`     | Left for later. `tracking` is an issue reference or URL, or `follow-up` to ask the host to record it for the pull request. |
 
 Everything in a fix result is a claim. The fixer cannot post, resolve a thread, label, push or merge; it can only ask through this block, and the host checks before it acts:
 
 - **`fixed` is verified by running it.** The commit must be on the pushed branch, a named test must exist, at least one test must actually have run (a filter that matches nothing exits cleanly and proves nothing), and the run must pass at that commit. A repository can also require that a test is named and that it fails without the fix. An infrastructure error (the suite failed to load, a timeout) is a third outcome: the finding stays open and the fixer is neither failed nor re-run because of it. Anything the host could not determine is inconclusive, never verified.
-- **`declined` needs authority.** The host accepts a decline only when `specRef` matches an instruction line it took itself from a trusted pull request body. The fixer's `reason` is prose and carries none.
+- **`declined` needs authority.** The host accepts a decline only when `specRef` matches an instruction line it took itself from a trusted pull request body. A line's id is derived from its text (`S-` and eight hex digits of a hash), never from its position, so an id cannot come to mean a different instruction when the body is edited: a changed line has a new id and the old one cites nothing. The fixer's `reason` is prose and carries no authority.
 - **`deferred` needs a place to live.** A deferral without a tracking reference is invalid.
 - **Silence is not an answer.** A `BLOCKER` or `MAJOR` finding with no disposition is unanswered, not fixed, and a disposition for a finding the host never handed over is reported, not trusted.
 - **A thread is resolved by the host** only when the fixer asked for it, the claim behind the reply was verified (or a decline accepted), and the reply was read back from the code host as published.
