@@ -120,14 +120,14 @@ describe("azure devops mappers", () => {
       "wontFix",
       "closed",
       "byDesign",
-    ].map((status, index) => threadOf(index + 1, { status }));
+    ].map((status, index) => threadOf(index + 1, { status, threadContext: { filePath: "/a.ts" } }));
     assert.deepEqual(
       reviewThreadsOf(threads, "unique-name").map((t) => t.resolved),
       [false, false, false, false, true, true, true, true],
     );
   });
 
-  it("builds review threads from human comments and skips system and deleted threads", () => {
+  it("builds review threads from file threads and skips system, deleted and general threads", () => {
     const anchored = threadOf(10, {
       threadContext: { filePath: "/src/widget.ts", rightFileStart: { line: 5, offset: 1 } },
       comments: [
@@ -148,7 +148,8 @@ describe("azure devops mappers", () => {
       comments: [{ id: 1, content: "pushed", commentType: "system" }],
     });
     const deleted = threadOf(12, { isDeleted: true });
-    assert.deepEqual(reviewThreadsOf([anchored, system, deleted], "unique-name"), [
+    const general = threadOf(13);
+    assert.deepEqual(reviewThreadsOf([anchored, system, deleted, general], "unique-name"), [
       {
         id: "10",
         resolved: false,

@@ -44,15 +44,20 @@ export class AdoConversationReads {
     return conversationCommentsOf(threads, this.ctx.loginSource, options.since);
   }
 
-  /** One comment, or null when it is gone. The pull request must be given: comment ids are scoped to it. */
+  /**
+   * One comment, or null when it is gone. The pull request must be given:
+   * comment ids are scoped to it. An id that is not in the adapter's
+   * `<thread>-<comment>` form names no comment, so it is "gone" too.
+   */
   async comment(repo: RepoRef, commentId: string, target?: Target): Promise<Comment | null> {
-    const id = parseCommentId(commentId);
-    if (target === undefined || id === null) {
+    if (target === undefined) {
       throw new HostError(
         "validation",
-        "an Azure DevOps comment is addressed by its pull request and a thread-comment id",
+        "an Azure DevOps comment is addressed through its pull request",
       );
     }
+    const id = parseCommentId(commentId);
+    if (id === null) return null;
     const pr = prOfTarget(target);
     try {
       const comment = await this.ctx.client.json(

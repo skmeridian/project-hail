@@ -238,10 +238,7 @@ describe("azure devops conversation reads", () => {
     );
     assert.deepEqual(
       (await reads.threads(PR)).map((t) => [t.id, t.resolved, t.path]),
-      [
-        ["5", false, null],
-        ["6", true, "a.ts"],
-      ],
+      [["6", true, "a.ts"]],
     );
     assert.equal((await reads.approvals(PR)).state, "changes_requested");
     assert.deepEqual(
@@ -258,6 +255,15 @@ describe("azure devops conversation reads", () => {
       kindOf(await rejection(new AdoConversationReads(stubContext(transport)).threads(PR))),
       "forbidden",
     );
+  });
+
+  it("throws truncated when the service signals that an unpaged list continues", async () => {
+    const transport = new StubTransport().on("GET", sub("threads"), {
+      ...listBody([wireThread(5)]),
+      headers: { "x-ms-continuationtoken": "next" },
+    });
+    const reads = new AdoConversationReads(stubContext(transport));
+    assert.equal(kindOf(await rejection(reads.threads(PR))), "truncated");
   });
 
   it("reads one comment, and returns null when it is deleted or gone", async () => {
@@ -278,7 +284,8 @@ describe("azure devops conversation reads", () => {
     assert.equal(await reads.comment(REPO, "5-3", target), null);
     assert.equal(await reads.comment(REPO, "5-4", target), null);
     assert.equal(kindOf(await rejection(reads.comment(REPO, "5-2"))), "validation");
-    assert.equal(kindOf(await rejection(reads.comment(REPO, "../9", target))), "validation");
+    assert.equal(await reads.comment(REPO, "../9", target), null);
+    assert.equal(await reads.comment(REPO, "999999999", target), null);
     assert.equal(
       kindOf(await rejection(reads.comments({ kind: "issue", repo: REPO, number: 1 }))),
       "unsupported",
