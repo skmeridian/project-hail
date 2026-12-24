@@ -301,6 +301,42 @@ describe("FetchTransport retry", () => {
   });
 });
 
+describe("FetchTransport aborted writes", () => {
+  it("reports a write aborted after it was sent as outcome unknown, keeping the reason", async () => {
+    const { stub, transport } = setup();
+    const controller = new AbortController();
+    const reason = new Error("superseded");
+    stub.reply(() => {
+      controller.abort(reason);
+      throw reason;
+    });
+    await assert.rejects(
+      transport.request({ method: "POST", path: "merge", body: {}, signal: controller.signal }),
+      (err) => {
+        assert.ok(isOutcomeUnknown(err), "the forge may have applied it");
+        assert.equal(err.cause, reason);
+        return true;
+      },
+    );
+    assert.equal(stub.sent.length, 1);
+  });
+
+  it("hands back the caller's reason when a write was aborted before anything was sent", async () => {
+    const { stub, transport } = setup();
+    const reason = new Error("shutting down");
+    await assert.rejects(
+      transport.request({
+        method: "POST",
+        path: "merge",
+        body: {},
+        signal: AbortSignal.abort(reason),
+      }),
+      (err) => err === reason,
+    );
+    assert.equal(stub.sent.length, 0);
+  });
+});
+
 describe("FetchTransport rate limits", () => {
   const reset = Math.floor(Date.parse("2026-01-01T00:30:00Z") / 1000);
 

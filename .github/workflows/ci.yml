@@ -161,6 +161,36 @@ jobs:
       - name: Require a non-root user
         run: test "$(docker run --rm --entrypoint id hail:ci -u)" != "0"
 
+  secret-scan:
+    # Dogfoods Hail's own secret scanner. On a pull request the added lines are
+    # scanned against the allow-list of the BASE commit, so a change cannot
+    # exempt itself; the whole tree is scanned on every run. The script is
+    # named without its extension (tsx resolves it) so that the file name is
+    # not mistaken for a reference to the workflow's secrets context.
+    name: secret-scan
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Enable pnpm through corepack
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Scan the lines this pull request adds
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: pnpm exec tsx scripts/scan-secrets --base "${BASE_SHA}"
+      - name: Scan every tracked file
+        run: pnpm exec tsx scripts/scan-secrets --all
+
   # The single required status check. Branch rules require only the context
   # "ci", so jobs can be added or renamed above without touching repository
   # settings. It fails unless every job it needs succeeded.
@@ -169,7 +199,7 @@ jobs:
     # Reads job results only; it needs no token scope at all.
     permissions: {}
     if: always()
-    needs: [supply-chain, lint, test, test-windows, build]
+    needs: [supply-chain, lint, test, test-windows, build, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

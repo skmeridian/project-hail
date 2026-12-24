@@ -271,14 +271,18 @@ export interface CheckRun {
 
 /**
  * Reduces check results to the ones that count: for each `(sourceId, name)`
- * only the newest attempt, and only results for `head`. Results that do not
- * state their commit are kept (the caller asked the forge for `head`). Pure.
+ * only the newest attempt, and only results that state they are for `head`.
+ * A result that does not name its commit is NOT current: asking the forge
+ * "for `head`" proves nothing about what an adapter, a cache or a reused
+ * status actually returned, and a verdict binds to one commit. The key is
+ * the stable producer identity `sourceId`, never the display `source`, which
+ * anyone posting a status can choose. Pure.
  */
 export function currentChecks(checks: readonly CheckRun[], head: Sha): CheckRun[] {
   const newest = new Map<string, CheckRun>();
   for (const check of checks) {
-    if (check.headSha !== undefined && check.headSha !== head) continue;
-    const key = `${check.sourceId ?? ""}\u0000${check.name}`;
+    if (check.headSha === undefined || check.headSha !== head) continue;
+    const key = JSON.stringify([check.sourceId ?? null, check.name]);
     const seen = newest.get(key);
     if (seen === undefined || isNewerCheck(check, seen)) newest.set(key, check);
   }

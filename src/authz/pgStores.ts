@@ -148,7 +148,7 @@ const LOCK_ACTOR = 7101;
 const LOCK_PR = 7102;
 
 /**
- * Command spend records in Postgres (table `authz_command_spend`).
+ * Command spend records in Postgres (table `authz_command_spend`, `migrations/131_authz_account_ids.sql`).
  *
  * Each spend is one transaction that first takes an advisory lock on the
  * account and then on the pull request, so concurrent workers decide one

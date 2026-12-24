@@ -15,19 +15,19 @@
 - **The audit trail is append-only.** The table itself refuses updates and deletes; only the retention prune removes rows.
 - **Comment text is untrusted.** It is searched for a command tag and never interpreted otherwise.
 
-| File              | What it provides                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------------ |
-| `types.ts`        | `Account`, roles, actions, the matrix, deny reason codes, `EditState`, `PermissionLookup`  |
-| `matrix.ts`       | Default matrix, validated overrides, `authorize(action, role, matrix)`                     |
-| `roles.ts`        | `resolveRole`: pure role resolution over the configured sources and fresh facts            |
-| `roleReader.ts`   | `readRoleFacts` / `readRole`: the fail-closed IO shell over `PermissionLookup`             |
-| `command.ts`      | `authorizeCommand`: every rule a comment must pass to count as a command                   |
-| `outsidePr.ts`    | `decidePrTreatment`: forks and authors without a role (`ignore` or review-only)            |
-| `rateLimit.ts`    | `checkCommandRate`: sliding per-account and per-pull-request limits, one spend per comment |
-| `denialNotice.ts` | `decideDenialNotice`: at most one terse notice per account per pull request, or none       |
-| `audit.ts`        | `AuditStore`, `recordDecision` (`authz.allowed` / `authz.denied`), `recordOperatorChange`  |
-| `pgStores.ts`     | `PgAuditStore` and `PgCommandSpendStore` (tables in `migrations/130_audit.sql`)            |
-| `adminToken.ts`   | `checkAdminBearer` (constant-time) and `isLoopbackHost` for the optional admin API         |
+| File              | What it provides                                                                                      |
+| ----------------- | ----------------------------------------------------------------------------------------------------- |
+| `types.ts`        | `Account`, roles, actions, the matrix, deny reason codes, `EditState`, `PermissionLookup`             |
+| `matrix.ts`       | Default matrix, validated overrides, `authorize(action, role, matrix)`                                |
+| `roles.ts`        | `resolveRole`: pure role resolution over the configured sources and fresh facts                       |
+| `roleReader.ts`   | `readRoleFacts` / `readRole`: the fail-closed IO shell over `PermissionLookup`                        |
+| `command.ts`      | `authorizeCommand`: every rule a comment must pass to count as a command                              |
+| `outsidePr.ts`    | `decidePrTreatment`: forks and authors without a role (`ignore` or review-only)                       |
+| `rateLimit.ts`    | `checkCommandRate`: sliding per-account and per-pull-request limits, one spend per comment            |
+| `denialNotice.ts` | `decideDenialNotice`: at most one terse notice per account per pull request, or none                  |
+| `audit.ts`        | `AuditStore`, `recordDecision` (`authz.allowed` / `authz.denied`), `recordOperatorChange`             |
+| `pgStores.ts`     | `PgAuditStore` and `PgCommandSpendStore` (migrations `130_audit.sql` and `131_authz_account_ids.sql`) |
+| `adminToken.ts`   | `checkAdminBearer` (constant-time) and `isLoopbackHost` for the optional admin API                    |
 
 `PermissionLookup` is an optional forge capability declared here. No adapter implements it yet; until one does, the forge-permission and team sources are reported unreadable and grant nothing.
 

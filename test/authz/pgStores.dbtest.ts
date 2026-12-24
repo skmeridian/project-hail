@@ -12,7 +12,9 @@ import { PgAuditStore, PgCommandSpendStore } from "../../src/authz/pgStores.js";
 import type { TransactionalDb } from "../../src/authz/pgStores.js";
 
 const SCHEMA = `hail_authz_test_${String(process.pid)}`;
-const MIGRATION = join("migrations", "130_audit.sql");
+const MIGRATIONS = ["130_audit.sql", "131_authz_account_ids.sql"].map((name) =>
+  join("migrations", name),
+);
 
 describe("authz Postgres stores", () => {
   let pool: pg.Pool;
@@ -24,9 +26,12 @@ describe("authz Postgres stores", () => {
     // A private schema, so this file never touches another suite's tables.
     pool = new pg.Pool({ connectionString, max: 8, options: `-c search_path=${SCHEMA}` });
     await pool.query(`CREATE SCHEMA ${SCHEMA}`);
-    const sql = await readFile(MIGRATION, "utf8");
-    await pool.query(sql);
-    await pool.query(sql); // re-runnable
+    // Twice over: every migration is re-runnable.
+    for (const file of [...MIGRATIONS, ...MIGRATIONS]) {
+      await pool.query(await readFile(file, "utf8"));
+    }
+    const dropped = await pool.query("SELECT to_regclass('authz_counter') AS t");
+    assert.equal(dropped.rows[0]?.t, null);
     db = {
       query: (text, values) => pool.query(text, [...values]),
       transaction: async (fn) => {
