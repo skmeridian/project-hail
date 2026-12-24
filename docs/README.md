@@ -15,6 +15,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 ## Security
 
 - [threat-model.md](threat-model.md): what Hail protects, from whom, and what it does not defend against.
+- [supply-chain.md](supply-chain.md): the supply-chain rules, which of them CI enforces, and how to add a dependency.
 - [../SECURITY.md](../SECURITY.md): how to report a vulnerability.
 
 ## For contributors and maintainers

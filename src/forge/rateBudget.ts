@@ -1,0 +1,168 @@
+import type { RateBudget } from "./types.js";
+
+/** Response headers with lower-case names. */
+export type ResponseHeaders = Readonly<Record<string, string>>;
+
+/** A rate limit read from a response: which kind, and the earliest time to try again. */
+export interface RateLimitSignal {
+  readonly scope: "primary" | "secondary";
+  readonly resetAt: Date;
+  /** The bucket the limit applies to, when the forge names one. */
+  readonly bucket?: string;
+}
+
+/**
+ * How one forge reports its request budget. The transport asks the policy,
+ * so no header name is hard-coded outside an adapter's policy.
+ */
+export interface RatePolicy {
+  /** The budget stated by a response, or null when the response states none. */
+  budgetOf(headers: ResponseHeaders): RateBudget | null;
+  /**
+   * Decides whether an error response is a rate limit. A rate limit is
+   * "not now", so a false negative here would turn a wait into a failure.
+   */
+  limitOf(
+    status: number,
+    headers: ResponseHeaders,
+    body: string,
+    now: Date,
+  ): RateLimitSignal | null;
+}
+
+/** The header names of a {@link headerRatePolicy}. */
+export interface RateHeaderNames {
+  readonly limit: string;
+  readonly remaining: string;
+  /** Holds the reset time as epoch seconds. */
+  readonly reset: string;
+  /** Names the bucket; optional because not every forge has one. */
+  readonly resource?: string;
+  /** Holds a wait in seconds. */
+  readonly retryAfter: string;
+}
+
+/** The `x-ratelimit-*` family, used by several forges. */
+export const X_RATELIMIT_HEADERS: RateHeaderNames = {
+  limit: "x-ratelimit-limit",
+  remaining: "x-ratelimit-remaining",
+  reset: "x-ratelimit-reset",
+  resource: "x-ratelimit-resource",
+  retryAfter: "retry-after",
+};
+
+/** The bucket name used when a forge does not name one. */
+export const DEFAULT_BUCKET = "core";
+
+/** How long to stay away when a forge signals a limit but states no time. */
+export const UNSTATED_LIMIT_WAIT_MS = 60_000;
+
+function wholeNumber(value: string | undefined): number | null {
+  if (value === undefined || !/^\d+$/u.test(value.trim())) return null;
+  return Number(value.trim());
+}
+
+/**
+ * A rate policy driven by response headers, for forges that state the limit,
+ * the remaining count and the reset time (epoch seconds) in headers and send
+ * a wait in seconds on burst limits.
+ *
+ * A 403 or 429 is a rate limit when, in this order: it carries the wait
+ * header (wait that long); the remaining count is zero (wait until the
+ * reset); the status is 429, or the status is 403 and the body says "rate
+ * limit" (the forge stated no time, so wait {@link UNSTATED_LIMIT_WAIT_MS}).
+ * The body is consulted last and only because some forges identify a burst
+ * limit by its message alone. Any other 403 is a permission error.
+ */
+export function headerRatePolicy(names: RateHeaderNames = X_RATELIMIT_HEADERS): RatePolicy {
+  const bucketOf = (headers: ResponseHeaders): string =>
+    (names.resource === undefined ? undefined : headers[names.resource]) ?? DEFAULT_BUCKET;
+  return {
+    budgetOf(headers) {
+      const limit = wholeNumber(headers[names.limit]);
+      const remaining = wholeNumber(headers[names.remaining]);
+      const reset = wholeNumber(headers[names.reset]);
+      if (limit === null || remaining === null || reset === null) return null;
+      return { bucket: bucketOf(headers), limit, remaining, resetAt: new Date(reset * 1000) };
+    },
+    limitOf(status, headers, body, now) {
+      if (status !== 403 && status !== 429) return null;
+      const remaining = wholeNumber(headers[names.remaining]);
+      const reset = wholeNumber(headers[names.reset]);
+      const exhausted = remaining === 0;
+      const retryAfter = wholeNumber(headers[names.retryAfter]);
+      if (retryAfter !== null) {
+        return {
+          scope: exhausted ? "primary" : "secondary",
+          resetAt: new Date(now.getTime() + retryAfter * 1000),
+          bucket: bucketOf(headers),
+        };
+      }
+      if (exhausted && reset !== null) {
+        return { scope: "primary", resetAt: new Date(reset * 1000), bucket: bucketOf(headers) };
+      }
+      if (status === 429 || exhausted || /rate limit/iu.test(body)) {
+        return {
+          scope: exhausted ? "primary" : "secondary",
+          resetAt: new Date(now.getTime() + UNSTATED_LIMIT_WAIT_MS),
+          bucket: bucketOf(headers),
+        };
+      }
+      return null;
+    },
+  };
+}
+
+/**
+ * Remembers the request budget a forge last stated, per bucket, and any
+ * limit still in force. The transport consults it before sending, so a
+ * process that was told "not now" does not keep knocking (forges ban clients
+ * that do). It is a cache: losing it costs one refused request, nothing else.
+ */
+export class RateBudgetTracker {
+  private readonly budgets = new Map<string, RateBudget>();
+  private readonly blocks = new Map<string, RateLimitSignal>();
+
+  /** Records the budget stated by a response. */
+  observe(budget: RateBudget | null): void {
+    if (budget !== null) this.budgets.set(budget.bucket, budget);
+  }
+
+  /** Records a limit the forge enforced. A secondary limit blocks every bucket. */
+  block(signal: RateLimitSignal): void {
+    const key = signal.scope === "secondary" ? "*" : (signal.bucket ?? DEFAULT_BUCKET);
+    const current = this.blocks.get(key);
+    if (current === undefined || current.resetAt.getTime() < signal.resetAt.getTime()) {
+      this.blocks.set(key, signal);
+    }
+  }
+
+  /**
+   * The limit that forbids a request to `bucket` right now, or null when it
+   * may be sent. A bucket whose last stated remaining count is zero is
+   * blocked until its reset even if no request was refused yet.
+   */
+  blocked(bucket: string, now: Date): RateLimitSignal | null {
+    for (const key of ["*", bucket]) {
+      const block = this.blocks.get(key);
+      if (block === undefined) continue;
+      if (block.resetAt.getTime() > now.getTime()) return block;
+      this.blocks.delete(key);
+    }
+    const budget = this.budgets.get(bucket);
+    if (budget !== undefined && budget.remaining <= 0) {
+      if (budget.resetAt.getTime() > now.getTime()) {
+        return { scope: "primary", resetAt: budget.resetAt, bucket };
+      }
+      this.budgets.delete(bucket);
+    }
+    return null;
+  }
+
+  /** The last stated budget of every bucket whose window has not ended. */
+  snapshot(now: Date): RateBudget[] {
+    return [...this.budgets.values()]
+      .filter((budget) => budget.resetAt.getTime() > now.getTime())
+      .sort((a, b) => a.bucket.localeCompare(b.bucket));
+  }
+}
