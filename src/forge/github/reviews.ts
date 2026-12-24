@@ -1,0 +1,83 @@
+import { HostError } from "../types.js";
+import type { ApprovalRecord, ApprovalState, ApprovalSummary, PrRef, Review } from "../types.js";
+import type { GitHubApi } from "./api.js";
+import { at, optSha, optString, reqString } from "./json.js";
+import { GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
+import { pullNode, pullPath, pullVariables } from "./pulls.js";
+
+const WHAT = "GitHub response";
+
+/** The review read operations. */
+export interface GitHubReviewReads {
+  list(pr: PrRef): Promise<Review[]>;
+  approvals(pr: PrRef): Promise<ApprovalSummary>;
+}
+
+const APPROVALS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewDecision
+      latestOpinionatedReviews(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { state submittedAt author { __typename login } commit { oid } }
+      }
+    }
+  }
+}`;
+
+function approvalState(decision: unknown): ApprovalState {
+  // Null: no rule asks for a review, so GitHub has no verdict.
+  if (decision === null || decision === undefined) return "none";
+  if (decision === "APPROVED") return "approved";
+  if (decision === "CHANGES_REQUESTED") return "changes_requested";
+  if (decision === "REVIEW_REQUIRED") return "review_required";
+  throw new HostError("validation", `${WHAT}: unknown review decision`);
+}
+
+/**
+ * Builds the review reads.
+ *
+ * - `list` returns every review, oldest first, or throws `truncated`.
+ * - `approvals` returns GitHub's own verdict plus each reviewer's latest
+ *   opinion together with the commit it was given on. An approval binds to
+ *   that commit only; a record without a commit binds to nothing.
+ */
+export function createReviewReads(api: GitHubApi): GitHubReviewReads {
+  return {
+    async list(pr: PrRef): Promise<Review[]> {
+      const raw = await api.paginate({
+        method: "GET",
+        path: `${pullPath(pr)}/reviews`,
+        repo: pr.repo,
+      });
+      return raw.map(mapReview);
+    },
+
+    async approvals(pr: PrRef): Promise<ApprovalSummary> {
+      let decision: unknown;
+      const nodes = await api.graphqlAll(
+        APPROVALS_QUERY,
+        pullVariables(pr),
+        (data) => {
+          const pull = pullNode(data);
+          decision = pull["reviewDecision"];
+          return pull["latestOpinionatedReviews"];
+        },
+        { repo: pr.repo },
+      );
+      const approvers: ApprovalRecord[] = [];
+      for (const node of nodes) {
+        const state = reviewState(reqString(node, "state", WHAT));
+        if (state !== "approved" && state !== "changes_requested") continue;
+        const commit = optSha(node, "commit.oid", WHAT);
+        approvers.push({
+          approver: graphqlActor(at(node, "author")) ?? { login: GHOST_LOGIN },
+          state,
+          ...(commit === undefined ? {} : { commit }),
+          at: optString(node, "submittedAt", WHAT) ?? "",
+        });
+      }
+      return { state: approvalState(decision), approvers };
+    },
+  };
+}

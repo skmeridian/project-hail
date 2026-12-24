@@ -19,6 +19,15 @@
 | `events.ts`    | Pure mapping from a verified delivery to a `NormalisedEvent` (job kind, thread key, dedupe key, payload)  |
 | `webhook.ts`   | `createGitHubWebhookSource`: the `WebhookSource` built from the two files above                           |
 | `types.ts`     | Additive, optional extensions to the shared forge contracts (to be moved into `src/forge/types`)          |
+| `api.ts`       | `GitHubApi`: REST and GraphQL over `HttpTransport`, headers, complete pagination, GraphQL error mapping   |
+| `map.ts`       | Pure mappers from GitHub JSON to domain types                                                             |
+| `pulls.ts`     | Pull request reads: get, list, mergeability, size, files, diff                                            |
+| `comments.ts`  | Comment reads, with last editor and minimized flag                                                        |
+| `labels.ts`    | Label reads                                                                                               |
+| `reviews.ts`   | Review list and the approval summary                                                                      |
+| `checks.ts`    | Check runs and commit statuses at a commit                                                                |
+| `repo.ts`      | Default branch, branch head, clone and web URLs                                                           |
+| `identity.ts`  | Who the bot is, self and bot detection, git credentials, rate budget                                      |
 | `json.ts`      | Narrowing helpers for untrusted JSON                                                                      |
 
 ## Webhook events
@@ -40,4 +49,11 @@ Everything else, including `ping`, parses to `null`. The native action is always
 
 An event whose sender is one of the configured `selfLogins` is still returned, flagged `selfAuthored`, so the bot's own writes are recorded but never start work by themselves.
 
-Status: the webhook source is implemented. The REST and GraphQL client is not implemented yet.
+## Reads
+
+- A list is complete or the call throws `truncated`. A missing object is `not_found` or an explicit `null`, never a default.
+- Logins have one spelling: GraphQL reports an App account without the `[bot]` suffix that REST and webhooks use, so the mappers restore it.
+- Checks are read at a full commit id, never at a branch name.
+- Mergeability keeps "still computing" as its own `unknown` state.
+
+Status: the webhook source and the read operations are implemented. Writes, review threads, the merge queue and the assembled `CodeHost` are not implemented yet.

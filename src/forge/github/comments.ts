@@ -1,0 +1,92 @@
+import { HostError, isHostError } from "../types.js";
+import type { RepoRef, Target } from "../types.js";
+import { ownerAndName, repoPath } from "./api.js";
+import type { GitHubApi } from "./api.js";
+import { at, isRecord, optString } from "./json.js";
+import { COMMENT_FIELDS, mapGraphqlComment, mapRestComment } from "./map.js";
+import type { GitHubComment } from "./types.js";
+
+/** The comment read operations, returning edit and visibility facts with every comment. */
+export interface GitHubCommentReads {
+  list(target: Target, options?: { since?: string }): Promise<GitHubComment[]>;
+  get(repo: RepoRef, commentId: string, target?: Target): Promise<GitHubComment | null>;
+}
+
+// One query for issues and pull requests: on GitHub both share a number space
+// and the same comment type.
+const LIST_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${COMMENT_FIELDS} } } }
+      ... on PullRequest { comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${COMMENT_FIELDS} } } }
+    }
+  }
+}`;
+
+const NODE_QUERY = `query($id: ID!) {
+  node(id: $id) { ... on IssueComment { ${COMMENT_FIELDS} } }
+}`;
+
+/**
+ * Builds the comment reads.
+ *
+ * Comments are read through GraphQL because only it reports who last edited
+ * a comment and whether it is minimized; a command in a comment is trusted
+ * only when both its author and its last editor are.
+ *
+ * - `list` returns every comment, oldest first, or throws `truncated`.
+ * - `get` returns null only when GitHub says the comment does not exist.
+ */
+export function createCommentReads(api: GitHubApi): GitHubCommentReads {
+  return {
+    async list(target: Target, options: { since?: string } = {}): Promise<GitHubComment[]> {
+      const since = options.since === undefined ? undefined : Date.parse(options.since);
+      if (since !== undefined && Number.isNaN(since)) {
+        throw new HostError("validation", "since is not a timestamp");
+      }
+      const nodes = await api.graphqlAll(
+        LIST_QUERY,
+        { ...ownerAndName(target.repo), number: target.number },
+        (data) => {
+          const subject = at(data, "repository.issueOrPullRequest");
+          if (!isRecord(subject))
+            throw new HostError("not_found", "GitHub has no such issue or pull request");
+          return subject["comments"];
+        },
+        { repo: target.repo },
+      );
+      const comments = nodes.map(mapGraphqlComment);
+      if (since === undefined) return comments;
+      // Same meaning as the REST `since` parameter: last updated at or after the time.
+      return comments.filter(
+        (comment) => Date.parse(comment.updatedAt ?? comment.createdAt) >= since,
+      );
+    },
+
+    async get(repo: RepoRef, commentId: string): Promise<GitHubComment | null> {
+      if (!/^[0-9]+$/u.test(commentId)) {
+        throw new HostError("validation", "a GitHub comment id is a decimal number");
+      }
+      let json: unknown;
+      try {
+        json = await api.json({
+          method: "GET",
+          path: `${repoPath(repo)}/issues/comments/${commentId}`,
+          repo,
+        });
+      } catch (err) {
+        if (isHostError(err, "not_found")) return null;
+        throw err;
+      }
+      // The REST answer names the node; GraphQL adds the editor and the minimized flag.
+      const nodeId = optString(json, "node_id", "GitHub response");
+      if (nodeId === undefined) return mapRestComment(json);
+      const data = await api.graphql(NODE_QUERY, { id: nodeId }, { repo });
+      const node = data["node"];
+      // Deleted between the two reads.
+      if (!isRecord(node) || node["body"] === undefined) return null;
+      return mapGraphqlComment(node);
+    },
+  };
+}
