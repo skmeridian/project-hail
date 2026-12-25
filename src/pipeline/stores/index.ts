@@ -1,12 +1,13 @@
 /**
  * The handlers' durable state on Postgres: opt-ins, limit grants, command
- * consent, the verdict log, step budgets, agent runs and shadow commits. Composition code builds all of
- * them with {@link createStateStores}.
+ * consent, the verdict log, step budgets, agent runs, and the commits and
+ * decisions of shadow mode. Composition code builds all of them with {@link createStateStores}.
  */
 import { PgAgentRunStore } from "../../core/agentRunsPg.js";
 import type { Db } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import { PgShadowCommitStore } from "../../core/shadowCommits.js";
+import { PgShadowDecisionStore } from "../../core/shadowDecisions.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import { PgVerdictLog } from "../../core/verdictsPg.js";
 import type { ForgeRegistry } from "../../forge/types.js";
@@ -59,6 +60,8 @@ export interface StateStores {
   readonly runs: PgAgentRunStore;
   /** Where the fix checkout keeps the commit of a shadow run. */
   readonly shadowCommits: PgShadowCommitStore;
+  /** What shadow mode would have decided. */
+  readonly shadowDecisions: PgShadowDecisionStore;
 }
 
 /** Builds every state store over one database. `forges` must be the guarded hosts the handlers get. */
@@ -73,5 +76,6 @@ export function createStateStores(db: Db, forges: ForgeRegistry, fence: WriteFen
     steps: new PgStepLedger(db, options),
     runs: new PgAgentRunStore(db, options),
     shadowCommits: new PgShadowCommitStore(db, options),
+    shadowDecisions: new PgShadowDecisionStore(db, options),
   };
 }

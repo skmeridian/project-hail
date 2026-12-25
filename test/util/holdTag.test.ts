@@ -134,7 +134,11 @@ test("hostile input is read in time that grows with its length, not with its squ
     costOfOneRead(make(64 * n), tag) / costOfOneRead(make(n), tag);
   const slow: string[] = [];
   for (const [what, make] of Object.entries(hostile)) {
-    const ratio = growth(make);
+    // A busy machine can spoil one measurement (509 was seen in CI), but quadratic work is slow every time.
+    let ratio = growth(make);
+    for (let again = 0; again < 2 && ratio >= limit; again += 1) {
+      ratio = Math.min(ratio, growth(make));
+    }
     if (ratio >= limit)
       slow.push(`${what}: 64 times the text took ${ratio.toFixed(0)} times as long`);
   }
