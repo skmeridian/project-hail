@@ -1,0 +1,291 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { platform } from "node:os";
+import path from "node:path";
+
+import type { ConfigEnv } from "../../config/load.js";
+import { configFor } from "../../config/resolve.js";
+import type { HailConfig } from "../../config/types.js";
+import type { Db } from "../../core/db.js";
+import type { WriteFence } from "../../core/ownershipFence.js";
+import { PgScanResultStore } from "../../core/scanResultsPg.js";
+import type { ScanResultStore } from "../../core/scanResultsPg.js";
+import type { Clock, Logger, TwoPhaseResourceTracker } from "../../core/types.js";
+import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
+import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js";
+import { createProcessControl } from "../../runners/process/processControl.js";
+import { gitSafetyFilesUnder } from "../../runners/process/gitSafety.js";
+import { createTreeKiller } from "../../runners/process/tree.js";
+import type { ProcessHost } from "../../runners/types.js";
+import type { SecuritySettings } from "../../security/fromConfig.js";
+import { securitySettingsFromConfig } from "../../security/fromConfig.js";
+import { decidePush } from "../../security/gate.js";
+import type { PushDecision } from "../../security/gate.js";
+import { matchesPath } from "../../security/pathMatch.js";
+import { DEPENDENCY_LOCKFILES, DEPENDENCY_MANIFESTS } from "../../security/riskyChanges.js";
+import { scanDiff } from "../../security/scan.js";
+import { createCommandVulnSource } from "../../security/vuln/commandSource.js";
+import { MirrorCache } from "../../workspace/cache.js";
+import type { Exec } from "../../workspace/exec.js";
+import { NodeExec } from "../../workspace/exec.js";
+import { GitRunner } from "../../workspace/git.js";
+import { readHistory } from "../../workspace/history.js";
+import { GitHost } from "../../workspace/hostGit.js";
+import { KeyedLock } from "../../workspace/lock.js";
+import { GitWorkspaceManager } from "../../workspace/manager.js";
+import { resolveWorkRoot } from "../../workspace/paths.js";
+import { writeScanTree } from "../../workspace/scanTrees.js";
+import type { CommitIdentity, PushPolicy, Workspace } from "../../workspace/types.js";
+import { findAuditProgram, isHostProgram } from "./auditProgram.js";
+import { createAuditRunner } from "./auditRunner.js";
+import type { AuditProcessDeps } from "./auditRunner.js";
+import { scanHead } from "./headScans.js";
+import type { HeadScanRequest, HeadScans, ScanCheckout } from "./headScans.js";
+import { ComposeError } from "./runtime.js";
+
+/** The job a scan runs for: it owns the checkout and the processes, and its signal stops them. */
+export interface ScanJob {
+  readonly threadKey: string;
+  readonly jobId: string;
+  readonly signal: AbortSignal;
+}
+
+/** Answers the outcome of both scans for a pull request's head. */
+export type ScanSource = (pull: PullRequest, job: ScanJob) => Promise<HeadScans>;
+
+/** What {@link composeScans} takes from the composition root. */
+export interface ComposeScansInput {
+  readonly config: HailConfig;
+  readonly db: Db;
+  readonly fence: WriteFence;
+  /** The guarded hosts, the same objects the handlers get. */
+  readonly forges: Pick<ForgeRegistry, "get">;
+  readonly tracker: TwoPhaseResourceTracker;
+  /** The immutable id of a repository, or null when it is not known. */
+  readonly leaseKeyOf: (repo: RepoRef) => string | null;
+  readonly clock: Clock;
+  readonly log: Logger;
+  readonly hostname: string;
+  /** The host's environment. Git and the audit commands each get their own allowlist of it. */
+  readonly env: ConfigEnv;
+  /** The bot, for the git settings of a child process. No commit is made. */
+  readonly identity: CommitIdentity;
+  /** Where checkouts live. Without both roots only remembered results are answered. */
+  readonly roots?: { readonly workRoot: string; readonly hostRoot: string };
+  /** Tests only: other boundaries than the operating system's. */
+  readonly boundaries?: {
+    readonly store?: ScanResultStore;
+    readonly exec?: Exec;
+    readonly host?: ProcessHost;
+  };
+}
+
+const matchesAny = (patterns: readonly string[], file: string): boolean =>
+  patterns.some((pattern) => matchesPath(pattern, file));
+
+/** Nothing is ever pushed from a scan's checkout. This policy would refuse all of it. */
+const NOTHING_LEAVES: PushPolicy = {
+  protectedPaths: ["**"],
+  testPaths: [],
+  harnessPaths: [],
+  lockfiles: [],
+  maxFiles: 0,
+  maxFileBytes: 0,
+  maxChangedLines: 0,
+};
+
+/** The security settings of every configured repository, by slug, checked at start. */
+function settingsBySlug(config: HailConfig): ReadonlyMap<string, SecuritySettings> {
+  const found = new Map<string, SecuritySettings>();
+  for (const [slug, repo] of Object.entries(config.repos)) {
+    let settings: SecuritySettings;
+    try {
+      settings = securitySettingsFromConfig(repo.security);
+    } catch (error) {
+      // The message names a setting and never repeats a value.
+      throw new ComposeError(`repos.${slug}: ${error instanceof Error ? error.message : "error"}`);
+    }
+    const relative = settings.commands.find((spec) => !isHostProgram(spec.command[0] ?? ""));
+    if (relative !== undefined) {
+      throw new ComposeError(
+        `repos.${slug}.security.vulnerabilities.sources: the program of "${relative.id}" is a ` +
+          "relative path, which would name a file of the pull request. Use a program name or an absolute path.",
+      );
+    }
+    found.set(slug, settings);
+  }
+  return found;
+}
+
+type Checkouts = (
+  pull: PullRequest,
+  job: ScanJob,
+  settings: SecuritySettings,
+) => NonNullable<HeadScanRequest["checkout"]>;
+
+async function composeScanCheckouts(
+  input: ComposeScansInput,
+  roots: NonNullable<ComposeScansInput["roots"]>,
+  commands: readonly string[],
+): Promise<Checkouts> {
+  const { clock, log, tracker, forges, env, identity, hostname } = input;
+  const git = new GitRunner({ exec: input.boundaries?.exec ?? new NodeExec(), hostEnv: env });
+  const layout = await resolveWorkRoot(roots.workRoot, roots.hostRoot);
+  const noLock = new KeyedLock(() =>
+    Promise.reject(new Error("no cross-process lock is composed")),
+  );
+  const parts = { git, layout, lock: noLock, tracker, clock, log, host: hostname };
+  const cache = new MirrorCache({ ...parts, policy: { enabled: false, maxAgeMs: 0, ttlMs: 0 } });
+  // A checkout of its own for every scan: no agent has ever run in it.
+  const workspaces = new GitWorkspaceManager({ ...parts, cache, policy: { mode: "ephemeral" } });
+  const hostGit = new GitHost({ git, log, identity, lockfiles: [], pushPolicy: NOTHING_LEAVES });
+  // Found once, before any pull request is checked out, and never inside a checkout.
+  const programs = new Map<string, string>();
+  for (const command of new Set(commands)) {
+    const untrusted = [layout.root, layout.hostRoot];
+    const file = findAuditProgram(command, { env, platform: platform(), untrusted });
+    if (file === null) log.event("scan.program-missing", { program: command });
+    else programs.set(command, file);
+  }
+  const killer = createTreeKiller();
+  const processes: AuditProcessDeps = {
+    host:
+      input.boundaries?.host ??
+      createNodeProcessHost({ killer, hostEnv: env, sweepCwdUnder: [layout.jobs] }),
+    ledger: tracker,
+    hostName: hostname,
+    inspect: (pid) => createProcessControl({ killer }).inspect(pid),
+    log,
+    now: () => clock.now().getTime(),
+    hostEnv: env,
+    platform: platform(),
+    programs,
+  };
+
+  const treesOf = async (
+    workspace: Workspace,
+    base: string,
+    settings: SecuritySettings,
+    signal: AbortSignal,
+  ) => {
+    const local = { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal };
+    // Compared with where the pull request began: a fix that landed on the base since is not its doing.
+    const mergeBase = await git.text(["merge-base", base, workspace.headSha], local);
+    const write = async (name: string, commit: string): Promise<string> => {
+      const directory = path.join(workspace.tempDir, name);
+      const kinds = {
+        isDependencyFile: (file: string) =>
+          matchesAny(DEPENDENCY_LOCKFILES, file) || matchesAny(DEPENDENCY_MANIFESTS, file),
+        isConfigFile: (file: string) => matchesAny(settings.scannerConfigFiles, file),
+      };
+      const at = {
+        git,
+        gitDir: workspace.gitDir,
+        hostTempDir: path.join(workspace.hostDir, "tmp"),
+      };
+      await writeScanTree({ ...at, directory, kinds, signal }, commit, base);
+      return directory;
+    };
+    return {
+      base: await write("scan-base", mergeBase),
+      head: await write("scan-head", workspace.headSha),
+      mergeBase,
+    };
+  };
+
+  return (pull, job, settings) => async (use) => {
+    const { repo } = pull.ref;
+    const { signal, threadKey } = job;
+    const host = forges.get(repo.forgeId);
+    const credentials = await host.identity.gitCredentials(repo);
+    const remoteUrl = host.repo.cloneUrl(repo);
+    const owner = { kind: "job", id: job.jobId } as const;
+    const request = {
+      ...{ repo, threadKey, owner, remoteUrl, signal },
+      ...(credentials === null ? {} : { credentials }),
+      branch: pull.headBranch,
+      headSha: pull.headSha,
+      headRef: pull.headIsFork ? host.repo.prHeadRefspec(pull.ref) : null,
+    };
+    return workspaces.withWorkspace(request, async (workspace) => {
+      const auth = { url: remoteUrl, ...(credentials === null ? {} : { credentials }) };
+      const base = await hostGit.fetchBranch(workspace, pull.baseBranch, auth, signal);
+      const local = { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal };
+      const gitSafety = gitSafetyFilesUnder(path.join(workspace.hostDir, "tmp", "git"), identity);
+      const scratchDir = path.join(workspace.tempDir, "scan");
+      if (settings.commands.length > 0) {
+        await mkdir(gitSafety.hooksDir, { recursive: true });
+        await writeFile(gitSafety.globalConfig, "", "utf8");
+        for (const dir of ["home", "tmp", "cache"]) {
+          await mkdir(path.join(scratchDir, dir), { recursive: true });
+        }
+      }
+      const runner = createAuditRunner(processes, { owner, scratchDir, gitSafety, signal });
+      const checkout: ScanCheckout = {
+        base,
+        history: () => readHistory(git, local, base, workspace.headSha),
+        trees: () => treesOf(workspace, base, settings, signal),
+        sources: settings.commands.map((spec) => createCommandVulnSource(spec, runner)),
+      };
+      return use(checkout);
+    });
+  };
+}
+
+/**
+ * Builds the source of the merge gate's two scan outcomes.
+ *
+ * Invariants:
+ * - Rules, allow-lists and audit commands come from the operator's
+ *   configuration, scanner files from the base branch. A pull request
+ *   chooses none of them.
+ * - A repository that is not configured is `unreadable`.
+ * - A scan runs in a checkout of its own, which the ledger knows before it
+ *   exists and which is gone when the answer is given.
+ * - A worker without a workspace answers from remembered results only.
+ *
+ * @throws {ComposeError} at start, for a security section that cannot be honoured
+ */
+export async function composeScans(input: ComposeScansInput): Promise<ScanSource> {
+  const { config, clock, log, forges } = input;
+  const bySlug = settingsBySlug(config);
+  const store = input.boundaries?.store ?? new PgScanResultStore(input.db, { fence: input.fence });
+  const commands = [...bySlug.values()].flatMap((settings) =>
+    settings.commands.map((spec) => spec.command[0] ?? ""),
+  );
+  const checkouts =
+    input.roots === undefined ? null : await composeScanCheckouts(input, input.roots, commands);
+  return (pull, job) => {
+    const { repo, number } = pull.ref;
+    const found = configFor(config, repo.slug);
+    const settings = found?.forge === repo.forgeId ? bySlug.get(found.slug) : undefined;
+    if (settings === undefined) {
+      const answer = { head: pull.headSha, outcome: "unreadable" } as const;
+      return Promise.resolve({ secrets: answer, vulnerabilities: answer });
+    }
+    return scanHead(
+      { store, clock, log },
+      {
+        ...{ threadKey: job.threadKey, signal: job.signal, settings },
+        ...{ repoId: input.leaseKeyOf(repo), pr: number, head: pull.headSha },
+        baseTip: () => forges.get(repo.forgeId).repo.branchHead(repo, pull.baseBranch),
+        checkout: checkouts?.(pull, job, settings) ?? null,
+      },
+    );
+  };
+}
+
+/**
+ * The check of what Hail is about to push, for the fix role
+ * (`FixSettings.scanPush`): `text` is the pending work commit by commit, and
+ * the rules and allowances are those of the operator's configuration.
+ *
+ * Invariant: it cannot be switched off; `scan_pull_requests` does not touch it.
+ *
+ * @throws {Error} for a security section that cannot be honoured, before anything is pushed
+ */
+export function scanPushFor(
+  section: Parameters<typeof securitySettingsFromConfig>[0],
+): (text: string) => PushDecision {
+  const { secrets } = securitySettingsFromConfig(section);
+  return (text) => decidePush(scanDiff(text, secrets));
+}

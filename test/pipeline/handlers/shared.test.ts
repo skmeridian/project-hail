@@ -140,8 +140,8 @@ test("the next stage is the first enabled one, in the fixed order", () => {
     [
       ["fix", "required", "required", "run.internal-review"],
       ["fix", "advisory", "off", "run.internal-review"],
-      ["fix", "off", "required", "run.external-review"],
-      ["fix", "off", "advisory", "run.external-review"],
+      ["fix", "off", "required", "run.measure"],
+      ["fix", "off", "advisory", "run.measure"],
       ["fix", "off", "off", "run.merge"],
       ["internal", "required", "required", "run.external-review"],
       ["internal", "required", "advisory", "run.external-review"],

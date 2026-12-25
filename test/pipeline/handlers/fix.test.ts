@@ -151,6 +151,18 @@ test("a fix is committed, scanned and pushed by the host, then the thread goes b
   });
 });
 
+test("an unproven fix of the internal review leaves no thread open; the review of the new head decides", async () => {
+  const w = await ready();
+  w.fixCheckouts.observation = { shaOnBranch: true, testExists: true, run: { kind: "not-run" } };
+  w.agents.script(fixed());
+  const outcome = await run(w);
+
+  assert.match(w.posted()[0] ?? "", /F1: claimed fixed, unproven/u);
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"], "and no notice to a person");
+  assert.equal(outcome.followUps?.[0]?.payload["headSha"], w.head());
+  assert.deepEqual(w.host.peekThreads(w.pr), []);
+});
+
 test("the fixer is handed the findings and the starting commit, as data and host values", async () => {
   const w = await ready();
   w.host.addThread(w.pr, { author: MONA, body: "Please rename this." });
@@ -316,6 +328,29 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
 });
 
+type Helper = NonNullable<
+  Extract<FixPushOutcome, { kind: "refused" }>["violations"][number]["helper"]
+>;
+
+test("a refused helper is named with the reason, and a person is told what to do", async () => {
+  const path = "src/routes/a`\n# b.ts";
+  const by = { importedBy: "test/routes.test.ts" };
+  const notice = async (helper: Helper) => {
+    const w = await ready();
+    const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, helper }] };
+    w.agents.script(fixed());
+    const text = JSON.stringify((await run(w)).followUps);
+    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`fix\.allow: \[harness-changes\]`/u);
+    return text;
+  };
+  const only = await notice({ path, basis: "only-tests", ...by });
+  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  const unclear = await notice({ path, basis: "unclear", ...by });
+  assert.match(unclear, /import in `test\/routes\.test\.ts` could not be resolved and may mean/u);
+  assert.match(await notice({ path, basis: "limit" }), /could not be determined/u);
+});
+
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
   const w = await ready();
   w.agents.script(fixed());
@@ -441,6 +476,19 @@ test("the loop governor is asked before every fix round and can park it", async 
   assert.equal(waits[0]?.expiresAt?.getTime(), until.getTime());
 });
 
+test("the fixer is told how many lines it may change, when the governor names a number", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  w.governor.next = { action: "continue", lineAllowance: 137 };
+  await run(w);
+  assert.match(w.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines: 137$/mu);
+
+  const none = await ready();
+  none.agents.script(fixed());
+  await run(none);
+  assert.doesNotMatch(none.agents.calls[0]?.request.prompt ?? "", /^- maxChangedLines/mu);
+});
+
 test("rules decide before the model is called", async (t) => {
   await t.test("a fork is never pushed to: one notice, no run", async () => {
     const w = await ready({ headIsFork: true });
@@ -480,6 +528,29 @@ test("rules decide before the model is called", async (t) => {
     assert.equal(w.agents.calls.length, 0);
     assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
   });
+});
+
+test("the record of a round names a finding the fixer left out, and no size finding", async () => {
+  const w = await ready({
+    findings: [
+      { id: "F1", severity: "BLOCKER", title: "Too large", body: "Split it.", category: "size" },
+      { id: "F2", severity: "MAJOR", title: "Off by one", body: "Stops early." },
+      { id: "F3", severity: "MAJOR", title: "Never closed", body: "Leaks." },
+    ],
+  });
+  const before = w.head();
+  w.agents.script(fixed({ dispositions: [{ finding: "F2", kind: "fixed", sha: COMMIT }] }));
+  await run(w);
+  const row = await w.effects.get(THREAD, "fix-claims", before);
+  const claims = row?.detail?.["claims"] as { claimed: unknown; judged: unknown }[];
+  assert.deepEqual(
+    claims.map(({ claimed, judged }) => [claimed, judged]),
+    [
+      // The claim names no test, so nothing proves it.
+      ["fixed", "unproven"],
+      [null, "unanswered"],
+    ],
+  );
 });
 
 test("after a fix the next job is the first enabled stage", async (t) => {

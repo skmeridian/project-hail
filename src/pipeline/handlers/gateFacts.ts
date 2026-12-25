@@ -21,6 +21,7 @@ import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
+import { describeHolds, holdsInForce } from "./holds.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 
@@ -83,11 +84,8 @@ export interface GateFactSources {
   scans(pr: PullRequest): Promise<{ secrets: ScanInput; vulnerabilities: ScanInput }>;
   /** The budgets covering the thread and whether one of them stops it. */
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
-  /**
-   * Trust of the pull request body by its last editor, with its `Spec:` lines
-   * and the holds written in it. They count together with those in the hold store.
-   */
-  body(pr: PullRequest): Promise<Omit<BodyTrust, "holds"> & Partial<Pick<BodyTrust, "holds">>>;
+  /** Trust of the pull request body by its last editor, with its `Spec:` lines. The gate reads the holds itself. */
+  body(pr: PullRequest): Promise<Omit<BodyTrust, "holds">>;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
   /**
@@ -208,9 +206,8 @@ export interface GateFacts {
  * - Each field carries its own readability; a read that failed is never
  *   replaced by a default.
  * - Verdicts are the ones recorded for exactly the head read here.
- * - Holds are those written in the body, whoever wrote them, and those in
- *   force in the hold store; an unreadable store makes the body trust
- *   unreadable, which the gate treats as held.
+ * - Holds are those in the hold store and those in the description; an unreadable store
+ *   makes the body trust unreadable, which the gate treats as held.
  * - With `earlier`, facts read before in the same job, only what cannot
  *   change for one commit (its files, commits, scans) and the rule waivers are
  *   taken over, and only while the head is the same. All else is read again.
@@ -285,9 +282,13 @@ export async function readGateFacts(
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
           deps.facts.body(pull),
-          deps.holds.active(threadKey),
+          holdsInForce(deps, scope, threadKey, pull),
         ]);
-        return { ...body, holds: [...(body.holds ?? []), ...holds.map((hold) => hold.reason)] };
+        return {
+          ...body,
+          holds: [...holds.byCommand, ...holds.inBody].map(({ reason }) => reason),
+          holdPlaces: describeHolds(holds, scope.settings),
+        };
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
