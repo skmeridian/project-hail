@@ -127,6 +127,8 @@ export function parseUnifiedDiff(diff: string): ParsedDiff {
       oldLeft = Number(hunk[1] ?? "1");
       lineNo = Number(hunk[2] ?? "1");
       newLeft = Number(hunk[3] ?? "1");
+    } else if (line.startsWith("@@")) {
+      complete = false; // a header cut short, or of a kind this parser does not read
     }
   }
   if (oldLeft > 0 || newLeft > 0) complete = false;
