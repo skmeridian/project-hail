@@ -25,6 +25,7 @@ describe("isNamedAfter", () => {
       ["test/index.test.ts", "src/index.ts"],
       ["packages/y/test/b.test.ts", "packages/x/src/b.ts"],
       ["test/a/b.ts", "src/a/b.ts"],
+      ["test/support/clock.test.ts", "test/support/clock.ts"],
       ["test/a/b.test.ts", "src/a/bb.ts"],
     ] as const) {
       assert.ok(!isNamedAfter(test, file), `${test} ${file}`);

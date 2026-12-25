@@ -40,6 +40,7 @@ export const HELPER_SCAN_LIMITS: HelperScanLimits = {
 const IMPORTABLE = /\.(?:[cm]?[jt]sx?|json|vue|svelte|astro|mdx|ya?ml|txt|csv|graphql|html)$/u;
 /** Files whose imports are read. */
 const IMPORTS = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|mdx|html)$/u;
+const SCRIPT = /\.[cm]?[jt]sx?$/u;
 const SETTINGS = /(?:^|\/)(?:package|[jt]sconfig[^/]*)\.json$/u;
 /** Larger product files are bundles; not reading one can only keep a file guarded. */
 const MAX_PRODUCT_FILE = 1024 * 1024;
@@ -61,8 +62,9 @@ class LimitReached extends Error {}
  * Invariants:
  * - Only a resolved import by a file that is no test, or a manifest that
  *   names the file as an entry, shows that a file is product code.
- * - A file that a test of that tree is named after is the subject of that
- *   test, not a helper, unless it exports only data (see `isNamedAfter`).
+ * - The name decides last: a file is the subject of the tests named after it,
+ *   and no helper, only when no other test imports or may import it and it
+ *   exports working code (see `isNamedAfter`, `exportsCode`).
  * - An import that cannot be resolved matters only when it may mean one of
  *   the changed files.
  * - Past a limit no file is cleared: it is listed with the basis `limit`.
@@ -123,18 +125,21 @@ export async function findTestHelpers(
   /** The files with an import that may mean a changed file; a sure one is kept over a possible one. */
   const inTests = new Map<string, { readonly from: string; readonly match: Match }>();
   const inProduct = new Map<string, string>();
+  /** As `inTests`, for the tests named after the changed file. */
+  const inOwnTests: typeof inTests = new Map();
+  /** The changed files that export working code. */
+  const code = new Set<string>();
 
   try {
     const all = parseTree((await run(["ls-tree", "-r", "-l", "-z", tree])).stdout);
     const tests = all.filter(({ path: file }) => IMPORTS.test(file) && isTest(file));
-    const subjects = all.filter(
-      ({ path: file }) => open.has(file) && tests.some((test) => isNamedAfter(test.path, file)),
+    await read(
+      all.filter(({ path: file }) => open.has(file)),
+      (file, text) => {
+        if (SCRIPT.test(file) && exportsCode(text)) code.add(file);
+        return true;
+      },
     );
-    await read(subjects, (file, text) => {
-      if (exportsCode(text)) open.delete(file);
-      return true;
-    });
-    if (open.size === 0) return [];
 
     const settings = new Map<string, string>();
     await read(
@@ -176,14 +181,20 @@ export async function findTestHelpers(
       (from, text) => {
         const imports = readImports(text);
         for (const file of open) {
-          if (inTests.get(file)?.match === "sure") continue;
+          const seen = isNamedAfter(from, file) ? inOwnTests : inTests;
+          if (seen.get(file)?.match === "sure") continue;
           const match = matchOf(resolver, from, imports, file);
-          if (match !== "no") inTests.set(file, { from, match });
+          if (match !== "no") seen.set(file, { from, match });
         }
         return true;
       },
     );
-    for (const file of open) if (!inTests.has(file)) open.delete(file);
+    for (const file of open) {
+      if (inTests.has(file)) continue;
+      const own = inOwnTests.get(file);
+      if (own === undefined || code.has(file)) open.delete(file);
+      else inTests.set(file, own);
+    }
     if (open.size === 0) return [];
     await read(
       product.filter(({ path: file }) => !naming.has(file)),

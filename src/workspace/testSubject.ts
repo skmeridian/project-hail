@@ -20,7 +20,10 @@ const same = (a: readonly string[], b: readonly string[]): boolean => a.join("/"
  * Whether a test is named after a file: the same name beside it, in a
  * `__tests__` folder beside it, or at the mirrored path under a test root,
  * as `src/a/b.ts` and `test/a/b.test.ts`. A test marks itself with `.test`
- * or `.spec`; only in `__tests__` a plain name will do.
+ * or `.spec`; only in `__tests__` a plain name will do. A file that lies
+ * under a test root itself is part of the tests and never a subject.
+ *
+ * The name alone clears nothing: a shared helper may have a test of its own.
  */
 export function isNamedAfter(test: string, file: string): boolean {
   const written = path.posix.basename(test).replace(EXTENSION, "");
@@ -28,6 +31,7 @@ export function isNamedAfter(test: string, file: string): boolean {
   const testDir = foldersOf(test);
   const fileDir = foldersOf(file);
   if (written.replace(MARK, "") !== name) return false;
+  if (fileDir.some((folder) => TEST_ROOT.test(folder))) return false;
   if (!MARK.test(written) && !testDir.includes("__tests__")) return false;
   if (same(testDir, fileDir) || same(testDir, [...fileDir, "__tests__"])) return true;
   return testDir.some((folder, at) => {
