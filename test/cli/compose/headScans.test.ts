@@ -143,6 +143,10 @@ describe("scanHead", () => {
     assert.match(seen, /github-token/u);
     assert.match(seen, /src\/a\.ts/u);
     assert.ok(!seen.includes(SECRET.secret));
+    // Read from the store, as the gate does it: the notice still says where.
+    const stored = await scanHead({ store, clock, log }, requestWith({ checkout: null }));
+    assert.match(stored.secrets.found?.join() ?? "", /^- src\/a\.ts:\d+ \[github-token\] [^,]*$/u);
+    assert.ok(!JSON.stringify(stored).includes(SECRET.secret));
     const allow = [{ path: "src/a.ts", rule: "github-token", reason: "invented" }];
     assert.deepEqual(await ask({ settings: settings({ allow }) }), ["clean", "clean"]);
   });
