@@ -102,8 +102,9 @@ export interface Scene {
  * - An earlier attempt whose outcome is unknown is settled by reading the
  *   comments back: only a comment by the bot's own account id that carries
  *   this head's marker (or heading) counts. Nothing is posted again blind.
- * - In shadow mode the comment is held back and nothing is recorded as
- *   posted, so the review is posted for real once the repository goes live.
+ * - In shadow mode the comment is held back and the effect is recorded
+ *   flagged `shadow`, which never stands for a real post: the review is
+ *   posted for real once the repository goes live.
  */
 export function postReview(
   deps: AgentStepDeps,
