@@ -31,7 +31,7 @@ Whoever has `HAIL_DATABASE_URL` is an operator (see [authorization.md](authoriza
 2. They make a login for each reader: `CREATE ROLE status_alice LOGIN PASSWORD '...' IN ROLE hail_reader;`
 3. The assistant's environment gets `HAIL_READ_DATABASE_URL`, and **not** `HAIL_DATABASE_URL`.
 
-The account sees views without payloads, errors, patches, prompts, comments, findings and names of people. Postgres refuses it everything else. It sees all repositories of the installation.
+The account sees views without payloads, errors, patches, prompts, comments, findings and names of people. Postgres refuses it everything else. Reason codes pass only when they are on the closed list in the file; any other word becomes empty, and the answer says that the reason is not known. External reviewers all appear as `external`, and only the newest verdict among them is shown. It sees all repositories of the installation.
 
 The views hold on to the columns they read. When a later `hail migrate` is refused because of that, an administrator runs `DROP SCHEMA hail_read CASCADE`, migrates, and runs the file again.
 

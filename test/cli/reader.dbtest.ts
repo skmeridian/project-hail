@@ -4,8 +4,11 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 
 import { EXIT_OK, runCli } from "../../src/cli/run.js";
+import { READER_SQL, withCodes } from "../../scripts/reader-codes.js";
 import { connectDb } from "../../src/core/db.js";
 import type { Db } from "../../src/core/db.js";
+import { STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
+import { JOB_NEEDS } from "../../src/core/types/jobs.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 import { testContext } from "./support.js";
@@ -18,7 +21,7 @@ const HIDDEN = `Text that nobody may read. ${MAIL} /home/runner/hail`;
 
 /** The file as shipped, with names of this test run: roles and schemas are shared by the whole server. */
 async function readerSql(role: string, schema: string): Promise<string> {
-  const file = await readFile(new URL("../../deploy/postgres/reader.sql", import.meta.url), "utf8");
+  const file = await readFile(READER_SQL, "utf8");
   return file
     .replaceAll("hail_reader", role)
     .replaceAll("hail_read.", `${schema}.`)
@@ -174,5 +177,91 @@ describe("the reader account", () => {
     assert.deepEqual(limited.pullRequests, full.pullRequests);
     assert.deepEqual([full.access, limited.access, limited.err], ["full", "read-only", ""]);
     assert.match(full.err, /can change everything.*HAIL_READ_DATABASE_URL/u);
+  });
+
+  it("lets no word pass that only looks like a code", async () => {
+    const word = "secret-launch";
+    const key = "octo-org/gadgets#13";
+    const json = JSON.stringify({ kind: word, reason: word, state: word, headSha: word });
+    const blockers = JSON.stringify({
+      ...{ kind: "done", reason: word },
+      blockers: [
+        { id: "checks-green", detail: word },
+        { id: word },
+        { id: "x", detail: "conflict" },
+      ],
+    });
+    const run = (sql: string, ...params: string[]) => scratch.db.query(sql, params);
+    await run(
+      `INSERT INTO thread (thread_key, repo, pr, head_sha) VALUES ($1, 'octo-org/gadgets', 13, $2)`,
+      ...[key, word],
+    );
+    await run(
+      "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ($1, false, now())",
+      key,
+    );
+    await run(
+      `INSERT INTO job (kind, dedupe_key, thread_key, state, payload, outcome, wait_reason, finished_at)
+       VALUES ('run.merge', 'b', $1, 'done', $2::jsonb, $3::jsonb, $4, now()), ($4, 'c', $1, 'done', $2::jsonb, $2::jsonb, $4, now())`,
+      ...[key, json, blockers, word],
+    );
+    await run(
+      `INSERT INTO effect (thread_key, kind, key, state, head, detail)
+       VALUES ($1, 'fix-push', $2, 'confirmed', $2, $3::jsonb)`,
+      ...[key, word, json],
+    );
+    await run(
+      "INSERT INTO thread_wait (thread_key, head, reason, follow_up) VALUES ($1, $2, $2, $3::jsonb)",
+      ...[key, word, json],
+    );
+    await run(
+      `INSERT INTO verdict (id, thread_key, shadow, seq, head_sha, source, verdict, cycle, detail)
+       VALUES (gen_random_uuid(), $1, false, 1, $2, $2, 'pass', 1, '{}')`,
+      ...[key, word],
+    );
+    await run(
+      `INSERT INTO shadow_decision (thread_key, head_sha, commit_sha, outcome, detail, first_at, decided_at)
+       VALUES ($1, $2, $2, 'would-not-merge', $3::jsonb, now(), now())`,
+      ...[key, HEAD, JSON.stringify({ because: [{ reason: word }], onlyIf: [{ reason: word }] })],
+    );
+    await run(
+      `INSERT INTO poll_cursor (repo_key, cursor, revision) VALUES ('octo-org/gadgets', $1::jsonb, 1)`,
+      JSON.stringify({ prs: { 13: { state: word }, [word]: { state: "open" } } }),
+    );
+    for (const view of await names(views, "VIEW")) {
+      const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
+      assert.ok(!text.includes(word), `${view}: ${text}`);
+    }
+    const env = { HAIL_READ_DATABASE_URL: url };
+    for (const flags of [[], ["--json"]]) {
+      const { context, out, err } = testContext({ env, connectDb });
+      const argv = ["status", key, ...flags, "--schema", views];
+      assert.equal(await runCli(argv, context), EXIT_OK, err());
+      assert.match(out(), /The reason is not known to this version of hail status\./u);
+      assert.match(out(), /The branch conflicts/u, "a known code still passes");
+      assert.doesNotMatch(out(), /secret|launch|The required checks passed/u);
+    }
+  });
+
+  it("knows the same codes as hail status, and the steps that Hail has", async () => {
+    const sql = await readFile(READER_SQL, "utf8");
+    assert.equal(sql, withCodes(sql, STATUS_CODES), "run pnpm reader:write");
+    const wrapped = STATUS_CODES.flatMap((code) => [
+      ...[code, `${code}-again`, `${code}-expired`, `${code}-expired-again`, `no-progress-${code}`],
+      ...[`${code}-launch`, `launch-${code}`, `${code}-pending`, `limit-${code}`, `${code} x`],
+    ]);
+    const { rows } = await scratch.db.query<{ code: string; passed: string }>(
+      `SELECT code, ${views}.code(code) AS passed FROM unnest($1::text[]) code`,
+      [wrapped],
+    );
+    assert.equal(rows.length, wrapped.length);
+    for (const { code, passed } of rows) {
+      const { known, sentence } = explainReason(code);
+      assert.equal(passed !== "", known, code);
+      if (known) assert.equal(explainReason(passed).sentence, sentence, code);
+    }
+    const steps = Object.keys(JOB_NEEDS).filter((kind) => kind.startsWith("run."));
+    assert.ok(steps.length > 8);
+    for (const step of steps) assert.ok(sql.includes(`'${step}'`), step);
   });
 });
