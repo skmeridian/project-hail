@@ -24,6 +24,7 @@ import type { HandlerDeps } from "../../src/pipeline/handlers/deps.js";
 import { createStateStores } from "../../src/pipeline/stores/index.js";
 import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { minimal } from "../config/fixtures.js";
+import { PgWorkerPresenceStore } from "../../src/core/workerPresence.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 import { BASE, HEAD, pullJson } from "../forge/github/restFixtures.js";
@@ -211,6 +212,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const job = only(await jobs(), "pr.labeled");
     assert.equal(job.state, "done");
     assert.ok(job.outcome !== null, "a finished job carries its typed outcome");
+    const [seen] = await new PgWorkerPresenceStore(scratch.db).list();
+    assert.ok(seen !== undefined, "the process signed in");
+    assert.deepEqual([seen.mode, seen.alive, seen.endedAt === null], ["once", false, false]);
     const worker = await compose();
     try {
       assert.ok(await worker.deps.optIns.get(THREAD), "the opt-in the router wrote is in Postgres");
