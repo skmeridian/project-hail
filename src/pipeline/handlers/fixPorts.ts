@@ -5,6 +5,7 @@
  */
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import type { SecretLocator } from "../checks/failureText.js";
+import type { ChangeMeasure } from "../limits/sizeTypes.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -82,6 +83,14 @@ export type PreserveOutcome =
   | { readonly kind: "saved"; readonly id: string; readonly bytes: number }
   | { readonly kind: "too-large"; readonly bytes: number };
 
+/** The size of a commit a fixer made. */
+export interface FixMeasure {
+  /** What it changes against the head the round started from. */
+  readonly round: ChangeMeasure;
+  /** The whole pull request with it, measured as before a review: against the merge base with the base branch. */
+  readonly pull: ChangeMeasure;
+}
+
 /**
  * A checkout for a write-profile run. The agent only commits locally (or
  * leaves changes in the tree); every operation here is performed by the
@@ -100,11 +109,10 @@ export interface FixCheckout extends Checkout {
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
   /**
-   * The lines `commit` changes against the starting head, added plus removed,
-   * without what the size limits leave out (lockfiles, excluded paths, files
-   * the base branch marks generated).
+   * Measures `commit`, without what the size limits leave out (lockfiles,
+   * excluded paths, files the base branch marks generated).
    */
-  changedLines(commit: string): Promise<number>;
+  measure(commit: string): Promise<FixMeasure>;
   /**
    * Runs the operator's checks on `commit`, the one a push would send. It
    * changes nothing in the checkout. Can take minutes: facts that guard the

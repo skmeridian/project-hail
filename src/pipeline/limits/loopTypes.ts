@@ -7,6 +7,7 @@ import { DEFAULT_NO_PROGRESS } from "./progress.js";
 import type { NoProgressConfig, Progress, ReviewRound } from "./progress.js";
 import { DEFAULT_SIZE_LIMITS } from "./sizeTypes.js";
 import type {
+  ChangeMeasure,
   FixTotals,
   SizeReading,
   UnmeasuredSize,
@@ -179,11 +180,13 @@ export interface LoopState {
   readonly size: SizeReading;
   /**
    * Set when the round has run and its commit is about to be pushed: only the
-   * two limits on what a fixer pushes are judged then, not whether a round may start.
+   * size limits are judged then, not whether a round may start.
    */
   readonly push?: {
     /** The lines this round changed. */
     readonly changedLines: number;
+    /** The whole pull request as it would be with this commit. */
+    readonly pull: ChangeMeasure;
     /** All pushes of the fixer, this round included. */
     readonly fixes: FixTotals;
   };

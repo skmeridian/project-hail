@@ -18,6 +18,8 @@ export interface GrowthLimit {
   readonly percent: number;
   /** Lines always allowed, so a small pull request is not held to a few lines. */
   readonly floorLines: number;
+  /** The most lines all fixes together may change, however large the pull request is. */
+  readonly maxLines: number;
   readonly action: LimitAction;
 }
 
@@ -113,6 +115,7 @@ export const DEFAULT_SIZE_LIMITS: SizeLimitsConfig = {
     maxGrowth: {
       percent: LIMIT_BOUNDS["fix.max_growth.percent"].default,
       floorLines: LIMIT_BOUNDS["fix.max_growth.floor_lines"].default,
+      maxLines: LIMIT_BOUNDS["fix.max_growth.max_lines"].default,
       action: "stop",
     },
   },

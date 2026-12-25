@@ -211,17 +211,19 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
-      changedLines: async (commit) => {
+      measure: async (commit) => {
         const exclusions = options.sizeExclusionsFor(repo);
-        const facts = await readChangeFacts(
-          git,
-          { ...workspace, headSha: commit },
-          {
-            ...{ baseSha: await baseTip(), since: workspace.headSha, signal },
-            lockfiles: exclusions.lockfiles,
-          },
-        );
-        return measureChange(facts.files, exclusions, facts).changedLines;
+        const { lockfiles } = exclusions;
+        const baseSha = await baseTip();
+        const at = { ...workspace, headSha: commit };
+        const measured = async (since: { readonly since?: string }) => {
+          const facts = await readChangeFacts(git, at, { baseSha, lockfiles, signal, ...since });
+          return measureChange(facts.files, exclusions, facts);
+        };
+        return {
+          round: await measured({ since: workspace.headSha }),
+          pull: await measured({}),
+        };
       },
       runChecks: async (commit) => {
         // Nothing was committed, so nothing would be pushed.

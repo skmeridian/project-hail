@@ -19,6 +19,7 @@ import {
   fixPushFindings,
   lineBounds,
   linesPerRound,
+  pullPushFindings,
   SIZE_CEILING,
 } from "./size.js";
 import { NOT_MEASURED_YET } from "./sizeTypes.js";
@@ -275,20 +276,25 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
 }
 
 /**
- * Whether the commit a fixer made may be pushed, by the two limits on what a
- * fixer pushes. They are judged like the other size limits: `warn` lets it
- * pass, an extension raises the limit, and past the hard ceiling the answer
- * is always `stop`.
+ * Whether the commit a fixer made may be pushed: by the two limits on what a
+ * fixer pushes, and by the limits on the whole pull request, which would
+ * otherwise stop the next step at a commit that is already there. They are
+ * judged like before a round: `warn` lets it pass, an extension raises the
+ * limit, and past the hard ceiling the answer is always `stop`.
  */
 function decidePush(
   state: LoopState,
-  { changedLines, fixes }: NonNullable<LoopState["push"]>,
+  { changedLines, pull, fixes }: NonNullable<LoopState["push"]>,
   config: LoopLimitsConfig,
 ): LoopDecision {
   const grants = new Grants(state);
   const warnings: LoopWarning[] = [];
   const halts: Halt[] = [];
-  for (const finding of fixPushFindings(changedLines, fixes, config.size)) {
+  const findings = [
+    ...fixPushFindings(changedLines, fixes, config.size),
+    ...pullPushFindings(pull, config.size),
+  ];
+  for (const finding of findings) {
     const { limit, action, actual, max } = finding;
     if (action === "warn") {
       warnings.push({ key: `limit.${limit}`, finding });
@@ -342,8 +348,9 @@ function conclude(
  *   no round is left for that review.
  * - No fix starts without room for one more line under the size limits, and
  *   a `continue` for a fix says how many lines it may change.
- * - Before a push (`state.push`) only the limits on what a fixer pushes are
- *   judged: the round has run, so whether it may start is no question any more.
+ * - Before a push (`state.push`) only the size limits are judged, on the commit
+ *   that would be pushed: the round has run, so whether it may start is no
+ *   question any more.
  * - A size finding never routes to a fixer: it stops, parks or warns.
  * - A change that could not be measured never continues: it stops when no
  *   later attempt could measure it, and is otherwise `unmeasured`. The one

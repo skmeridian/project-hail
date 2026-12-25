@@ -160,7 +160,7 @@ describe("composeCheckouts", () => {
     assert.equal(await remoteHead(request.branch), request.headSha);
   });
 
-  it("counts the lines of the round's commit alone, without what the size limits leave out", async () => {
+  it("measures the round's commit alone and the pull request with it, without what the size limits leave out", async () => {
     mode = "shadow";
     const ports = await compose();
     // Lines of the pull request, not of the round.
@@ -171,8 +171,14 @@ describe("composeCheckouts", () => {
       await writeFile(path.join(checkout.cwd, "src", "a.txt"), "one\ntwo\n");
       await writeFile(path.join(checkout.cwd, "src", "made.gen.txt"), "x\n".repeat(40));
       await checkout.commitLeftovers();
-      assert.equal(await checkout.changedLines(await checkout.head()), 3);
-      assert.equal(await checkout.changedLines(request.headSha), 0);
+      const lines = async (commit: string) => {
+        const { round, pull } = await checkout.measure(commit);
+        return [round.changedLines, pull.changedLines];
+      };
+      const [, before = 0] = await lines(request.headSha);
+      assert.ok(before >= 50);
+      assert.deepEqual(await lines(request.headSha), [0, before]);
+      assert.deepEqual(await lines(await checkout.head()), [3, before + 1]);
     });
   });
 

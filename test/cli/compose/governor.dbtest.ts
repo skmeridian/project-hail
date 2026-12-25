@@ -14,6 +14,12 @@ import { PgEffectLedger } from "../../../src/core/effects.js";
 import { TransientError } from "../../../src/core/types.js";
 import type { JsonObject } from "../../../src/core/types.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
+import {
+  DEFAULT_RETENTION_DAYS,
+  retentionRules,
+  runRetention,
+} from "../../../src/core/retention.js";
+import { PgThreadStore } from "../../../src/core/threads.js";
 import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { ForgeRegistry } from "../../../src/forge/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
@@ -205,6 +211,19 @@ describe("composeLoopGovernor", () => {
     const before = s.processes();
     assert.equal(await allowed(), floorLines - 120);
     assert.equal(s.processes(), before, "looked up once");
+
+    // The daily clean-up keeps the figures of an open pull request, however old they are.
+    const { db } = testDb;
+    const threads = new PgThreadStore(db, { fence: unfenced("this test has no ownership lease") });
+    await threads.ensure(THREAD, "octo-org/widgets", 7);
+    await db.query("UPDATE effect SET created_at = now() - interval '900 days'");
+    const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter(({ table }) => table === "effect");
+    const queryable = {
+      query: (sql: string, values?: unknown[]) => db.query(sql, values as SqlParam[]),
+    };
+    const [pruned] = await runRetention(queryable, rules, systemClock);
+    assert.equal(pruned?.status, "done");
+    assert.equal(await allowed(), floorLines - 120);
   });
 
   it("counts the rounds other commits spent, and one extension buys one more", async () => {

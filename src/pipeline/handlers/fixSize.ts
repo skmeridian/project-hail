@@ -56,13 +56,15 @@ export interface JudgedSize {
 }
 
 /**
- * Measures the commit a push would send and asks the governor whether
- * `fix.max_changed_lines_per_round` and `fix.max_growth` allow it, with their
- * configured actions and extensions. The push policy checks the hard ceiling
- * again after this.
+ * Measures the commit a push would send and asks the governor whether the
+ * size limits allow it, with their configured actions and extensions: the two
+ * on fixes, and those on the whole pull request as it would be with this
+ * commit. The push policy checks the hard ceiling of a round again after this.
  *
  * Invariants:
  * - Live and shadow mode ask the same question about the same figure.
+ * - A fix that would take the pull request over a limit is refused here. The
+ *   next step would stop at the same figure, but with the commit pushed.
  * - Asked about a commit that passed the checks, before anything is sent. A
  *   refusal leaves the work to be preserved.
  */
@@ -73,11 +75,13 @@ export async function judgeFixSize(
   commit: string,
 ): Promise<{ readonly stopped: OutcomeWithFollowUps } | JudgedSize> {
   const { ctx, scope, threadKey, startSha, round, pull } = scene;
-  const lines = await checkout.changedLines(commit);
+  const { round: made, pull: whole } = await checkout.measure(commit);
+  const lines = made.changedLines;
   const governed = await governRound(
     deps,
     {
-      ...{ threadKey, headSha: pull.headSha, step: "fix", push: { changedLines: lines } },
+      ...{ threadKey, headSha: pull.headSha, step: "fix" },
+      push: { changedLines: lines, pull: whole },
       ...(startSha === pull.headSha ? {} : { unpushedSha: startSha }),
     },
     ctx.log,

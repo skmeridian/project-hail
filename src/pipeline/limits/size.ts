@@ -1,5 +1,6 @@
 import { clampToBound, LIMIT_BOUNDS } from "../../util/limitBounds.js";
 import type {
+  ChangeMeasure,
   LimitAction,
   SizeEvaluation,
   FixTotals,
@@ -85,7 +86,7 @@ function growthBound(fixes: FixTotals | undefined, config: SizeLimitsConfig): Si
   const percent = clampToBound("fix.max_growth.percent", growth.percent);
   const floor = clampToBound("fix.max_growth.floor_lines", growth.floorLines);
   const allowance = Math.max(floor, Math.ceil((before * percent) / 100));
-  const max = Math.min(SIZE_CEILING["fix.max_growth"], allowance);
+  const max = Math.min(clampToBound("fix.max_growth.max_lines", growth.maxLines), allowance);
   const actual = fixes.changedLinesByFixes;
   const unknown = fixes.changedLinesBefore === null ? { beforeUnknown: true as const } : {};
   return [{ limit: "fix.max_growth", action: growth.action, actual, max, ...unknown }];
@@ -112,6 +113,17 @@ export function fixPushFindings(
     ...over("fix.max_changed_lines_per_round", config.fix.maxChangedLinesPerRound, round),
     ...growthFindings(fixes, config),
   ];
+}
+
+/**
+ * The limits on the whole pull request that a fix would break: with it, the
+ * change would measure `pull`. A limit that only warns is left to the review
+ * of the pushed commit, which names it in that commit's one warning.
+ */
+export function pullPushFindings(pull: ChangeMeasure, config: SizeLimitsConfig): SizeFinding[] {
+  return evaluateSizeLimits({ pr: pull }, config).findings.filter(
+    ({ action }) => action !== "warn",
+  );
 }
 
 /**

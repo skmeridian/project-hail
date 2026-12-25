@@ -452,13 +452,16 @@ test("the loop governor is asked before every fix round and can park it", async 
   const head = w.head();
   w.agents.script(fixed());
   await run(w);
+  const [start, push] = w.governor.questions;
   assert.deepEqual(
-    w.governor.questions,
-    [
-      { threadKey: THREAD, headSha: head, step: "fix" },
-      { threadKey: THREAD, headSha: head, step: "fix", push: { changedLines: 10 } },
-    ],
-    "no counter is passed; the second question is about the push",
+    start,
+    { threadKey: THREAD, headSha: head, step: "fix" },
+    "no counter is passed",
+  );
+  assert.deepEqual(
+    [push?.headSha, push?.step, push?.push?.changedLines, push?.push?.pull.changedLines],
+    [head, "fix", 10, 10],
+    "the second question is about the push",
   );
 
   // The next review finds the same problem at the new head: the governor parks the second round.

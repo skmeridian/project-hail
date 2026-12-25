@@ -8,6 +8,7 @@ import type { SelfIdentity } from "../../core/selfEvents.js";
 import type { Clock, EffectLedger, HoldActor, HoldStore, JobStore } from "../../core/types.js";
 import type { Logger, ThreadStore, WaitStore } from "../../core/types.js";
 import type { ConsentPolicy, ForgeRegistry, IsoTime, RepoRef } from "../../forge/types.js";
+import type { ChangeMeasure } from "../limits/sizeTypes.js";
 import type { MergeStepPorts } from "./gateFacts.js";
 import type { AgentStepPorts } from "./ports.js";
 import type { CommandConsentStore, ConsentContext, ConsentReader } from "../consent/index.js";
@@ -73,10 +74,11 @@ export interface LoopQuestion {
   readonly conflictFiles?: readonly ConflictFile[];
   /**
    * For `fix`: the round has run, and the commit it made changes this many
-   * lines (added plus removed, without what the size limits leave out). The
-   * question is then whether it may be pushed, not whether a round may start.
+   * lines (added plus removed, without what the size limits leave out). With
+   * it, the whole pull request would measure `pull`. The question is then
+   * whether it may be pushed, not whether a round may start.
    */
-  readonly push?: { readonly changedLines: number };
+  readonly push?: { readonly changedLines: number; readonly pull: ChangeMeasure };
 }
 
 /** One file that conflicts when the base branch is merged in. */

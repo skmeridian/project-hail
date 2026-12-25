@@ -55,6 +55,20 @@ const NOT_CONVERGING: Readonly<Record<string, string>> = {
   "findings-not-decreasing": "the number of findings has stopped going down",
 };
 
+/** What the figure of a refused push counts. */
+function refusedFigure(limit: LimitId): string {
+  if (limit === "fix.max_growth") {
+    return "The lines of all fixes on this pull request together, this one included";
+  }
+  if (limit === "pr.max_changed_lines") return "The lines of the whole pull request with this fix";
+  if (limit === "pr.max_files") return "The files of the whole pull request with this fix";
+  if (limit === "file.max_lines") return "The length of a file with this fix";
+  return "The lines this fix changes";
+}
+
+const inFile = ({ finding }: Halt): string =>
+  finding?.path === undefined ? "" : ` in ${quotedPath(finding.path)}`;
+
 function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly first: string[] } {
   const figures = `${halt.actual} against a limit of ${halt.max} (limits.${halt.limit})`;
   if (halt.progress?.reason === "claims-untestable") {
@@ -98,13 +112,9 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       ? " The size of the pull request before the first fix is not known, so only the floor of this limit is allowed."
       : "";
   if (halt.refusedPush === true) {
-    const whose =
-      halt.limit === "fix.max_growth"
-        ? "The lines of all fixes on this pull request together, this one included"
-        : "The lines this fix changes";
     return {
       what: "The fix is over a size limit, so it was not pushed.",
-      why: `${whose}: ${figures}.${floorOnly}`,
+      why: `${refusedFigure(halt.limit)}: ${figures}${inFile(halt)}.${floorOnly}`,
       first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
     };
   }
@@ -116,10 +126,9 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   if (halt.finding !== undefined) {
-    const where = halt.finding.path === undefined ? "" : ` in ${quotedPath(halt.finding.path)}`;
     return {
       what: "The change is over a size limit. A fixer cannot make a change smaller, so none was started.",
-      why: `${figures}${where}.`,
+      why: `${figures}${inFile(halt)}.`,
       first: [
         "Split the change into smaller pull requests.",
         "If the lines are generated, add their path to limits.excluded_paths.",

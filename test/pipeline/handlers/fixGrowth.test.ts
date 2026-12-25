@@ -64,12 +64,13 @@ async function setup(
   });
   const handler = createFixHandler({ ...w.deps, loopGovernor });
   /** A review asks for a change at the head, and the fixer answers with a commit of `lines` lines. */
-  const fix = async (lines: number) => {
+  const fix = async (lines: number, whole = lines) => {
     await w.verdicts.record({
       ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
       detail: verdictDetail("Problems found.", [F1], false),
     });
     w.fixCheckouts.changedLines = lines;
+    w.fixCheckouts.pullLines = whole;
     w.agents.script(fixed);
     return handler(w.context("run.fixer"));
   };
@@ -122,6 +123,44 @@ test("a larger pull request leaves its fixes more room, by its size before the f
   assert.equal((await s.fix(1)).reason, "limit-fix-max-growth");
 });
 
+test("all fixes together have a ceiling, however large the pull request is", async () => {
+  const { maxLines } = SIZE.fix.maxGrowth;
+  const s = await setup(3 * maxLines, {
+    ...DEFAULT_LOOP_LIMITS,
+    size: { ...SIZE, pr: { ...SIZE.pr, maxChangedLines: { max: 20_000, action: "stop" } } },
+  });
+  assert.equal((await s.fix(PER_ROUND)).reason, "fix-pushed");
+  assert.equal((await s.fix(maxLines - PER_ROUND)).reason, "fix-pushed");
+  assert.equal((await s.fix(1)).reason, "limit-fix-max-growth");
+});
+
+test("a fix that takes the pull request over its limit is refused before the push", async () => {
+  const { max } = SIZE.pr.maxChangedLines;
+  const s = await setup(max - 5);
+  assert.equal(
+    (await s.fix(20, max)).reason,
+    "fix-pushed",
+    "it is told 5, and what counts is the result",
+  );
+  const refused = await s.fix(6, max + 1);
+  assert.equal(refused.reason, "limit-pr-max-changed-lines");
+  assert.equal(notices(refused).length, 1);
+  assert.match(
+    JSON.stringify(notices(refused)[0]),
+    /not pushed.*whole pull request with this fix: (\d+) against/u,
+  );
+  assert.equal(sent(s.w), 1);
+  assert.equal(s.w.fixCheckouts.calls.at(-1), "preserve", "the work is kept");
+  s.extend("9001");
+  assert.equal((await s.fix(6, max + 1)).reason, "fix-pushed", "extended");
+});
+
+test("a limit on the whole pull request that only warns lets the fix through", async () => {
+  const pr = { ...SIZE.pr, maxChangedLines: { max: 100, action: "warn" as const } };
+  const s = await setup(90, { ...DEFAULT_LOOP_LIMITS, size: { ...SIZE, pr } });
+  assert.equal((await s.fix(20, 110)).reason, "fix-pushed");
+});
+
 test("the commits of shadow mode are judged by the same rule", async () => {
   const s = await setup(100, DEFAULT_LOOP_LIMITS, { distinctFromFixer: "off" });
   const { w } = s;
@@ -157,7 +196,7 @@ test("the commits of shadow mode are judged by the same rule", async () => {
 });
 
 test("the limit per round follows its action, and an extension raises it once", async () => {
-  const roomy = { percent: 500, floorLines: 5000, action: "stop" } as const;
+  const roomy = { percent: 500, floorLines: 5000, maxLines: 5000, action: "stop" } as const;
   const lines = PER_ROUND + 1;
   for (const [action, reason] of [
     ["stop", "limit-fix-max-changed-lines-per-round"],
