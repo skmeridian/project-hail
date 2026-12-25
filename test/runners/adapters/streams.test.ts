@@ -1,6 +1,7 @@
 /**
- * Recorded-output tests. Every transcript here is invented; only the event
- * shapes follow what each CLI documents.
+ * Recorded-output tests. Every transcript here is invented. The event shapes
+ * of claude-code and codex are those seen in live sessions (2.1.358 and
+ * 0.180.0); the others follow what each CLI documents.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -41,7 +42,12 @@ describe("claude-code output", () => {
       result: answer,
       num_turns: 2,
       total_cost_usd: 0.0123,
-      usage: { input_tokens: 1500, output_tokens: 220, cache_read_input_tokens: 900 },
+      usage: {
+        input_tokens: 4,
+        output_tokens: 220,
+        cache_creation_input_tokens: 596,
+        cache_read_input_tokens: 900,
+      },
     },
   ];
 
@@ -78,6 +84,47 @@ describe("claude-code output", () => {
   it("falls back to the streamed text when the run was cut off before its result event", () => {
     const run = replay(runner, transcript.slice(0, 4));
     assert.equal(run.finalMessage, `Reading the change.${answer}`);
+  });
+
+  it("reads a run with the events a live session adds, and a refused command", () => {
+    const refused = "Permission to use Bash with command npm test has been denied.";
+    const run = replay(runner, [
+      transcript[0],
+      { type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: 1780000000 } },
+      { type: "system", subtype: "thinking_tokens" },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "tool-2", name: "Bash", input: { command: "npm test" } },
+          ],
+        },
+      },
+      { type: "system", subtype: "permission_denied", tool_name: "Bash" },
+      {
+        type: "user",
+        message: {
+          content: [
+            { type: "tool_result", tool_use_id: "tool-2", is_error: true, content: refused },
+          ],
+        },
+      },
+      ...transcript.slice(3),
+    ]);
+    assert.deepEqual(
+      run.events.filter((event) => event.kind === "tool-result"),
+      [{ kind: "tool-result", id: "tool-2", ok: false, output: refused }],
+    );
+    assert.equal(run.finalMessage, answer);
+  });
+
+  it("names an unknown model as the reason, without pausing the runner", () => {
+    const result = "There's an issue with the selected model (example-model). It may not exist.";
+    const stdout = JSON.stringify({ type: "result", is_error: true, result });
+    assert.deepEqual(runner.classify(exit({ stdout })), {
+      class: "failed",
+      detail: "There's an issue with the selected model",
+    });
   });
 
   it("gives no final answer for an errored result", () => {
@@ -208,6 +255,30 @@ describe("codex output", () => {
       inputTokens: 2400,
       outputTokens: 310,
       cachedInputTokens: 1200,
+    });
+  });
+
+  it("reads a run with the items a live session adds", () => {
+    const warning = { id: "item-8", type: "error", message: "Widget notice.", severity: "warning" };
+    const call = { id: "item-9", type: "tool_call", tool: "exec" };
+    const run = replay(runner, [
+      ...transcript.slice(0, 3),
+      { type: "item.completed", item: warning },
+      { type: "item.started", item: call },
+      { type: "item.completed", item: call },
+      ...transcript.slice(3),
+    ]);
+    assert.equal(run.finalMessage, answer);
+    assert.ok(!kinds(run.events).includes("error"));
+  });
+
+  it("names an unknown model as the reason, without pausing the runner", () => {
+    const message =
+      "The 'example-model' model is not supported when using Codex with this account.";
+    const stdout = JSON.stringify({ type: "turn.failed", error: { message } });
+    assert.deepEqual(runner.classify(exit({ stdout })), {
+      class: "failed",
+      detail: "The 'example-model' model is not supported",
     });
   });
 
