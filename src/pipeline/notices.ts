@@ -9,6 +9,7 @@ export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
   "limit-warning",
   "merged",
   "resumed",
+  "work-lost",
 ];
 
 /**

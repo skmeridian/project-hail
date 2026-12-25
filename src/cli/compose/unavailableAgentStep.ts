@@ -10,7 +10,7 @@ export class AgentStepUnavailableError extends Error {
 
 /**
  * Stand-in for the agent-step ports on a worker that takes no agent jobs. The
- * verdict log and the step counters are real.
+ * verdict log, the step counters and the reading of pauses are real.
  *
  * Invariant: no agent runs and no model is called through it, and that is
  * never silent. The settings throw: null would mean "this repository wants no
@@ -20,6 +20,7 @@ export class AgentStepUnavailableError extends Error {
 export function unavailableAgentStep(
   hostName: string,
   stores: Pick<AgentStepPorts, "verdicts" | "steps">,
+  pauses: Pick<AgentStepPorts["breakers"], "listOpen">,
 ): AgentStepPorts {
   const refuse = (port: string) => (): Promise<never> =>
     Promise.reject(new AgentStepUnavailableError(port));
@@ -32,7 +33,10 @@ export function unavailableAgentStep(
     instructionsFor: refuse("instructions"),
     ...stores,
     budget: { reserve: refuse("budget"), settle: refuse("budget"), release: refuse("budget") },
-    breakers: { listOpen: refuse("breakers"), open: refuse("breakers"), close: refuse("breakers") },
+    breakers: {
+      listOpen: (now, subject) => pauses.listOpen(now, subject),
+      ...{ open: refuse("breakers"), close: refuse("breakers") },
+    },
     runners: { get: () => undefined, ids: () => [] },
     runnerAuth: refuseNow("runner credentials"),
     onExhaustion: refuse("exhaustion"),

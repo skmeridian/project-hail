@@ -383,9 +383,9 @@ How long finished rows are kept in the database. All are durations.
 | `lookback` | `24h`   | A pull request Hail has never seen is looked at only when it changed within this time.                                |
 | `settle`   | `2m`    | Leave a pull request alone for this long after it last changed.                                                       |
 
-A pull request counts as lost only when no job, wait, hold or notice carries it and its loop is not finished at this commit. Hail plans it once per commit, without posting anything, and logs `reconcile.planned`. If the work is lost again at the same commit, Hail posts one notice and logs `reconcile.lost-again`. Both are counted in `hail_reconcile_total`; a number that grows points to webhooks that do not arrive or to a defect.
+A pull request counts as lost only when no job, wait, hold, pause or notice carries it and no step has run at this commit. One that waits for something outside after a step ran is not lost. Hail plans it once per commit, without posting anything, and logs `reconcile.planned`. If the work is lost again at the same commit, Hail posts one notice, which says what it would do next, and logs `reconcile.lost-again`. The notice stops nothing: later events go on as usual. Both are counted in `hail_reconcile_total`; a number that grows points to webhooks that do not arrive or to a defect.
 
-One run plans at most 10 pull requests per repository, those with the latest activity first, and `reconcile.done` says how many it left for the next run. Each then passes the same limits and budgets as any other work.
+One run plans at most 10 pull requests per repository, those longest without activity first, and `reconcile.done` says how many it left for the next run. Each planned one then passes the same limits and budgets as any other work. Each pull request that is left alone although no job and no wait carries it has a line `reconcile.skipped-pr` with the reason: `handled` (a step ran at this commit), `stopped`, `finished`, `held`, `paused`, `no-consent`, `settling`, `too-old`, `told` (its work was lost twice), `unreadable` or `left`. A label that was taken off, a hold and, where consent is given by command, `bot:off` stay in force at a new commit; a stop that was announced holds for its commit only.
 
 ## `notices`
 

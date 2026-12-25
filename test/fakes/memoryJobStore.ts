@@ -105,6 +105,18 @@ export class MemoryJobStore implements JobStore {
     return this.settle(() => this.insert(job));
   }
 
+  enqueueIfIdle(job: NewJob, seen: string | null): Promise<boolean> {
+    return this.settle(() => {
+      const moved = this.rows.some(
+        ({ id, state, threadKey }) =>
+          threadKey === job.threadKey &&
+          (state === "queued" || state === "claimed" || Number(id) > Number(seen ?? "0")),
+      );
+      if (!moved) this.insert(job);
+      return !moved;
+    });
+  }
+
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult> {
     return this.settle(() => this.insert({ ...job, availableAt }));
   }

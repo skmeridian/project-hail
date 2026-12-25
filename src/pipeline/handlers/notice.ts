@@ -39,7 +39,8 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
-  "work-lost": "Hail lost its work on this pull request twice and stopped.",
+  "work-lost":
+    "Hail lost its work on this pull request twice and does not start it again by itself.",
   merged: "The pull request was merged.",
   resumed: "The pause that had stopped this pull request was ended.",
 };
@@ -55,13 +56,13 @@ function text(payload: JsonObject, key: string): string | null {
 
 /** What a person can do. At a limit the reason says it: a plain retry would only reach the limit again. */
 function actionsFor(kind: NoticeKind, retry: string): readonly string[] {
+  const again = `Comment ${retry} to try again at this commit, or push a new commit.`;
+  // Without the operator the next attempt is likely to end the same way.
+  if (kind === "work-lost") return [again, `Operator: look for ${LOST_AGAIN_EVENT} in Hail's log.`];
   if (INFORMATIONAL_NOTICES.includes(kind)) return [];
   if (kind === "limit-reached" || kind === "limit-parked") {
     return ["Take one of the steps named in the reason above."];
   }
-  const again = `Comment ${retry} to try again at this commit, or push a new commit.`;
-  // Without the operator the next attempt is likely to end the same way.
-  if (kind === "work-lost") return [again, `Operator: look for ${LOST_AGAIN_EVENT} in Hail's log.`];
   return [again];
 }
 

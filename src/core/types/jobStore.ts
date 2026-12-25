@@ -152,6 +152,16 @@ export interface JobStore {
   /** Enqueues one job, or merges it into the queued row with the same dedupe key. */
   enqueue(job: NewJob): Promise<EnqueueResult>;
 
+  /**
+   * Enqueues a job only while nothing has happened on its thread since the
+   * caller looked: no job of the thread is queued or claimed, and none is
+   * newer than `seen`, the id of the newest one the caller read (null for
+   * none). Both are checked in the transaction that inserts, so a job that
+   * was queued, claimed and finished in between is noticed too.
+   * @returns false when it was refused; nothing is stored then.
+   */
+  enqueueIfIdle(job: NewJob, seen: string | null): Promise<boolean>;
+
   /** Like {@link enqueue}, claimable no earlier than `availableAt`. */
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult>;
 

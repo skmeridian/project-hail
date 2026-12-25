@@ -1,6 +1,8 @@
 import { assertCoverage } from "../../core/coverage.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { NewJob } from "../../core/types.js";
+import { errorText } from "../../core/retry.js";
+import { classifyError } from "../../core/types.js";
+import type { Job, NewJob } from "../../core/types.js";
 import { repoRefFromKey, threadKeyFor } from "../../forge/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -12,9 +14,17 @@ import { isDone, recordFact, standingRow } from "./effect.js";
 import { finishedAt } from "./finished.js";
 import { holdsInForce } from "./holds.js";
 import type { HandlerFactory } from "./registry.js";
+import { WORK_KINDS } from "./route.js";
+import { firstStage } from "./stages.js";
 
 /** Log event of a job this handler ended without looking at the repository. */
 const SKIPPED = "reconcile.skipped";
+/**
+ * Log event of one pull request that was left alone, with the reason. Not
+ * written for one that a job or a wait carries, or that is not opted in: that
+ * line would come every hour for each healthy pull request.
+ */
+export const LEFT_ALONE_EVENT = "reconcile.skipped-pr";
 /** Log event of a pull request nobody worked on, which was handed to the router. */
 export const PLANNED_EVENT = "reconcile.planned";
 /** Log event of a pull request whose work was lost again after {@link PLANNED_EVENT}. The notice names it. */
@@ -29,9 +39,40 @@ export const RECONCILE_EFFECT = "reconcile-planned";
  */
 export const RECONCILE_PER_RUN = 10;
 
-/** What {@link lookAt} found, and what it counts as in the closing log line. */
-type Finding =
-  "carried" | "settling" | "not-ours" | "held" | "no-consent" | "planned" | "lost" | "left";
+/**
+ * Why a pull request was left alone: the codes of {@link LEFT_ALONE_EVENT}.
+ * `carried` and `not-ours` have no line.
+ *
+ * - `handled`: a step ran at this commit and ended. What it waits for comes
+ *   from outside, or it needs no more steps.
+ * - `told`: its work was lost twice at this commit and a notice said so.
+ */
+type LeftAlone =
+  | "carried"
+  | "not-ours"
+  | "too-old"
+  | "settling"
+  | "stopped"
+  | "finished"
+  | "handled"
+  | "paused"
+  | "held"
+  | "no-consent"
+  | "told"
+  | "unreadable"
+  | "left";
+/** What the run found or did, and what it counts as in the closing log line. */
+type Finding = LeftAlone | "planned" | "lost";
+/** Findings without a line of their own: these are at work, not Hail's, or logged as what they are. */
+const NO_LINE: readonly Finding[] = ["carried", "not-ours", "planned", "lost"];
+
+/** The step the router starts a commit with, in words for a person. */
+const STARTS_WITH: Readonly<Record<ReturnType<typeof firstStage>, string>> = {
+  "run.internal-review": "the internal review",
+  "run.measure": "the external review",
+  "run.external-review": "the external review",
+  "run.merge": "the check whether it may merge",
+};
 
 /**
  * The event that has the router look at one pull request again: the kind and
@@ -46,30 +87,75 @@ function lookAgain(threadKey: string, headSha: string): NewJob {
   };
 }
 
-/** Whether a job, a wait, a notice that stands or a finished loop carries the pull request at its head. */
-async function carried(
+/** What one read of the database says about a pull request at its head. */
+interface Standing {
+  /** Null: nothing carries it, and nothing speaks against planning it. */
+  readonly against: LeftAlone | null;
+  /** The newest job of the thread at that moment; what is planned must find no newer one. */
+  readonly newest: string | null;
+}
+
+/**
+ * Whether a step ran at this commit and ended by itself.
+ *
+ * A pull request may wait for something outside that no wait names, and then
+ * looks like a loss without being one. So any step that came to its end counts
+ * as handled. An event does not: it can end without a step, and one that was
+ * superseded did not do its work. Job rows are kept for a time only; a verdict
+ * at the commit outlives them.
+ */
+async function stepRan(
   deps: HandlerDeps,
-  scope: Pick<Scope, "host" | "repo">,
   threadKey: string,
   head: string,
-  settled: Date,
+  jobs: readonly Job[],
 ): Promise<boolean> {
+  const ran = jobs.some(
+    ({ kind, state, outcome, payload }) =>
+      WORK_KINDS.includes(kind) &&
+      (state === "done" || state === "failed") &&
+      outcome?.kind !== "superseded" &&
+      payload["headSha"] === head,
+  );
+  if (ran) return true;
+  const verdicts = await deps.agentStep.verdicts.history(threadKey);
+  return verdicts.some(({ headSha }) => headSha === head);
+}
+
+async function standingOf(
+  deps: HandlerDeps,
+  scope: Pick<Scope, "host" | "repo" | "settings">,
+  pr: PullRequest,
+  settled: Date,
+): Promise<Standing> {
+  const threadKey = threadKeyFor(pr.ref, deps.forges.defaultForgeId);
+  const head = pr.headSha;
   // The jobs first: a step that ends in between has stored its wait or its notice before its job is gone.
-  const live = () => deps.jobs.list({ threadKey, states: ["queued", "claimed"] });
-  const jobs = await live();
+  const jobs = await deps.jobs.list({ threadKey, limit: 1_000 });
+  const newest = jobs[0]?.id ?? null;
+  const found = (against: LeftAlone | null): Standing => ({ against, newest });
   const waits = await deps.waits.list(threadKey);
   const notice = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
   const terminal = await isDone(deps, scope, notice);
   const report = assertCoverage({
-    ...{ threads: [{ threadKey, head }], jobs, waits },
+    threads: [{ threadKey, head }],
+    ...{ jobs: jobs.filter(({ state }) => state === "queued" || state === "claimed"), waits },
     notices: terminal ? [{ threadKey, head, terminal: true }] : [],
     // A wait that just ran out belongs to the worker that takes it.
     now: settled,
   });
-  if (report.threads[0]?.state !== "uncovered") return true;
-  if (await finishedAt(deps, scope, threadKey, head)) return true;
-  // And once more: a wait that was handed over between the reads is a job now.
-  return (await live()).length > 0;
+  const state = report.threads[0]?.state;
+  if (state !== "uncovered") return found(state === "notice" ? "stopped" : "carried");
+  if (await finishedAt(deps, scope, threadKey, head)) return found("finished");
+  // Without an opt-in in this mode nothing that ran here counts: the label was off, or it was shadow mode.
+  const optedIn = (await deps.optIns.get(threadKey)) !== null;
+  if (optedIn && (await stepRan(deps, threadKey, head, jobs))) return found("handled");
+  const subject = { threadKey, repo: scope.repo.slug };
+  const pauses = await deps.agentStep.breakers.listOpen(deps.clock.now(), subject);
+  // A pause of one runner is no reason: another may take the step.
+  if (pauses.some((pause) => pause.scope !== "runner")) return found("paused");
+  const holds = await holdsInForce(deps, scope, threadKey, pr);
+  return found(holds.byCommand.length + holds.inBody.length > 0 ? "held" : null);
 }
 
 /**
@@ -81,23 +167,32 @@ async function carried(
  * - It decides no step. Consent, the loop limits and the next stage stay the
  *   router's, and consent and the holds are read before anything is planned.
  * - A pull request with a queued or running job, a wait that has not run out,
- *   a hold, a stop that was announced at this commit or a loop that is
- *   finished there is left alone. In doubt it is too: an unreadable consent
- *   plans nothing, and the next run looks again.
+ *   a hold, a pause, a stop that was announced at this commit, a step that ran
+ *   there or a loop that is finished there is left alone. In doubt it is too:
+ *   what cannot be read plans nothing, and the next run looks again. One that
+ *   cannot be read does not keep the others from being looked at.
+ * - A person may stop a pull request while the list is worked through. So
+ *   those to be planned are read again from the code host at the end, and the
+ *   stops and holds in the database after that, right before anything is
+ *   written. The router reads consent and the stop once more.
+ * - The job is stored only while no other one of the pull request is queued,
+ *   running or newer than those that were read (`enqueueIfIdle`).
  * - A commit is planned once. When it is without work again after that, the
- *   loss is no accident: one notice says so and hands the pull request to a
- *   person. A new commit, or a trusted retry, starts afresh.
+ *   loss is no accident: one notice says so. It informs and stops nothing, so
+ *   an event of the pull request goes on as usual. A new commit, or a trusted
+ *   retry, starts afresh.
  * - Safe to run late, twice or beside an event: the job it queues has the key
  *   of an ordinary event, and a retried job repeats its own plan and does not
  *   take it for an earlier one.
- * - One run plans at most {@link RECONCILE_PER_RUN}, the latest activity
- *   first, and logs how many it left. Each plan then passes the same limits
+ * - One run plans at most {@link RECONCILE_PER_RUN}, the longest without
+ *   activity first, so that none starves, and logs how many it left. Each plan then passes the same limits
  *   and budgets as the work an event starts.
  * - A pull request Hail knows is looked at however old it is, one it has
  *   never seen only within `reconcile.lookback`. A closing that was lost is
  *   the task `threads.unseen`'s.
  * - Every plan and every second loss is logged and counted: each is a lost
- *   event or a defect.
+ *   event or a defect. Whoever is left alone for another reason than a job or
+ *   a wait has a line with that reason.
  */
 export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
   const { defaultForgeId } = deps.forges;
@@ -116,7 +211,7 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
   const { consent } = settings;
   const label = consent.mode === "label" ? consent.label.toLowerCase() : null;
   const host = deps.forges.get(repo.forgeId);
-  const scope = { host, repo };
+  const scope = { host, repo, settings };
   if (writeModeOf(host, repo) === "off") {
     return ignore(ctx, SKIPPED, "writes-off", "writes are off for this repository");
   }
@@ -124,55 +219,103 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
   const settled = new Date(now.getTime() - settleMs);
   const followUps: NewJob[] = [];
 
-  const lookAt = async (pr: PullRequest): Promise<Finding> => {
-    const threadKey = threadKeyFor(pr.ref, defaultForgeId);
-    const head = pr.headSha;
+  const keyOf = (pr: PullRequest): string => threadKeyFor(pr.ref, defaultForgeId);
+  const consented = async (pr: PullRequest): Promise<boolean> =>
+    (await deps.readConsent(pr.ref)).granted;
+
+  const toPlan: PullRequest[] = [];
+  /** A first look at one pull request of the list. Null: nothing carries it, and it is in `toPlan`. */
+  const lookAt = async (pr: PullRequest): Promise<LeftAlone | null> => {
     const updated = Date.parse(pr.updatedAt);
     if (updated > settled.getTime()) return "settling"; // Its own event may still be on the way.
-    if ((await deps.optIns.get(threadKey)) === null) {
+    if ((await deps.optIns.get(keyOf(pr))) === null) {
       const opted = label === null || pr.labels.some((name) => name.toLowerCase() === label);
-      if (!opted || updated < now.getTime() - lookbackMs) return "not-ours";
+      if (!opted) return "not-ours";
+      if (updated < now.getTime() - lookbackMs) return "too-old";
     }
-    const key = { threadKey, kind: RECONCILE_EFFECT, key: head, head };
-    const row = await standingRow(deps, scope, key);
-    if (await carried(deps, scope, threadKey, head, settled)) return "carried";
-    const holds = await holdsInForce(deps, { settings }, threadKey, pr);
-    if (holds.byCommand.length + holds.inBody.length > 0) return "held";
-    if (followUps.length >= RECONCILE_PER_RUN) return "left";
-    if (!(await deps.readConsent(pr.ref)).granted) return "no-consent";
+    const { against } = await standingOf(deps, scope, pr, settled);
+    if (against !== null) return against;
+    if (toPlan.length >= RECONCILE_PER_RUN) return "left";
+    if (!(await consented(pr))) return "no-consent";
+    toPlan.push(pr);
+    return null;
+  };
 
-    const jobId = row?.detail?.["jobId"];
-    if (row === null || jobId === ctx.job.id) {
+  /** Plans one pull request, or tells that its work was lost again. Reads the database only. */
+  const act = async (pr: PullRequest): Promise<Finding> => {
+    const [threadKey, head] = [keyOf(pr), pr.headSha];
+    const key = { threadKey, kind: RECONCILE_EFFECT, key: head, head };
+    const mine = { at: now.toISOString(), jobId: ctx.job.id };
+    const row = await standingRow(deps, scope, key);
+    const { against, newest } = await standingOf(deps, scope, pr, settled);
+    if (against !== null) return against;
+
+    if (row === null || row.detail?.["jobId"] === ctx.job.id) {
       // The router's own first write. It also settles whose key this is after a rename.
       await deps.threads.ensure(threadKey, repo.slug, pr.ref.number, pr.ref.repo.id);
-      await recordFact(deps, scope, key, { at: now.toISOString(), jobId: ctx.job.id });
+      // Recorded only when it was stored: a plan that was not made is no first loss.
+      if (!(await deps.jobs.enqueueIfIdle(lookAgain(threadKey, head), newest))) return "carried";
+      await recordFact(deps, scope, key, mine);
       deps.metrics.inc("hail_reconcile_total", { result: "planned" });
       ctx.log.event(PLANNED_EVENT, { thread_key: threadKey, head });
-      followUps.push(lookAgain(threadKey, head));
       return "planned";
     }
     const planned = row.detail?.["at"];
     const at = typeof planned === "string" ? Date.parse(planned) : Number.NaN;
     if (at > settled.getTime()) return "settling";
+    const toldKey = { ...key, key: `${head}:told` };
+    const told = await standingRow(deps, scope, toldKey);
+    if (told !== null && told.detail?.["jobId"] !== ctx.job.id) return "told";
+    await recordFact(deps, scope, toldKey, mine);
     deps.metrics.inc("hail_reconcile_total", { result: "lost-again" });
     ctx.log.event(LOST_AGAIN_EVENT, { thread_key: threadKey, head });
-    const detail = `Hail found nothing working on this commit, started it again, and the work was lost a second time. This points to a defect in Hail or to its worker being stopped, not to the pull request.`;
+    const detail = `Hail found nothing working on this commit, started it again, and the work was lost a second time. This points to a defect in Hail or to its worker being stopped, not to the pull request. Hail would now start this commit from the beginning, with ${STARTS_WITH[firstStage(deps.stages(repo))]}, but does not, so that it does not go in circles. This stops nothing: a review, a check or a comment goes on as usual.`;
     followUps.push(noticeJob(threadKey, { kind: "work-lost", reason: "lost-again", head, detail }));
     return "lost";
   };
 
   const counts: Partial<Record<Finding, number>> = {};
   const open = await host.prs.list(repo, { state: "open" });
-  // The latest activity first: that is where somebody waits for an answer.
-  const byActivity = [...open].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  for (const pr of byActivity) {
-    const found = await lookAt(pr);
+  const byActivity = [...open].sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
+  const count = (pr: PullRequest, found: Finding): void => {
     counts[found] = (counts[found] ?? 0) + 1;
+    if (NO_LINE.includes(found)) return;
+    ctx.log.event(LEFT_ALONE_EVENT, { thread_key: keyOf(pr), head: pr.headSha, reason: found });
+  };
+  /** Looks at one pull request. What cannot be read passes over that one only. */
+  const guarded = async <T>(pr: PullRequest, look: () => Promise<T>): Promise<T | "unreadable"> => {
+    try {
+      return await look();
+    } catch (error) {
+      // These concern the job and not the pull request: the next one would meet the same.
+      const { retryClass } = classifyError(error);
+      if (["lease-lost", "rate-limited", "paused"].includes(retryClass)) throw error;
+      ctx.log.event("reconcile.unreadable", { thread_key: keyOf(pr), error: errorText(error) });
+      return "unreadable";
+    }
+  };
+  for (const pr of byActivity) {
+    const found = await guarded(pr, () => lookAt(pr));
+    if (found !== null) count(pr, found);
   }
+  // Every call to the code host comes before the first `act`, so that none lies between the last
+  // read of a hold or a stop and the write that ignores it.
+  const last: PullRequest[] = [];
+  for (const seen of toPlan) {
+    const found = await guarded(seen, async () => {
+      const pr = await host.prs.get(seen.ref);
+      if (pr.state !== "open" || pr.headSha !== seen.headSha) return "settling";
+      if (!(await consented(pr))) return "no-consent";
+      last.push(pr);
+      return null;
+    });
+    if (found !== null) count(seen, found);
+  }
+  for (const pr of last) count(pr, await guarded(pr, () => act(pr)));
   ctx.log.event("reconcile.done", { open: open.length, ...counts });
   const outcome: OutcomeWithFollowUps = {
     kind: "done",
-    reason: followUps.length > 0 ? "work-was-lost" : "all-carried",
+    reason: (counts.planned ?? 0) + (counts.lost ?? 0) > 0 ? "work-was-lost" : "all-carried",
     summary: `${String(counts.planned ?? 0)} pull request(s) planned again, ${String(counts.lost ?? 0)} told that the work was lost again, ${String(counts.left ?? 0)} left for the next run`,
     followUps,
   };

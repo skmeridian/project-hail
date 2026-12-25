@@ -265,8 +265,12 @@ export interface HandlerDeps {
    * fact a handler acts on is read from it, fresh.
    */
   readonly forges: ForgeRegistry;
-  /** Queue reads and the supersede of queued work; never `enqueue` (see above). */
-  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued">;
+  /**
+   * Queue reads and the supersede of queued work; never `enqueue` (see above).
+   * `enqueueIfIdle` is for `reconcile.repo` alone, which must know whether the
+   * job was taken before it records that a commit was planned.
+   */
+  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued" | "enqueueIfIdle">;
   readonly threads: ThreadStore;
   /** Idempotency of every side effect. Forge writes go through `effect()`, never `effects.once` directly. */
   readonly effects: EffectLedger;

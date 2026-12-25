@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { NewJob } from "../../../src/core/types.js";
+import type { NewBreaker, NewJob } from "../../../src/core/types.js";
 import { repoKeyFor } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import { FINISHED_EFFECT, markFinished } from "../../../src/pipeline/handlers/finished.js";
 import { MERGE_EFFECT, READY_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { RECONCILE_EFFECT, RECONCILE_PER_RUN } from "../../../src/pipeline/handlers/reconcile.js";
@@ -44,6 +45,9 @@ function scene(options: HarnessOptions = {}) {
 
 const kinds = ({ queued }: RunReport): string[] => queued.map(({ kind }) => kind);
 const events = (h: Harness, name: string) => h.log.events.filter((entry) => entry.name === name);
+/** The lines about pull requests that were left alone: whose and why. */
+const leftAlone = (h: Harness) =>
+  events(h, "reconcile.skipped-pr").map(({ fields }) => [fields["thread_key"], fields["reason"]]);
 
 describe("reconcile.repo", () => {
   it("hands a pull request nobody works on to the router, once, by the key of an event", async () => {
@@ -94,9 +98,12 @@ describe("reconcile.repo", () => {
     assert.equal(posted.length, 1);
     assert.match(posted[0] ?? "", /bot:retry/u);
     assert.match(posted[0] ?? "", /reconcile\.lost-again/u);
+    assert.match(posted[0] ?? "", /would now start this commit .* with the internal review,/u);
+    assert.equal(await h.effects.has(key, TERMINAL_NOTICE_EFFECT, pr.headSha), false, "no stop");
 
     await lose();
-    assert.deepEqual((await look()).queued, [], "a person has the next move");
+    assert.deepEqual((await look()).queued, [], "told once");
+    assert.deepEqual(leftAlone(h).at(-1), [key, "told"]);
 
     const target = { kind: "pr" as const, ...pr.ref };
     const retry = h.host.addComment(target, { id: "u-mona", login: "mona" }, "bot:retry");
@@ -145,6 +152,17 @@ describe("reconcile.repo", () => {
   });
 
   it("leaves alone what is carried, on hold, finished or not opted in", async () => {
+    /** The reason in the log line, for those that are not simply at work. */
+    const reasons: Record<string, string> = {
+      "a notice at this commit": "stopped",
+      "a hold by command": "held",
+      "a hold in the description": "held",
+      "a merge the code host still has to show": "finished",
+      "a requested auto-merge": "finished",
+      "ready for a person": "finished",
+      "a finished loop": "finished",
+      "the label is gone": "no-consent",
+    };
     const cases: Record<string, (s: ReturnType<typeof scene>) => Promise<unknown>> = {
       "a queued step": ({ h, pr }) => h.store.enqueue(h.jobFor("run.fixer", pr.ref)),
       "a queued event": ({ h, pr }) => h.store.enqueue(h.jobFor("comment", pr.ref)),
@@ -201,9 +219,180 @@ describe("reconcile.repo", () => {
       assert.equal(job.outcome?.reason, "all-carried", name);
       assert.equal(queued.length, before, name);
       assert.deepEqual(s.h.metrics, [], name);
+      const reason = reasons[name];
+      assert.deepEqual(
+        leftAlone(s.h),
+        reason === undefined ? [] : [[s.key, reason]],
+        `${name}: one line with the reason, and none for work under way`,
+      );
     }
     // A control: the same scene with nothing prepared is planned.
     assert.deepEqual(kinds(await scene().look()), ["pr.synchronize"]);
+  });
+
+  it("never calls it a loss when a step ran and waits for something that no wait names", async () => {
+    const { h, pr, key, look, lose } = scene();
+    await h.run(h.jobFor("pr.opened", pr.ref));
+    await h.store.supersedeQueued(key, "test", ["run.internal-review"]);
+    await h.store.enqueue(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+    const step = await h.store.claim({ workerId: "host-b:1:g1", includeKinds: ["run.merge"] });
+    assert.ok(step);
+    await h.store.finish(step.lease, { kind: "done", summary: "waits for somebody else" });
+    for (let run = 0; run < 5; run += 1) {
+      await lose();
+      assert.deepEqual((await look()).queued, [], `run ${String(run)}`);
+      assert.deepEqual(leftAlone(h).at(-1), [key, "handled"]);
+    }
+    assert.deepEqual(h.metrics, []);
+    assert.deepEqual(h.host.writes(), []);
+
+    h.host.pushHead(pr.ref);
+    h.clock.advance(5 * MINUTE);
+    assert.deepEqual(kinds(await look()), ["pr.synchronize"], "it says nothing of the next commit");
+  });
+
+  it("a verdict at the commit counts as handled when the job rows are gone", async () => {
+    const { h, pr, key, look } = scene();
+    await h.optIns.open(key, h.clock.now().toISOString());
+    await h.deps.agentStep.verdicts.record({
+      ...{ threadKey: key, headSha: pr.headSha, source: "internal", verdict: "pass", cycle: 1 },
+      detail: {},
+    });
+    assert.deepEqual((await look()).queued, []);
+    assert.deepEqual(leftAlone(h), [[key, "handled"]]);
+  });
+
+  it("plans nothing when a job came and went while it looked, and does not record a plan", async () => {
+    const { h, pr, key, look } = scene();
+    const list = h.waits.list.bind(h.waits);
+    h.waits.list = async (threadKey) => {
+      await h.store.enqueue(h.jobFor("comment", pr.ref));
+      const job = await h.store.claim({ workerId: "host-b:1:g1", includeKinds: ["comment"] });
+      assert.ok(job);
+      await h.store.finish(job.lease, { kind: "done", summary: "nothing to do" });
+      return list(threadKey);
+    };
+    assert.deepEqual((await look()).queued, []);
+    assert.deepEqual(h.metrics, []);
+    assert.equal(await h.effects.get(key, RECONCILE_EFFECT, pr.headSha), null);
+  });
+
+  it("passes over a pull request it cannot read, and still plans the others", async () => {
+    const { h, pr, key, look } = scene();
+    const other = h.addOptedInPr();
+    h.clock.advance(5 * MINUTE);
+    const active = h.holds.active.bind(h.holds);
+    h.holds.active = (threadKey) =>
+      threadKey === key ? Promise.reject(new Error("an invented fault")) : active(threadKey);
+    const { queued } = await look();
+    assert.deepEqual(
+      queued.map(({ threadKey }) => threadKey),
+      [h.threadKey(other.ref)],
+    );
+    assert.deepEqual(leftAlone(h), [[key, "unreadable"]], pr.headSha);
+  });
+
+  it("plans nothing while the repository, the pull request or everything is paused", async () => {
+    const scopes = { global: "", repo: "octo-org/widgets", thread: null, runner: "alpha" };
+    for (const [scope, id] of Object.entries(scopes)) {
+      const { h, key, look } = scene();
+      const detail = { reason: "manual", until: null, nextProbeAt: null, detail: {} };
+      const pause = { scope, scopeId: id ?? key, threadKey: key, ...detail };
+      await h.deps.agentStep.breakers.open(pause as NewBreaker);
+      const planned = scope === "runner";
+      assert.equal((await look()).queued.length, planned ? 1 : 0, scope);
+      assert.deepEqual(leftAlone(h), planned ? [] : [[key, "paused"]]);
+    }
+  });
+
+  it("does not undo a person's stop when a new commit is pushed", async () => {
+    const say = async ({ h, pr }: ReturnType<typeof scene>, text: string): Promise<void> => {
+      const { id } = h.host.addComment(
+        { kind: "pr", ...pr.ref },
+        { id: "u-mona", login: "mona" },
+        text,
+      );
+      await h.run(h.jobFor("comment", pr.ref, { commentId: id }, id));
+    };
+    const stops: Record<string, (s: ReturnType<typeof scene>) => unknown> = {
+      "no-consent: the label is taken off": ({ h, pr }) => h.host.editPr(pr.ref, { labels: [] }),
+      "held: a hold by command": (s) => say(s, "bot:hold"),
+      "no-consent: switched off by command": async (s) => {
+        const { settings } = s.h;
+        assert.ok(settings);
+        s.h.settings = {
+          ...settings,
+          consent: { mode: "command", on: "bot:on", off: "bot:off" },
+        };
+        await say(s, "bot:on");
+        assert.equal((await s.h.deps.readConsent(s.pr.ref)).granted, true);
+        s.h.clock.advance(MINUTE);
+        await say(s, "bot:off");
+      },
+    };
+    for (const [name, stop] of Object.entries(stops)) {
+      const s = scene();
+      await s.h.run(s.h.jobFor("pr.opened", s.pr.ref));
+      await stop(s);
+      await s.lose();
+      s.h.host.pushHead(s.pr.ref);
+      s.h.clock.advance(5 * MINUTE);
+      assert.deepEqual((await s.look()).queued, [], name);
+      assert.deepEqual(leftAlone(s.h), [[s.key, name.split(":")[0]]], name);
+    }
+  });
+
+  it("sees a stop that a person makes while the list is worked through", async () => {
+    const hold = scene();
+    const consent = hold.h.deps.readConsent;
+    let reads = 0;
+    // The last call to the code host is a consent. A hold placed during it still counts.
+    const watched: Pick<HandlerDeps, "readConsent"> = {
+      readConsent: async (ref) => {
+        reads += 1;
+        const by = { id: "u-mona", login: "mona" };
+        if (reads === 2) await hold.h.holds.place(hold.key, "comment:7", "held", by);
+        return consent(ref);
+      },
+    };
+    Object.assign(hold.h.deps, watched);
+    assert.deepEqual((await hold.look()).queued, []);
+    assert.deepEqual([reads, leftAlone(hold.h)], [2, [[hold.key, "held"]]]);
+    const row = await hold.h.effects.get(hold.key, RECONCILE_EFFECT, hold.pr.headSha);
+    assert.equal(row, null, "a plan that was not made is no first loss");
+
+    const pushed = scene();
+    const granted = pushed.h.deps.readConsent;
+    const later: Pick<HandlerDeps, "readConsent"> = {
+      readConsent: async (ref) => {
+        const answer = await granted(ref);
+        pushed.h.host.pushHead(ref);
+        return answer;
+      },
+    };
+    Object.assign(pushed.h.deps, later);
+    assert.deepEqual((await pushed.look()).queued, [], "its own event is on the way");
+    assert.deepEqual(leftAlone(pushed.h), [[pushed.key, "settling"]]);
+  });
+
+  it("the router refuses what was stopped after it was planned", async () => {
+    const stops: Record<string, (s: ReturnType<typeof scene>) => unknown> = {
+      "the label": ({ h, pr }) => h.host.editPr(pr.ref, { labels: [] }),
+      "a stop at this commit": ({ h, pr, key }) =>
+        h.effects.record(key, TERMINAL_NOTICE_EFFECT, pr.headSha, {}),
+    };
+    for (const [name, stop] of Object.entries(stops)) {
+      const s = scene();
+      await s.h.optIns.open(s.key, s.h.clock.now().toISOString());
+      await s.h.deps.threads.ensure(s.key, s.pr.ref.repo.slug, s.pr.ref.number);
+      await s.h.deps.threads.setHead(s.key, s.pr.headSha, null);
+      const [planned] = (await s.look()).queued;
+      assert.ok(planned);
+      await stop(s);
+      await s.h.store.supersedeQueued(s.key, "test", ["pr.synchronize"]);
+      const job = s.h.jobFor(planned.kind, s.pr.ref, planned.payload);
+      assert.deepEqual((await s.h.run(job)).queued, [], name);
+    }
   });
 
   it("sees a wait that becomes a job while it looks", async () => {
@@ -256,7 +445,7 @@ describe("reconcile.repo", () => {
     assert.equal((await look()).queued.length, 1, "known, however old");
   });
 
-  it("plans a bounded number in one run, the latest activity first, and says what it left", async () => {
+  it("plans a bounded number in one run, the longest without activity first, and says what it left", async () => {
     const h = createHarness();
     const all: PullRequest[] = [];
     for (let i = 0; i < RECONCILE_PER_RUN + 3; i += 1) {
@@ -269,7 +458,7 @@ describe("reconcile.repo", () => {
     const keys = all.map(({ ref }) => h.threadKey(ref));
     const planned = async (): Promise<string[]> =>
       (await h.run(jobOf(h, oldest))).queued.map(({ threadKey }) => threadKey).sort();
-    assert.deepEqual(await planned(), keys.slice(3).sort());
+    assert.deepEqual(await planned(), keys.slice(0, RECONCILE_PER_RUN).sort());
     const [done] = events(h, "reconcile.done");
     assert.deepEqual([done?.fields["planned"], done?.fields["left"]], [RECONCILE_PER_RUN, 3]);
     assert.deepEqual(await planned(), [...keys].sort(), "the next run takes the rest");

@@ -13,7 +13,8 @@ import { deadHolder, recoverAbandoned, silentWork, staleOrIdle } from "./queueRe
 import type { Abandoned } from "./queueReap.js";
 import { CLAIM_BY_TOKEN_SQL, CLAIM_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
 import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued } from "./queueSql.js";
-import { isEnqueueReplay, kindArray, releasing, upsertJob, upsertJobs } from "./queueSql.js";
+import { insertIfIdle, isEnqueueReplay, kindArray, releasing } from "./queueSql.js";
+import { upsertJob, upsertJobs } from "./queueSql.js";
 import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes.js";
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
 import type { ClaimStopReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
@@ -136,6 +137,14 @@ export class PgJobStore implements JobStoreExt {
     return this.upsert(job, undefined);
   }
 
+  async enqueueIfIdle(job: NewJob, seen: string | null): Promise<boolean> {
+    if (seen !== null && !isJobId(seen)) return false;
+    const taken = await this.enqueueOnce(job, (tx, enqueueId) =>
+      insertIfIdle(tx, job, seen, enqueueId),
+    );
+    return taken !== null;
+  }
+
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult> {
     return this.upsert(job, availableAt);
   }
@@ -151,6 +160,15 @@ export class PgJobStore implements JobStoreExt {
    * payloads are combined.
    */
   private upsert(job: NewJob, availableAt: Date | undefined): Promise<EnqueueResult> {
+    return this.enqueueOnce(job, (tx, enqueueId) =>
+      upsertJob(tx, job, availableAt, this.merges, enqueueId),
+    );
+  }
+
+  private enqueueOnce<T extends EnqueueResult | null>(
+    job: NewJob,
+    insert: (tx: Queryable, enqueueId: string) => Promise<T>,
+  ): Promise<T | EnqueueResult> {
     const enqueueId = this.newToken();
     return this.db.retry("replay-safe", async (attempt) => {
       try {
@@ -160,7 +178,7 @@ export class PgJobStore implements JobStoreExt {
         }
         return await this.db.transaction(async (tx) => {
           await this.fence(tx, job.threadKey);
-          return upsertJob(tx, job, availableAt, this.merges, enqueueId);
+          return insert(tx, enqueueId);
         });
       } catch (err) {
         // An earlier attempt landed while this one was on its way.
