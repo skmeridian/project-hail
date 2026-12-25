@@ -83,7 +83,7 @@ function unanswered(s: Scene, from: WriteMode, modes: readonly WriteMode[]): voi
 }
 
 /** Runs the merge of this head again and again, in both modes, while reads fail and while they say "open". */
-async function insist(s: Scene): Promise<void> {
+async function insist(s: Scene, sent = 1): Promise<void> {
   for (const mode of ["live", "shadow", "live", "live", "live"] as const) {
     s.h.mode = mode;
     s.h.host.fail("prs.get", "transient", { times: 1 });
@@ -91,24 +91,31 @@ async function insist(s: Scene): Promise<void> {
     await s.merge();
   }
   assert.equal(s.h.host.peekPr(s.pr.ref).state, "open");
-  assert.equal(s.sent(), 1, "the merge is never sent again");
+  assert.equal(s.sent(), sent, "the merge is never sent again");
 }
 
 describe("run.merge handler: a call with an unknown outcome", () => {
-  it("planned in shadow, turned live inside the call: the plain key holds the attempt and a live job finds it", async () => {
+  it("an attempt that a shadow plan left open is found by a live job under the same key", async () => {
     const s = scene();
-    unanswered(s, "shadow", ["shadow", "live"]);
+    s.h.mode = "shadow";
+    const { effects } = s.h;
+    const mark = effects.markAttempted.bind(effects);
+    // The host dies between the record of the attempt and the call.
+    effects.markAttempted = async (...args) => {
+      await mark(...args);
+      effects.markAttempted = mark;
+      throw new Error("the host died");
+    };
     await s.merge();
-    assert.equal(s.sent(), 1, "the write guard let the call through");
     const row = await s.row();
     assert.deepEqual([row?.state, row?.detail?.[SHADOW_FLAG]], ["attempted", undefined]);
-    await insist(s);
+    await insist(s, 0);
     assert.equal((await s.row())?.state, "attempted");
     assert.equal(await s.row(":live"), null);
 
     await s.retry();
     assert.equal((await s.row())?.state, "attempted", "a retry does not clear it");
-    await insist(s);
+    await insist(s, 0);
   });
 
   it("with a held-back row from an earlier pass, shadow makes no call and live keeps its attempt under the live key", async () => {

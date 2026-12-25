@@ -1,18 +1,41 @@
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
+import { WriteModeChangedError, pinWriteMode } from "../../forge/writeGuard.js";
+import type { WriteMode } from "../../forge/writeGuard.js";
 import type { NoticeKind } from "../types.js";
 
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "./deps.js";
 
 /** What a handler knows after the checks every handler makes before reading anything else. */
 export interface Scope {
+  /** The code host, pinned to {@link Scope.writes}: it sends nothing once the mode has changed. */
   readonly host: CodeHost;
+  /**
+   * The repository's write mode, read once when the job started. It is the
+   * only way a handler learns the mode (`test/pipeline/handlers/writeMode.test.ts`).
+   */
+  readonly writes: WriteMode;
+  /** True once the repository's mode is no longer {@link Scope.writes}. */
+  readonly modeChanged: () => boolean;
   readonly repo: RepoRef;
   readonly pr: PrRef;
   readonly settings: RepoSettings;
   /** The ownership epoch the job started under; `effect()` refuses to write under another. */
   readonly epoch: number;
+}
+
+/**
+ * Stops the job when the write mode changed since it started. Called right
+ * before a record that a store files under the mode it finds itself (step
+ * counts, opt-ins, grants) or that states what holds in the job's mode.
+ *
+ * Invariant: a job writes in one mode only, outward and to Hail's own state.
+ *
+ * @throws {WriteModeChangedError} transient, so the job starts over in the mode that holds then.
+ */
+export function assertSameMode(scope: Pick<Scope, "repo" | "modeChanged">): void {
+  if (scope.modeChanged()) throw new WriteModeChangedError(scope.repo.slug);
 }
 
 /**
@@ -60,7 +83,7 @@ export function prOf(deps: HandlerDeps, job: Pick<Job, "threadKey">): PrRef | nu
  * this installation does not own (the ownership lease and the routing, asked
  * through `mayAct`) or that is not configured ends the job before any forge
  * call and before any write to Hail's own state. The seam fails closed: a
- * throw is "not owned".
+ * throw is "not owned". The write mode is read here, once, and pinned.
  *
  * A repository that sends events but is not configured is told apart from
  * one another instance owns, and is never silent: each event is logged as
@@ -86,7 +109,8 @@ export async function scopeOf(
   if (!grant.allowed) {
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
-  return { host: deps.forges.get(repo.forgeId), repo, pr, settings, epoch: grant.epoch };
+  const { host, mode, changed } = pinWriteMode(deps.forges.get(repo.forgeId), repo);
+  return { host, writes: mode, modeChanged: changed, repo, pr, settings, epoch: grant.epoch };
 }
 
 function unconfigured(

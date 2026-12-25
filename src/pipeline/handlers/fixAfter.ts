@@ -11,7 +11,7 @@ import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol
 import type { CheckedFixResult } from "../protocol/parse.js";
 import type { FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
-import { effect, markDone } from "./effect.js";
+import { effect, knownOf, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
@@ -282,7 +282,12 @@ export async function answerThreads(
   for (const claim of judged) {
     if (claim.sha === undefined) continue;
     const key = claim.sha.toLowerCase();
-    await markDone(deps.kit, scope, { threadKey, kind: FIX_VERIFIED_EFFECT, key, head: newHead });
+    await markDone(deps.kit, knownOf(scope.writes), {
+      threadKey,
+      kind: FIX_VERIFIED_EFFECT,
+      key,
+      head: newHead,
+    });
   }
   let resolved = 0;
   for (const reply of result.threadReplies.slice(0, MAX_REPLIES)) {

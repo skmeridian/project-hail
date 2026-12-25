@@ -44,7 +44,8 @@ export function createSummonContext(host: CodeHost, input: SummonContextInput): 
   if (!isGuarded(host)) {
     throw new WriteRefusedError("summon", pr.repo.slug, "the host is not write-guarded");
   }
-  const live = (): boolean => writeModeOf(host, pr.repo) === "live";
+  // Read once: a post that was sent is on record as sent, whatever the mode is by then.
+  const live = writeModeOf(host, pr.repo) === "live";
   const record = input.summonRecord;
   const context: SummonContext = {
     pr,
@@ -55,10 +56,10 @@ export function createSummonContext(host: CodeHost, input: SummonContextInput): 
     listOwnComments: () => input.listOwnComments(),
     summonRecord: {
       read: () => record.read(),
-      begin: (at) => (live() ? record.begin(at) : Promise.resolve()),
-      noteAbsent: (at) => (live() || at !== null ? record.noteAbsent(at) : Promise.resolve()),
+      begin: (at) => (live ? record.begin(at) : Promise.resolve()),
+      noteAbsent: (at) => (live || at !== null ? record.noteAbsent(at) : Promise.resolve()),
       confirm: (commentId) =>
-        live() && !isShadowId(commentId) ? record.confirm(commentId) : Promise.resolve(),
+        live && !isShadowId(commentId) ? record.confirm(commentId) : Promise.resolve(),
     },
     async postComment(body, options) {
       const target = { kind: "pr", ...pr } as const;

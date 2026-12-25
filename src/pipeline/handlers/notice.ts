@@ -1,7 +1,6 @@
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import type { Comment } from "../../forge/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
 import { findMarker } from "../../util/markers.js";
 import { INFORMATIONAL_NOTICES, buildNotice, noticeKey, renderNotice } from "../notices.js";
 import { tagHint } from "../notices.js";
@@ -11,7 +10,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone, recordShadow } from "./effect.js";
+import { isDone, knownOf, markDone, recordShadow } from "./effect.js";
 import { postOnce, readConsentOrRetry } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -152,7 +151,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
   }
 
-  if (writeModeOf(scope.host, scope.repo) === "off") {
+  if (scope.writes === "off") {
     // Nothing can be posted. The stop is recorded, flagged, so it is told once and stands only until writes are on.
     if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
       return ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in");
@@ -194,7 +193,10 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (!informational) {
     // The same transition in shadow and live: a stop was announced at this head, so a human
     // has the next move. In shadow the row is flagged and nothing was posted.
-    await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
+    await markDone(deps, knownOf(scope.writes, result), terminal, {
+      kind: notice.kind,
+      reason: notice.reason,
+    });
   }
   if (result === "shadowed") {
     ctx.log.event("notice.shadowed", { notice: notice.kind, reason: notice.reason, head });

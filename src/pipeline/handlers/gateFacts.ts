@@ -9,7 +9,6 @@ import type {
   ReviewThread,
 } from "../../forge/types.js";
 import { toReadableConsent } from "../consent/index.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
 import { namedFix } from "../gate/predicates.js";
 import type { ChecksInput, GateInputs, ScanInput } from "../gate/inputs.js";
@@ -287,7 +286,7 @@ export async function readGateFacts(
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
-        return reviewAtHead(deps.verdicts, threadKey, head, writeModeOf(host, repo) === "shadow");
+        return reviewAtHead(deps.verdicts, threadKey, head, scope.writes === "shadow");
       }),
       attempt(() => readActivity(deps, host, pull, threadKey)),
     ]);

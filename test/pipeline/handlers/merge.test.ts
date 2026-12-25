@@ -383,29 +383,12 @@ describe("run.merge handler: the merge executor", () => {
       });
     }
 
-    it("shadow to live inside the call: the real call is on record and never sent again", async () => {
+    it("shadow to live inside the call: the job's own mode holds, so nothing is sent", async () => {
       const s = flipping("shadow", ["shadow", "live"]);
-      s.h.host.fail("prs.merge", "transient", { times: 1 });
-      const { job, queued } = await s.merge();
-      assert.equal(s.sent("prs.merge"), 1, "the guard let it through");
-      assert.equal(job.outcome?.reason, "merge-unconfirmed");
-      assert.equal(merges(queued).length, 1);
-      const row = await s.row();
-      assert.deepEqual([row?.state, row?.detail?.["shadow"]], ["attempted", undefined]);
-      for (const mode of ["live", "shadow", "live"] as const) {
-        s.h.mode = mode;
-        await s.merge();
-      }
-      assert.equal(s.sent("prs.merge"), 1);
-    });
-
-    it("shadow to live inside the call that succeeds: recorded as a real merge", async () => {
-      const s = flipping("shadow", ["shadow", "live"]);
-      assert.equal((await s.merge()).job.outcome?.reason, "merged");
-      const row = await s.row();
-      assert.deepEqual([row?.state, row?.detail?.["shadow"]], ["confirmed", undefined]);
-      assert.equal((await s.merge()).job.outcome?.reason, "merge-already-done");
-      assert.equal(s.sent("prs.merge"), 1);
+      const { job } = await s.merge();
+      assert.equal(job.state, "queued");
+      assert.equal(s.sent("prs.merge"), 0, "the guard refused it");
+      assert.equal(await s.row(), null);
     });
 
     it("live to shadow inside the call: held back by the guard, so planned again", async () => {
@@ -465,10 +448,9 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(h.events().filter((name) => name === "notice.withheld").length, 1);
     assert.deepEqual(h.host.writes(), []);
     const terminal = { threadKey: key, kind: TERMINAL_NOTICE_EFFECT, key: pr.headSha };
-    const target = { host: h.deps.forges.get(pr.ref.repo.forgeId), repo: pr.ref.repo };
-    assert.equal(await isDone(h.deps, target, terminal), true);
+    assert.equal(await isDone(h.deps, { writes: h.mode }, terminal), true);
     h.mode = "live";
-    assert.equal(await isDone(h.deps, target, terminal), false, "nobody was told");
+    assert.equal(await isDone(h.deps, { writes: h.mode }, terminal), false, "nobody was told");
   });
 
   it("a write mode that turns to shadow under the plan sends nothing and records no merge", async () => {

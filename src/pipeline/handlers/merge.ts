@@ -1,6 +1,5 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
 import type { Handler } from "../../core/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
 import { planMerge } from "../merge/plan.js";
 import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
@@ -60,7 +59,7 @@ export function mergeHandler(deps: GateDeps): Handler {
     const { threadKey } = ctx.job;
     const scope = await scopeOf(deps, ctx, EVENT);
     if (isOutcome(scope)) return scope;
-    const writes = writeModeOf(scope.host, scope.repo);
+    const { writes } = scope;
     const head = ctx.job.payload["headSha"];
     if (typeof head !== "string" || head === "") {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");

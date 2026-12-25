@@ -6,7 +6,6 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -15,9 +14,9 @@ import { decideRetry } from "../stepBudget.js";
 import type { Finding, ParsedResult } from "../types.js";
 import { judgeClaims } from "./fixAfter.js";
 import type { JudgedClaim } from "./fixAfter.js";
-import { ownership } from "./common.js";
+import { assertSameMode, ownership } from "./common.js";
 import type { Scope } from "./common.js";
-import { effect, markDone } from "./effect.js";
+import { effect, knownOf, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -142,6 +141,7 @@ export async function finishInCheckout(
     const key = { threadKey, headSha, step: FIX_STEP };
     const reason = parsed.ok ? "wrong-start-head" : "no-result";
     ctx.log.event("fix.unusable", { reason, head: headSha });
+    assertSameMode(scope);
     const spent = await deps.steps.spend(key);
     if (decideRetry(key, spent, settings.maxAutoRetries).kind === "retry") {
       return {
@@ -162,7 +162,7 @@ export async function finishInCheckout(
   const judge = (): Promise<JudgedClaim[]> => judgeClaims(checkout, result, scene.specLines, fix);
   const pushed = async (head: string, files: number): Promise<void> => {
     const done = { threadKey, kind: FIX_PUSH_EFFECT, key: head, head };
-    await markDone(deps.kit, scope, done, { startHead: headSha, files });
+    await markDone(deps.kit, knownOf(scope.writes), done, { startHead: headSha, files });
   };
   // An agent may be unable to commit in its sandbox: the host commits what it left in the tree.
   await checkout.commitLeftovers();
@@ -198,8 +198,9 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
-  // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
-  const live = writeModeOf(host, pr.repo) === "live";
+  // The host's push asks the write guard too; here the job's own mode decides, so shadow mode is a plain dry run.
+  assertSameMode(scope);
+  const live = scope.writes === "live";
   if (live) await leaveMergeQueue(deps, scene);
   const push = await checkout.push(live ? "send" : "dry-run");
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });

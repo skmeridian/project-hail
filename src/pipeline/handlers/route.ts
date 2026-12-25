@@ -7,7 +7,15 @@ import { threadKeyFor } from "../../forge/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 
-import { ignore, isOutcome, noticeJob, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import {
+  assertSameMode,
+  ignore,
+  isOutcome,
+  noticeJob,
+  otherLiveJobs,
+  readPr,
+  scopeOf,
+} from "./common.js";
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -202,6 +210,7 @@ async function routeConsented(
   if (fresh) {
     const { at, byId } = await optInFacts(deps, scope, threadKey);
     await allowed();
+    assertSameMode(scope);
     await deps.optIns.open(threadKey, at, byId);
   }
   const moved = thread.headSha !== head;

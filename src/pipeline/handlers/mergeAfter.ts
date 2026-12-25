@@ -1,12 +1,11 @@
-import { TransientError } from "../../core/types.js";
 import type { JsonObject } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
 import { decideBranchDeletion, forecastBranchDeletion } from "../merge/plan.js";
 import { nextQueueStep } from "../merge/queue.js";
 import { readable } from "../types.js";
 import type { Readable } from "../types.js";
 
+import { assertSameMode } from "./common.js";
 import { effect, recordShadow } from "./effect.js";
 import { attempt } from "./gateFacts.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.js";
@@ -86,12 +85,6 @@ export async function finishMerged(run: MergeRun, reason = "merged"): Promise<St
   return ended(reason, "merged at the expected head");
 }
 
-/** @throws {TransientError} when the repository left shadow mode, so the job plans again in the mode that holds now. */
-function assertStillShadow(run: MergeRun): void {
-  if (writeModeOf(run.scope.host, run.scope.repo) === "shadow") return;
-  throw new TransientError("the write mode changed after the merge was held back");
-}
-
 /**
  * Ends the thread of a head whose merge was held back in shadow mode, with
  * the transitions {@link finishMerged} makes for a real one.
@@ -101,11 +94,11 @@ function assertStillShadow(run: MergeRun): void {
  * When shadow mode ended in the meantime the job is retried, and the retry
  * merges for real under the live key.
  *
- * @throws {TransientError} when the repository left shadow mode.
+ * @throws {WriteModeChangedError} when the repository left shadow mode.
  */
 export async function finishShadowed(run: MergeRun, reason: string): Promise<StageOutcome> {
   const { deps, ctx, scope, setup, threadKey, head } = run;
-  assertStillShadow(run);
+  assertSameMode(scope);
   await deps.waits.clear(threadKey);
   const pull = setup.merge.deleteBranch
     ? await attempt(() => scope.host.prs.get(scope.pr))
@@ -120,7 +113,7 @@ export async function finishShadowed(run: MergeRun, reason: string): Promise<Sta
       await recordShadow(deps, { threadKey, kind: BRANCH_DELETE_EFFECT, key: head, head });
     }
   }
-  assertStillShadow(run);
+  assertSameMode(scope);
   ctx.log.event("merge.done", { head, shadow: true });
   return ended(reason, "shadow mode: the merge was planned and held back");
 }

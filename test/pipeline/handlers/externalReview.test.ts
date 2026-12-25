@@ -21,6 +21,7 @@ import type { ExternalReviewer, ReviewerPolicy } from "../../../src/reviewers/ty
 import { FakeAgentReviewLauncher } from "../../fakes/agentReviewLauncher.js";
 import { BOT } from "./harness.js";
 import type { RunReport } from "./harness.js";
+import { TURNS, everyMoment, turnAfter } from "./modeFlip.js";
 import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -691,4 +692,36 @@ describe("run.external-review handler", () => {
     assert.deepEqual(kinds(queued), ["run.notice"]);
     assert.deepEqual(s.h.host.writes(), []);
   });
+});
+
+describe("run.external-review handler: the write mode turns while it runs", () => {
+  for (const [from, to] of TURNS) {
+    it(`${from} to ${to}: the reviewer is asked once for real, and no record says otherwise`, async () => {
+      const met = await everyMoment(async (reads) => {
+        const s = scene();
+        const mode = turnAfter(s.h, from, to, reads);
+        const { job } = await s.run();
+        if (!mode.turned()) return false;
+        const at = `after ${String(reads)} reads`;
+        assert.equal(job.state, "queued", `${at}: the job starts over`);
+        const key = `helper:${s.pr.headSha}:1`;
+        const rows = [key, `${key}:live`].map((name) =>
+          s.h.effects.get(s.key, SUMMON_EFFECT, name),
+        );
+        const [plain, live] = await Promise.all(rows);
+        if (from === "shadow") assert.equal(s.summons().length, 0, `${at}: nobody is asked`);
+        assert.equal(live, null, at);
+        if (plain?.state === "confirmed") {
+          assert.equal(plain.detail?.["shadow"] === true, s.summons().length === 0, at);
+        }
+
+        s.h.mode = "live";
+        await s.h.store.supersedeQueued(s.key, "test");
+        assert.equal((await s.run()).job.outcome?.reason, "external-waiting", at);
+        assert.equal(s.summons().length, 1, `${at}: asked once in all`);
+        return true;
+      });
+      assert.ok(met > 3, `only ${String(met)} moments were tried`);
+    });
+  }
 });

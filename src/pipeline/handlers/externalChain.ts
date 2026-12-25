@@ -2,7 +2,7 @@ import { SupersededError } from "../../core/types.js";
 import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types.js";
 import { currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
-import { isShadowId, writeModeOf } from "../../forge/writeGuard.js";
+import { isShadowId } from "../../forge/writeGuard.js";
 import { evaluateChain } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
@@ -11,8 +11,9 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
+import { assertSameMode } from "./common.js";
 import type { Scope } from "./common.js";
-import { describeEffect, effect, isDone, markDone, standingRow } from "./effect.js";
+import { describeEffect, effect, isDone, knownOf, markDone, standingRow } from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
 import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
@@ -320,8 +321,9 @@ export async function spendOnce(
   const { threadKey, head, step, key } = what;
   const spent = { threadKey, kind: step, key: `${head}:${key}`, head };
   if (await isDone(deps, target, spent)) return;
+  assertSameMode(target);
   await deps.agentStep.steps.spend({ threadKey, headSha: head, step });
-  await markDone(deps, target, spent);
+  await markDone(deps, knownOf(target.writes), spent);
 }
 
 /** Sends one summon through the effect ledger, or records what would be sent in shadow mode. Returns its receipt. */
@@ -335,7 +337,7 @@ async function summon(
   const { deps, target, threadKey, setup } = run;
   const { host, pr: ref, settings } = target;
   const head = run.activity.head;
-  const live = writeModeOf(host, target.repo) === "live";
+  const live = target.writes === "live";
   const key = summonKey(reviewer.id, head, attempt);
   const prTarget: Target = { kind: "pr", ...ref };
   const self = deps.self(host.forgeId).accountIds;
@@ -411,6 +413,6 @@ async function summon(
     prior?.sent === true || result.status === "already"
       ? (prior?.since ?? context.now)
       : context.now;
-  await describeEffect(deps, target, named, { at: at.toISOString() });
+  await describeEffect(deps, target, named, result.status, { at: at.toISOString() });
   return { head, attempt, at: at.toISOString() };
 }

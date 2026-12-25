@@ -1,7 +1,7 @@
 import type { EffectRecord } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
 import type { HostErrorKind, PullRequest } from "../../forge/types.js";
-import { isShadowed, WriteRefusedError, writeModeOf } from "../../forge/writeGuard.js";
+import { WriteModeChangedError, WriteRefusedError, isShadowed } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import { mergeFactsReader } from "../merge/eligibility.js";
 import type { MergeAfter, MergeCallOutcome } from "../merge/result.js";
@@ -153,7 +153,9 @@ const REJECTIONS: readonly (readonly [HostErrorKind, RejectedCode])[] = [
 
 /** Pure: only an answer that proves nothing was written is a rejection; anything else is unknown. */
 function refusedBy(error: unknown): Sent {
-  if (error instanceof WriteRefusedError) return { kind: "mode-changed" };
+  if (error instanceof WriteRefusedError || error instanceof WriteModeChangedError) {
+    return { kind: "mode-changed" };
+  }
   if (error instanceof RateLimited) return { kind: "rate-limited", retryAt: error.resetAt };
   if (isHostError(error, "rate_limited")) return { kind: "rate-limited" };
   for (const [kind, code] of REJECTIONS) {
@@ -181,12 +183,10 @@ export async function sendMerge(
   planned: Exclude<WriteMode, "off">,
 ): Promise<Sent> {
   const { host, pr } = scope;
-  const mode = (): WriteMode => writeModeOf(host, scope.repo);
-  if (mode() !== planned) return { kind: "mode-changed" };
+  if (scope.modeChanged()) return { kind: "mode-changed" };
   const answered = (mergeCommit?: string): Sent => {
-    const after = mode();
-    if (planned === "shadow" && after === "shadow") return { kind: "held-back" };
-    if (planned !== "live" || after !== "live") return { kind: "unknown" };
+    if (scope.modeChanged()) return { kind: "unknown" };
+    if (planned === "shadow") return { kind: "held-back" };
     return mergeCommit === undefined ? { kind: "ok" } : { kind: "ok", mergeCommit };
   };
   try {

@@ -17,7 +17,7 @@ import { coverageSummary, decideVerdict } from "../verdict.js";
 import type { VerdictDecision } from "../verdict.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
-import { readPr } from "./common.js";
+import { assertSameMode, readPr } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
@@ -102,6 +102,7 @@ async function runReview(
     if (result.ok) {
       // Counted before the answer is judged: a run that cannot be used was paid for all the same.
       const round = { threadKey: scene.threadKey, headSha: pull.headSha, step: ROUND_STEPS.review };
+      assertSameMode(scene.scope);
       await deps.steps.spend(round);
     }
     let used = first.ticket;
@@ -290,6 +291,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, headSha)],
         };
       }
+      assertSameMode(scope);
       const spent = await deps.steps.spend(retryKey);
       if (decideRetry(retryKey, spent, settings.maxAutoRetries).kind === "retry") {
         return {
@@ -304,6 +306,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
 
     const summary = ran.parsed.ok ? ran.parsed.value.summary : "";
     const findings = [...decision.blocking, ...decision.minor];
+    assertSameMode(scope);
     await deps.verdicts.record({
       threadKey,
       headSha,

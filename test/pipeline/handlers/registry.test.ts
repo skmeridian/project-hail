@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 
 import { JOB_KINDS } from "../../../src/core/types.js";
 import type { JobKind } from "../../../src/core/types.js";
-import { effect, markDone } from "../../../src/pipeline/handlers/effect.js";
+import { effect, knownOf, markDone } from "../../../src/pipeline/handlers/effect.js";
+import { pinWriteMode } from "../../../src/forge/writeGuard.js";
 import type { OwnershipGrant } from "../../../src/pipeline/handlers/deps.js";
 import { HANDLER_FACTORIES, UNHANDLED_REASON } from "../../../src/pipeline/handlers/registry.js";
 import { notImplemented, registerHandlers } from "../../../src/pipeline/handlers/registry.js";
@@ -128,11 +129,16 @@ describe("effect and scope helpers", () => {
     const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1 };
     const settings = harness.settings;
     assert.ok(settings);
+    /** The scope of a job that starts now. */
+    const pinned = () => {
+      const { host: own, mode: writes, changed } = pinWriteMode(host, pr.ref.repo);
+      return { ...scope, host: own, writes, modeChanged: changed };
+    };
     const post = (key = "k1") =>
       postOnce(
         harness.deps,
         { lease },
-        { ...scope, settings },
+        { ...pinned(), settings },
         {
           threadKey,
           effectKind: "test.post",
@@ -202,7 +208,9 @@ describe("effect and scope helpers", () => {
     await harness.host.comments.post(target, "Hello from the host.");
     harness.mode = "shadow";
     const key = { threadKey, kind: "test.post", key: "k1" };
-    await assert.rejects(markDone(harness.deps, scope, key), { name: "EffectUnsettledError" });
+    await assert.rejects(markDone(harness.deps, knownOf(harness.mode), key), {
+      name: "EffectUnsettledError",
+    });
     assert.deepEqual(rows(), [["k1", "attempted", null]], "an open attempt is not overwritten");
     assert.equal(await post(), "already");
     assert.deepEqual(rows(), [["k1", "confirmed", null]], "proved by a read, so not a shadow row");
@@ -256,7 +264,7 @@ describe("effect and scope helpers", () => {
       harness.effects.seed(threadKey, key.kind, key.key, "attempted");
       harness.mode = mode;
       const probe = () => Promise.resolve({ happened });
-      await markDone(harness.deps, scope, key, { from: "b" }, probe);
+      await markDone(harness.deps, knownOf(harness.mode), key, { from: "b" }, probe);
       const row = await harness.effects.get(threadKey, key.kind, key.key);
       assert.deepEqual([row?.state, row?.detail], ["confirmed", detail]);
     }
@@ -271,7 +279,7 @@ describe("effect and scope helpers", () => {
             const threadKey = ctx.job.threadKey ?? "";
             const key = { threadKey, kind: "test.state", key: "k1" };
             const scope = { host: deps.forges.get(pr.ref.repo.forgeId), repo: pr.ref.repo };
-            if (via === "markDone") await markDone(deps, scope, key);
+            if (via === "markDone") await markDone(deps, "sent", key);
             else {
               const target = { ...scope, epoch: 1 };
               await effect(deps, { lease }, target, key, () => Promise.resolve());
@@ -299,7 +307,9 @@ describe("effect and scope helpers", () => {
       harness.mode = mode;
       const key = { threadKey, kind: "test.state", key: "k1" };
       await harness.effects.reserve(threadKey, key.kind, key.key);
-      await assert.rejects(markDone(harness.deps, scope, key), { name: "TransientError" });
+      await assert.rejects(markDone(harness.deps, knownOf(harness.mode), key), {
+        name: "TransientError",
+      });
       assert.equal((await harness.effects.get(threadKey, key.kind, key.key))?.state, "reserved");
       assert.ok(await harness.effects.markAttempted(threadKey, key.kind, key.key), "A goes on");
     }

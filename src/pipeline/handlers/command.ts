@@ -23,10 +23,10 @@ import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import { assertSameMode, ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
-import { isDone, liveKeyOf, markDone } from "./effect.js";
+import { isDone, knownOf, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
@@ -215,6 +215,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return tryAgain(a);
     case "extend": {
       const grant = { threadKey, head, grantedBy: by, commentId: comment.id };
+      assertSameMode(scope);
       if (await deps.limitGrants.grant(grant)) {
         await deps.audit.append({
           actor: actor.login,
@@ -241,12 +242,13 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     case "approve": {
       const key = `${head}:${actor.id}`;
       const approval = { threadKey, kind: APPROVAL_EFFECT, key, head };
-      await markDone(deps, scope, approval, { commentId: comment.id });
+      await markDone(deps, knownOf(scope.writes), approval, { commentId: comment.id });
       return tryAgain(a);
     }
     case "on": {
       // Consent itself was refreshed from the comments above; this only starts the loop when it now stands.
       if (!(await deps.readConsent(scope.pr)).granted) return [];
+      assertSameMode(scope);
       await deps.optIns.open(threadKey, comment.createdAt, actor.id === "" ? undefined : actor.id);
       return tryAgain(a);
     }
@@ -360,6 +362,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
       let value = await deps.optIns.get(threadKey);
       if (value === null) {
         const { at, byId } = await optInFacts(deps, scope, threadKey);
+        assertSameMode(scope);
         value = await deps.optIns.open(threadKey, at, byId);
       }
       optIn = { ok: true, value };

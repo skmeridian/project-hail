@@ -70,6 +70,19 @@ export class WriteRefusedError extends Error implements ClassifiedError {
   }
 }
 
+/**
+ * Thrown by a host pinned with {@link pinWriteMode} when the repository's
+ * mode is no longer the pinned one. Transient: the job runs again and starts
+ * in the mode that holds then. The write that met it was not sent; an earlier
+ * one of the same job may have been.
+ */
+export class WriteModeChangedError extends TransientError {
+  constructor(repo: string) {
+    super(`the write mode of ${repo} changed while the job ran`);
+    this.name = "WriteModeChangedError";
+  }
+}
+
 const shadowedResults = new WeakSet<object>();
 /** Push credentials the guard issued in `live`, with the repository each was issued for. */
 const issuedPushCredentials = new WeakMap<object, string>();
@@ -117,9 +130,59 @@ export function writeModeOf(host: CodeHost, repo: RepoRef): WriteMode {
   if (state === undefined) return "off";
   try {
     return state.decide(repo);
+  } catch (error) {
+    if (error instanceof WriteModeChangedError) throw error;
+    return "off";
+  }
+}
+
+/** The mode that holds at this moment, also behind a pinned host. Never throws. */
+function modeNowOf(host: CodeHost, repo: RepoRef): WriteMode {
+  const state = guards.get(host);
+  if (state === undefined) return "off";
+  try {
+    return (state.unpinned ?? state.decide)(repo);
   } catch {
     return "off";
   }
+}
+
+/** A host with the write mode of one repository fixed for the length of a job. */
+export interface PinnedWrites {
+  /**
+   * The same host. {@link writeModeOf} answers the pinned mode for it; once
+   * the real mode differs, that question and every write to the repository
+   * throw {@link WriteModeChangedError} and nothing is sent.
+   */
+  readonly host: CodeHost;
+  readonly mode: WriteMode;
+  /** True when the repository's mode is not the pinned one at this moment. */
+  readonly changed: () => boolean;
+}
+
+/**
+ * Reads the mode of `repo` once and pins it.
+ *
+ * Invariant: whoever holds the result acts in one mode only. What was
+ * decided or recorded as held back can never be followed by a write that is
+ * really sent, nor the other way round. Reads are not affected, and neither
+ * are other repositories. A host that is not guarded stays unguarded and
+ * answers `off`.
+ */
+export function pinWriteMode(host: CodeHost, repo: RepoRef): PinnedWrites {
+  const mode = writeModeOf(host, repo);
+  const changed = (): boolean => modeNowOf(host, repo) !== mode;
+  const state = guards.get(host);
+  if (state === undefined) return { host, mode, changed };
+  const pinnedRepo = repoKey(repo);
+  const decide: WriteDecider = (other) => {
+    if (repoKey(other) !== pinnedRepo) return state.decide(other);
+    if (changed()) throw new WriteModeChangedError(repo.slug);
+    return mode;
+  };
+  const unpinned = state.unpinned ?? state.decide;
+  const pinned = wrap(state.raw, { ...state, decide, unpinned, sent: { count: 0 } });
+  return { host: pinned, mode, changed };
 }
 
 /**
@@ -162,8 +225,11 @@ export async function sendWhenLive<T>(
   send: () => Promise<T>,
 ): Promise<SendResult<T>> {
   const mode = assertWritable(host, repo, write.op);
-  if (mode === "live") return { sent: true, value: await send() };
   const state = guards.get(host);
+  if (mode === "live") {
+    if (state !== undefined) state.sent.count += 1;
+    return { sent: true, value: await send() };
+  }
   if (state !== undefined) {
     await holdBack(write.op, { repo, target: write.target, detail: write.detail }, state);
   }
@@ -234,7 +300,10 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
  * `attempted` and a {@link TransientError} asks for a retry. An `attempted`
  * effect is settled in either mode by `options.probe` (a read of the forge)
  * and, without a probe, is answered as `attempted` and left alone. So a flip
- * in the middle of a write neither loses it nor sends it twice.
+ * in the middle of a write neither loses it nor sends it twice. On a host
+ * pinned with {@link pinWriteMode} a changed mode ends in
+ * {@link WriteModeChangedError}; the effect is released only when none of the
+ * writes of `fn` had been sent before.
  *
  * Telling a shadow row from a real one needs the ledger's `get`. With a
  * store that has only `once`/`has`/`record`, shadow records NOTHING: a row
@@ -247,8 +316,8 @@ export async function onceWhenLive<T>(
   options?: OnceOptions<T>,
 ): Promise<GuardedOnceResult<T>> {
   const { threadKey, kind, key } = effect;
-  const modeNow = (): WriteMode => writeModeOf(target.host, target.repo);
-  const mode = modeNow();
+  const modeNow = (): WriteMode => modeNowOf(target.host, target.repo);
+  const mode = writeModeOf(target.host, target.repo);
   if (mode === "off") throw new WriteRefusedError(kind, target.repo.slug, "writes are off");
   const ledger = ledgerOf(target.effects);
   const row = mode === "live" && ledger !== null ? await ledger.get(threadKey, kind, key) : null;
@@ -256,15 +325,23 @@ export async function onceWhenLive<T>(
   const usedKey = shadowRow ? `${key}${LIVE_KEY_SUFFIX}` : key;
 
   let heldBack = false;
+  const pinned = guards.get(target.host)?.unpinned !== undefined;
+  const sentSoFar = (): number => guards.get(target.host)?.sent.count ?? 0;
   const send = async (): Promise<T> => {
     const before = modeNow();
-    const inShadow = (): boolean => before === "shadow" && modeNow() === "shadow";
+    const sentBefore = sentSoFar();
+    // A host pinned to shadow refuses to send whatever the mode is by now, so nothing can have left.
+    const inShadow = (): boolean =>
+      pinned ? mode === "shadow" : before === "shadow" && modeNow() === "shadow";
     let value: T;
     try {
       value = await fn();
     } catch (error) {
       // Nothing can have been sent, so the failed attempt does not have to be settled.
       if (inShadow()) await ledger?.release(threadKey, kind, usedKey, true);
+      if (error instanceof WriteModeChangedError && sentSoFar() === sentBefore) {
+        throw new EffectNotSentError(error.message, { cause: error });
+      }
       throw error;
     }
     if (isShadowed(value) || inShadow()) {
@@ -279,7 +356,9 @@ export async function onceWhenLive<T>(
   try {
     return await target.effects.once(threadKey, kind, usedKey, send, options);
   } catch (error) {
-    if (!heldBack || !(error instanceof EffectNotSentError)) throw error;
+    if (!(error instanceof EffectNotSentError)) throw error;
+    if (error.cause instanceof WriteModeChangedError) throw error.cause;
+    if (!heldBack) throw error;
   }
   if (ledger !== null) {
     const taken = await ledger.reserve(threadKey, kind, key, options?.head);
@@ -290,6 +369,8 @@ export async function onceWhenLive<T>(
       return { ran: false, state: taken.existing.state };
     }
   }
+  // The row is flagged; the job must not go on in a mode that no longer holds.
+  if (pinned && modeNow() !== mode) throw new WriteModeChangedError(target.repo.slug);
   return { ran: false, shadowed: true };
 }
 
@@ -325,9 +406,15 @@ type Spec = (...args: readonly unknown[]) => WouldWrite<unknown> & {
 
 interface GuardState {
   readonly forgeId: string;
+  /** The host the guard wraps. */
+  readonly raw: CodeHost;
   readonly decide: WriteDecider;
+  /** The decider behind a pinned one. Absent on a host that is not pinned. */
+  readonly unpinned?: WriteDecider;
   readonly deps: WriteGuardDeps;
   readonly context: ShadowContext;
+  /** How many writes were passed on to be sent. */
+  readonly sent: { count: number };
 }
 
 /** `live` or `shadow`; anything else is logged as `effect.refused` and thrown. */
@@ -336,6 +423,10 @@ function decideOrRefuse(op: string, repo: RepoRef, state: GuardState): "live" | 
   try {
     mode = state.decide(repo);
   } catch (cause) {
+    if (cause instanceof WriteModeChangedError) {
+      state.deps.log.event("effect.refused", { op, repo: repo.slug, reason: "mode-changed" });
+      throw cause;
+    }
     state.deps.log.event("effect.refused", { op, repo: repo.slug, reason: "undecided" });
     throw new WriteRefusedError(op, repo.slug, "the mode could not be decided", { cause });
   }
@@ -363,6 +454,7 @@ function guardedWrite(op: string, send: Method, spec: Spec, state: GuardState): 
   return async (...args) => {
     const would = spec(...args);
     if (decideOrRefuse(op, would.repo, state) === "live") {
+      state.sent.count += 1;
       const sent: unknown = await send(...args);
       if (op === PUSH_CREDENTIALS_OP && typeof sent === "object" && sent !== null) {
         // Frozen, so the issued object cannot be given another secret afterwards.
@@ -448,7 +540,12 @@ export function guardWrites(host: CodeHost, decide: WriteDecider, deps: WriteGua
     id: () => `${SHADOW_ID_PREFIX}${String((issued += 1))}`,
     now: () => now.now().toISOString(),
   };
-  const state: GuardState = { forgeId: host.forgeId, decide, deps, context };
+  const { forgeId } = host;
+  return wrap(host, { forgeId, raw: host, decide, deps, context, sent: { count: 0 } });
+}
+
+/** Builds the guarded host of one state. */
+function wrap(host: CodeHost, state: GuardState): CodeHost {
   const services: Record<string, object> = {};
   for (const name of Object.keys(FORGE_METHOD_ACCESS) as ServiceKey[]) {
     const service = host[name];

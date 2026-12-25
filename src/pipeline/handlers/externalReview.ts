@@ -13,7 +13,7 @@ import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalC
 import type { ChainReading } from "./externalChain.js";
 import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
-import { ignore, isOutcome } from "./common.js";
+import { assertSameMode, ignore, isOutcome } from "./common.js";
 import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
 import type { StageDeps, StageOutcome, StageTarget } from "./stageKit.js";
 
@@ -110,6 +110,7 @@ async function recordVerdicts(
     });
     // For the reader of the log only: this reviewer's own count. No limit reads it.
     const cycle = earlier.length + 1;
+    assertSameMode(target);
     await deps.verdicts.record({
       threadKey,
       headSha: head,

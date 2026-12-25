@@ -5,7 +5,6 @@
  * verifies the fixer's claims and only then answers and resolves threads.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -15,9 +14,9 @@ import type { ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
-import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { assertSameMode, readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
+import { isDone, knownOf, markDone, SHADOW_FLAG } from "./effect.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
@@ -123,7 +122,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         followUps: [stepJob(nextStageKind("fix", settings.stages), threadKey, headSha)],
       };
     }
-    const shadow = writeModeOf(host, scope.repo) === "shadow";
+    const shadow = scope.writes === "shadow";
     const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
     const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: headSha, head: headSha };
     if (shadow) {
@@ -300,6 +299,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       }
       if (first.result.ok) {
         // Before anything is judged: an answer that is refused later has cost its tokens all the same.
+        assertSameMode(scope);
         await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
       }
       ended = await finishInCheckout(deps, scene, checkout, parsed, keep);
@@ -334,7 +334,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         ? []
         : [{ fingerprint: { ...fingerprint }, claimed: claim.claimed, judged: claim.judgement }];
     });
-    await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
+    const known = knownOf(scope.writes);
+    await markDone(kit, known, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
@@ -359,8 +360,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       // The remote head never moved: nothing is queued at a head that does not exist there, and the
       // thread ends here in a recorded state, so the next event does not run the same round again.
       // The round has a record of its own: another notice may already stand at this head.
-      await markDone(kit, scope, { ...terminal, kind: FIX_SHADOWED_EFFECT });
-      await markDone(kit, scope, terminal, { reason: SHADOWED });
+      await markDone(kit, known, { ...terminal, kind: FIX_SHADOWED_EFFECT });
+      await markDone(kit, known, terminal, { reason: SHADOWED });
       return {
         kind: "done",
         reason: SHADOWED,
@@ -374,13 +375,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         // The reviewer has not agreed: this says "answered", and only the external stage can say "approved".
         const external = !work.internalIds.includes(finding);
         if (external && findings.some(({ id }) => id === finding)) {
-          await markDone(kit, scope, declinedRow(finding));
+          await markDone(kit, known, declinedRow(finding));
         }
       }
       const open = work.blockingIds.filter(isOpen).length + work.unreadable;
       const ownIds = work.internalBlockingIds;
       if (recorded !== undefined && ownIds.length > 0 && !ownIds.some(isOpen)) {
         // The gate reads this pass, so it does not send the same head back to the fixer.
+        assertSameMode(scope);
         await deps.verdicts.record({
           threadKey,
           headSha,

@@ -15,6 +15,7 @@ import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
 import { THREAD, answer, fails, fakeRunner, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
+import { TURNS, everyMoment, turnAfter } from "./modeFlip.js";
 
 const KIND = "run.fixer";
 const COMMIT = "c".repeat(40);
@@ -929,10 +930,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
 
   // The router reads this record as a terminal notice, so the thread is carried and nothing is planned.
   const terminal = { threadKey: THREAD, kind: "notice.terminal", key: before };
-  assert.equal(
-    await isDone(w.deps, { host: w.deps.forges.get(w.host.forgeId), repo: w.pr.repo }, terminal),
-    true,
-  );
+  assert.equal(await isDone(w.deps, { writes: w.harness.mode }, terminal), true);
   assert.equal((await run(w)).reason, "already-shadowed");
   assert.equal(w.agents.calls.length, 1, "a duplicate job runs no model");
 
@@ -1056,9 +1054,8 @@ test("shadow mode: a head another notice already stands at still runs its fix on
   const w = await ready();
   const head = w.head();
   w.harness.mode = "shadow";
-  const target = { host: w.deps.forges.get(w.host.forgeId), repo: w.pr.repo };
   const terminal = { threadKey: THREAD, kind: "notice.terminal", key: head, head };
-  await markDone(w.deps, target, terminal, { reason: "another-stop" });
+  await markDone(w.deps, "held-back", terminal, { reason: "another-stop" });
   w.agents.script(fixed());
   assert.equal((await run(w)).reason, "fix-shadowed");
   assert.equal((await run(w)).reason, "already-shadowed");
@@ -1090,3 +1087,50 @@ test("the registered handler runs through the real job runner and stores the nex
     [["run.internal-review", w.head()]],
   );
 });
+
+for (const [from, to] of TURNS) {
+  test(`the write mode turns from ${from} to ${to} at any moment of a fix: one mode only, and nothing twice`, async () => {
+    const met = await everyMoment(async (reads) => {
+      const w = await ready();
+      const thread = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
+      const before = w.head();
+      const step = fixed({
+        dispositions: withThreads(thread.id),
+        threadReplies: [{ threadId: thread.id, body: "Renamed.", resolves: true }],
+      });
+      w.agents.script(step);
+      w.agents.script(step);
+      const mode = turnAfter(w.harness, from, to, reads);
+      const at = `after ${String(reads)} reads`;
+      const stopped = await run(w).then(
+        () => false,
+        (error: unknown) => error instanceof TransientError,
+      );
+      if (!mode.turned()) return false;
+      assert.ok(stopped, `${at}: the job starts over`);
+      const seen = () => w.host.peekThreads(w.pr)[0];
+      const flagged = w.effects.all().map((row) => row.detail?.["shadow"] === true);
+      if (from === "shadow") {
+        assert.deepEqual(w.host.writes(), [], `${at}: nothing is sent`);
+        assert.equal(w.head(), before);
+        assert.equal(seen()?.resolved, false);
+        assert.ok(flagged.every(Boolean), `${at}: every row is flagged`);
+      } else {
+        assert.ok(!flagged.includes(true), `${at}: no row of a live job is flagged`);
+        if (w.posted().length > 0) assert.notEqual(w.head(), before, "announced only when pushed");
+      }
+
+      w.harness.mode = "live";
+      await run(w);
+      if (from === "shadow") {
+        assert.notEqual(w.head(), before, `${at}: the fix is made for real once live`);
+        assert.equal(seen()?.resolved, true);
+        assert.equal(w.posted().length, 1);
+      }
+      assert.ok(w.posted().length <= 1);
+      assert.ok((seen()?.replies.length ?? 0) <= 1);
+      return true;
+    });
+    assert.ok(met > 5, `only ${String(met)} moments were tried`);
+  });
+}

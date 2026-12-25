@@ -1,6 +1,5 @@
 import type { HandlerContext, NewJob, Outcome, VerdictLog } from "../../core/types.js";
 import type { PrRef, PullRequest, RepoRef } from "../../forge/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import type { AgentReviewRecord, ReviewerChain, ReviewerRegistry } from "../../reviewers/types.js";
 import { buildNotice } from "../notices.js";
@@ -54,7 +53,7 @@ export const HEAD_SEEN_EFFECT = "head-seen";
  */
 export async function headSince(
   deps: HandlerDeps,
-  target: Pick<StageTarget, "host" | "repo">,
+  target: Pick<StageTarget, "repo" | "writes" | "modeChanged">,
   threadKey: string,
   head: string,
 ): Promise<Date> {
@@ -150,7 +149,7 @@ export async function openStage(
 ): Promise<StageTarget | StageOutcome> {
   const scope = await scopeOf(deps, ctx, event);
   if (isOutcome(scope)) return scope;
-  const mode = writeModeOf(scope.host, scope.repo);
+  const mode = scope.writes;
   const pull = await readPr(scope);
   if (pull?.state !== "open") {
     return ignore(ctx, event, "not-open", `the pull request is ${pull?.state ?? "gone"}`);

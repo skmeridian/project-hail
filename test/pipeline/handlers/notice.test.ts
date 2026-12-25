@@ -6,8 +6,10 @@ import { expiryNoticeJob } from "../../../src/core/waits.js";
 import type { PrRef } from "../../../src/forge/types.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
+import { isDone } from "../../../src/pipeline/handlers/effect.js";
 import { BOB, createHarness } from "./harness.js";
 import type { Harness } from "./harness.js";
+import { TURNS, everyMoment, turnAfter } from "./modeFlip.js";
 import { assertShadowParity } from "./parity.js";
 
 const DETAIL = "The same finding came back three times.";
@@ -267,4 +269,32 @@ describe("notice handler", () => {
     assert.deepEqual(harness.host.writes(), []);
     assert.deepEqual(report.queued, [], "a failed notice job gets no notice of its own");
   });
+});
+
+describe("notice handler: the write mode turns while it runs", () => {
+  for (const [from, to] of TURNS) {
+    it(`${from} to ${to}: a person counts as told only when the notice was posted`, async () => {
+      const met = await everyMoment(async (reads) => {
+        const { harness, pr, threadKey, job } = setup();
+        const mode = turnAfter(harness, from, to, reads);
+        const report = await harness.run(job());
+        if (!mode.turned()) return false;
+        const at = `after ${String(reads)} reads`;
+        assert.equal(report.job.state, "queued", `${at}: the job starts over`);
+        const row = await harness.effects.get(threadKey, TERMINAL_NOTICE_EFFECT, pr.headSha);
+        const sent = posts(harness, pr.ref).length;
+        if (from === "shadow") assert.equal(sent, 0, `${at}: nothing is posted`);
+        if (row !== null) assert.equal(row.detail?.["shadow"] === true, sent === 0, at);
+
+        harness.mode = "live";
+        await harness.store.supersedeQueued(threadKey, "test");
+        await harness.run(job({}, ":again"));
+        assert.equal(posts(harness, pr.ref).length, 1, `${at}: posted once in all`);
+        const stands = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: pr.headSha };
+        assert.equal(await isDone(harness.deps, { writes: "live" }, stands), true, at);
+        return true;
+      });
+      assert.ok(met > 1, `only ${String(met)} moments were tried`);
+    });
+  }
 });

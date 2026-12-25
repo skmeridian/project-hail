@@ -6,7 +6,6 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { buildNotice } from "../notices.js";
@@ -141,7 +140,7 @@ export async function enterStep(
     ctx.log.event(event, { reason });
     return { kind: "ignored", reason, summary };
   };
-  if (writeModeOf(scope.host, scope.repo) === "off") {
+  if (scope.writes === "off") {
     return ignored("writes-off", "writes are off for this repository");
   }
   const own = deps.settingsFor(scope.repo);

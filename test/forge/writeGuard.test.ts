@@ -5,11 +5,13 @@ import { TransientError } from "../../src/core/types.js";
 import type { EffectStore, OnceOptions, OnceResult } from "../../src/core/types.js";
 import {
   WOULD_TEXT_LIMIT,
+  WriteModeChangedError,
   WriteRefusedError,
   guardWrites,
   isShadowId,
   isShadowed,
   onceWhenLive,
+  pinWriteMode,
   writeModeOf,
 } from "../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../src/forge/writeGuard.js";
@@ -372,5 +374,101 @@ describe("onceWhenLive", () => {
     }
     assert.equal(ran, 0);
     assert.equal(effects.done.size, 0);
+  });
+});
+
+describe("pinWriteMode", () => {
+  const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+  const effect = { threadKey: "octo-org/widgets#1", kind: "test", key: "k1" };
+
+  function pinned(from: WriteMode) {
+    const { fake, world } = setup("live");
+    const log = new MemoryLogger();
+    const now = { mode: from };
+    const host = guardWrites(fake, () => now.mode, { log });
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    return { fake, world, log, now, effects, base: host, ...pinWriteMode(host, world.repo) };
+  }
+
+  for (const from of ["live", "shadow", "off"] as const) {
+    for (const to of ["live", "shadow", "off"] as const) {
+      if (from === to) continue;
+      it(`${from}, now ${to}: every write is refused as transient and the mode cannot be read anew`, async () => {
+        const p = pinned(from);
+        assert.deepEqual([p.mode, p.changed()], [from, false]);
+        p.now.mode = to;
+        assert.equal(p.changed(), true);
+        for (const op of OPS) {
+          await assert.rejects(CALLS[op](p.host, p.world), WriteModeChangedError, op);
+        }
+        assert.deepEqual(p.fake.writes(), []);
+        assert.throws(() => writeModeOf(p.host, p.world.repo), WriteModeChangedError);
+        assert.equal(writeModeOf(p.base, p.world.repo), to, "the host itself is not pinned");
+        p.now.mode = from;
+        assert.equal(writeModeOf(p.host, p.world.repo), from);
+      });
+    }
+  }
+
+  it("pins one repository only, and an unguarded host stays off", () => {
+    const p = pinned("shadow");
+    p.now.mode = "live";
+    const other = { ...p.world.repo, slug: "octo-org/gears" };
+    assert.equal(writeModeOf(p.host, other), "live");
+    const bare = pinWriteMode(p.fake, p.world.repo);
+    assert.deepEqual([bare.host, bare.mode, bare.changed()], [p.fake, "off", false]);
+  });
+
+  it("frees an effect the change stopped before anything was sent", async () => {
+    const p = pinned("live");
+    const target = { host: p.host, repo: p.world.repo, effects: p.effects };
+    const run = onceWhenLive(
+      target,
+      effect,
+      async () => {
+        p.now.mode = "shadow";
+        await CALLS["comments.post"](p.host, p.world);
+      },
+      { lease },
+    );
+    await assert.rejects(run, WriteModeChangedError);
+    assert.equal(await p.effects.get(effect.threadKey, effect.kind, effect.key), null);
+  });
+
+  it("keeps an effect open when one of its writes was sent before the change", async () => {
+    const p = pinned("live");
+    const target = { host: p.host, repo: p.world.repo, effects: p.effects };
+    const run = onceWhenLive(
+      target,
+      effect,
+      async () => {
+        await CALLS["comments.post"](p.host, p.world);
+        p.now.mode = "shadow";
+        await CALLS["comments.post"](p.host, p.world);
+      },
+      { lease },
+    );
+    await assert.rejects(run, WriteModeChangedError);
+    assert.equal(p.fake.writes().length, 1);
+    const row = await p.effects.get(effect.threadKey, effect.kind, effect.key);
+    assert.equal(row?.state, "attempted", "settled by reading, never sent again blind");
+  });
+
+  it("records a write held back just before the change as held back, and stops", async () => {
+    const p = pinned("shadow");
+    const target = { host: p.host, repo: p.world.repo, effects: p.effects };
+    const run = onceWhenLive(
+      target,
+      effect,
+      async () => {
+        await CALLS["comments.post"](p.host, p.world);
+        p.now.mode = "live";
+      },
+      { lease },
+    );
+    await assert.rejects(run, WriteModeChangedError);
+    assert.deepEqual(p.fake.writes(), []);
+    const row = await p.effects.get(effect.threadKey, effect.kind, effect.key);
+    assert.deepEqual([row?.state, row?.detail], ["confirmed", { shadow: true }]);
   });
 });
