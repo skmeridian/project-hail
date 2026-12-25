@@ -1,0 +1,8 @@
+{
+  "item": "GitLab: writes and merge",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitlab.md", "test/forge/gitlab/writes.test.ts"],
+  "limits": "Never sent to an instance. Approvals name no commit. Projects with merge trains must use the queue merge mode. No server-side branch update."
+}
