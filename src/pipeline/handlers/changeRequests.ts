@@ -17,10 +17,12 @@ export const REVIEW_CLEARED_EFFECT = "review-cleared";
  * The reviews by people that request changes and still stand on the pull
  * request, read fresh.
  *
- * Invariants: every review is judged by account id. Who dismissed one is asked
- * of the code host, and where that cannot be told the request stands. A read
- * that fails throws; it is never "no request". Whose request counts is decided
- * in one place, `requestCounts`; the others are returned apart, as `uncounted`.
+ * Invariants: every review is judged by account id. One by an account that the
+ * installation lists as a bot is no person's, like one the code host marks.
+ * Who dismissed a review is asked of the code host, and where that cannot be
+ * told the request stands. A read that fails throws; it is never "no request".
+ * Whose request counts is decided in one place, `requestCounts`; the others
+ * are returned apart, as `uncounted`.
  *
  * @param kept For a regular look at the merge queue: which entry it is about.
  */

@@ -149,7 +149,7 @@ describe("a hold on a pull request in the merge queue", () => {
       const s = scene();
       await s.merge();
       review(s, "changes_requested");
-      s.h.host.fail("comments.post", "transient");
+      s.h.host.fail("comments.post", "transient", { times: 1 });
       await s.merge();
       assert.equal(s.sent("mergeQueue.dequeue"), 0, "a comment that fails changes nothing");
       for (let look = 0; look < 3; look += 1) await s.merge();

@@ -132,8 +132,8 @@ export async function accountRole(
       : { ...read, writes: await accessOf(scope, actor, read) };
   scope.roles.set(id, role);
   if (row !== null && !role.unread && role.writes !== "unread") {
-    const { unread: _, ...fact } = role;
-    await recordFact(deps, scope, row, fact);
+    const { trusted, mayLift, mayApprove, listed, writes = "yes" } = role;
+    await recordFact(deps, scope, row, { trusted, mayLift, mayApprove, listed, writes });
   }
   return role;
 }

@@ -136,6 +136,18 @@ describe("a request for changes by an account without write access and without a
     assert.ok(told.every((body) => body.includes("Please look: @mona")));
   });
 
+  it("is not looked at when the installation lists the account as a bot, whatever it may do", async () => {
+    const s = stranger("write");
+    const { settings } = s.h;
+    assert.ok(settings !== null);
+    const { authz } = settings;
+    const sources = { ...authz.sources, botIds: [...authz.sources.botIds, "u-bob"] };
+    s.h.settings = { ...settings, authz: { ...authz, sources } };
+    s.ask(BOB);
+    assert.ok((await s.gate()).text.includes('"execute":true'));
+    assert.deepEqual(s.said(), []);
+  });
+
   it("queues no merge when people cannot be told", async () => {
     const s = stranger();
     s.ask(BOB);
