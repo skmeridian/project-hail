@@ -17,22 +17,28 @@ interface ReadTokenOptions {
 }
 
 const INSTEAD =
-  "Use a fine-grained token with read access only, or a GitHub App (auth.type: app), " +
-  "which is the only way that guarantees it";
+  "Use a GitHub App (auth.type: app), the only way that guarantees it, " +
+  "or a fine-grained token with read access only";
+
+/** What stays unknown, said the same way whether the operator accepts it or not. */
+const UNKNOWN =
+  "GitHub does not tell what a fine-grained token may do. That it may write to issues or pull " +
+  "requests, for example, shows in no answer";
 
 /**
  * Looks at every `auth.read_token` before a worker hands it to git.
  *
  * A clone in shadow mode gets the read token because the operator says that
  * it cannot write. A token that can write would give shadow mode a way to
- * push, so the worker does not start with one it can recognise, and says so
- * where it cannot tell.
+ * push, so the worker starts only when GitHub shows that this one cannot.
+ * Where GitHub does not tell, the operator can accept that for the forge
+ * (`accept_unproven_read_token`), and every start says so.
  *
  * Invariants:
  * - It only reads. Whether a token can write is never found out by writing.
- * - It fails closed: when the code host gives no answer, the worker does not
- *   start. A repository the token cannot see is passed over, because the
- *   token cannot push to it either.
+ * - It fails closed: "not known" is not "read-only". Without a usable answer
+ *   the worker does not start, and accepting an unproven token never lets in
+ *   one that is seen to write.
  * - A message names settings and scopes, never a value.
  *
  * A worker without the `workspace` capability clones nothing and asks nothing.
@@ -64,22 +70,34 @@ export async function checkReadTokens(
       tokens: new GitHubPatTokens({ botToken: () => value, botTokenSetting: setting }),
       defaultHeaders: githubApiHeaders(),
     });
-    let proved = true;
+    let proved = false;
+    const unseen: string[] = [];
     for (const slug of repos) {
       const reach = await reachIn(transport, { forgeId, slug }, setting);
+      if (reach === null) unseen.push(slug);
       if (reach?.kind === "writes") {
         throw new ComposeError(
           `${setting} must not be able to write: it ${reach.because}. ${INSTEAD}`,
         );
       }
-      if (reach?.kind !== "reads-only") proved = false;
+      // The scopes come with every answer and hold for the whole token, so one answer proves it.
+      if (reach?.kind === "reads-only") proved = true;
     }
     if (proved) continue;
-    deps.log.event("forge.read-token-unproven.warn", { forge: forgeId });
+    const hidden =
+      unseen.length === 0 ? "" : ` The token does not see ${unseen.join(", ")} at all.`;
+    const accept = `forges.${forgeId}.auth.accept_unproven_read_token`;
+    if (!auth.accept_unproven_read_token) {
+      throw new ComposeError(
+        `nothing proves that ${setting} cannot write. ${UNKNOWN}.${hidden} Use a GitHub App ` +
+          "(auth.type: app), the only way that guarantees it; or check that every permission of " +
+          `the token is a read one, and set ${accept} to true`,
+      );
+    }
+    deps.log.event("forge.read-token-unproven.warn", { forge: forgeId, unseen });
     options.warn(
-      `WARNING: nothing shows that ${setting} can write, but Hail cannot prove that it cannot: ` +
-        "GitHub does not tell what a fine-grained token may do. Check that its only permissions " +
-        "are read ones. Only a GitHub App (auth.type: app) guarantees it.\n",
+      `WARNING: nothing proves that ${setting} cannot write, and ${accept} accepts that. ` +
+        `${UNKNOWN}.${hidden}\n`,
     );
   }
 }

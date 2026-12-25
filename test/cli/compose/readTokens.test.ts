@@ -22,9 +22,14 @@ interface Answer {
 describe("the check of auth.read_token before a worker clones", () => {
   const check = async (
     answers: Readonly<Record<string, Answer>>,
-    { reader = READER, needs = ["workspace", "agent"] as readonly JobNeed[] } = {},
+    { reader = READER, needs = ["workspace", "agent"] as readonly JobNeed[], accept = false } = {},
   ) => {
-    const auth = { type: "token", token: "${env:WRITER}", read_token: "${env:READER}" };
+    const auth = {
+      type: "token",
+      token: "${env:WRITER}",
+      read_token: "${env:READER}",
+      accept_unproven_read_token: accept,
+    };
     const config = parseConfig(
       minimal({
         forges: {
@@ -105,14 +110,43 @@ describe("the check of auth.read_token before a worker clones", () => {
     assert.deepEqual(seen, []);
   });
 
-  it("warns where nothing proves it, also when the token cannot see a repository", async () => {
-    const missing = { status: 404, json: { message: "Not Found" } };
+  const missing = { status: 404, json: { message: "Not Found" } };
+
+  it("does not start where nothing proves it, and says what cannot be seen", async () => {
+    const { refused, warned } = await check({ "octo-org/widgets": {} });
+    assert.match(refused, /^nothing proves that forges\.main\.auth\.read_token cannot write/u);
+    assert.match(refused, /issues or pull requests/u);
+    assert.match(refused, /GitHub App.* set forges\.main\.auth\.accept_unproven_read_token/u);
+    assert.equal(warned, "");
+    const hidden = await check({ "octo-org/widgets": missing });
+    assert.match(hidden.refused, /does not see octo-org\/widgets at all/u);
+  });
+
+  it("starts with an unproven token that the operator accepted, and says so every time", async () => {
     for (const answer of [{}, missing]) {
-      const { refused, warned, events } = await check({ "octo-org/widgets": answer });
+      const { refused, warned, events } = await check(
+        { "octo-org/widgets": answer },
+        { accept: true },
+      );
       assert.equal(refused, "");
-      assert.match(warned, /cannot prove .* Only a GitHub App/u);
+      assert.match(warned, /^WARNING: nothing proves .*accept_unproven_read_token accepts that/u);
       assert.deepEqual(events, ["forge.read-token-unproven.warn"]);
     }
+  });
+
+  it("never accepts a token that is seen to write", async () => {
+    for (const answer of [{ scopes: "public_repo" }, { json: { id: 11, allow_merge_commit: true } }]) {
+      const { refused } = await check({ "octo-org/widgets": answer }, { accept: true });
+      assert.match(refused, /must not be able to write/u);
+    }
+  });
+
+  it("takes the scopes of a classic token as proof for all repositories", async () => {
+    const { refused, warned } = await check({
+      "octo-org/widgets": missing,
+      "octo-org/gadgets": { scopes: "" },
+    });
+    assert.equal(refused + warned, "");
   });
 
   it("says nothing about a classic token that only reads", async () => {

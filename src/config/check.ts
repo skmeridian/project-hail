@@ -7,6 +7,7 @@ import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
+import { readTokenNotes } from "./checks/readToken.js";
 import { secretDeclarations } from "./checks/secrets.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
 import { ConfigError, formatPath } from "./errors.js";
@@ -305,6 +306,7 @@ export function checkConfig(source: unknown): ConfigCheck {
       ...claimTestNotes(config),
       ...unreadHostRuleNotes(config),
       ...repoOffNotes(config),
+      ...readTokenNotes(config),
     ],
     stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),
