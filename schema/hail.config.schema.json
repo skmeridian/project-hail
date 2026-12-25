@@ -1257,6 +1257,15 @@
           "default": {},
           "type": "object",
           "properties": {
+            "max_attempts_per_file": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 2, "type": "integer", "minimum": 1, "maximum": 5 },
+                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
+            },
             "max_rounds_per_pr": {
               "default": {},
               "type": "object",

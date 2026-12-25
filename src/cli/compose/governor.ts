@@ -66,7 +66,7 @@ export interface LoopGovernorInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   /** From `createStateStores`: the same objects the handlers write to. */
-  readonly stores: Pick<StateStores, "optIns" | "limitGrants" | "verdicts" | "steps">;
+  readonly stores: Pick<StateStores, "optIns" | "limitGrants" | "verdicts" | "steps" | "conflicts">;
   /** The handlers' effect ledger. */
   readonly effects: EffectLedger;
   readonly clock: Clock;
@@ -169,6 +169,7 @@ export async function composeLoopGovernor(
     verdicts: stores.verdicts,
     steps: stores.steps,
     effects,
+    conflicts: stores.conflicts,
     optIns: stores.optIns,
     workLog: new PgWorkLog(input.db),
     grants: stores.limitGrants,

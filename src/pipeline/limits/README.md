@@ -4,17 +4,18 @@
 
 **Allowed dependencies:** `src/core` (types), `src/forge` (types), `src/pipeline` (types), `src/util`.
 
-| File                                       | What it holds                                                                                                        |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `measure.ts`, `size.ts`, `pathGlob.ts`     | `measureChange` and `evaluateSizeLimits`                                                                             |
-| `measurePullRequest.ts`, `changeSource.ts` | Measures a pull request at one commit, and the one port it reads through                                             |
-| `progress.ts`                              | `detectNoProgress`                                                                                                   |
-| `governor.ts`, `loopNotice.ts`             | `decideLoop`: continue, stop or park, with one notice                                                                |
-| `verdict.ts`                               | The governor's answer in the handler kit's terms, and its notice kinds                                               |
-| `roundSteps.ts`                            | `ROUND_STEPS`: the step names rounds are spent and counted under                                                     |
-| `workingTime.ts`                           | `workingMs`: the time between two moments in which a job was running                                                 |
-| `loopFacts.ts`                             | Round counts and review history from stored rows (pure)                                                              |
-| `storeGovernor.ts`                         | `storeGovernor`: reads the stores, decides, records spent extensions. The only IO in here, with `measurePullRequest` |
+| File                                       | What it holds                                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `measure.ts`, `size.ts`, `pathGlob.ts`     | `measureChange` and `evaluateSizeLimits`                                                                               |
+| `measurePullRequest.ts`, `changeSource.ts` | Measures a pull request at one commit, and the one port it reads through                                               |
+| `progress.ts`                              | `detectNoProgress`                                                                                                     |
+| `governor.ts`, `loopNotice.ts`             | `decideLoop`: continue, stop or park, with one notice                                                                  |
+| `verdict.ts`                               | The governor's answer in the handler kit's terms, and its notice kinds                                                 |
+| `roundSteps.ts`                            | `ROUND_STEPS`: the step names rounds are spent and counted under                                                       |
+| `workingTime.ts`                           | `workingMs`: the time between two moments in which a job was running                                                   |
+| `loopFacts.ts`                             | Round counts and review history from stored rows (pure)                                                                |
+| `conflictTries.ts`                         | `ConflictTries`, the port for attempts at a conflict; the count per file and the text about a repeated conflict (pure) |
+| `storeGovernor.ts`                         | `storeGovernor`: reads the stores, decides, records spent extensions. The only IO in here, with `measurePullRequest`   |
 
 ## The one round counter
 
@@ -22,7 +23,8 @@
 
 | Fact                      | Rows                                                                                                                                                                                                                                                                                                            |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rounds of every step      | Step ledger (`step_budget`), steps `review-run`, `fix-run`, `external-run` and `update-run` (`ROUND_STEPS`), one row per head, spent by the handler that ran the round                                                                                                                                          |
+| Rounds of every step      | Step ledger (`step_budget`), steps `review-run`, `fix-run` and `external-run` (`ROUND_STEPS`), one row per head, spent by the handler that ran the round                                                                                                                                                        |
+| Conflict resolutions      | `conflict_try`, through `ConflictTries`: one row per attempt with its files, written before the model starts, settled when the host has read the pushed merge back                                                                                                                                              |
 | Clean base updates        | Step ledger, step `update-clean` (`CLEAN_UPDATE_STEP`), spent at the head the update made; it counts only when that head was reviewed                                                                                                                                                                           |
 | Unanswered requests       | Step ledger, step `external-unanswered` (`UNANSWERED_STEP`), spent once per request that ended without a verdict                                                                                                                                                                                                |
 | Findings per round        | The `findings[].fingerprint` of the same verdict records; blocking severities only                                                                                                                                                                                                                              |

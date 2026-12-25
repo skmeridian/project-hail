@@ -64,6 +64,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `153_verdict.sql`              | `verdict`: the append-only log of review verdicts, each bound to a commit                                                                                        | `src/core/verdictsPg.ts`                                |
 | `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
 | `156_work_log.sql`             | `work_log`: when a job of a pull request was running, written by a trigger on `job`                                                                              | `src/core/workLog.ts`                                   |
+| `157_conflict_try.sql`         | `conflict_try`: every attempt of a model to resolve a merge conflict, with its files, and whether the result is confirmed                                        | `src/pipeline/stores/conflictTries.ts`                  |
 
 ## Status
 

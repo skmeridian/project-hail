@@ -963,7 +963,7 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled. The loop governor refuses the step (`conflict-resolution-unbounded`) until repeated resolutions have a limit. The handler must spend `update-run`.",
+          "limits": "Placeholder: fails as unhandled. The limit per conflicting file is ready in the loop governor; the handler must name the files, record each attempt before the model starts and confirm it after the push (`ConflictTries`).",
           "covers": ["job:run.resolve-conflict"]
         },
         {
