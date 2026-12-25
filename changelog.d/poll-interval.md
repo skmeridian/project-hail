@@ -1,1 +1,2 @@
-Added: `hail poll` without `--once` repeats at `forges.*.polling.interval` until it is stopped. The setting had no effect before.
+Changed: a worker polls each forge at its own `polling.interval`. Before, the shortest interval counted for all of them. While one process polls a repository, no other process reads it.
+Fixed: `hail serve` refuses to start with an empty webhook secret.

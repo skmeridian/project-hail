@@ -20,12 +20,16 @@ async function poll(argv: readonly string[]) {
 }
 
 describe("hail poll", () => {
+  it("needs --once: there is no loop", async () => {
+    const result = await poll([]);
+    assert.equal(result.code, EXIT_FAILURE);
+    assert.match(result.err, /poll needs --once/u);
+  });
+
   it("refuses when no served repository is polled, naming the setting", async () => {
-    for (const argv of [["--once"], []]) {
-      const result = await poll(argv);
-      assert.equal(result.code, EXIT_FAILURE);
-      assert.match(result.err, /^hail: poll cannot start: .*forges\.\*\.polling\.enabled/u);
-    }
+    const result = await poll(["--once"]);
+    assert.equal(result.code, EXIT_FAILURE);
+    assert.match(result.err, /^hail: poll cannot start: .*forges\.\*\.polling\.enabled/u);
   });
 });
 

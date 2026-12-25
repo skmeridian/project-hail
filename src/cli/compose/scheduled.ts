@@ -1,21 +1,32 @@
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import { createTryAdvisoryLock } from "../../core/advisoryLock.js";
-import type { Db } from "../../core/db.js";
+import type { Db, SqlParam } from "../../core/db.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { createProcessedEventStore } from "../../core/processedEventsPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { retentionRules } from "../../core/retention.js";
+import { retentionTask } from "../../core/retentionTask.js";
 import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
 import type { TickReport } from "../../core/tick.js";
+import { PgTickSchedule } from "../../core/tickSchedule.js";
+import type { ScheduledTask } from "../../core/tickSchedule.js";
 import type { ProcessedEventStore, TickTask } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { PgPollCursorStore, createPollTask } from "../../pipeline/poll/index.js";
+import {
+  PgPollCursorStore,
+  UNSEEN_AFTER_SECONDS,
+  POLL_TASK_ID,
+  createPollTask,
+  createUnseenTask,
+  takeUnseen,
+} from "../../pipeline/poll/index.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
-import { toQueueLimits } from "./host.js";
+import { toQueueLimits, toRetentionDays } from "./host.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 
@@ -24,13 +35,22 @@ export function processedEventsOn(db: Db): ProcessedEventStore {
   return createProcessedEventStore({ query: (text, values) => db.query(text, values) });
 }
 
-/** The served repositories (shadow and live alike) whose forge has polling enabled. */
-export function polledRepos(config: HailConfig): RepoRef[] {
+/** The served repositories, shadow and live alike. */
+function servedRefs(config: HailConfig): RepoRef[] {
   return Object.values(config.repos)
     .filter((repo) => routeRepo(config, repo.slug) !== "drop")
-    .filter((repo) => config.forges[repo.forge]?.polling.enabled === true)
     .map((repo) => ({ forgeId: repo.forge, slug: repo.slug }));
 }
+
+/** The served repositories whose forge has polling enabled. */
+export function polledRepos(config: HailConfig): RepoRef[] {
+  return servedRefs(config).filter(
+    ({ forgeId }) => config.forges[forgeId]?.polling.enabled === true,
+  );
+}
+
+/** What scheduled work stands on. */
+type TaskBase = Pick<ProcessBase, "db" | "forges">;
 
 /** The queue of a process that runs no handler: it ingests and reaps, and any other write is refused. */
 export function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
@@ -54,9 +74,35 @@ export function queueTasksOf(config: HailConfig, { db }: Pick<ProcessBase, "db">
   return [reapStaleLeasesTask(ingestQueueOf(config, db), staleSeconds)];
 }
 
+/** Database retention as the configuration sets it (`retention`, `cleanup.batch_size`). */
+export function retentionTaskOf(config: HailConfig, { db }: Pick<ProcessBase, "db">): TickTask {
+  // The rules pass dates and numbers only, which is what the driver accepts.
+  const rows = {
+    query: (text: string, values: unknown[] = []) => db.query(text, values as readonly SqlParam[]),
+  };
+  return retentionTask(rows, retentionRules(toRetentionDays(config)), config.cleanup.batch_size);
+}
+
+/**
+ * Asks the code host about open pull requests nothing has touched for a day.
+ * It covers every served repository: polling loses a closing as well when its
+ * cursor starts anew.
+ */
+export function unseenTaskOf(config: HailConfig, { forges, db }: TaskBase): TickTask {
+  const { defaultForgeId } = forges;
+  return createUnseenTask({
+    repos: servedRefs(config),
+    take: (repos) => takeUnseen(db, repos, defaultForgeId, UNSEEN_AFTER_SECONDS),
+    getPr: (pr) => forges.get(pr.repo.forgeId).prs.get(pr),
+    stableId: async (repo) => (await forges.get(repo.forgeId).repo.stableId?.(repo)) ?? null,
+    jobs: ingestQueueOf(config, db),
+    defaultForgeId,
+  });
+}
+
 /**
  * The right to poll a repository, held as a lock in Postgres, so that every
- * command that polls shares it. The schema is part of the key: two
+ * process that polls shares it. The schema is part of the key: two
  * installations in one database do not wait for each other.
  */
 function pollClaimOn(db: Db): (repoKey: string) => Promise<(() => Promise<void>) | null> {
@@ -68,23 +114,32 @@ function pollClaimOn(db: Db): (repoKey: string) => Promise<(() => Promise<void>)
 }
 
 /**
- * Polling ingest over the composed code hosts and the Postgres queue.
+ * Polling ingest over the composed code hosts and the Postgres queue: one
+ * task for each forge that is polled, due every `forges.*.polling.interval`.
  *
  * Invariant: it only reads the forge, and only records deliveries and
  * enqueues jobs. It decides nothing, so it needs no ownership lease: two
  * hosts polling at once record each delivery once.
- *
- * @param isDue Which forges to poll in this pass. Default: every one.
  */
-export function pollTaskOf(
+export function pollTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] {
+  const polled = polledRepos(config);
+  return Object.entries(config.forges).flatMap(([forgeId, { polling }]) => {
+    const repos = polled.filter((repo) => repo.forgeId === forgeId);
+    if (repos.length === 0) return [];
+    const task = { ...pollTaskOf(repos, config, base), id: `${POLL_TASK_ID}:${forgeId}` };
+    return [{ task, everyMs: parseDuration(polling.interval) }];
+  });
+}
+
+function pollTaskOf(
+  repos: readonly RepoRef[],
   config: HailConfig,
-  { forges, db }: ProcessBase,
-  isDue: (forgeId: string) => boolean = () => true,
+  { forges, db }: TaskBase,
 ): TickTask {
   // Polling only ingests, which needs no lease; any other write from here is refused.
   const readOnly = ownershipWriteFence(() => null);
   return createPollTask({
-    repos: () => polledRepos(config).filter((repo) => isDue(repo.forgeId)),
+    repos: () => repos,
     sourceFor: (forgeId) => {
       const host = forges.get(forgeId);
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
@@ -125,88 +180,85 @@ export async function runPollOnce(
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
 ): Promise<TickReport> {
-  requirePolled(config);
-  const base = await composeBase(config, runtime, options);
-  return untilStopped(base, runtime, (signal) =>
-    runTick([pollTaskOf(config, base), ...queueTasksOf(config, base)], {
-      ...{ capabilities: new Set(), clock: runtime.clock, log: base.log, signal },
-    }),
-  );
-}
-
-/** @throws {ComposeError} when nothing is served or nothing is polled. */
-function requirePolled(config: HailConfig): string[] {
   requireServed(config);
-  const forgeIds = [...new Set(polledRepos(config).map((repo) => repo.forgeId))];
-  if (forgeIds.length === 0) {
+  if (polledRepos(config).length === 0) {
     throw new ComposeError(
       "no served repository is on a forge with polling enabled (forges.*.polling.enabled)",
     );
   }
-  return forgeIds;
+  const base = await composeBase(config, runtime, options);
+  const polls = pollTasksOf(config, base).map(({ task }) => task);
+  return runTasks(config, base, runtime, [...polls, ...queueTasksOf(config, base)]);
 }
 
 /**
- * `hail poll`: polls each forge, waits `forges.*.polling.interval` after the
- * pass has ended, and polls it again, until a stop request.
+ * `hail tick`: everything that needs a schedule, once, then everything is
+ * closed: polling where a forge has it enabled, queue upkeep, the look for
+ * closings nobody saw, and database retention. A new kind of scheduled work is added here.
  *
- * Invariants:
- * - Each pass is the pass of `hail poll --once`. What was seen is in
- *   Postgres; in memory is only when a forge is next due, so a process that
- *   dies loses nothing, and one that starts polls at once.
- * - Passes follow each other and never overlap. A repository that another
- *   process is polling at that moment is left out of the pass.
- * - A pass that fails is logged and ends nothing: the next one tries again.
+ * Invariant: every task is idempotent and safe to run at the same time on
+ * several hosts, so a tick may come late, twice or not at all.
  *
- * @throws {ComposeError} when there is nothing to poll or the process cannot be composed.
+ * @throws {ComposeError} when the process cannot be composed.
  */
-export async function runPollLoop(
+export async function runScheduled(
   config: HailConfig,
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
-): Promise<void> {
-  const nextAt = new Map(requirePolled(config).map((forgeId) => [forgeId, 0]));
-  const { clock } = runtime;
+): Promise<TickReport> {
   const base = await composeBase(config, runtime, options);
-  const intervals = [...nextAt.keys()].map((forgeId) => ({
-    ...{ forge: forgeId, interval: config.forges[forgeId]?.polling.interval ?? null },
-  }));
-  base.log.event("poll.started", { repos: polledRepos(config).length, forges: intervals });
-  await untilStopped(base, runtime, async (signal) => {
-    while (!signal.aborted) {
-      const now = clock.now().getTime();
-      const due = new Set([...nextAt].filter(([, at]) => at <= now).map(([forgeId]) => forgeId));
-      // A timer may fire a moment early; then nothing is due yet and the rest is waited out.
-      if (due.size > 0) {
-        const poll = pollTaskOf(config, base, (forgeId) => due.has(forgeId));
-        await runTick([poll, ...queueTasksOf(config, base)], {
-          ...{ capabilities: new Set(), clock, log: base.log, signal },
-        });
-        const ended = clock.now().getTime();
-        for (const forgeId of due) {
-          const interval = config.forges[forgeId]?.polling.interval;
-          if (interval !== undefined) nextAt.set(forgeId, ended + parseDuration(interval));
-        }
-      }
-      // Only a stop request ends the wait early, and the loop looks at that itself.
-      const wait = Math.max(0, Math.min(...nextAt.values()) - clock.now().getTime());
-      await clock.sleep(wait, signal).catch(() => undefined);
-    }
-  });
+  return runTasks(config, base, runtime, [
+    ...pollTasksOf(config, base).map(({ task }) => task),
+    ...queueTasksOf(config, base),
+    unseenTaskOf(config, base),
+    retentionTaskOf(config, base),
+  ]);
 }
 
-/** Runs `work`, then closes the database. A stop request aborts the signal: work ends before the next task or repository. */
-async function untilStopped<T>(
+const HOUR_MS = 60 * 60_000;
+
+/**
+ * The scheduled work a worker does by itself, with how often it is due. The
+ * worker takes back stale jobs on its own, more often than this.
+ */
+export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] {
+  return [
+    ...pollTasksOf(config, base),
+    { task: unseenTaskOf(config, base), everyMs: HOUR_MS },
+    { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
+  ];
+}
+
+/** The schedule this instance's workers and commands share. */
+export function scheduleOf(config: HailConfig, db: Db): PgTickSchedule {
+  return new PgTickSchedule(db, config.routing.instance_id ?? "");
+}
+
+/** True when every task did all of its work; a repository that could not be polled counts as a failure. */
+export function allDone(report: TickReport): boolean {
+  return report.ok && report.tasks.every((task) => (task.counts?.["failed"] ?? 0) === 0);
+}
+
+/** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */
+async function runTasks(
+  config: HailConfig,
   base: ProcessBase,
   runtime: HostRuntime,
-  work: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
+  tasks: readonly TickTask[],
+): Promise<TickReport> {
   const stop = new AbortController();
   const removeStop = runtime.onStop(() => {
     stop.abort();
   });
   try {
-    return await work(stop.signal);
+    // So that no worker begins the same work again right after a timer did it.
+    await scheduleOf(config, base.db).record(tasks.map(({ id }) => id));
+    return await runTick(tasks, {
+      capabilities: new Set(),
+      clock: runtime.clock,
+      log: base.log,
+      signal: stop.signal,
+    });
   } finally {
     removeStop();
     await base.db.close().catch(() => undefined);

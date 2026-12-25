@@ -295,7 +295,7 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
   return rateLimitedUntil === undefined ? result : { ...result, rateLimitedUntil };
 }
 
-/** The id of the polling tick task. */
+/** The id of the polling tick task. A process that polls several forges adds the forge id to it. */
 export const POLL_TASK_ID = "ingest.poll";
 
 /**

@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
+import { runtimeOf } from "../../src/cli/commands/worker.js";
+import { composeBase } from "../../src/cli/compose/base.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
+import { dueTasksOf, scheduleOf } from "../../src/cli/compose/scheduled.js";
 import { runCli } from "../../src/cli/run.js";
+import { loadConfig } from "../../src/config/load.js";
 import { connectDb } from "../../src/core/db.js";
 import { readMigrations } from "../../src/core/migrate.js";
+import { runDueTasks } from "../../src/core/tickSchedule.js";
 import type { FetchFn } from "../../src/forge/transport.js";
 import { FakeConfigFiles } from "../fakes/configFiles.js";
+import { MemoryLogger } from "../fakes/logger.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 import { pullJson } from "../forge/github/restFixtures.js";
@@ -70,8 +76,9 @@ describe("hail poll --once, end to end", () => {
     const read = init.method === "GET" || (query !== "" && !query.includes("mutation"));
     requests.push({ line: `${init.method} ${pathname}`, read });
     const listing = url.includes("/repos/octo-org/widgets/pulls?");
-    const repository = pathname === "/repos/octo-org/widgets";
-    const rest = repository ? { id: 11, full_name: "octo-org/widgets" } : listing ? pulls : [];
+    const id = { "/repos/octo-org/widgets": 11, "/repos/octo-org/gadgets": 12 }[pathname];
+    const repository = { id, full_name: pathname.slice("/repos/".length) };
+    const rest = id !== undefined ? repository : listing ? pulls : [];
     const answer = query === "" ? rest : { data: graphql(query) };
     return Promise.resolve({
       status,
@@ -199,47 +206,37 @@ describe("hail poll --once, end to end", () => {
     ]);
   });
 
-  it("without --once it polls each forge at its own interval, past a failure, until stopped", async () => {
-    // A second forge on the same network, with an interval that does not pass in this test.
+  it("polls each forge at its own interval when a worker does the work that is due", async () => {
     const yaml = CONFIG.replace(
       /( {2}main:\n)([\s\S]*?)(default_forge)/u,
       (_all, _key, body: string, next: string) =>
-        `  main:\n${body.replace("enabled: true", 'enabled: true, interval: "50ms"')}` +
-        `  slow:\n${body}${next}`,
+        `  main:\n${body}  slow:\n${body.replace("enabled: true", "enabled: true, interval: 10m")}${next}`,
     ).replace(/$/u, "  octo-org/gadgets: { mode: shadow, forge: slow }\n");
-    let stop = (): void => undefined;
-    const { context, out, err } = contextOf(yaml);
-    const waits: number[] = [];
-    const listings = (repo: string) =>
-      requests.filter((request) => request.line === `GET /repos/octo-org/${repo}/pulls`).length;
-    requests.length = 0;
-    status = 404;
-    const running = runCli(["poll", "--config", "hail.yaml", "--schema", scratch.schema], {
-      ...context,
-      clock: {
-        ...systemClock,
-        sleep: (ms, signal) => {
-          waits.push(ms);
-          // The first pass fails; the later ones find the code host well again.
-          status = 200;
-          if (listings("widgets") === 2) stop();
-          return systemClock.sleep(ms, signal);
-        },
-      },
-      onStop: (listener) => {
-        stop = listener;
-        return () => undefined;
-      },
-    });
-    assert.equal(await running, 0, err());
-    assert.match(out(), /poll\.repo\.failed/u);
-    assert.equal(out().match(/"event":"poll\.started".*"interval":"50ms"/gu)?.length, 1);
-    assert.ok(
-      waits.every((ms) => ms <= 50),
-      waits.join(),
-    );
-    assert.equal(listings("widgets"), 2, "a stop request ends the wait and starts no further pass");
-    assert.ok(listings("gadgets") <= 1, "the slow forge is asked once");
+    const { context } = contextOf(yaml);
+    const { config } = await loadConfig({ ...context, path: "hail.yaml" });
+    const base = await composeBase(config, runtimeOf(context), { schema: scratch.schema });
+    const listed = async (minutesLater: number): Promise<string[]> => {
+      await scratch.db.query(
+        "UPDATE scheduled_task SET started_at = started_at - make_interval(mins => $1)",
+        [minutesLater],
+      );
+      requests.length = 0;
+      await runDueTasks(dueTasksOf(config, base), scheduleOf(config, base.db), {
+        ...{ capabilities: new Set(), clock: systemClock, log: new MemoryLogger() },
+        signal: new AbortController().signal,
+      });
+      return requests.flatMap(({ line }) => /octo-org\/(\w+)\/pulls$/u.exec(line)?.[1] ?? []);
+    };
+    status = 200;
+    await scratch.db.query("TRUNCATE scheduled_task");
+    try {
+      assert.deepEqual(await listed(0), ["widgets", "gadgets"]);
+      assert.deepEqual(await listed(1), [], "neither interval has passed");
+      assert.deepEqual(await listed(2), ["widgets"], "the default of 2 minutes has, 10 have not");
+      assert.deepEqual(await listed(8), ["widgets", "gadgets"]);
+    } finally {
+      await base.db.close();
+    }
   });
 
   it("leaves a repository alone while another process polls it", async () => {
