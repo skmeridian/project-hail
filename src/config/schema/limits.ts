@@ -38,19 +38,19 @@ const sizeLimit = (key: LimitBoundKey, action: (typeof SIZE_ACTIONS)[number] = "
     })
     .prefault({});
 
-const loopBound = (key: LimitBoundKey) =>
+const loopBound = (key: LimitBoundKey, action: (typeof BOUND_ACTIONS)[number] = "stop") =>
   z
     .strictObject({
       max: boundedCount(key).default(LIMIT_BOUNDS[key].default),
-      action: z.enum(BOUND_ACTIONS).default("stop"),
+      action: z.enum(BOUND_ACTIONS).default(action),
     })
     .prefault({});
 
 const rounds = (step: "fix" | "review" | "external") => ({
   /** Rounds of this step at one head commit. A new commit starts a new count. */
   max_rounds_per_head: loopBound(`${step}.max_rounds_per_head`),
-  /** Rounds of this step over the whole life of the pull request. A new commit does not reset it. */
-  max_rounds_per_pr: loopBound(`${step}.max_rounds_per_pr`),
+  /** Rounds of this step over the whole life of the pull request. A new commit does not reset it, so a person decides: `park`. */
+  max_rounds_per_pr: loopBound(`${step}.max_rounds_per_pr`, "park"),
 });
 
 /**

@@ -1,0 +1,1 @@
+Changed: new defaults under `limits`. `pr.max_changed_lines` is 1000 (was 1500). Rounds per pull request are 8 for fixes (was 5), 10 for internal reviews (was 6) and 8 for external reviews (was 6), and reaching one of these three now parks the pull request for a command instead of stopping the loop. `no_progress.max_repeated_findings` is 3 (was 2). No hard ceiling changed.
