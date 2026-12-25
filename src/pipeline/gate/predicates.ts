@@ -1,6 +1,6 @@
 import type { JobKind } from "../../core/types.js";
 import { isListedBot } from "../../forge/types.js";
-import type { ReviewThread } from "../../forge/types.js";
+import type { Actor, EditState, ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
@@ -321,6 +321,23 @@ export function isCanonicalReply(
 }
 
 /**
+ * Whether a reply under a trusted person's name is still that person's word.
+ * An account with write access can change another account's comment, and it
+ * then still stands under the first name.
+ *
+ * Invariant: by account id. A hidden reply does not count, nor does one that
+ * was changed last by an account that is not trusted, or by one the code host
+ * cannot name any more (`lastEditor` null). A code host that never names an
+ * editor leaves `lastEditor` out: a changed reply cannot be recognised there
+ * and counts, which the page of each such code host says.
+ */
+function isStillTheirs(reply: EditState, trusted: (editor: Actor) => boolean): boolean {
+  if (reply.minimized === true) return false;
+  if (reply.lastEditor === undefined || reply.edited === false) return true;
+  return reply.lastEditor !== null && trusted(reply.lastEditor);
+}
+
+/**
  * Every review thread is resolved, and every current thread was answered. A
  * thread is answered by a qualifying reply: published (visible to everyone,
  * not pending), with text, and written by the bot's own account or a
@@ -329,7 +346,8 @@ export function isCanonicalReply(
  * an agent's "done" is a claim, and only a verified fix, a decline against a
  * `Spec:` line or a deferral to an issue answers a thread, each by the host's
  * own record of it. A trusted
- * person's reply is that person's decision and needs no form. A reply from
+ * person's reply is that person's decision and needs no form, but it must still
+ * be theirs ({@link isStillTheirs}). A reply from
  * anyone else, the thread's opener included, answers nothing; nor does a
  * thread somebody clicked "resolve" on without a word. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
@@ -351,9 +369,11 @@ export const threadsResolved: Predicate = {
     ): boolean => {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      const listedBot =
-        bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
-      if (trustedIds.includes(id) && !listedBot) return true;
+      const trusted = (account: Actor): boolean =>
+        known(account.id) &&
+        trustedIds.includes(account.id) &&
+        !(bots !== undefined && isListedBot(account, bots));
+      if (reply.author !== null && trusted(reply.author)) return isStillTheirs(reply, trusted);
       const settled = settledThreads?.includes(thread) === true;
       const verified = (verifiedFixes ?? []).filter(
         (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
@@ -386,7 +406,7 @@ export const threadsResolved: Predicate = {
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account.`,
+          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed.`,
           "refuse",
         );
   },

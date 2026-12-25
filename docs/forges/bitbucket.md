@@ -60,7 +60,7 @@ Agents never receive any of these. Hail's host process performs every Bitbucket 
 | `requiredChecks`  | `false`       | A branch restriction (`require_passing_builds_to_merge`) holds a number of builds, no names, and reading it needs the `repository:admin` scope. |
 | `approvals`       | `unbound`     | An approval names no commit. Hail's own verdict, stored in its database, is what binds a review to a head.                                      |
 | `webhookAuth`     | `hmac-sha256` | `X-Hub-Signature`.                                                                                                                              |
-| `editHistory`     | `false`       | The API does not say who last edited a description. Body trust falls back to the stricter configured rule.                                      |
+| `editHistory`     | `false`       | The API does not say who last edited a description. Body trust falls back to the stricter configured rule. Who changed a comment is not told either, so a reply in a review thread that somebody else changed cannot be recognised and still [answers the thread](../reviewers.md#a-reply-that-somebody-changed). |
 | `branchSync`      | `false`       | No documented server-side "update branch". The host merges the base locally and pushes.                                                         |
 
 ## Endpoints used

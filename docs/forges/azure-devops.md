@@ -246,7 +246,7 @@ Checked against the service hook events page on **2026-12-24**.
 | `requiredChecks`  | `false`                        | Policies are read as evaluations of a pull request. The reference gives no fixed shape for the settings of a status policy, so no list of names is derived from it. |
 | `approvals`       | `unbound`                      | Votes do not name a commit                                                                                                                                          |
 | `webhookAuth`     | `basic-auth` or `token-header` | As configured                                                                                                                                                       |
-| `editHistory`     | `false`                        | Neither who last edited a description nor who applied a label is exposed; see "Trust fields"                                                                        |
+| `editHistory`     | `false`                        | Neither who last edited a description nor who applied a label is exposed; see "Trust fields" Who changed a comment is not told either, so a reply in a review thread that somebody else changed cannot be recognised and still [answers the thread](../reviewers.md#a-reply-that-somebody-changed). |
 | `reviewerRequest` | `true`                         | By identity id                                                                                                                                                      |
 | `branchSync`      | `false`                        | The host merges the base locally and pushes                                                                                                                         |
 

@@ -14,6 +14,7 @@ import {
   recheckAtMerge,
 } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate, GateContext, GateInputs } from "../../../src/pipeline/gate/index.js";
+import type { EditState } from "../../../src/forge/types.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
 import type { GateResult, PrSnapshot, SnapshotField } from "../../../src/pipeline/types.js";
 import {
@@ -925,6 +926,32 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
     const none = { replyAuthors: { botId: null, trustedIds: [] } };
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })], none), unanswered);
   });
+});
+
+it("takes a trusted person's reply only while it is still theirs", () => {
+  const alice = { login: "alice", id: ALICE_ID };
+  const carol = { login: "carol", id: "3003" };
+  const answered = (state: EditState): string =>
+    gate(
+      {
+        threads: readable([
+          thread(true, [{ author: alice, body: "Fine as it is.", published: true, ...state }]),
+        ]),
+      },
+      { replyAuthors: { botId: BOT_ID, trustedIds: [ALICE_ID, "3003"] } },
+    );
+  const unanswered = "refuse:threads-unanswered";
+  assert.equal(answered({ edited: false, minimized: false }), "merge");
+  assert.equal(answered({ edited: true, lastEditor: alice }), "merge", "changed by its author");
+  assert.equal(answered({ edited: true, lastEditor: carol }), "merge", "by another trusted one");
+  const stranger = { login: "alice", id: "6006" };
+  assert.equal(answered({ edited: true, lastEditor: stranger }), unanswered, "a namesake");
+  assert.equal(answered({ edited: true, lastEditor: { login: "alice" } }), unanswered, "no id");
+  assert.equal(answered({ edited: true, lastEditor: null }), unanswered, "nobody knows who");
+  assert.equal(answered({ edited: false, minimized: true }), unanswered, "hidden");
+  // A code host that never names an editor: a changed reply cannot be recognised there.
+  assert.equal(answered({ edited: true }), "merge");
+  assert.equal(answered({}), "merge");
 });
 
 it("takes no reply for a person's when its trusted account is also a listed bot", () => {

@@ -98,7 +98,7 @@ Points that follow from the payload documentation:
 | `requiredChecks`  | no             | Not implemented yet. The branch response documents `status_check_contexts`, which can be patterns.                                                                |
 | `approvals`       | `commit-bound` | A review carries `commit_id`.                                                                                                                                     |
 | `webhookAuth`     | `hmac-sha256`  | See above.                                                                                                                                                        |
-| `editHistory`     | no             | No documented route reports who last edited a body. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. |
+| `editHistory`     | no             | No documented route reports who last edited a body. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. Who changed a comment is not told either, so a reply in a review thread that somebody else changed cannot be recognised and still [answers the thread](../reviewers.md#a-reply-that-somebody-changed). |
 | `reviewerRequest` | yes            | `requested_reviewers`.                                                                                                                                            |
 | `branchSync`      | yes            | `POST …/pulls/{index}/update?style=merge`.                                                                                                                        |
 
