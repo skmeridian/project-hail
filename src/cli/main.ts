@@ -2,6 +2,8 @@
 import { readFileSync } from "node:fs";
 
 import { nodeConfigFiles } from "../config/nodeFiles.js";
+import { connectDb } from "../core/db.js";
+import { readMigrations } from "../core/migrate.js";
 import { runCli } from "./run.js";
 
 /** Reads the package version; works from both `src/cli` and `dist/cli`. */
@@ -23,5 +25,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   stderr: (text) => process.stderr.write(text),
   env: process.env,
   files: nodeConfigFiles,
+  connectDb,
+  readMigrations: () => readMigrations(),
   version: readVersion(),
 });
