@@ -135,6 +135,8 @@ export const codex: AdapterSpecInput = {
         "(?:invalid|incorrect) api key",
         "(?:your )?(?:access |auth |oauth )?token (?:is |has )?expired",
         "(?:please )?run codex login",
+        // Every ending of this message in the CLI's source asks for a new sign-in.
+        "your access token could not be refreshed\\b",
       ),
     },
     {
@@ -161,5 +163,7 @@ export const codex: AdapterSpecInput = {
         afterStatus("server_error|rate_limit_exceeded"),
       ),
     },
+    // Still an ordinary failure, but the notice can say what to correct.
+    { class: "failed", pattern: atLineStart("the '[^'\\n]{1,80}' model is not supported") },
   ],
 };

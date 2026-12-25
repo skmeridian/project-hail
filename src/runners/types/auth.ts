@@ -37,4 +37,6 @@ export interface ChildEnvPlan {
   readonly set: Readonly<Record<string, string>>;
   /** Names removed even if another rule would have allowed them. Strip wins over inherit. */
   readonly strip: readonly string[];
+  /** The variable that holds the CLI's own sign-in token, when its adapter declares one. */
+  readonly tokenEnv?: string;
 }
