@@ -12,9 +12,7 @@ import { editStateOf } from "../../authz/types.js";
 import type { Account, Action, Decision, DenyReason, EditState } from "../../authz/types.js";
 import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfEvents.js";
-import { TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
@@ -46,13 +44,10 @@ import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { optInFacts, planStep, standDown } from "./route.js";
+import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 import { lookAfterComment } from "./wake.js";
-
-/** The attempt that answers a command although its giver's role still cannot be read. */
-const LAST_TRY = DEFAULT_RETRY_POLICY.maxAttempts;
 
 /** A command a human can give in a comment. */
 export type CommandName = keyof CommandTagSet;
@@ -196,7 +191,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
-  if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
+  if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   const stage = firstStage(deps.stages(scope.repo));
   return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
@@ -285,9 +280,6 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  * - One comment runs its commands once however often it arrives (webhook,
  *   poll, redelivery, edit): its key is recorded in the effect ledger before
  *   anything is done, and only the job that recorded it may continue.
- * - A command is refused only on facts that were read. While the role, the
- *   consent or the opt-in cannot be read, the job is tried again; nothing
- *   runs meanwhile. The last try answers that the role could not be read.
  * - A refused command costs nothing: no agent job, and at most one terse
  *   answer per account per pull request, never on a pull request that is not
  *   opted in. Every decision but "not a command" is audited before acting.
@@ -302,22 +294,6 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const jobs = [...(outcome.followUps ?? []), ...left];
   return { ...outcome, followUps: [...new Map(jobs.map((job) => [job.dedupeKey, job])).values()] };
 };
-
-/** When this pull request was opted in; recorded now when it was not yet. A failing store is tried again. */
-async function optInOf(
-  deps: HandlerDeps,
-  scope: Scope,
-  threadKey: string,
-): Promise<{ readonly at: string }> {
-  try {
-    const known = await deps.optIns.get(threadKey);
-    if (known !== null) return known;
-    const { at, byId } = await optInFacts(deps, scope, threadKey);
-    return await deps.optIns.open(threadKey, at, byId);
-  } catch {
-    throw new TransientError("the opt-in of the pull request could not be read");
-  }
-}
 
 /** Handles one comment. `left` receives what must run however this ends, once consent is gone. */
 async function runComment(
@@ -421,13 +397,26 @@ async function runComment(
     edit.kind === "edited" && settings.authz.edited === "trusted-editor"
       ? await readRoleFacts(lookup, sources, { actor: edit.editor, repo: scope.repo })
       : null;
-  // A fact nobody could read refuses nothing yet: the job runs again, or the command would be lost.
-  const { granted } = await readConsentOrRetry(deps, scope.pr);
-  const optedIn = { ok: true, value: granted } as const;
-  const optIn = {
-    ok: true,
-    value: granted ? await optInOf(deps, scope, threadKey) : null,
-  } as const;
+  const consent = await deps.readConsent(scope.pr);
+  const optedIn: Readable<boolean> =
+    consent.reason === "unreadable" || consent.reason === "rate-limited"
+      ? { ok: false, why: "unreadable" }
+      : { ok: true, value: consent.granted };
+  let optIn: Readable<{ readonly at: string } | null>;
+  if (!optedIn.ok) optIn = optedIn;
+  else if (!optedIn.value) optIn = { ok: true, value: null };
+  else {
+    try {
+      let value = await deps.optIns.get(threadKey);
+      if (value === null) {
+        const { at, byId } = await optInFacts(deps, scope, threadKey);
+        value = await deps.optIns.open(threadKey, at, byId);
+      }
+      optIn = { ok: true, value };
+    } catch {
+      optIn = { ok: false, why: "unreadable" };
+    }
+  }
 
   const allowed = (): Promise<void> => requireConsent(deps, scope.pr);
   const a: Act = { deps, ctx, scope, threadKey, pr, actor, comment, allowed };
@@ -469,14 +458,6 @@ async function runComment(
       if (!rate.allowed) {
         decision = { allowed: false, action, role: decision.role, reason: rate.reason };
       }
-    }
-    if (!decision.allowed && ctx.job.attempts < LAST_TRY) {
-      const unread =
-        decision.reason === "role-unreadable" ||
-        decision.reason === "rate-unreadable" ||
-        // Without facts the forge does not say who edited: reading again would not help.
-        (decision.reason === "editor-unreadable" && editorFacts !== null);
-      if (unread) throw new TransientError(`the command cannot be judged (${decision.reason})`);
     }
     // Audited before acting: a command that cannot be audited does not run.
     await recordDecision({ log: ctx.log, audit: deps.audit }, decision, {

@@ -18,7 +18,7 @@ import type { ScanFacts } from "./scan.js";
 import { scanStopReason, scanStory, scansFinished } from "./scanNotice.js";
 import type { ScanStory } from "./scanNotice.js";
 import { postOnce } from "./post.js";
-import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
+import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
 import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
@@ -343,7 +343,7 @@ async function act(
       if (decision.kind === "park") return done(`parked: ${blocker.reason}`, scan);
       if (awaitsScan(blocker)) {
         // The scan wakes the gate. A key of its own keeps this look from holding that job back.
-        const look = { ...gateJob, dedupeKey: `${gateJob.dedupeKey}:scan-overdue` };
+        const look = { ...gateJob, dedupeKey: `${gateJob.dedupeKey}${OVERDUE_LOOK}` };
         const overdue = { ...look, availableAt: blocker.expiresAt };
         return done(`waiting: ${blocker.reason}`, [...scan, overdue]);
       }

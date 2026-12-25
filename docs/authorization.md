@@ -112,7 +112,6 @@ There is no automatic mode. Whatever the pull request, configuration, prompts, p
 ## Abuse limits
 
 - **Rate limits.** Authorized commands are counted per account and per pull request in a sliding window (defaults: 10 per account in any hour, 30 per pull request in any hour). Only commands that passed authorization count, so an outsider cannot use up a pull request's allowance. A command is counted once per comment, so an event delivered twice is not charged twice, and a command that either limit refuses is charged to neither. If the count cannot be read, the command is refused.
-- **Nothing is refused on facts that could not be read.** When the role, the consent or the opt-in cannot be read, the command does not run and the comment is tried again, up to 6 times in all. If the role is still unreadable at the last try, the command is refused and the answer says so.
 - **Quiet denials.** A refused command gets at most one short notice per account per pull request, and none at all when notices are set to `silent`. Bots are never answered. Hail posts nothing on a pull request that is not opted in. Denial therefore cannot be used to make Hail post repeatedly.
 
 ## Audit
