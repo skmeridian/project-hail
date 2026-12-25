@@ -33,6 +33,7 @@ import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
+import { watchLostNotices } from "./lostNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
@@ -176,11 +177,12 @@ export async function composeWorker(
     await exporter.flush().catch(() => undefined);
   };
 
+  const lostNotices = watchLostNotices({ log, metrics });
   const decisions = new DecisionFence();
   const fence = decisions.check;
   const jobs = new PgJobStore(db, {
     fence,
-    onExhausted: exhaustedNotice,
+    onExhausted: lostNotices.onExhausted(exhaustedNotice),
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
@@ -318,9 +320,9 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            onJobError: () => {
+            onJobError: (...failure) => {
               failed += 1;
-              return Promise.resolve();
+              return lostNotices.onJobError(...failure);
             },
           },
           {

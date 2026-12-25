@@ -94,6 +94,11 @@ export async function rekeyState(tx: Queryable, from: string, to: string): Promi
      WHERE v.thread_key = $2 AND v.shadow = o.shadow`,
     keys,
   );
+  await tx.query(
+    `DELETE FROM shadow_commit o WHERE o.thread_key = $1
+       AND EXISTS (SELECT 1 FROM shadow_commit n WHERE n.thread_key = $2 AND n.head_sha = o.head_sha)`,
+    keys,
+  );
   for (const table of [
     "opt_in",
     "command_consent",
@@ -101,6 +106,7 @@ export async function rekeyState(tx: Queryable, from: string, to: string): Promi
     "verdict",
     "agent_run",
     "conflict_try",
+    "shadow_commit",
   ]) {
     await tx.query(`UPDATE ${table} SET thread_key = $2 WHERE thread_key = $1`, keys);
   }
