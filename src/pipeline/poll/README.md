@@ -55,7 +55,7 @@ For a repository with N open pull requests:
 | Each label added to a known pull request                       | 1 or more, where the forge can say who added it                              |
 | Each open pull request that left the listing                   | 1                                                                            |
 
-Azure DevOps adds at least one request per listed pull request with a long description or without labels in the listing. Bitbucket adds one for a commit id it has to complete. On Gitea the threads cost one request per review with comments. These counts are read from the adapters, not measured against a live forge.
+Azure DevOps adds at least one request per listed pull request with a long description or without labels in the listing. Bitbucket adds one per commit id it has to complete, remembered only while the process runs, so a process that polls once and ends pays one per listed pull request every time. On Gitea the threads cost one request per review with comments. These counts are read from the adapters, not measured against a live forge.
 
 On GitHub, 1,000 open pull requests polled every 2 minutes cost 300 listing requests an hour; 100 opted-in ones add about 300 more.
 
