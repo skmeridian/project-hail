@@ -88,6 +88,14 @@ describe("composeExternalReviewers", () => {
     });
   });
 
+  it("refuses an agent reviewer when the file is read, naming the setting", () => {
+    // The worker and `hail config check` read the file the same way, so neither waits for one in silence.
+    assert.throws(() => setup({ second: { type: "agent", agent: "claude" } }), {
+      name: "ConfigError",
+      message: /reviewers\.second\.type/u,
+    });
+  });
+
   it("carries the chain and waits exactly as long as the merge gate does", () => {
     const quorum = { reviewers: ["one", "two"], mode: "quorum", quorum: 2 };
     const s = setup(
