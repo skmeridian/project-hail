@@ -377,6 +377,22 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(s.h.host.writes(), []);
   });
 
+  const scansOf = (s: Scene) =>
+    s.h.log.events.filter((entry) => entry.name === "gate.scan").map((entry) => entry.fields);
+
+  it("scans: a scan that is off passes, and the record says not-scanned, never clean", async () => {
+    const s = scene((h) => (h.world.vulnerabilities = "not-scanned"));
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.deepEqual(
+      scansOf(s).map((fields) => [fields["head"], fields["scan"], fields["outcome"]]),
+      [
+        [s.pr.headSha, "secrets", "clean"],
+        [s.pr.headSha, "vulnerabilities", "not-scanned"],
+      ],
+    );
+  });
+
   it("evaluates predicates supplied through the composition seam like its own", async () => {
     const extra: AnyPredicate = {
       id: "rules:conventional-title",

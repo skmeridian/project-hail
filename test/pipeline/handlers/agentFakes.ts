@@ -280,6 +280,7 @@ export class FakeFixCheckouts {
   /** What `push` answers; a function is called at push time. */
   pushOutcome: FixPushOutcome | (() => FixPushOutcome) = { kind: "pushed", head: "", files: 1 };
   observation: FixClaimObservation | Error = VERIFIED;
+  keepOutcome: "kept" | "too-large" = "kept";
   preserveOutcome: PreserveOutcome | Error = { kind: "saved", id: "patch-1", bytes: 120 };
   /** Called when the host pushes, so a test can move the forge's head as a real push would. */
   onPushed: (head: string) => void = () => undefined;
@@ -342,6 +343,7 @@ export class FakeFixCheckouts {
         if (outcome.kind === "pushed") this.onPushed(outcome.head);
         return Promise.resolve(outcome);
       },
+      keepCommit: () => note("keepCommit", this.keepOutcome),
       preserve: () => note("preserve", this.preserveOutcome),
       observeClaim: () => note("observeClaim", this.observation),
     });

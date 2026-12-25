@@ -34,7 +34,7 @@ import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/h
 const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
 const KIND = "run.internal-review";
 const PLANTED = "planted-value-nobody-may-see";
-const TABLES = "agent_run, breaker, resource, step_budget, usage_ledger, verdict";
+const TABLES = "agent_run, breaker, resource, step_budget, shadow_commit, usage_ledger, verdict";
 
 /** Runs one named test with Node's own runner. */
 const CLAIM_TEST = {
@@ -308,6 +308,8 @@ describe("composeAgentStep", () => {
     assert.equal(await remoteHead(w), head, "the remote branch did not move");
     assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
     assert.deepEqual(w.posted(), []);
+    const kept = await rows("SELECT parent_sha, remote_sha, shadow FROM shadow_commit");
+    assert.deepEqual(kept, [{ parent_sha: head, remote_sha: head, shadow: true }]);
     await assertNothingLeft();
   });
 
