@@ -52,7 +52,7 @@ The guard covers every way out, not only the code-host API. A `git push` runs it
 
 Credentials are held back as well, so that nothing in the process could push even by mistake. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when the forge minted it without write access. On GitHub, Hail asks for a token limited to reading repository contents. The other forge adapters cannot do that yet, so **a private repository on GitLab, Gitea, Bitbucket or Azure DevOps cannot be cloned in shadow mode**: Hail withholds the token (logged as `credential.withheld`) and the clone is attempted anonymously.
 
-What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is not recorded as an effect that happened, so nothing is skipped as "already done" once the repository goes live.
+What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
 
 ## Moving a repository to Hail
 

@@ -16,6 +16,7 @@ import { FORGE_METHOD_ACCESS } from "../../src/forge/writeOps.js";
 import { WRITE_OPS } from "../fakes/codeHost/world.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
+import { MemoryEffectLedger } from "../fakes/memoryEffectLedger.js";
 import { CALLS, OPS, setup } from "./support/writeCalls.js";
 
 describe("guardWrites", () => {
@@ -188,7 +189,51 @@ function memoryEffects(): EffectStore & { readonly done: Set<string> } {
 describe("onceWhenLive", () => {
   const effect = { threadKey: "octo-org/widgets#1", kind: "notice", key: "stop:abc" };
 
-  it("records nothing in shadow mode, so the effect still happens after going live", async () => {
+  it("shadow makes the same ledger transition as live, flagged, and the write still happens once live", async () => {
+    let mode: WriteMode = "shadow";
+    const { fake, host, world } = setup(() => mode);
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const post = (): Promise<unknown> => host.comments.post({ kind: "pr", ...world.pr }, "Stopped");
+    const target = { host, repo: world.repo, effects };
+    const row = (key: string): Promise<unknown> =>
+      effects
+        .get(effect.threadKey, effect.kind, key)
+        .then((found) => (found === null ? null : [found.state, found.head, found.detail]));
+    const options = { head: world.head };
+
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      shadowed: true,
+    });
+    // Recorded as done, bound to the head, flagged, and with no id of anything on the forge.
+    assert.deepEqual(await row(effect.key), ["confirmed", world.head, { shadow: true }]);
+    assert.deepEqual(fake.writes(), []);
+    // A repeat in shadow is answered as already done, exactly as it would be live.
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.deepEqual(fake.writes(), []);
+
+    // A shadow row never stands for a real write: live runs it once, under its own key.
+    mode = "live";
+    assert.equal((await onceWhenLive(target, effect, post, options)).ran, true);
+    assert.equal(fake.writes().length, 1);
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.equal(fake.writes().length, 1);
+    const live = await effects.get(effect.threadKey, effect.kind, `${effect.key}:live`);
+    assert.equal(live?.state, "confirmed");
+    assert.notEqual(live?.detail?.["shadow"], true);
+    // An effect first made live keeps its plain key.
+    const other = { ...effect, key: "stop:def" };
+    assert.equal((await onceWhenLive(target, other, post, options)).ran, true);
+    assert.equal((await effects.get(other.threadKey, other.kind, other.key))?.state, "confirmed");
+  });
+
+  it("records nothing in shadow with a store that cannot tell a shadow row from a real one", async () => {
     let mode: WriteMode = "shadow";
     const { fake, host, world } = setup(() => mode);
     const effects = memoryEffects();

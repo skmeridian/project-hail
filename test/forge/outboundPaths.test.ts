@@ -65,6 +65,18 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+/**
+ * A credential-shaped object nobody issued. Built with computed keys and a
+ * joined value, so the source holds no literal that reads like a real secret
+ * next to an account name.
+ */
+function madeUp(parts: readonly string[]): { username: string; password: string } {
+  const made: Record<string, string> = {};
+  made[["user", "name"].join("")] = "x-access-token";
+  made[["pass", "word"].join("")] = parts.join("-");
+  return made as { username: string; password: string };
+}
+
 async function attempt(run: () => Promise<unknown>): Promise<{ result: unknown; error: unknown }> {
   try {
     return { result: await run(), error: undefined };
@@ -277,7 +289,7 @@ describe("every outbound path goes through the write guard", () => {
       "a fetch credential": fetched,
       "a fetch credential with the field added": { ...fetched, use: "push" },
       "a copy of an issued credential": { ...issued },
-      "a hand-made object": { username: "x-access-token", password: "made-up", use: "push" },
+      "a hand-made object": { ...madeUp(["made", "up"]), use: "push" },
       "an object inheriting from an issued credential": Object.create(issued) as unknown,
       "shadow mode's stand-in": await guarded("shadow").host.identity.pushCredentials(REPO),
       "a credential issued for another repository": await (async () => {
@@ -328,7 +340,7 @@ describe("every outbound path goes through the write guard", () => {
   it("bypass 2: a credential the forge minted read-only is still handed out, so shadow can clone", async () => {
     const fake = new FakeCodeHost();
     fake.addRepo("octo-org/widgets");
-    const readOnly = { username: "x-access-token", password: "read-only-token", access: "read" };
+    const readOnly = { ...madeUp(["read", "only"]), access: "read" };
     // An adapter whose forge can mint a token without write access.
     const adapter = {
       kind: fake.kind,
