@@ -86,6 +86,8 @@ export interface ScanInput {
   readonly outcome: "clean" | "blocked" | "unreadable" | "not-scanned" | "pending";
   /** A scan ran and did not complete: `pending`, it is tried again; `unreadable`, it was given up. */
   readonly tried?: boolean;
+  /** `blocked`: file, line and rule of each finding, as lines for the notice. Written by the host, never a value. */
+  readonly found?: readonly string[];
 }
 
 /** The budget module's decision for this thread. */

@@ -406,6 +406,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       // Not JSON: an answer other than 401 would mean that it was parsed.
       assert.deepEqual(await send("not json", "another-invented-value"), [401, "rejected"]);
       assert.deepEqual(await send("not json", secret), [400, "rejected"]);
+      const foreign = opened.replaceAll(SLUG, "octo-org/unlisted");
+      assert.notEqual(foreign, opened);
+      assert.deepEqual(await send(foreign, secret, "delivery-2"), [200, "ignored"]);
+      const deliveries = await scratch.db.query("SELECT 1 FROM delivery");
+      assert.equal(deliveries.rowCount, 0, "an event of a repository not configured leaves no row");
       assert.deepEqual(await jobs(), []);
       assert.deepEqual(await send(opened, secret), [202, "accepted"]);
       assert.deepEqual(await send(opened, secret), [200, "duplicate"]);
