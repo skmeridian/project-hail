@@ -1,0 +1,9 @@
+{
+  "item": "Bitbucket Cloud: reads (pull requests, comments, reviews, repository facts)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/bitbucket.md", "test/forge/bitbucket/reads.test.ts"],
+  "limits": "Stub transport, invented fixtures. Does not run the shared conformance suite. Bitbucket Data Center is not covered.",
+  "covers": ["forge:bitbucket"]
+}

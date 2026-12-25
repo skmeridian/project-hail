@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { JobKind } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
@@ -252,6 +253,30 @@ describe("command handler", () => {
       await s.harness.effects.has(s.threadKey, EXTERNAL_RETRY_EFFECT, `${head}:1`),
       "the external reviewers may be asked again",
     );
+  });
+
+  it("retry plans the step beside a queued job that is no step of the loop, and only then", async () => {
+    const queue = async (s: Setup, kind: JobKind, suffix = "", payload = {}): Promise<void> => {
+      const availableAt = new Date(s.harness.clock.now().getTime() + 3_600_000);
+      const dedupeKey = `${s.threadKey}:${kind}${suffix}`;
+      await s.harness.store.enqueue({
+        ...{ kind, threadKey: s.threadKey, dedupeKey, payload, availableAt },
+      });
+    };
+    for (const [kind, suffix] of [
+      ["comment", ":later"],
+      ["check_suite", ""],
+      ["run.notice", ""],
+      ["run.merge", ":scan-overdue"],
+    ] as const) {
+      const s = await setup();
+      await queue(s, kind, suffix);
+      const queued = kinds(await s.say(MONA, "bot:retry")).sort();
+      assert.deepEqual(queued, [kind, "run.internal-review"].sort(), kind);
+    }
+    const busy = await setup();
+    await queue(busy, "run.merge");
+    assert.deepEqual(kinds(await busy.say(MONA, "bot:retry")), ["run.merge"]);
   });
 
   it("retry says that a merge with an unknown outcome is not tried again, and changes nothing", async () => {
