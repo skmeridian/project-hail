@@ -1,5 +1,5 @@
 // A tiny child process for the process-host tests. The first argument picks a behaviour.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { setInterval, setTimeout } from "node:timers";
 import { fileURLToPath } from "node:url";
@@ -44,6 +44,24 @@ switch (mode) {
       writeFileSync(process.env.HAIL_RESULT_FILE, `answer to: ${prompt}`);
       print("SAY result written");
     });
+    break;
+  }
+  case "git": {
+    // A pretend agent that uses git the way a fixer does: looks at the tree, then commits.
+    const run = (args) => {
+      const done = spawnSync("git", args, { encoding: "utf8", windowsHide: true });
+      print(`GIT ${args[0]} exit=${String(done.status)} ${JSON.stringify(done.stderr ?? "")}`);
+      return done.status;
+    };
+    const codes = [
+      run(["status", "--porcelain"]),
+      run(["diff", "--stat"]),
+      run(["add", "-A"]),
+      run(["commit", "-m", "agent commit"]),
+      run(["status", "--porcelain"]),
+    ];
+    writeFileSync(process.env.HAIL_RESULT_FILE, `git exits: ${codes.join(",")}`);
+    print("SAY result written");
     break;
   }
   case "sleep":
