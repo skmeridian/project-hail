@@ -1,0 +1,1 @@
+Changed: no fix starts when it could not add a line without passing a size limit. The loop stops or parks before the fixer runs, and the loop governor's answer now says how many lines a fix may change.

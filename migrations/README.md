@@ -14,14 +14,26 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `110`-`119` | Usage ledger, breakers, preserved work, repository ownership |
 | `120`-`129` | Worker generations (supervisor)                              |
 | `130`-`139` | Authorization audit and command spend                        |
-| `140`-`149` | Ingest: processed object versions                            |
+| `140`-`149` | Ingest: processed object versions, polling cursors           |
 | `150`-`159` | State of the job handlers, by mode                           |
+| `160`-`169` | Security scan results                                        |
+| `170`-`179` | Commits of shadow mode                                       |
+| `180`-`189` | Identity of the installation                                 |
+| `200`-`209` | Decisions of shadow mode                                     |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
 ## Rules
 
 - A migration that has been merged is never edited; changes ship as a new migration.
+- **A migration must work when it arrives late.** Numbers are handed out per area, so a file with a lower number is often merged after a higher one was applied somewhere. The runner applies it then: by number among the files that are missing, after everything the database already has. A new database runs all files by number. Both must end with the same schema and the same data, so a new file
+  - uses only tables and columns from files that are already merged, whatever their number;
+  - has a number above every file it needs, or a new database could not run it. If the block is lower, use a number in the block of the file it needs;
+  - does not change the same column, index or constraint as another file that is not merged yet;
+  - does not rely on data that a higher-numbered file writes.
+
+  `test/core/migrationOrder.dbtest.ts` runs every shipped file late and compares the schema. It cannot see the last point: say in the pull request when a migration moves data.
+
 - Every statement is idempotent (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), so a migration can be applied more than once.
 - Migrations must be safe to run against a live system where workers of the previous version may still be running.
 - SQL is written by hand and reviewed as SQL.
@@ -40,6 +52,8 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `011_agent_run.sql`            | `agent_run`: one supervised agent run, recorded before its process exists                                                                                        | `src/core/agentRunsPg.ts`                               |
 | `015_fair_claims.sql`          | Adds `job.repo_key` (generated from `thread_key`) and its index over queued jobs; creates `claim_turn`: when each repository was last served, per lane           | `src/core/claimSql.ts`                                  |
 | `017_thread_former_keys.sql`   | Adds `thread.former_keys`: the keys a thread had before a rename                                                                                                 | `src/core/threadNames.ts`                               |
+| `018_job_wait_reason.sql`      | Adds `job.wait_reason`: what a job waits for, or what it waited for when that ended it                                                                           | `src/core/queue.ts`, `src/core/breakerClear.ts`         |
+| `020_hold_said_at.sql`         | Adds `hold.said_at`: when the comment that asked for a hold was written, in the code host's time                                                                 | `src/core/holds.ts`                                     |
 | `100_resource.sql`             | `resource`, `resource_host`: the resource ledger and the hosts that own resources                                                                                | `src/core/resourcesPg.ts`                               |
 | `110_usage.sql`                | `usage_ledger`: one row per agent run, reserved before the run and settled after                                                                                 | `src/core/usageStore.ts`                                |
 | `111_breakers.sql`             | `breaker`, `breaker_audit`: durable pauses of agent work per scope                                                                                               | `src/core/breakerStore.ts`                              |
@@ -50,16 +64,27 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `120_worker_generation.sql`    | `worker_generation`, `worker_reload_request`                                                                                                                     | `src/supervisor/pg*.ts`                                 |
 | `130_audit.sql`                | `audit` (append-only), and `authz_counter`, which `131` drops                                                                                                    | `src/authz/pgStores.ts`                                 |
 | `131_authz_account_ids.sql`    | Adds `audit.actor_id`; creates `authz_command_spend` for sliding-window command rate limits; drops `authz_counter`                                               | `src/authz/pgStores.ts`                                 |
+| `141_poll_cursor.sql`          | `poll_cursor`: what the last poll saw of each repository                                                                                                         | `src/pipeline/poll/pgCursorStore.ts`                    |
+| `142_event_thread.sql`         | Adds `processed_event.thread_key`: the pull request a comment or review belongs to, for its retention                                                            | `src/core/processedEventsPg.ts`                         |
 | `150_opt_in.sql`               | `opt_in`: when a pull request's current opt-in began                                                                                                             | `src/pipeline/stores/optIns.ts`                         |
 | `151_limit_grant.sql`          | `limit_grant`: raises of the loop limits, one per comment, and what each was spent on                                                                            | `src/pipeline/stores/limitGrants.ts`                    |
 | `152_command_consent.sql`      | `command_consent`: the newest consent command, and whether a refresh is unfinished                                                                               | `src/pipeline/stores/commandConsent.ts`                 |
 | `153_verdict.sql`              | `verdict`: the append-only log of review verdicts, each bound to a commit                                                                                        | `src/core/verdictsPg.ts`                                |
 | `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
+| `156_work_log.sql`             | `work_log`: when a job of a pull request was running, written by a trigger on `job`                                                                              | `src/core/workLog.ts`                                   |
+| `157_conflict_try.sql`         | `conflict_try`: every attempt of a model to resolve a merge conflict, with its files, and whether the result is confirmed                                        | `src/pipeline/stores/conflictTries.ts`                  |
+| `158_thread_closed.sql`        | Adds `thread.closed_at`: since when the pull request has been closed, for retention                                                                              | `src/core/threads.ts`                                   |
+| `159_thread_checked.sql`       | Adds `thread.checked_at`: when `hail tick` last asked the code host about an open pull request that had been silent                                              | `src/pipeline/poll/unseen.ts`                           |
+| `160_scan_result.sql`          | `scan_result`: the newest conclusive secret and vulnerability scan of a pull request, bound to head, base and settings                                           | `src/core/scanResultsPg.ts`                             |
+| `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
+| `180_installation.sql`         | `installation`: the id of the installation this database belongs to; written once                                                                                | `src/core/installation.ts`                              |
+| `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
+| `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
 
 ## Status
 
 - **The runner is `migrate` in [`src/core/migrate.ts`](../src/core/migrate.ts).** It applies every `.sql` file in this directory in numeric order, each in its own transaction together with the `schema_migration` row that records it and its checksum. One database-wide lock is held for the whole run, so runners never interleave. `hail migrate` calls it.
 - **An applied migration is never edited.** The runner records a SHA-256 of each file (line endings normalised, so a Windows checkout matches) and refuses to run, changing nothing, when an applied file's content differs from the shipped one. It also refuses when the database records a migration this build does not have: the database was migrated by a newer build.
 - `schemaStatus` in the same file compares the database with the shipped migrations without changing anything (`current`, `behind`, `ahead`, `changed`). A process that must not migrate uses it to refuse to start on a schema that is not exactly current.
-- A file with a lower number that appears after higher ones were applied is still applied (once). Do not rely on that for anything but independent tables.
+- A file with a lower number that appears after higher ones were applied is applied once, on the next run (see the rule above). `hail migrate` prints it like any other; nothing is refused for its number.
 - **Every table of block `150`, and `agent_run`, has a `shadow` column** saying whether the row was written while the repository was not live. The stores of block `150` read only the rows of the current mode, so a repository that goes live starts with none of what shadow mode recorded.

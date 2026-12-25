@@ -528,7 +528,7 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
           availableAt: harness.now(),
           reason: "runners-paused",
         }),
-        true,
+        "exhausted",
       );
       const stopped = await store.get(last.lease.jobId);
       assert.equal(stopped?.state, "failed");
@@ -668,7 +668,7 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
           availableAt: harness.now(),
           reason: "late",
         }),
-        false,
+        "lease-lost",
       );
       const row = await store.get(current.lease.jobId);
       assert.equal(row?.state, "claimed");

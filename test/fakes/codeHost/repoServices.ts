@@ -102,12 +102,24 @@ export function fakeLabels(world: World): Labels {
   });
 }
 
-/** Check results at a commit. A commit nobody reported on has an empty list, which is not success. */
+/**
+ * Check results at a commit. A commit nobody reported on has an empty list, which is not success.
+ * `requiredFor` exists only when the capability says so.
+ */
 export function fakeChecks(world: World): Checks {
-  return settled<Checks>({
+  const checks: Checks = {
     atCommit: (repo, sha) => {
       world.enter("checks.atCommit", repo, sha);
       return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
+    },
+  };
+  if (!world.config.capabilities.requiredChecks) return settled(checks);
+  return settled<Checks>({
+    ...checks,
+    requiredFor: (repo, branch) => {
+      world.enter("checks.requiredFor", repo, branch);
+      const none = { checks: [], unread: null };
+      return Promise.resolve(copy(world.repo(repo).requiredChecks.get(branch) ?? none));
     },
   });
 }
@@ -117,6 +129,10 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
   const base = world.config.instance;
   return settled<RepoMeta>(
     {
+      stableId: (repo) => {
+        world.enter("repo.stableId", repo);
+        return Promise.resolve(world.repo(repo).id);
+      },
       defaultBranch: (repo) => {
         world.enter("repo.defaultBranch", repo);
         return Promise.resolve(world.repo(repo).defaultBranch);

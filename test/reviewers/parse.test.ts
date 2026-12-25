@@ -106,6 +106,14 @@ describe("parseReviewerSpec", () => {
   });
 });
 
+describe("a definition whose approval is none", () => {
+  it("loads and has no approval rule", () => {
+    const spec = parseReviewerSpec({ ...minimal, approved: "none" });
+    assert.equal("approved" in spec, false);
+    assert.equal(buildReviewer(spec).id, minimal.id);
+  });
+});
+
 describe("buildReviewer", () => {
   it("builds each kind and runs its definition checks", () => {
     assert.equal(buildReviewer(parseReviewerSpec(minimal)).id, "helper");
@@ -223,7 +231,12 @@ describe("examples/reviewers", () => {
     "examples",
     "reviewers",
   );
-  const files = readdirSync(dir).filter((name) => name.endsWith(".yaml"));
+  const all = readdirSync(dir).filter((name) => name.endsWith(".yaml"));
+  // A definition of a real product; it holds placeholders the operator must fill in.
+  const hosted = all.filter(
+    (name) => name.startsWith("hosted-") && name !== "hosted-comment-bot.yaml",
+  );
+  const files = all.filter((name) => !hosted.includes(name));
 
   it("has examples", () => {
     assert.ok(files.length >= 4);
@@ -239,4 +252,50 @@ describe("examples/reviewers", () => {
       assert.equal(buildReviewer(spec).id, spec.id);
     });
   }
+
+  /** A hosted definition with every placeholder replaced by an invented value. */
+  const filled = (source: string): unknown =>
+    parseYaml(
+      source
+        .replaceAll(/"FILL IN: the account id[^"]*"/gu, '"900001"')
+        .replaceAll(/"FILL IN: the id of the app[^"]*"/gu, '"app:4242"')
+        .replaceAll(/"FILL IN: the words[^"]*"/gu, '"^nothing to report"'),
+    );
+
+  for (const file of hosted) {
+    it(`${file} does not load until it is filled in, and names its source`, () => {
+      const source = readFileSync(path.join(dir, file), "utf8");
+      assert.match(source, /ILLUSTRATION ONLY/u);
+      assert.match(source, /read \d{4}-\d{2}-\d{2}:\s+(?:# +)?https:\/\//u);
+      assert.throws(() => parseReviewerSpec(parseYaml(source)), /still has to be filled in: /u);
+      const spec = parseReviewerSpec(filled(source));
+      assert.equal(`${spec.id}.yaml`, file);
+      assert.equal(buildReviewer(spec).id, spec.id);
+    });
+  }
+
+  it("covers the hosted reviewers docs/reviewers.md lists", () => {
+    assert.deepEqual(hosted, [
+      "hosted-bugbot.yaml",
+      "hosted-claude.yaml",
+      "hosted-codex.yaml",
+      "hosted-copilot.yaml",
+    ]);
+  });
+
+  it("refuses a placeholder phrase wherever it stands, naming the place", () => {
+    const source = readFileSync(path.join(dir, "hosted-comment-bot.yaml"), "utf8");
+    const phrase = source.replace("^no blocking issues found", "fill in: the words");
+    assert.throws(
+      () => parseReviewerSpec(parseYaml(phrase)),
+      /still has to be filled in: approved\.match/u,
+    );
+  });
+
+  it("no hosted definition takes a neutral check as a pass", () => {
+    const source = readFileSync(path.join(dir, "hosted-bugbot.yaml"), "utf8");
+    const spec = parseReviewerSpec(filled(source));
+    assert.ok(spec.kind === "status-check");
+    assert.deepEqual(spec.accept, ["success"]);
+  });
 });

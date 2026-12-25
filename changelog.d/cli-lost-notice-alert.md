@@ -1,0 +1,1 @@
+Added: a notice that could not be posted is reported to the operator, as the log event `notice.failed` and in the counter `hail_notices_failed_total`, with an example alert. Before, the pull request stopped and only the job table knew.

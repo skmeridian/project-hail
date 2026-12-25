@@ -15,10 +15,10 @@ import { MemoryJobStore } from "../fakes/memoryJobStore.js";
 import { MemoryRuntimeConfigStore } from "../fakes/memoryRuntimeConfigStore.js";
 import { newJob } from "./support.js";
 
-const limits = (agentTotal: number): ClaimLimits => ({
-  agentTotal,
-  defaultRepo: { agent: 1, sync: 1 },
-  perRepo: { "octo-org/widgets": { agent: 4, sync: 1 } },
+const limits = (heavyTotal: number): ClaimLimits => ({
+  heavyTotal,
+  defaultRepo: { heavy: 1, sync: 1 },
+  perRepo: { "octo-org/widgets": { heavy: 4, sync: 1 } },
 });
 
 describe("claim limits shared by every worker", () => {
@@ -41,25 +41,25 @@ describe("claim limits shared by every worker", () => {
   it("keeps the limits of repositories that only another instance lists", async () => {
     const store = new MemoryRuntimeConfigStore(new FakeClock());
     const log = new MemoryLogger();
-    const of = (repo: string, agent: number): ClaimLimits => ({
-      agentTotal: 8,
-      defaultRepo: { agent: 1, sync: 1 },
-      perRepo: { [repo]: { agent, sync: 1 } },
+    const of = (repo: string, heavy: number): ClaimLimits => ({
+      heavyTotal: 8,
+      defaultRepo: { heavy: 1, sync: 1 },
+      perRepo: { [repo]: { heavy, sync: 1 } },
     });
     const read = await shareClaimLimits({ configured: of("octo-org/a", 3), store }, "a:1:a", log);
     await shareClaimLimits({ configured: of("octo-org/b", 5), store }, "b:1:a", log);
     assert.deepEqual((await read()).perRepo, {
-      "octo-org/a": { agent: 3, sync: 1 },
-      "octo-org/b": { agent: 5, sync: 1 },
+      "octo-org/a": { heavy: 3, sync: 1 },
+      "octo-org/b": { heavy: 5, sync: 1 },
     });
     assert.deepEqual(log.names(), [], "adding a repository replaces nothing");
     // Its own entries still count when another write lost them.
     await store.set(
       RUNTIME_KEY_CLAIM_LIMITS,
-      { agentTotal: 8, defaultRepo: { agent: 1, sync: 1 }, perRepo: {} },
+      { heavyTotal: 8, defaultRepo: { heavy: 1, sync: 1 }, perRepo: {} },
       "test",
     );
-    assert.deepEqual((await read()).perRepo["octo-org/a"], { agent: 3, sync: 1 });
+    assert.deepEqual((await read()).perRepo["octo-org/a"], { heavy: 3, sync: 1 });
   });
 
   it("keeps the last limits it read when a read fails or the value is malformed", async () => {
@@ -73,31 +73,31 @@ describe("claim limits shared by every worker", () => {
     const read = await shareClaimLimits({ configured: limits(8), store }, "host-a:1:a", log);
     await inner.set(
       RUNTIME_KEY_CLAIM_LIMITS,
-      { agentTotal: 3, defaultRepo: { agent: 1, sync: 1 }, perRepo: {} },
+      { heavyTotal: 3, defaultRepo: { heavy: 1, sync: 1 }, perRepo: {} },
       "test",
     );
-    assert.equal((await read()).agentTotal, 3);
+    assert.equal((await read()).heavyTotal, 3);
     down = true;
-    assert.equal((await read()).agentTotal, 3);
+    assert.equal((await read()).heavyTotal, 3);
     assert.deepEqual(log.names(), ["worker.limits.error"]);
     down = false;
-    await inner.set(RUNTIME_KEY_CLAIM_LIMITS, { agentTotal: "many" }, "test");
-    assert.equal((await read()).agentTotal, 3);
+    await inner.set(RUNTIME_KEY_CLAIM_LIMITS, { heavyTotal: "many" }, "test");
+    assert.equal((await read()).heavyTotal, 3);
   });
 
   it("accepts only a complete value", () => {
     assert.deepEqual(
-      parseClaimLimits({ agentTotal: 8, defaultRepo: { agent: 1, sync: 1 }, perRepo: {} })
-        ?.agentTotal,
+      parseClaimLimits({ heavyTotal: 8, defaultRepo: { heavy: 1, sync: 1 }, perRepo: {} })
+        ?.heavyTotal,
       8,
     );
-    for (const value of [null, 3, [], { agentTotal: 8 }])
+    for (const value of [null, 3, [], { heavyTotal: 8 }])
       assert.equal(parseClaimLimits(value), null);
     assert.equal(
       parseClaimLimits({
-        agentTotal: 8,
-        defaultRepo: { agent: 1, sync: 1 },
-        perRepo: { "octo-org/widgets": { agent: -1, sync: 1 } },
+        heavyTotal: 8,
+        defaultRepo: { heavy: 1, sync: 1 },
+        perRepo: { "octo-org/widgets": { heavy: -1, sync: 1 } },
       }),
       null,
     );
@@ -118,7 +118,7 @@ describe("claim limits shared by every worker", () => {
     };
     await store.set(
       RUNTIME_KEY_CLAIM_LIMITS,
-      { agentTotal: 0, defaultRepo: { agent: 1, sync: 1 }, perRepo: {} },
+      { heavyTotal: 0, defaultRepo: { heavy: 1, sync: 1 }, perRepo: {} },
       "test",
     );
     await jobs.enqueue(newJob("run.internal-review", 1));

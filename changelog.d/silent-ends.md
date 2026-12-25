@@ -1,0 +1,1 @@
+Fixed: two silent ends in the review and fix handlers (library code). A required internal review of a pull request that changes no files ends in one notice, without a model call; an advisory one moves on. `bot:fix` with nothing open gets one answer, which also says that text after the command is not passed on to the fixer.

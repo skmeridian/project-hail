@@ -7,7 +7,7 @@ import { count, duration, positiveInt, size, text } from "./primitives.js";
  */
 export const workspace = z
   .strictObject({
-    /** The work root. Omitted: a `hail` directory under the operating system's temporary directory. */
+    /** The work root, an existing directory. A worker that takes agent jobs does not start without it. */
     root: text.optional(),
     /**
      * The host root: where Hail keeps what agents must never write (the git
@@ -68,6 +68,8 @@ export const retention = z
     agent_runs: duration.default("30d"),
     effects: duration.default("90d"),
     audit: duration.default("365d"),
+    /** Commits a fix made in shadow mode. They hold content of the repository. */
+    shadow_commits: duration.default("7d"),
     usage: duration.default("400d"),
   })
   .prefault({});
@@ -75,18 +77,18 @@ export const retention = z
 /** Queue and worker settings. */
 export const jobs = z
   .strictObject({
-    /** Agent jobs one worker runs at a time. */
+    /** Heavy jobs one worker runs at a time: agent runs, security scans, measuring a change. */
     concurrency: positiveInt.default(2),
     /**
-     * Agent jobs all workers together run at a time, over all repositories.
+     * Heavy jobs all workers together run at a time, over all repositories.
      * Counted in the database, so adding a worker does not raise it.
      */
-    max_agent_jobs: positiveInt.default(8),
+    max_heavy_jobs: positiveInt.default(8),
     /** Short jobs (routing, gate, merge, notices) one worker runs at a time. */
     short_concurrency: positiveInt.default(4),
     /**
-     * Memory that must be free before a worker that already runs an agent
-     * starts another one. Short jobs are never held back by it.
+     * Memory that must be free before a worker that already runs a heavy
+     * job starts another one. Short jobs are never held back by it.
      */
     min_free_memory: size.default("2GB"),
     /** A claimed job with no heartbeat for this long is reaped. */

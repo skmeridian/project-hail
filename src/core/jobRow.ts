@@ -1,6 +1,6 @@
 import { isJobKind } from "./types.js";
 import type { ClaimedJob, Job, JobState, JsonObject, Lease, Outcome } from "./types.js";
-import type { ExhaustedReason } from "./storeTypes.js";
+import type { ClaimStopReason, ExhaustedReason } from "./storeTypes.js";
 import type { OutcomeBlocker } from "./types.js";
 
 /** The column list every job read uses, so a row always maps the same way. */
@@ -68,12 +68,14 @@ export function parseOutcome(value: unknown): Outcome | null {
   if (typeof kind !== "string" || !OUTCOME_KINDS.includes(kind)) return null;
   if (typeof summary !== "string") return null;
   const reason = value["reason"];
+  const waitedFor = value["waitedFor"];
   const blockers = parseBlockers(value["blockers"]);
   return {
     kind: kind as Outcome["kind"],
     summary,
     ...(typeof reason === "string" ? { reason } : {}),
     ...(blockers !== undefined ? { blockers } : {}),
+    ...(typeof waitedFor === "string" ? { waitedFor } : {}),
   };
 }
 
@@ -152,7 +154,7 @@ export function clipError(text: string): string {
 export const REASON_QUEUED_TWIN = "queued-twin";
 
 /** Reason code of a job ended because it was re-queued "not now" too many times. */
-export const REASON_REQUEUE_LIMIT = "requeue-limit";
+export const REASON_REQUEUE_LIMIT = "requeue-limit" satisfies ExhaustedReason;
 
 /** The outcome stored when a job cannot go back to the queue because a queued twin holds its key. */
 export function twinOutcome(): Outcome {
@@ -164,13 +166,13 @@ export function twinOutcome(): Outcome {
 }
 
 /** Reason code of a job stopped at claim because its attempts were used up. */
-export const REASON_ATTEMPTS_EXHAUSTED = "attempts-exhausted" satisfies ExhaustedReason;
+export const REASON_ATTEMPTS_EXHAUSTED = "attempts-exhausted" satisfies ClaimStopReason;
 
 /** Reason code of a job stopped at claim because earlier claims of its step kept ending without a word. */
-export const REASON_CLAIMS_ABANDONED = "claims-abandoned" satisfies ExhaustedReason;
+export const REASON_CLAIMS_ABANDONED = "claims-abandoned" satisfies ClaimStopReason;
 
 /** The outcome stored when a claim stops a job instead of handing it out. */
-export function exhaustedOutcome(reason: ExhaustedReason, limit: number): Outcome {
+export function exhaustedOutcome(reason: ClaimStopReason, limit: number): Outcome {
   const summary =
     reason === REASON_ATTEMPTS_EXHAUSTED
       ? `stopped: all ${String(limit)} attempts were used without the job finishing`
@@ -191,6 +193,7 @@ export function requeueLimitOutcome(lastReason: string, limit: number): Outcome 
       `stopped after ${String(limit)} deferrals without progress (last reason: ${lastReason})`,
     ),
     reason: REASON_REQUEUE_LIMIT,
+    waitedFor: lastReason,
   };
 }
 

@@ -148,7 +148,7 @@ export class MemoryResourceStore implements ResourceStore {
     this.update(
       id,
       (row) => row.state === "active",
-      () => ({ expiresAt }),
+      () => ({ expiresAt, lastUsedAt: this.now() }),
     );
     return Promise.resolve();
   }

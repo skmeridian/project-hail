@@ -6,13 +6,16 @@
 import { createHash } from "node:crypto";
 
 import type { VerdictRecord } from "../../core/types.js";
-import { currentChecks } from "../../forge/types.js";
-import type { PullRequest, ReviewThread } from "../../forge/types.js";
+import { currentChecks, wasEdited } from "../../forge/types.js";
+import type { Actor, PullRequest, ReviewThread } from "../../forge/types.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Severity } from "../types.js";
 import type { Scope } from "./common.js";
+import type { FailingCheck } from "./fixPorts.js";
+import { isAuthorsOwn } from "./fixThreads.js";
+import type { TextTrust, WrittenText } from "./fixThreads.js";
 import type { ReviewStagePolicy } from "./ports.js";
-import { DECLINE_SOURCE, INTERNAL_SOURCE, newestReviewAt } from "./reviewAtHead.js";
+import { newestReviewAt, OWN_SOURCES } from "./reviewAtHead.js";
 import { storedFindings } from "./reviewPrompt.js";
 import type { StoredFinding } from "./reviewPrompt.js";
 import { isSizeFinding } from "./shared.js";
@@ -39,6 +42,30 @@ export interface ExternalRef {
   readonly body?: string;
 }
 
+/** The newest record of each external reviewer that asks for changes at `head`. Pure. */
+function objectionsAt(records: readonly VerdictRecord[], head: string): VerdictRecord[] {
+  const newest = new Map<string, VerdictRecord>();
+  for (const record of records) {
+    if (record.headSha !== head) continue;
+    if (OWN_SOURCES.includes(record.source)) continue;
+    const known = newest.get(record.source);
+    if (known === undefined || (record.seq ?? Infinity) >= (known.seq ?? 0)) {
+      newest.set(record.source, record);
+    }
+  }
+  return [...newest.values()].filter((record) => record.verdict === "changes");
+}
+
+/**
+ * The configured names of the external reviewers that ask for changes at
+ * `head`. Pure.
+ *
+ * Invariant: a reviewer whose newest answer at this head approves is not named.
+ */
+export function objectorsAt(records: readonly VerdictRecord[], head: string): string[] {
+  return objectionsAt(records, head).map((record) => record.source);
+}
+
 /**
  * The findings the external reviewers have on record at `head`. Pure.
  *
@@ -47,18 +74,8 @@ export interface ExternalRef {
  * dropped, never guessed at.
  */
 export function externalRefsAt(records: readonly VerdictRecord[], head: string): ExternalRef[] {
-  const newest = new Map<string, VerdictRecord>();
-  for (const record of records) {
-    if (record.headSha !== head) continue;
-    if (record.source === INTERNAL_SOURCE || record.source === DECLINE_SOURCE) continue;
-    const known = newest.get(record.source);
-    if (known === undefined || (record.seq ?? Infinity) >= (known.seq ?? 0)) {
-      newest.set(record.source, record);
-    }
-  }
   const refs = new Map<string, ExternalRef>();
-  for (const record of newest.values()) {
-    if (record.verdict !== "changes") continue;
+  for (const record of objectionsAt(records, head)) {
     const raw: unknown = record.detail["findings"];
     for (const item of Array.isArray(raw) ? (raw as readonly unknown[]) : []) {
       if (typeof item !== "object" || item === null) continue;
@@ -101,13 +118,16 @@ type Live = { readonly state: "gone" } | { readonly state: "open"; readonly text
  * counts either (a resolved or outdated thread, a comment or review that is
  * not there, a check that does not fail), so handing the head back to the
  * external stage cannot come straight back here.
+ *
+ * A text that somebody untrusted may have changed is open without text.
  */
 async function readLive(
   scope: Scope,
   pull: PullRequest,
   refs: readonly ExternalRef[],
   threads: readonly ReviewThread[],
-): Promise<(ref: ExternalRef) => Live> {
+  trust: (author: Actor | null) => Promise<TextTrust>,
+): Promise<(ref: ExternalRef) => Promise<Live>> {
   const { host, pr } = scope;
   const wanted = (source: ExternalRef["source"]): boolean =>
     refs.some((ref) => ref.source === source && ref.body === undefined);
@@ -118,17 +138,22 @@ async function readLive(
   ]);
   const gone: Live = { state: "gone" };
   const open = (text: string): Live => ({ state: "open", text: text.trim() === "" ? null : text });
-  return (ref) => {
+  /** The text, or none where an account that is not trusted may have changed it. */
+  const written = async (item: WrittenText & { readonly body: string }): Promise<Live> =>
+    open((await isAuthorsOwn(item, trust)) ? item.body : "");
+  return async (ref) => {
     if (ref.body !== undefined) return open(ref.body);
     switch (ref.source) {
       case "thread": {
         const thread = threads.find((item) => item.id === ref.id);
         if (thread === undefined || thread.resolved || thread.outdated === true) return gone;
-        return open(thread.body);
+        return written(thread);
       }
       case "comment": {
         const comment = comments.find((item) => item.id === ref.id);
-        return comment === undefined ? gone : open(comment.body);
+        if (comment === undefined) return gone;
+        const edited = wasEdited(comment);
+        return written({ ...comment, ...(edited === undefined ? {} : { edited }) });
       }
       case "review": {
         const review = reviews.find((item) => item.id === ref.id);
@@ -160,6 +185,10 @@ export interface FixWork {
   readonly internalBlockingIds: readonly string[];
   /** Blocking external findings already declined at this head, which the reviewer still raises. */
   readonly declined: number;
+  /** Failing required checks a fixer already declined at this head on a trusted instruction. */
+  readonly declinedChecks: number;
+  /** The failing required checks among `findings`, whose logs the fixer is given. */
+  readonly checks: readonly FailingCheck[];
   /** Blocking external findings whose text cannot be read, so no fixer can answer them. */
   readonly unreadable: number;
 }
@@ -175,8 +204,51 @@ export interface FixWorkInput {
   readonly shadow: boolean;
   /** True when a round at this head already answered the advisory findings. */
   readonly answeredBefore: boolean;
+  /** What the fixer may read of an account's text (`fixTrust`). */
+  readonly trust: (author: Actor | null) => Promise<TextTrust>;
   /** Whether the external finding with this id was declined at this head. */
   declinedAt(findingId: string): Promise<boolean>;
+  /**
+   * The required checks failing at this head (`FixSettings.failingChecks`);
+   * null when the repository has no fixer to hand them to. An empty list means
+   * "read, and nothing fails"; it never stands for "not read".
+   */
+  readonly failingChecks: (() => Promise<readonly FailingCheck[]>) | null;
+}
+
+type AdvisoryRule = Pick<FixWorkInput, "stages" | "fixSeverities" | "answeredBefore">;
+
+/** Whether an advisory finding of a severity is worth a round at this head. */
+function advisoryFilter(rule: AdvisoryRule): (severity: Severity) => boolean {
+  return (severity) =>
+    rule.stages.advisoryFindings === "fix" &&
+    !rule.answeredBefore &&
+    rule.fixSeverities.includes(severity);
+}
+
+/**
+ * What one internal review leaves to do: everything it left open, what the
+ * fixer is handed (never a size finding), and the ids that block. Pure.
+ */
+export function internalWork(
+  review: VerdictRecord | null,
+  rule: AdvisoryRule,
+): {
+  readonly open: readonly StoredFinding[];
+  readonly findings: StoredFinding[];
+  readonly blockingIds: readonly string[];
+} {
+  const open = review?.verdict === "changes" ? storedFindings(review) : [];
+  const required = rule.stages.internal === "required";
+  const wantsAdvisory = advisoryFilter(rule);
+  const own = open.filter(({ severity }) =>
+    required ? severity !== "MINOR" : wantsAdvisory(severity),
+  );
+  return {
+    open,
+    findings: own.filter((finding) => !isSizeFinding(finding)),
+    blockingIds: required ? own.map((finding) => finding.id) : [],
+  };
 }
 
 /**
@@ -191,24 +263,19 @@ export interface FixWorkInput {
  * - An external finding is read from the code host now, and a review thread
  *   keeps its own id. One whose id an internal finding also uses is counted
  *   as unreadable, because an answer to it would be ambiguous.
+ * - A failing required check is work of its own, in every combination of
+ *   stages, and blocks. It is asked about only when no review finding is
+ *   open: a fix moves the head, and the checks then run again anyway.
  */
 export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
   const { scope, pull, history, stages, shadow } = input;
   const head = pull.headSha;
-  const wantsAdvisory = (severity: Severity): boolean =>
-    stages.advisoryFindings === "fix" &&
-    !input.answeredBefore &&
-    input.fixSeverities.includes(severity);
+  const wantsAdvisory = advisoryFilter(input);
 
   const internal = stages.internal === "off" ? null : newestReviewAt(history, head, shadow);
-  const internalOpen = internal?.verdict === "changes" ? storedFindings(internal) : [];
-  const required = stages.internal === "required";
-  const own = internalOpen.filter(({ severity }) =>
-    required ? severity !== "MINOR" : wantsAdvisory(severity),
-  );
-  const findings = own.filter((finding) => !isSizeFinding(finding));
+  const own = internalWork(internal, input);
+  const { findings, blockingIds: internalBlockingIds } = own;
   const internalIds = findings.map((finding) => finding.id);
-  const internalBlockingIds = required ? own.map((finding) => finding.id) : [];
   const blockingIds = [...internalBlockingIds];
   let declined = 0;
   let unreadable = 0;
@@ -222,10 +289,10 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
     const threads = refs.some((ref) => ref.source === "thread")
       ? await scope.host.threads.list(scope.pr)
       : [];
-    const live = await readLive(scope, pull, refs, threads);
-    const taken = new Set(internalOpen.map((finding) => finding.id));
+    const live = await readLive(scope, pull, refs, threads, input.trust);
+    const taken = new Set(own.open.map((finding) => finding.id));
     for (const ref of refs) {
-      const now = live(ref);
+      const now = await live(ref);
       if (now.state === "gone") continue;
       const id = externalFindingId(ref);
       if (await input.declinedAt(id)) {
@@ -254,5 +321,32 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
       if (blocks) blockingIds.push(id);
     }
   }
-  return { findings, internalIds, blockingIds, internalBlockingIds, declined, unreadable };
+  let declinedChecks = 0;
+  const checks: FailingCheck[] = [];
+  const noFinding = findings.length + internalBlockingIds.length + declined + unreadable === 0;
+  if (noFinding && input.failingChecks !== null) {
+    for (const check of await input.failingChecks()) {
+      const id = externalFindingId({ source: "check", id: check.name });
+      if (await input.declinedAt(id)) {
+        declinedChecks += 1;
+        continue;
+      }
+      if (blockingIds.includes(id)) continue;
+      const title = `Required check "${check.name}" failed`.slice(0, 200);
+      const where = check.url === undefined ? "" : ` Its result: ${check.url}`;
+      findings.push({
+        id,
+        severity: EXTERNAL_SEVERITY,
+        title,
+        body: `${title}. Find the cause in this change and repair it. Do not weaken the check.${where}`,
+        fingerprint: fingerprintFinding({ title }, "external"),
+      });
+      checks.push(check);
+      blockingIds.push(id);
+    }
+  }
+  return {
+    ...{ findings, internalIds, blockingIds, internalBlockingIds },
+    ...{ declined, declinedChecks, unreadable, checks },
+  };
 }

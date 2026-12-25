@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { LONG_KINDS } from "../../src/core/types.js";
+import { HEAVY_KINDS } from "../../src/core/types.js";
 import type { ClaimedJob, JobKind, WorkerMode } from "../../src/core/types.js";
 import { LONG_START_WINDOW_MS, startClaimLoop } from "../../src/core/workerLoop.js";
 import type { ClaimHold, ClaimLoopDeps, LongLoad, WorkerCaps } from "../../src/core/workerLoop.js";
@@ -86,30 +86,32 @@ describe("claim loop modes", () => {
     assert.equal(r.clock.pendingTimers, 0);
   });
 
-  for (const mode of ["drain", "loop"] as const) {
-    it(`${mode}: claims again at once when a job ended while a claim found nothing`, async () => {
-      const queue = [claimedJob("1", "comment", 1)];
-      const empty = deferred<null>();
-      let claims = 0;
-      const r = rig(mode, [], {
-        claim: () => {
-          claims += 1;
-          // The second claim looks before job 1 has written its follow-up, and answers after.
-          return claims === 2 ? empty.promise : Promise.resolve(queue.shift() ?? null);
-        },
-      });
-      await flush();
-      assert.equal(claims, 2);
-      queue.push(claimedJob("2", "run.notice", 1));
-      await r.finish("1");
-      empty.resolve(null);
-      await flush();
-      assert.ok(r.running.has("2"), "the follow-up runs without waiting for a poll");
-      r.loop.stop();
-      await r.finish("2");
-      assert.equal((await r.loop.done).claimed, 2);
+  it("drain: does not trust an empty claim during which the last job ended", async () => {
+    const answers: Deferred<ClaimedJob | null>[] = [];
+    const r = rig("drain", [], {
+      claim: () => {
+        const answer = deferred<ClaimedJob | null>();
+        answers.push(answer);
+        return answer.promise;
+      },
     });
-  }
+    await flush();
+    answers[0]?.resolve(claimedJob("1", "comment", 1));
+    await flush();
+    assert.equal(answers.length, 2, "the loop asks for more while job 1 runs");
+    // Job 1 ends and queues its next step. Then the claim answers with what it saw before that.
+    await r.finish("1");
+    answers[1]?.resolve(null);
+    await flush();
+    answers[2]?.resolve(claimedJob("2", "run.notice", 1));
+    await flush();
+    assert.ok(r.running.has("2"), "the next step is run by the same drain");
+    await r.finish("2");
+    for (const answer of answers) answer.resolve(null);
+    await flush();
+    for (const answer of answers) answer.resolve(null);
+    assert.deepEqual(await r.loop.done, { end: "drained", claimed: 2 });
+  });
 
   it("loop: keeps polling an empty queue and picks up work that arrives later", async () => {
     const r = rig("loop", []);
@@ -167,7 +169,7 @@ describe("claim loop caps", () => {
     const r = rig(
       "loop",
       [
-        claimedJob("1", "run.fixer", 1),
+        claimedJob("1", "run.scan", 1),
         claimedJob("2", "run.internal-review", 2),
         claimedJob("3", "comment", 3),
       ],
@@ -176,7 +178,7 @@ describe("claim loop caps", () => {
     );
     await flush();
     assert.deepEqual([...r.running.keys()], ["1", "3"]);
-    assert.deepEqual([...(r.excludes.at(-1) ?? [])].sort(), [...LONG_KINDS].sort());
+    assert.deepEqual([...(r.excludes.at(-1) ?? [])].sort(), [...HEAVY_KINDS].sort());
     await r.finish("1");
     assert.ok(r.running.has("2"), "the long lane reopens when its job ends");
     r.loop.stop();
@@ -221,12 +223,12 @@ describe("claim loop caps", () => {
 });
 
 describe("claim loop holds, drains and failures", () => {
-  it("holds only agent jobs while the gate says so, and only once one is running", async () => {
+  it("holds only heavy jobs while the gate says so, and only once one is running", async () => {
     let hold: ClaimHold = { hold: true, reason: "low-memory" };
     const seen: LongLoad[] = [];
     const queue = [
       claimedJob("1", "run.fixer", 1),
-      claimedJob("2", "run.fixer", 2),
+      claimedJob("2", "run.measure", 2),
       claimedJob("3", "comment", 3),
     ];
     const r = rig("loop", queue, {

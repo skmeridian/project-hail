@@ -47,20 +47,21 @@ Agents never receive any of these. Hail's host process performs every Bitbucket 
 
 ## Capability declaration
 
-| Capability        | Value         | What Hail does about it                                                                                                    |
-| ----------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `labels`          | `false`       | Pull requests have no labels (none in the pull request schema, no label endpoints). `label` consent is unavailable.        |
-| `reviewerRequest` | `true`        | Default consent is `reviewer`: add the bot account as a reviewer to opt a pull request in, remove it to stop.              |
-| `hiddenMarkers`   | `false`       | Not documented either way, so not relied on. State lives in Hail's database; markers are only ever a mirror.               |
-| `threadResolve`   | `true`        | Inline comment threads are resolved and reopened through the API.                                                          |
-| `drafts`          | `native`      | The `draft` flag on the pull request.                                                                                      |
-| `mergeHeadGuard`  | `emulated`    | The merge call takes no expected commit. See [Merging](#merging).                                                          |
-| `mergeQueue`      | `false`       | Bitbucket has merge queues, but entry is a side effect of the merge call and cannot be guarded. Hail refuses to drive one. |
-| `checks`          | `true`        | Build statuses at a commit.                                                                                                |
-| `approvals`       | `unbound`     | An approval names no commit. Hail's own verdict, stored in its database, is what binds a review to a head.                 |
-| `webhookAuth`     | `hmac-sha256` | `X-Hub-Signature`.                                                                                                         |
-| `editHistory`     | `false`       | The API does not say who last edited a description. Body trust falls back to the stricter configured rule.                 |
-| `branchSync`      | `false`       | No documented server-side "update branch". The host merges the base locally and pushes.                                    |
+| Capability        | Value         | What Hail does about it                                                                                                                         |
+| ----------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `labels`          | `false`       | Pull requests have no labels (none in the pull request schema, no label endpoints). `label` consent is unavailable.                             |
+| `reviewerRequest` | `true`        | Default consent is `reviewer`: add the bot account as a reviewer to opt a pull request in, remove it to stop.                                   |
+| `hiddenMarkers`   | `false`       | Not documented either way, so not relied on. State lives in Hail's database; markers are only ever a mirror.                                    |
+| `threadResolve`   | `true`        | Inline comment threads are resolved and reopened through the API.                                                                               |
+| `drafts`          | `native`      | The `draft` flag on the pull request.                                                                                                           |
+| `mergeHeadGuard`  | `emulated`    | The merge call takes no expected commit. See [Merging](#merging).                                                                               |
+| `mergeQueue`      | `false`       | Bitbucket has merge queues, but entry is a side effect of the merge call and cannot be guarded. Hail refuses to drive one.                      |
+| `checks`          | `true`        | Build statuses at a commit.                                                                                                                     |
+| `requiredChecks`  | `false`       | A branch restriction (`require_passing_builds_to_merge`) holds a number of builds, no names, and reading it needs the `repository:admin` scope. |
+| `approvals`       | `unbound`     | An approval names no commit. Hail's own verdict, stored in its database, is what binds a review to a head.                                      |
+| `webhookAuth`     | `hmac-sha256` | `X-Hub-Signature`.                                                                                                                              |
+| `editHistory`     | `false`       | The API does not say who last edited a description. Body trust falls back to the stricter configured rule.                                      |
+| `branchSync`      | `false`       | No documented server-side "update branch". The host merges the base locally and pushes.                                                         |
 
 ## Endpoints used
 
@@ -88,6 +89,7 @@ All paths are relative to `https://api.bitbucket.org/2.0`; `{r}` stands for `/re
 | Permission lookup                      | `GET /workspaces/{workspace}/permissions/repositories/{repo_slug}?pagelen=100` | `repository`, as a repository administrator | Effective permission of each user. Not a `CodeHost` member. See [Trust fields](#trust-fields).                              |
 | Publish Hail's own status              | `POST {r}/commit/{commit}/statuses/build`                                      | `repository`                                | An existing `key` is overwritten, which makes the call idempotent. `refname` ties it to the pull request's source branch.   |
 | Default branch                         | `GET {r}`                                                                      | `repository`                                | `mainbranch.name`.                                                                                                          |
+| Immutable repository id                | `GET {r}`                                                                      | `repository`                                | `uuid`, in lower case without braces. The instance owns the repository under it.                                            |
 | Branch head                            | `GET {r}/refs/branches/{name}`                                                 | `repository`                                | `target.hash` (full).                                                                                                       |
 | Delete a branch                        | `DELETE {r}/refs/branches/{name}`                                              | `repository:write`                          | A `404` is treated as already done.                                                                                         |
 | Who am I                               | `GET /user`                                                                    | `account`                                   | Only with a user API token. Access tokens have no `account` scope, hence `botUuid`.                                         |

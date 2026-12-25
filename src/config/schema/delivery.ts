@@ -31,13 +31,39 @@ const rerun = z
   .prefault({});
 
 /**
- * A required check: a name or glob, optionally bound to the account or app
- * that must have reported it. Without `source`, anything able to post a
- * status under that name could satisfy the requirement.
+ * A required check: a name or glob, bound by `source` to the account or app
+ * that must have reported it. Without `source` it is never satisfied, because
+ * anything able to post a status could use that name.
  */
 const requiredCheck = z.union([glob, z.strictObject({ name: glob, source: text })], {
   error: "must be a check name or { name, source }",
 });
+
+/**
+ * How to run ONE test, named by file and name, and get a report of it in a
+ * file. The host fills the placeholders; the first entry whose `files` match
+ * the test's file is used.
+ */
+const claimTest = z
+  .strictObject({
+    files: globs.min(1),
+    run: argv,
+    report: z.enum(["junit", "jest-json"]),
+    timeout: duration.default("10m"),
+  })
+  .refine(({ run }) => run[0]?.includes("{") !== true, {
+    message: "run must start with a fixed program",
+  })
+  .refine(
+    ({ run }) => {
+      const text = run.slice(1).join(" ");
+      return (
+        ["{file}", "{report}"].every((part) => text.includes(part)) &&
+        /\{name(?:_pattern)?\}/u.test(text)
+      );
+    },
+    { message: "run must contain {file}, {report} and either {name} or {name_pattern}" },
+  );
 
 /**
  * Checks: which must be green, how long to wait, and what the host runs
@@ -66,6 +92,8 @@ export const checks = z
     setup: z.array(namedCommand).default([]),
     /** Commands the host runs to verify a fix before pushing, such as lint and tests. */
     commands: z.array(namedCommand).default([]),
+    /** How the host runs the one test a fix claim names. Without a matching entry a claim stays unproven. */
+    claim_tests: z.array(claimTest).default([]),
   })
   .prefault({});
 
@@ -185,8 +213,9 @@ export const sync = z
 export const queue = z
   .strictObject({
     /**
-     * Pull requests agents may review, fix or resolve at the same time. Open
-     * pull requests that wait for something do not count.
+     * Pull requests with heavy work under way at the same time: an agent run,
+     * a security scan or measuring. Open pull requests that wait for something
+     * do not count.
      */
     max_working: positiveInt.default(4),
     /** Background jobs (bringing branches up to date, reconciling) at the same time. */

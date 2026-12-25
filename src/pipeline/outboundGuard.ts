@@ -34,9 +34,15 @@ export interface GuardedText {
 const ZERO_WIDTH_SPACE = "\u200B";
 const FENCE = /^[ \t]*(`{3,}|~{3,})/u;
 
-/** Breaks `@name` mentions so posting the text notifies nobody. */
+/**
+ * Breaks mentions so posting the text notifies nobody, in every form a code
+ * host reads: `@name`, `@{id}` (Bitbucket), `@<id>` and the
+ * `data-vss-mention` attribute (Azure DevOps).
+ */
 function defangMentions(text: string): string {
-  return text.replace(/@(?=[A-Za-z0-9_-])/gu, `@${ZERO_WIDTH_SPACE}`);
+  return text
+    .replace(/@(?=[A-Za-z0-9_{<-])/gu, `@${ZERO_WIDTH_SPACE}`)
+    .replace(/data-(?=vss-mention)/giu, `$&${ZERO_WIDTH_SPACE}`);
 }
 
 /** The fence left open at the end of `text`, or null. */

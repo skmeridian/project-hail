@@ -12,14 +12,20 @@ import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
 import { namedFix } from "../gate/predicates.js";
-import type { ChecksInput, GateInputs, ScanInput } from "../gate/inputs.js";
+import type { ChecksInput, GateInputs } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
-import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
+import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
+import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
+import type { HandlerDeps } from "./deps.js";
+import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
+import { describeHolds, holdsInForce } from "./holds.js";
+import { readScans } from "./scan.js";
+import type { ScanFacts, ScanReading } from "./scan.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 
@@ -78,12 +84,30 @@ export interface GateRuleFacts {
 export interface GateFactSources {
   /** The checks module's verdict for the pull request's head, from the checks read just now. */
   checks(pr: PullRequest, runs: Readable<readonly CheckRun[]>): Promise<ChecksInput>;
-  /** The security gate's scan outcomes for the head. */
-  scans(pr: PullRequest): Promise<{ secrets: ScanInput; vulnerabilities: ScanInput }>;
+  /**
+   * The stored scan outcomes for the head, bound to the head, the base and the
+   * scanner settings. The one read that answers from what an earlier job
+   * stored. It scans nothing: a missing result is `pending`.
+   */
+  scans(pr: PullRequest): Promise<ScanReading>;
+  /**
+   * Makes and stores what is missing, for `run.scan` only: it needs a
+   * workspace and can take minutes. `job` owns what it creates, and its
+   * signal stops it.
+   */
+  runScans(
+    pr: PullRequest,
+    job: { readonly threadKey: string; readonly jobId: string; readonly signal: AbortSignal },
+  ): Promise<ScanReading>;
   /** The budgets covering the thread and whether one of them stops it. */
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
-  /** Trust of the pull request body by its last editor, with its `Spec:` lines. Holds come from the hold store. */
+  /** Trust of the pull request body by its last editor, with its `Spec:` lines. The gate reads the holds itself. */
   body(pr: PullRequest): Promise<Omit<BodyTrust, "holds">>;
+  /**
+   * Whether anything configured for the repository can ask for a human
+   * approval. False saves reading the roles of approvers. Absent: true.
+   */
+  asksForApproval?(repo: RepoRef): boolean;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
   /**
@@ -98,8 +122,33 @@ export interface GateFactSources {
   ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
   /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
+  /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
+  titleTrusted?(pr: PullRequest): Promise<boolean>;
+  /**
+   * The checks that failed on a commit a merge queue built, which is not the
+   * head of a pull request. Throws when they cannot be read, or none reported
+   * there. Absent: nobody can say, and the notice of an eviction says so.
+   */
+  queueChecks?(repo: RepoRef, commit: string, baseBranch: string): Promise<readonly FailingCheck[]>;
+  /** How the output of such a check is read. Absent: only the names are known. */
+  checkLog?(repo: RepoRef): CheckLogSettings;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
+}
+
+/**
+ * The external-review, gate and merge dependencies of the handler bundle,
+ * which carries them as its `mergeStep` member. The verdict log is not among
+ * them: there is one, `agentStep.verdicts`.
+ */
+export type MergeStepPorts = Pick<
+  GateDeps,
+  "externalReview" | "agentReviews" | "gateFor" | "facts"
+>;
+
+/** The bundle the stage handlers take, from the one every handler is built from. */
+export function gateDepsOf(deps: HandlerDeps): GateDeps {
+  return { ...deps, ...deps.mergeStep, verdicts: deps.agentStep.verdicts };
 }
 
 /** The stage bundle plus what the gate and the merge decide from. */
@@ -131,7 +180,13 @@ export async function attempt<T>(read: () => Promise<T>): Promise<Readable<T>> {
   }
 }
 
-function failed<T>(read: Readable<unknown>): Readable<T> {
+/** What is known about the scans when they may not be looked up: nothing. */
+function noScans(head: string): ScanFacts {
+  const scan = { head, outcome: "unreadable" } as const;
+  return { secrets: scan, vulnerabilities: scan, ask: null };
+}
+
+function failed(read: Readable<unknown>): Unread {
   if (read.ok) throw new TypeError("a readable value is not a failed read");
   return read;
 }
@@ -176,6 +231,8 @@ export interface GateFacts {
   readonly inputs: GateInputs;
   /** The optional rules' facts for the head read here. */
   readonly rules: GateRuleFacts;
+  /** What is behind `inputs.secrets` and `inputs.vulnerabilities`, and the scan to ask for. */
+  readonly scans: ScanFacts;
 }
 
 /**
@@ -187,13 +244,18 @@ export interface GateFacts {
  * - Each field carries its own readability; a read that failed is never
  *   replaced by a default.
  * - Verdicts are the ones recorded for exactly the head read here.
- * - Holds are the holds in force in the hold store; an unreadable store
+ * - Holds are those in the hold store and those in the description; an unreadable store
  *   makes the body trust unreadable, which the gate treats as held.
+ * - Nothing is scanned here, and no scan is asked for without consent.
+ * - With `earlier`, facts read before in the same job, only what cannot
+ *   change for one commit (its files, commits, scans) and the rule waivers are
+ *   taken over, and only while the head is the same. All else is read again.
  */
 export async function readGateFacts(
   deps: GateDeps,
   scope: Scope,
   threadKey: string,
+  earlier?: GateFacts,
 ): Promise<GateFacts> {
   const { host, pr: ref, repo } = scope;
   const takenAt = deps.clock.now();
@@ -203,7 +265,8 @@ export async function readGateFacts(
   ]);
   const consent = toReadableConsent(decision);
   const botId = deps.self(repo.forgeId).accountIds.find((id) => id !== "") ?? null;
-  const replyAuthors = { botId, trustedIds: deps.facts.trustedIds(repo) };
+  const selfIds = deps.self(repo.forgeId).accountIds.filter((id) => id !== "");
+  const replyAuthors = { botId, selfIds, trustedIds: deps.facts.trustedIds(repo) };
   const budget = await attempt(() => deps.facts.budget(threadKey));
   const budgetInput = { stopped: !budget.ok || budget.value.stopped };
   const budgets: Readable<readonly BudgetStatus[]> = budget.ok
@@ -211,8 +274,8 @@ export async function readGateFacts(
     : failed(budget);
 
   if (!pr.ok) {
-    const none = failed<never>(pr);
-    const scan: ScanInput = { head: "", outcome: "unreadable" };
+    const none = failed(pr);
+    const scans = noScans("");
     return {
       snapshot: {
         ref,
@@ -223,6 +286,7 @@ export async function readGateFacts(
         consent,
         bodyTrust: none,
         approval: none,
+        approverRoles: none,
         mergeability: none,
         checks: none,
         threads: none,
@@ -232,20 +296,25 @@ export async function readGateFacts(
         budgets,
       },
       inputs: {
-        checks: { head: "", verdict: "unreadable" },
-        secrets: scan,
-        vulnerabilities: scan,
+        checks: {
+          ...{ head: "", verdict: "unreadable" },
+          hostRules: { state: "unread", cause: none },
+        },
+        secrets: scans.secrets,
+        vulnerabilities: scans.vulnerabilities,
         budget: budgetInput,
         pendingInstruction: none,
         waitingSince: null,
         replyAuthors,
       },
       rules: { head: "", files: none, commits: none, waivers: none },
+      scans,
     };
   }
 
   const pull = pr.value;
   const head = pull.headSha;
+  const kept = earlier?.rules.head === head ? earlier : undefined;
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const since = await headSince(deps, scope, threadKey, head);
@@ -258,9 +327,13 @@ export async function readGateFacts(
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
           deps.facts.body(pull),
-          deps.holds.active(threadKey),
+          holdsInForce(deps, scope, threadKey, pull),
         ]);
-        return { ...body, holds: holds.map((hold) => hold.reason) };
+        return {
+          ...body,
+          holds: [...holds.byCommand, ...holds.inBody].map(({ reason }) => reason),
+          holdPlaces: describeHolds(holds, scope.settings),
+        };
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
@@ -283,20 +356,30 @@ export async function readGateFacts(
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
   });
 
+  const asked = deps.facts.asksForApproval?.(repo) ?? true;
+  const roles = asked ? await approverRoles(deps, scope, pull, approval) : ROLES_NOT_ASKED;
+
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
-  const [files, commits, waivers] = await Promise.all([
-    attempt(() => host.prs.files(ref)),
-    wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
-    wired(
-      sources.ruleWaivers && (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
-    ),
-  ]);
+  const readRules = async (): Promise<GateRuleFacts> => {
+    const [files, commits, waivers] = await Promise.all([
+      attempt(() => host.prs.files(ref)),
+      wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
+      wired(
+        sources.ruleWaivers &&
+          (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
+      ),
+    ]);
+    return { head, files, commits, waivers };
+  };
+  const rules = kept?.rules ?? (await readRules());
+  const readStored = () =>
+    decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
+  const scans = kept?.scans ?? (await readStored());
 
-  const [checksInput, scans, pendingInstruction, verifiedFixes] = await Promise.all([
+  const [checksInput, pendingInstruction, verifiedFixes] = await Promise.all([
     deps.facts.checks(pull, checks),
-    deps.facts.scans(pull),
     attempt(async () => {
       const fixing = await deps.jobs.list({
         threadKey,
@@ -319,6 +402,7 @@ export async function readGateFacts(
       consent,
       bodyTrust,
       approval,
+      approverRoles: roles,
       mergeability,
       checks,
       threads,
@@ -337,6 +421,7 @@ export async function readGateFacts(
       replyAuthors: { ...replyAuthors, ...(verifiedFixes === undefined ? {} : { verifiedFixes }) },
       headSince: since,
     },
-    rules: { head, files, commits, waivers },
+    rules,
+    scans,
   };
 }

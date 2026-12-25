@@ -10,10 +10,12 @@ import type {
   MergeCapabilities,
   MergeConfig,
   MergeDecision,
+  MergeFacts,
   MergeRefusal,
 } from "../../../src/pipeline/merge/index.js";
 import {
   decideBranchDeletion,
+  forecastBranchDeletion,
   gateConfigForMerge,
   gateForMerge,
   MERGE_PRECONDITIONS,
@@ -84,7 +86,7 @@ function refused(decision: MergeDecision): MergeRefusal {
       "a park tells a person now, or carries an expiry and the notice for it",
     );
   }
-  if (decision.stop === "wait" && decision.predicate !== "window") {
+  if (decision.stop === "wait" && decision.notice === null) {
     assert.ok(
       decision.onExpiry !== undefined || decision.retryAt !== undefined,
       "a wait on the gate carries an expiry, or the time the code host said to come back",
@@ -122,7 +124,7 @@ describe("planMerge: the happy path", () => {
       effectKey: `${THREAD}:${HEAD}:merge`,
       commitTitle: "Make widgets faster (#7)",
       commitBody: "Reviewed at aaaaaaa.",
-      deleteBranch: { delete: true, reason: "safe" },
+      deleteBranch: { wouldDelete: true, reason: "safe" },
       headGuard: "native",
     });
   });
@@ -226,7 +228,7 @@ describe("planMerge: refusals", () => {
       false,
     ],
     ["a gate pass for another head", AT_OTHER_HEAD, "head", "head-moved", "skip", false],
-    ["kill switch on", { killSwitch: ok(true) }, "kill-switch", "kill-switch", "refuse", true],
+    ["kill switch on", { killSwitch: ok(true) }, "kill-switch", "kill-switch", "wait", true],
     ["a hold", { holds: ok(["waiting for the release"]) }, "hold", "hold", "refuse", true],
     [
       "no review recorded",
@@ -426,10 +428,10 @@ describe("planMerge: every unreadable precondition is a refusal, never a plan", 
       const r = refused(plan({ [field]: UNREADABLE }));
       assert.equal(r.predicate, predicate);
       if (field === "killSwitch") {
-        // The merge's own fact: a person is told.
+        // Hail's own database: tried again within the worker's bound, never a final refusal.
         assert.equal(r.reason, "kill-switch-unreadable");
-        assert.equal(r.stop, "refuse");
-        assert.ok(r.notice);
+        assert.equal(r.stop, "retry");
+        assert.equal(r.notice, null);
       } else if (field === "security") {
         // A scan that did not complete is a bounded wait, never a pass.
         assert.equal(r.reason, "secrets-clean-unreadable");
@@ -875,11 +877,11 @@ describe("planMerge: windows, strategy and mode", () => {
   });
 });
 
-describe("decideBranchDeletion", () => {
+describe("the head branch after a merge", () => {
   const cfg = { deleteBranch: true, protectedBranches: ["main", "release/*"] };
   const rows: readonly (readonly [
     string,
-    Parameters<typeof decideBranchDeletion>,
+    Parameters<typeof forecastBranchDeletion>,
     boolean,
     string,
   ])[] = [
@@ -910,14 +912,36 @@ describe("decideBranchDeletion", () => {
   ];
   for (const [title, args, del, reason] of rows) {
     it(`${title}: ${del ? "delete" : "keep"}`, () => {
-      assert.deepEqual(decideBranchDeletion(...args), { delete: del, reason });
+      const [pr, dependents, config] = args;
+      assert.deepEqual(forecastBranchDeletion(...args), { wouldDelete: del, reason });
+      const merged = ok({ ...PR, ...pr, state: "merged" as const });
+      const decided = decideBranchDeletion(merged, PR.headSha, dependents, config);
+      assert.deepEqual(decided, { delete: del, reason });
     });
   }
+
+  it("is kept unless the pull request was read as merged at the expected head", () => {
+    const decide = (pr: MergeFacts["pr"], head = PR.headSha): unknown =>
+      decideBranchDeletion(pr, head, ok(0), cfg);
+    const merged = ok({ ...PR, state: "merged" as const });
+    assert.deepEqual(decide(merged), { delete: true, reason: "safe" });
+    for (const state of ["open", "closed"] as const) {
+      assert.deepEqual(decide(ok({ ...PR, state })), { delete: false, reason: "not-merged" });
+    }
+    assert.deepEqual(decide(merged, "f".repeat(40)), {
+      delete: false,
+      reason: "merged-other-head",
+    });
+    assert.deepEqual(decide(UNREADABLE), { delete: false, reason: "pull-request-unreadable" });
+  });
 
   it("the merge is still planned when the branch is kept", () => {
     const decision = plan({ openPrsTargetingHead: UNREADABLE });
     assert.ok(decision.kind === "plan");
-    assert.deepEqual(decision.deleteBranch, { delete: false, reason: "dependents-unreadable" });
+    assert.deepEqual(decision.deleteBranch, {
+      wouldDelete: false,
+      reason: "dependents-unreadable",
+    });
   });
 });
 

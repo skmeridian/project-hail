@@ -13,11 +13,12 @@ import type { NewDelivery, NewJob, Outcome } from "./jobs.js";
 /** Most claimed jobs of one repository at a time. */
 export interface RepoClaimLimits {
   /**
-   * Agent jobs. One pull request has at most one job in flight, so this is
-   * the number of pull requests being reviewed or fixed right now. Open pull
-   * requests that wait for something do not count.
+   * Heavy jobs ({@link HEAVY_KINDS}). One pull request has at most one job in
+   * flight, so this is the number of pull requests being measured, scanned,
+   * reviewed or fixed right now. Open pull requests that wait for something
+   * do not count.
    */
-  readonly agent: number;
+  readonly heavy: number;
   /** Background sync jobs ({@link claimLane} `sync`). */
   readonly sync: number;
 }
@@ -28,8 +29,8 @@ export interface RepoClaimLimits {
  * and spends nothing. Short jobs are never limited here.
  */
 export interface ClaimLimits {
-  /** Agent jobs of all repositories together. */
-  readonly agentTotal: number;
+  /** Heavy jobs of all repositories together. */
+  readonly heavyTotal: number;
   /** For a repository that `perRepo` does not name. */
   readonly defaultRepo: RepoClaimLimits;
   /** By repository key: a thread key without its number (`owner/name`, `owner/name@forge`). */
@@ -63,6 +64,8 @@ export interface FailOptions {
   readonly retry: boolean;
   /** Delay before the retry becomes claimable. Ignored when `retry` is false. */
   readonly delaySeconds?: number;
+  /** Stable code of what a retried job waits for, as in {@link RequeueOptions}. Absent for an ordinary retry. */
+  readonly reason?: string;
   /** Typed outcome stored for a terminal failure. Defaults to `{kind: "failed"}` with the error as summary. */
   readonly outcome?: Outcome;
   /**
@@ -89,6 +92,18 @@ export interface RequeueOptions {
   /** Stable lowercase reason code for logs, such as `rate-limited` or `runners-paused`. */
   readonly reason: string;
 }
+
+/**
+ * How a "not now" re-queue ended.
+ *
+ * - `requeued`: back in the queue, attempt refunded.
+ * - `exhausted`: the job was deferred too many times and was ended as failed
+ *   (reason `requeue-limit`) instead. The store enqueued its notice job in
+ *   the same transaction, so the caller tells nobody a second time.
+ * - `superseded`: a queued twin already carries the work; this row ended quietly.
+ * - `lease-lost`: nothing was written; the caller stops.
+ */
+export type RequeueResult = "requeued" | "exhausted" | "superseded" | "lease-lost";
 
 /** What {@link JobStore.reap} and {@link JobStore.reapDeadHolders} did. */
 export interface ReapResult {
@@ -218,9 +233,10 @@ export interface JobStore {
   /**
    * Puts the job back in the queue and refunds the attempt. Used for "not now"
    * conditions (rate limit, paused runners) that must not consume the retry budget.
-   * @returns false when the lease is lost.
+   * A store may bound how often one job is deferred; past the bound the job ends as
+   * failed instead. @returns what happened to the row, so a stop is never reported as a re-queue.
    */
-  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<boolean>;
+  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<RequeueResult>;
 
   /**
    * Marks a claimed job as superseded so its holder loses the lease on the
@@ -244,10 +260,11 @@ export interface JobStore {
    *
    * - worker liveness: `heartbeatAt` is older than `staleSeconds`;
    * - work liveness, when `idleSeconds` is given: `lastActivityAt` (the claim
-   *   time while it is still null) is older than `idleSeconds`. A worker whose
-   *   timer still heartbeats while its handler or agent hangs is caught by
-   *   this test and by nothing else, so the tick passes it for every job kind
-   *   that reports activity.
+   *   time while it is still null) is older than `idleSeconds`. It would
+   *   catch a worker whose timer still heartbeats while its handler hangs,
+   *   and a healthy job that is quiet for that long too. No caller passes it:
+   *   what a handler waits for (an agent, a command, git) has a time limit
+   *   of its own.
    *
    * Both ages are measured on the store's clock. Idempotent and safe to run
    * concurrently from several hosts.

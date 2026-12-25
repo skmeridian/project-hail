@@ -22,12 +22,14 @@ before(async () => {
   await applyMigration(database.pool, "100_resource.sql");
   await database.pool.query(`
     CREATE TABLE job (
-      id bigserial PRIMARY KEY, kind text NOT NULL, state text NOT NULL,
+      id bigserial PRIMARY KEY, kind text NOT NULL, state text NOT NULL, thread_key text NOT NULL DEFAULT 't',
       attempts integer NOT NULL DEFAULT 0, finished_at timestamptz);
+    CREATE TABLE thread (
+      thread_key text PRIMARY KEY, former_keys text[] NOT NULL DEFAULT '{}', closed_at timestamptz);
     CREATE TABLE delivery (
       delivery_guid text PRIMARY KEY, received_at timestamptz NOT NULL);
     CREATE TABLE agent_run (
-      id bigserial PRIMARY KEY, state text NOT NULL, finished_at timestamptz);
+      id bigserial PRIMARY KEY, job_id text, state text NOT NULL, finished_at timestamptz);
   `);
 });
 after(async () => {
@@ -84,6 +86,20 @@ describe("runRetention", () => {
     assert.equal(by["effect"], "skipped");
     assert.equal(by["runtime_config_audit"], "skipped");
     assert.equal(by["resource"], "done");
+  });
+
+  it("says that a rule failed when its column does not exist, with the code, and goes on", async () => {
+    const events: unknown[] = [];
+    const log = { event: (_name: string, fields?: object) => void events.push(fields) };
+    const rule = { table: "delivery", timeColumn: "changed_at", keepDays: 1 };
+    const others = rules.filter(({ table }) => table === "job");
+    const [bad, next] = await runRetention(database.pool, [rule, ...others], { now, log });
+    assert.deepEqual([bad?.status, bad?.code], ["failed", "42703"]);
+    assert.equal(next?.status, "done");
+    assert.deepEqual(events[0], {
+      ...{ table: "delivery", rows: 0, status: "failed", dryRun: false },
+      code: "42703",
+    });
   });
 
   it("works in bounded batches and continues on the next pass", async () => {
@@ -158,7 +174,8 @@ describe("PgLeaseReader", () => {
          ('run.fixer', 'claimed', 2), ('run.fixer', 'queued', 1), ('run.fixer', 'done', 1)`,
     );
     await database.pool.query(
-      "INSERT INTO agent_run (state) VALUES ('running'), ('exited'), ('starting')",
+      `INSERT INTO agent_run (state, job_id)
+       VALUES ('running', '700'), ('exited', '3'), ('starting', '700')`,
     );
     const reader = new PgLeaseReader(database.pool);
     const live = await reader.liveOwners([
@@ -168,6 +185,7 @@ describe("PgLeaseReader", () => {
       { kind: "job", id: "2", lease: "1" },
       { kind: "job", id: "3" },
       { kind: "job", id: "404" },
+      { kind: "job", id: "700" },
       { kind: "job", id: "not-a-number" },
       { kind: "run", id: "1" },
       { kind: "run", id: "2" },
@@ -177,6 +195,7 @@ describe("PgLeaseReader", () => {
     assert.deepEqual(live, [
       { kind: "job", id: "1", lease: "2" },
       { kind: "job", id: "1" },
+      { kind: "job", id: "700" },
       { kind: "run", id: "1" },
       { kind: "run", id: "3" },
     ]);

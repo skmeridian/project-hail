@@ -294,6 +294,14 @@ export async function verifyGitHubReads(
       },
     ],
     [
+      "checks.requiredFor",
+      "GET .../branches/{branch} + .../rules/branches/{branch}",
+      async () => {
+        const { checks, unread } = await host.checks.requiredFor(repo, defaultBranch);
+        return `${count(checks, "required checks")}, not readable: ${unread?.parts.map((part) => part.rules).join(", ") ?? "nothing"}`;
+      },
+    ],
+    [
       "checks.atPullRequestHead",
       "GraphQL query pullRequest { commits { statusCheckRollup } }",
       async () => {
@@ -306,6 +314,15 @@ export async function verifyGitHubReads(
       "mergeQueue.entry",
       "GraphQL query pullRequest { mergeQueueEntry }",
       async () => ((await host.mergeQueue.entry(pr)) === null ? "not queued" : "queued"),
+    ],
+    [
+      "mergeQueue.lastRemoval",
+      "GraphQL query pullRequest { timelineItems(REMOVED_FROM_MERGE_QUEUE_EVENT) }",
+      async () => {
+        const removal = await host.mergeQueue.lastRemoval(pr);
+        if (removal === null) return "never removed";
+        return `${removal.reason}, batch commit ${removal.batchSha === undefined ? "unknown" : "known"}`;
+      },
     ],
     [
       "editHistory.lastEditors",
@@ -350,7 +367,8 @@ export async function verifyGitHubReads(
 
 /** Renders the report as a Markdown table. */
 export function formatVerifyTable(rows: readonly VerifyRow[]): string {
-  const cell = (text: string): string => text.replace(/\|/gu, "\\|").replace(/\r?\n/gu, " ");
+  const cell = (text: string): string =>
+    text.replace(/[\\|]/gu, (char) => `\\${char}`).replace(/\r?\n/gu, " ");
   return [
     "| Capability | Call | Result | Detail |",
     "| --- | --- | --- | --- |",

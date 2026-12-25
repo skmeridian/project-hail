@@ -1,5 +1,5 @@
 import type { Clock, JobStore, Logger, ProcessedEventStore } from "../core/types.js";
-import type { WebhookSource } from "../forge/types.js";
+import type { RepoRef, WebhookSource } from "../forge/types.js";
 
 /**
  * An inbound HTTP request in framework-free form. Any host (a `node:http`
@@ -31,7 +31,7 @@ export interface WebhookResponse {
  * It makes no decision, calls no code host, keeps no state between calls and
  * touches no local file, so it can run in a serverless function.
  *
- * Statuses: 202 accepted, 200 duplicate or ignored event, 400 malformed,
+ * Statuses: 202 accepted, 200 duplicate, ignored event or repository not served, 400 malformed,
  * 401 failed verification, 404 unknown path or forge, 405 wrong method,
  * 413 body too large, 503 store unavailable (the sender retries).
  */
@@ -41,6 +41,12 @@ export type HandleWebhook = (request: WebhookRequest) => Promise<WebhookResponse
 export interface WebhookDeps {
   /** The webhook source for a forge id (the last path segment), or undefined when unknown. */
   sourceFor(forgeId: string): WebhookSource | undefined;
+  /**
+   * Whether events of this repository are taken in: it is configured, or its
+   * immutable id is known, as that of a renamed repository is. Asked only
+   * about a verified event. A throw is answered like a store that is down.
+   */
+  serves(repo: RepoRef): boolean | Promise<boolean>;
   readonly store: Pick<JobStore, "ingest">;
   /**
    * The record of object versions already taken in, shared with polling

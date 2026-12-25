@@ -240,11 +240,13 @@ describe("bitbucket comments, threads and approvals", () => {
         author: { login: BOB, id: bareUuid(BOB), isBot: false },
         body: "comment 3",
         published: true,
+        edited: false,
       },
       {
         author: { login: ALICE, id: bareUuid(ALICE), isBot: false },
         body: "comment 4",
         published: false,
+        edited: false,
       },
     ]);
   });
@@ -358,6 +360,14 @@ describe("bitbucket checks, repository and identity", () => {
       reads(new StubTransport()).checks.atCommit(REPO, "main"),
       rejectsWith("validation"),
     );
+  });
+
+  it("reads the repository's immutable id in one spelling, and refuses anything else", async () => {
+    const uuid = "4e900000-0000-4000-8000-00000000000a";
+    const read = (body: unknown): Promise<string> | undefined =>
+      reads(new StubTransport().on(`GET ${BASE}`, body)).repo.stableId?.(REPO);
+    assert.equal(await read({ type: "repository", uuid: `{${uuid.toUpperCase()}}` }), uuid);
+    await assert.rejects(async () => read({ type: "repository" }), rejectsWith("validation"));
   });
 
   it("reads the default branch and a branch head, null when the branch is gone", async () => {

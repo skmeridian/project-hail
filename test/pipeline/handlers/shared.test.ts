@@ -32,9 +32,9 @@ function turn(w: World, patch: Partial<TurnInput> = {}): TurnInput {
 }
 
 function reviewRole(w: World) {
-  const settings = w.agent.settings;
-  if (settings === null) throw new Error("the world has no agent settings");
-  return settings.review;
+  const review = w.agent.settings?.review ?? null;
+  if (review === null) throw new Error("the world has no review role");
+  return review;
 }
 
 const RUN = {
@@ -140,8 +140,8 @@ test("the next stage is the first enabled one, in the fixed order", () => {
     [
       ["fix", "required", "required", "run.internal-review"],
       ["fix", "advisory", "off", "run.internal-review"],
-      ["fix", "off", "required", "run.external-review"],
-      ["fix", "off", "advisory", "run.external-review"],
+      ["fix", "off", "required", "run.measure"],
+      ["fix", "off", "advisory", "run.measure"],
       ["fix", "off", "off", "run.merge"],
       ["internal", "required", "required", "run.external-review"],
       ["internal", "required", "advisory", "run.external-review"],

@@ -131,6 +131,7 @@ describe("assign", () => {
     assert.deepEqual(decision, {
       kind: "paused",
       reason: 'Every runner for role "review" is paused (alpha: usage-exhausted).',
+      held: [breaker("alpha", { until: later(30) })],
       retryAt: later(30),
     });
   });
@@ -154,6 +155,7 @@ describe("assign", () => {
     assert.deepEqual(decision, {
       kind: "paused",
       reason: 'Every runner for role "review" is paused (alpha: manual).',
+      held: [breaker("alpha", { reason: "manual" })],
     });
   });
 
@@ -172,6 +174,7 @@ describe("assign", () => {
       assert.deepEqual(decision, {
         kind: "paused",
         reason: `Agent work is paused at ${scope} scope (budget).`,
+        held: [breaker("", { scope, reason: "budget", until: later(60) })],
         retryAt: later(60),
       });
     });
@@ -248,18 +251,16 @@ describe("assign", () => {
   });
 
   it("never chooses the excluded runner", () => {
-    const next = decide(role(), { exclude: "alpha" });
+    const next = decide(role(), { exclude: ["alpha"] });
     assert.deepEqual(next, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
     const viaFailover = decide(role({ pinned: "alpha", failover: ["alpha", "beta"] }), {
-      exclude: "alpha",
+      exclude: ["alpha"],
     });
     assert.deepEqual(viaFailover, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
-    const none = decide(role({ pinned: "alpha" }), { exclude: "alpha" });
-    assert.deepEqual(none, {
-      kind: "halt",
-      reason:
-        'No configured runner (excluding "alpha") offers the "read-only" profile for role "review".',
-    });
+    const none = decide(role({ pinned: "alpha" }), { exclude: ["alpha"] });
+    assert.equal(none.kind, "halt");
+    assert.match(none.reason, /wrote the change under review \("alpha"\)/u);
+    assert.match(none.reason, /distinct_from_fixer/u);
   });
 
   it("halts when no runner is configured", () => {

@@ -44,6 +44,9 @@ const LIMITED_KINDS = JOB_KINDS.filter((kind) => claimLane(kind) !== "short")
  * - `running` counts the claimed jobs of every worker. A lane at its limit
  *   gets no turn, which leaves its jobs where they are in the queue. The
  *   claim lock is what makes the count and the claim one step.
+ * - Due is judged by the time this statement started. `now()` is when the
+ *   transaction started, before it waited for the claim lock, and would miss
+ *   a job queued during that wait.
  * - `SKIP LOCKED` passes over a job that an enqueue is merging into right
  *   now, instead of making every claimer wait for that transaction.
  *
@@ -82,9 +85,9 @@ export const CLAIM_SQL = `
       COALESCE(r.n, 0) < COALESCE(
         $6::jsonb -> 'perRepo' -> pair.repo_key ->> allowed.lane,
         $6::jsonb -> 'defaultRepo' ->> allowed.lane)::int
-      AND (allowed.lane <> 'agent' OR
-        (SELECT COALESCE(sum(a.n), 0) FROM running a WHERE a.lane = 'agent')
-          < ($6::jsonb ->> 'agentTotal')::int))
+      AND (allowed.lane <> 'heavy' OR
+        (SELECT COALESCE(sum(a.n), 0) FROM running a WHERE a.lane = 'heavy')
+          < ($6::jsonb ->> 'heavyTotal')::int))
     GROUP BY pair.repo_key, allowed.lane
   ),
   candidate AS (
@@ -97,7 +100,7 @@ export const CLAIM_SQL = `
         FROM unnest(o.kinds) AS k(kind) CROSS JOIN LATERAL (
           SELECT q.id FROM job q
           WHERE q.state = 'queued' AND q.repo_key = o.repo_key AND q.kind = k.kind
-            AND q.available_at <= now()
+            AND q.available_at <= statement_timestamp()
             AND NOT EXISTS (
               SELECT 1 FROM job c WHERE c.state = 'claimed' AND c.thread_key = q.thread_key)
           ORDER BY q.id LIMIT 1
@@ -108,7 +111,7 @@ export const CLAIM_SQL = `
           SELECT q.id FROM job q
           WHERE q.state = 'queued' AND q.thread_key = ANY($4::text[])
             AND q.repo_key = o.repo_key AND q.kind = ANY(o.kinds)
-            AND q.available_at <= now()
+            AND q.available_at <= statement_timestamp()
             AND NOT EXISTS (
               SELECT 1 FROM job c WHERE c.state = 'claimed' AND c.thread_key = q.thread_key)
           ORDER BY q.id LIMIT 1
@@ -124,7 +127,7 @@ export const CLAIM_SQL = `
     UPDATE job
     SET state = 'claimed', claimed_by = $1, lease_token = $5, claimed_at = clock_timestamp(),
         heartbeat_at = clock_timestamp(), last_activity_at = NULL, attempts = attempts + 1,
-        updated_at = now()
+        wait_reason = NULL, updated_at = now()
     FROM candidate
     WHERE job.id = candidate.candidate_id
     RETURNING ${JOB_COLUMNS}

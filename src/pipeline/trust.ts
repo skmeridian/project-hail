@@ -1,8 +1,10 @@
 import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
-import { mentionsTag, scanProse } from "../util/tags.js";
+import { holdMarks } from "../util/holdTag.js";
+import type { HoldMark } from "../util/holdTag.js";
+import { INSTRUCTION_PREFIX, mentionsTag, scanProse, surelyBegins } from "../util/tags.js";
 
-import type { BodyTrust } from "./types.js";
+import type { BodyTrust, IgnoredSpecLines } from "./types.js";
 
 /**
  * An account as the forge reports it: a login and, where the forge has one,
@@ -96,7 +98,7 @@ export function isInstructionSource(
 
 /** The markers and prefix read from a pull request body. All configurable; these are the defaults. */
 export interface BodyMarkers {
-  /** Marker tag that holds a merge: `<!-- bot:hold-merge reason="..." -->`. */
+  /** Tag that holds a merge, at the start of a line or as a marker: `<!-- bot:hold-merge reason="..." -->`. */
   readonly hold: string;
   /** Marker tag that requires evidence: `<!-- bot:require-evidence "..." -->`. */
   readonly requireEvidence: string;
@@ -108,7 +110,7 @@ export interface BodyMarkers {
 export const DEFAULT_BODY_MARKERS: BodyMarkers = {
   hold: "bot:hold-merge",
   requireEvidence: "bot:require-evidence",
-  specPrefix: "Spec:",
+  specPrefix: INSTRUCTION_PREFIX,
 };
 
 /** Most `Spec:` lines, holds or evidence requirements read from one body. */
@@ -144,6 +146,7 @@ export interface BodyProvenance {
  */
 function instructionLines(text: string): string[] {
   return scanProse(text)
+    .filter(surelyBegins)
     .filter((line) => !line.inert)
     .map((line) => line.text);
 }
@@ -193,6 +196,27 @@ function union(first: readonly string[], second: readonly string[]): string[] {
   return [...new Set([...first, ...second])].slice(0, MAX_BODY_ITEMS);
 }
 
+/** The texts of the `Spec:` lines in a body, whoever wrote them. */
+function specLinesOf(body: string, prefix: string): string[] {
+  if (prefix === "") return [];
+  return instructionLines(body)
+    .map((line) => line.trimStart())
+    .filter((text) => text.startsWith(prefix))
+    .map((text) => clip(text.slice(prefix.length)))
+    .filter((text) => text !== "")
+    .slice(0, MAX_BODY_ITEMS);
+}
+
+/**
+ * The holds a pull request body asks for, whoever wrote them, with their
+ * lines. Pure. A bare tag counts and has the reason "". Untrusted text.
+ */
+export function bodyHolds(body: string, tag: string): HoldMark[] {
+  return holdMarks(body, tag)
+    .slice(0, MAX_BODY_ITEMS)
+    .map(({ reason, line }) => ({ reason: clip(reason), line }));
+}
+
 /**
  * Reads a pull request body: whether it may instruct, and what it holds or
  * requires.
@@ -204,7 +228,8 @@ function union(first: readonly string[], second: readonly string[]): string[] {
  *   source. Forges report only the last editor, so there is no per-line
  *   provenance to rely on.
  * - `Spec:` lines are taken from a trusted body only. An untrusted body
- *   yields none, whatever it contains.
+ *   yields none, whatever it contains; `ignoredSpecLines` then says how many
+ *   there are and why they do not count.
  * - The host's own edit changes nothing about trust. When the last editor is
  *   one of Hail's identities, trust and `Spec:` lines are carried over from
  *   the stored assessment and nothing is read from the text the host wrote.
@@ -231,23 +256,26 @@ export function assessBody(
     ? input.stored?.trusted === true
     : input.editHistoryKnown && isInstructionSource(owner, policy);
   const lines = markerLines(input.body);
-  let specLines: string[] = [];
-  if (hostEdit) {
-    specLines = trusted ? [...(input.stored?.specLines ?? [])] : [];
-  } else if (trusted && markers.specPrefix !== "") {
-    for (const line of instructionLines(input.body)) {
-      const text = line.trimStart();
-      if (!text.startsWith(markers.specPrefix)) continue;
-      const rest = clip(text.slice(markers.specPrefix.length));
-      if (rest !== "" && specLines.length < MAX_BODY_ITEMS) specLines.push(rest);
-    }
-  }
-  const inBody = markerValues(lines, markers.hold);
+  const inText = specLinesOf(input.body, markers.specPrefix);
+  const specLines = !trusted ? [] : hostEdit ? [...(input.stored?.specLines ?? [])] : inText;
+  const ignored: IgnoredSpecLines | null =
+    trusted || inText.length === 0
+      ? null
+      : {
+          count: inText.length,
+          reason: !input.editHistoryKnown
+            ? "last-editor-unknown"
+            : hostEdit
+              ? "edited-by-hail"
+              : "last-editor-not-trusted",
+        };
+  const inBody = bodyHolds(input.body, markers.hold).map(({ reason }) => reason);
   const mayLift = trusted && !hostEdit;
   return {
     trusted,
     lastEditor: input.editHistoryKnown ? (owner?.login ?? null) : null,
     specLines,
+    ...(ignored === null ? {} : { ignoredSpecLines: ignored }),
     holds: mayLift ? inBody : union(input.stored?.holds ?? [], inBody),
     requiredEvidence: markerValues(lines, markers.requireEvidence).filter((value) => value !== ""),
   };

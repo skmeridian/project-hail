@@ -1,9 +1,13 @@
 import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { estimateTokensFromChars } from "../../core/usage.js";
+import type { CheckLogSettings, FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
 import type { CapabilityProfile, RoleAssignment } from "../../runners/types.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
+import { ownAccountIds } from "./access.js";
 import { bytes } from "./host.js";
+import { scanPushFor } from "./scans.js";
 
 /** Output tokens held for a run before it starts, on top of the largest prompt it may get. */
 export const ESTIMATED_OUTPUT_TOKENS = 8_000;
@@ -56,9 +60,20 @@ export function toRoleSettings(
   };
 }
 
+/** How much of a failing check's log the fixer gets, and which known credentials are taken out of it. */
+export function toCheckLogSettings(
+  repo: RepoConfig,
+  registry: Pick<SecretValueRegistry, "spans">,
+): CheckLogSettings {
+  return {
+    maxBytes: bytes(repo.checks.failure_log_limit),
+    locateSecrets: (text) => registry.spans(text),
+  };
+}
+
 /**
- * The review settings of a repository, or null when it names no reviewing
- * agent (nothing is run).
+ * The agent settings of a repository. `review` is null when it names no
+ * reviewing agent: no review is run, and its fixer still may.
  *
  * The configuration has no key for what happens to advisory findings, so
  * they are handed to the fixer, whose severities (`fixSeverities`) bound
@@ -68,18 +83,65 @@ export function toAgentRepoSettings(
   config: HailConfig,
   repo: RepoConfig,
   reviewerTemplate: string,
-): AgentRepoSettings | null {
+): AgentRepoSettings {
   const role = repo.roles.review;
-  if (role === undefined) return null;
   return {
-    review: toRoleSettings(
-      config,
-      toRoleAssignment("review", "read-only", role),
-      reviewerTemplate,
-      bytes(repo.review.max_diff_size),
-    ),
+    review:
+      role === undefined
+        ? null
+        : toRoleSettings(
+            config,
+            toRoleAssignment("review", "read-only", role),
+            reviewerTemplate,
+            bytes(repo.review.max_diff_size),
+          ),
     advisoryFindings: "fix",
     fixSeverities: repo.review.blocking_severities,
+    distinctFromFixer: repo.review.distinct_from_fixer,
     maxAutoRetries: repo.review.max_unusable_results,
+  };
+}
+
+/** What the fix settings read at run time. */
+export interface FixReads {
+  readonly failingChecks: FixSettings["failingChecks"];
+  /** The registry the worker's own secrets are in, or their values stay in a check's log. */
+  readonly registry: Pick<SecretValueRegistry, "spans">;
+}
+
+/**
+ * The fix settings of a repository, or null when it wants no fixer.
+ *
+ * Invariants:
+ * - The secret scan runs with the allow-list of the installation's own
+ *   configuration, never with anything from the pull request.
+ * - Only a thread the bot's own account opened may be resolved. A person's
+ *   thread and an external reviewer's are theirs to close.
+ *
+ * @throws {Error} when the security section cannot be honoured.
+ */
+export function toFixSettings(
+  config: HailConfig,
+  repo: RepoConfig,
+  fixerTemplate: string,
+  ports: FixReads,
+): FixSettings | null {
+  const role = repo.roles.fix;
+  if (!repo.fix.enabled || role === undefined) return null;
+  const own = ownAccountIds(config.forges[repo.forge]);
+  return {
+    fix: toRoleSettings(
+      config,
+      toRoleAssignment("fix", "workspace-write", role),
+      fixerTemplate,
+      bytes(repo.review.max_diff_size),
+    ),
+    scanPush: scanPushFor(repo.security),
+    // The configuration has no key for either: a claim that names no test, or a test that also
+    // passes without the fix, is unproven and stays open for a person. It is never verified.
+    claimPolicy: { requireTest: false, requireFailFirst: false },
+    failingChecks: ports.failingChecks,
+    checkLog: toCheckLogSettings(repo, ports.registry),
+    mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
   };
 }

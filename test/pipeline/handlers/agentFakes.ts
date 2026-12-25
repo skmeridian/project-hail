@@ -14,12 +14,15 @@ import type {
 } from "../../../src/core/types.js";
 import type { ReviewThread } from "../../../src/forge/types.js";
 import type {
+  CheckRun,
   FixCheckout,
   FixPushOutcome,
+  FailingCheck,
   FixSettings,
   PreserveOutcome,
 } from "../../../src/pipeline/handlers/fixPorts.js";
 import type {
+  AgentAccount,
   AgentRepoSettings,
   AgentStepPorts,
   Checkout,
@@ -28,12 +31,15 @@ import type {
   RoleSettings,
   TrustedInstructions,
   StepLedger,
+  UnpushedCheckout,
+  UnpushedCheckoutRequest,
 } from "../../../src/pipeline/handlers/ports.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
 import type { StepKey } from "../../../src/pipeline/stepBudget.js";
 import { stepKey } from "../../../src/pipeline/stepBudget.js";
 import type {
+  AuthMode,
   Enforcement,
   FailureClass,
   InProcessRunner,
@@ -44,6 +50,8 @@ import type {
 import { EMPTY_ALLOW_LIST } from "../../../src/security/allowList.js";
 import { decidePush } from "../../../src/security/gate.js";
 import { scanDiff } from "../../../src/security/scan.js";
+import { SecretValueRegistry } from "../../../src/secrets/registry.js";
+import { assertMaySend } from "../../../src/util/sendCheck.js";
 import { FakeBreakerStore } from "../../fakes/breakerStore.js";
 
 export const REVIEWER_TEMPLATE =
@@ -264,8 +272,45 @@ export class FakeCheckouts {
 const VERIFIED: FixClaimObservation = {
   shaOnBranch: true,
   testExists: true,
-  run: { kind: "passed", testsRun: 3 },
+  run: { kind: "passed", testsRun: 3, failedBefore: true },
 };
+
+/** The commits of shadow mode, by id. A commit that is not here is gone. */
+export class FakeUnpushedCheckouts {
+  readonly acquired: UnpushedCheckoutRequest[] = [];
+  readonly commits = new Map<string, Pick<UnpushedCheckout, "files" | "diff">>();
+  released = 0;
+  private readonly fixes: FakeFixCheckouts;
+
+  constructor(fixes: FakeFixCheckouts) {
+    this.fixes = fixes;
+  }
+
+  /** A fix checkout at a known commit; the commits it makes are the fix fake's. */
+  async acquireFix(request: UnpushedCheckoutRequest) {
+    const found = this.commits.get(request.commitSha);
+    this.acquired.push(request);
+    return found === undefined ? null : { ...(await this.fixes.acquire(request)), ...found };
+  }
+
+  acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null> {
+    this.acquired.push(request);
+    const found = this.commits.get(request.commitSha);
+    let held = found !== undefined;
+    return Promise.resolve(
+      found === undefined
+        ? null
+        : {
+            ...{ cwd: "unpushed-checkout", scratchDir: "unpushed-scratch", ...found },
+            release: () => {
+              if (held) this.released += 1;
+              held = false;
+              return Promise.resolve();
+            },
+          },
+    );
+  }
+}
 
 /** A checkout whose host git is a script. Every call is recorded in order. */
 export class FakeFixCheckouts {
@@ -277,9 +322,16 @@ export class FakeFixCheckouts {
   /** What `push` answers; a function is called at push time. */
   pushOutcome: FixPushOutcome | (() => FixPushOutcome) = { kind: "pushed", head: "", files: 1 };
   observation: FixClaimObservation | Error = VERIFIED;
+  keepOutcome: "kept" | "too-large" = "kept";
   preserveOutcome: PreserveOutcome | Error = { kind: "saved", id: "patch-1", bytes: 120 };
   /** Called when the host pushes, so a test can move the forge's head as a real push would. */
   onPushed: (head: string) => void = () => undefined;
+  /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
+  checkRuns: CheckRun[] = [{ kind: "none" }];
+  /** Called while the checks run, for what a person does meanwhile. */
+  duringChecks: () => void | Promise<void> = () => undefined;
+  /** The commit each check and each push was asked for. */
+  readonly commits: string[] = [];
   private pushes = 0;
 
   acquire(request: CheckoutRequest): Promise<FixCheckout> {
@@ -297,14 +349,35 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
-      push: (mode) => {
+      runChecks: async (commit) => {
+        this.commits.push(commit);
+        const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
+        if (rest.length > 0) this.checkRuns = rest;
+        if (next.kind !== "none") this.calls.push("runChecks");
+        await this.duringChecks();
+        return next;
+      },
+      head: () => {
+        const next = typeof this.pushOutcome === "function" ? null : this.pushOutcome;
+        if (next?.kind === "nothing-to-push") return Promise.resolve(request.headSha);
+        const scripted = next?.kind === "pushed" ? next.head : "";
+        return Promise.resolve(scripted === "" ? String(this.pushes + 1).repeat(40) : scripted);
+      },
+      push: async (mode, commit) => {
+        this.commits.push(commit);
+        // As the real push does, right before anything leaves.
+        if (mode === "send") await assertMaySend();
         this.calls.push(`push:${mode}`);
         if (mode === "dry-run") {
           const scripted =
             typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
           return Promise.resolve(
             scripted.kind === "pushed"
-              ? { kind: "would-push" as const, head: "f".repeat(40), files: scripted.files }
+              ? {
+                  kind: "would-push" as const,
+                  head: scripted.head === "" ? "f".repeat(40) : scripted.head,
+                  files: scripted.files,
+                }
               : scripted,
           );
         }
@@ -318,6 +391,7 @@ export class FakeFixCheckouts {
         if (outcome.kind === "pushed") this.onPushed(outcome.head);
         return Promise.resolve(outcome);
       },
+      keepCommit: () => note("keepCommit", this.keepOutcome),
       preserve: () => note("preserve", this.preserveOutcome),
       observeClaim: () => note("observeClaim", this.observation),
     });
@@ -331,8 +405,14 @@ export interface AgentFakeOptions {
   readonly roleRunners?: readonly string[];
   readonly failover?: readonly string[];
   readonly minEnforcement?: Enforcement;
+  /** How every agent gets its credential. Default: `api-key`. */
+  readonly authMode?: AuthMode;
   readonly maxDataChars?: number;
   readonly advisoryFindings?: "fix" | "post-only";
+  /** Default: `require`, as in the configuration. */
+  readonly distinctFromFixer?: AgentRepoSettings["distinctFromFixer"];
+  /** The account of each runner; one that is not named shares none. */
+  readonly accounts?: Readonly<Record<string, AgentAccount>>;
 }
 
 /** The agent-step ports of a handler bundle, with the fakes behind them for seeding and assertions. */
@@ -342,6 +422,10 @@ export interface AgentFakes {
   settings: AgentRepoSettings | null;
   /** What `ports.fixSettingsFor` returns. */
   fixSettings: FixSettings | null;
+  /** The required checks that fail, as `fixSettings.failingChecks` answers. */
+  failingChecks: readonly FailingCheck[];
+  /** The credentials the installation knows by value. */
+  knownSecrets: SecretValueRegistry;
   /** What `ports.instructionsFor` returns. */
   instructions: TrustedInstructions;
   readonly agents: ScriptedAgents;
@@ -350,8 +434,11 @@ export interface AgentFakes {
   readonly budget: SwitchBudget;
   readonly breakers: FakeBreakerStore;
   readonly checkouts: FakeCheckouts;
+  readonly unpushedCheckouts: FakeUnpushedCheckouts;
   readonly fixCheckouts: FakeFixCheckouts;
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
+  /** Accounts without a free place. */
+  readonly fullAccounts: Set<string>;
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
   readonly exhaustions: string[];
 }
@@ -387,6 +474,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const breakers = new FakeBreakerStore(now);
   const checkouts = new FakeCheckouts();
   const fixCheckouts = new FakeFixCheckouts();
+  const unpushedCheckouts = new FakeUnpushedCheckouts(fixCheckouts);
   const runs: AgentFakes["runs"] = { started: [], finished: new Map() };
   const exhaustions: string[] = [];
   let nonces = 0;
@@ -395,14 +483,19 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       review: role("review", "read-only", REVIEWER_TEMPLATE),
       advisoryFindings: options.advisoryFindings ?? "post-only",
       fixSeverities: ["BLOCKER", "MAJOR"],
+      distinctFromFixer: options.distinctFromFixer ?? "require",
       maxAutoRetries: 1,
     },
     fixSettings: {
       fix: role("fix", "workspace-write", FIXER_TEMPLATE),
       scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
+      failingChecks: () => Promise.resolve(fakes.failingChecks),
+      checkLog: { maxBytes: 32_768, locateSecrets: (text) => fakes.knownSecrets.spans(text) },
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
     },
+    failingChecks: [],
+    knownSecrets: new SecretValueRegistry(),
     instructions: { specLines: [] },
     agents,
     verdicts,
@@ -410,8 +503,10 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     budget,
     breakers,
     checkouts,
+    unpushedCheckouts,
     fixCheckouts,
     runs,
+    fullAccounts: new Set(),
     exhaustions,
     ports: {
       settingsFor: () => fakes.settings,
@@ -422,7 +517,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       budget,
       breakers,
       runners: registry,
-      runnerAuth: () => ({ mode: "api-key" }),
+      runnerAuth: () => ({ mode: options.authMode ?? "api-key" }),
       onExhaustion: async (event) => {
         if (event.kind !== "provider") return;
         exhaustions.push(`${event.runner}:${event.reason}`);
@@ -435,7 +530,10 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
           detail: {},
         });
       },
+      accountOf: (id) => options.accounts?.[id] ?? null,
       runs: {
+        startWithin: async (run, { account }) =>
+          fakes.fullAccounts.has(account) ? null : fakes.ports.runs.start(run),
         start: (run) => {
           runs.started.push(run);
           const at = now();
@@ -459,6 +557,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       },
       agents,
       checkouts,
+      unpushedCheckouts,
       fixCheckouts,
       hostName: "test-host",
       newNonce: () => {

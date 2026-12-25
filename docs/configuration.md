@@ -6,7 +6,7 @@ Project Hail (HAIL: Human AI Loop) is configured by one YAML file, `hail.config.
 
 Two examples, both checked by the test suite:
 
-- [`examples/minimal.yaml`](../examples/minimal.yaml): one forge, one agent, one repository, every default.
+- [`examples/minimal.yaml`](../examples/minimal.yaml): one forge, one agent, one repository, one test command, defaults for the rest.
 - [`examples/full.yaml`](../examples/full.yaml): two forges, three agents, an external reviewer, budgets, the security gate, checks and merge windows, declared secrets, roles and permissions, observability, a policy plugin and a repository in shadow mode.
 
 A JSON Schema for editors is published at [`schema/hail.config.schema.json`](../schema/hail.config.schema.json). It describes keys, types and defaults. Rules that span several settings are enforced only by Hail itself, so a file that passes the JSON Schema can still be rejected when it is loaded.
@@ -50,16 +50,30 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 ## Checking a configuration
 
-`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and 1 when it does not load or cannot be read; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
+`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and nothing in it keeps `hail worker` from starting, else 1; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
+- **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, or no repository to serve. The worker asks the same function (`src/config/checks/workerStart.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
+- **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
 
+A setting marked **No effect yet** in the tables below is accepted so that a configuration can be prepared, and nothing acts on it in this build. `hail config check` warns when one is changed from its default. A setting marked **Not built yet** promises protection, so Hail refuses to merge while it asks for that.
+
 ```text
 configuration is valid
+
+stages:
+  octo-org/gadgets
+    internal review: required: it runs, and a merge needs its pass
+    external review: off: never runs
+    fixer: on
+    secret scan: on: a merge needs a clean scan of every commit
+    vulnerability scan: off: no source is configured, so nothing is scanned
+    merge: a person merges; Hail says when the pull request is ready
 
 installation:
   version = 1
@@ -81,6 +95,7 @@ repo octo-org/gadgets:
 | `secrets`       | no       | Where each secret lives; the one place secrets are declared. |
 | `forges`        | yes      | The code hosts Hail connects to.                             |
 | `agents`        | yes      | The AI agents Hail may run.                                  |
+| `accounts`      | no       | How many runs may share one vendor sign-in.                  |
 | `reviewers`     | no       | External reviewers.                                          |
 | `budgets`       | no       | Limits on tokens, cost, runs, rounds and time.               |
 | `exhaustion`    | no       | What happens when a budget or a provider runs out.           |
@@ -115,7 +130,7 @@ A map from a name of your choosing (a letter, then letters, digits, `_`, `.` or 
 
 A source that looks like a secret value is refused, and no message repeats what was written as a source.
 
-The name `providers` is reserved. `secrets.providers` holds the options of secret stores reached over HTTP. These providers are experimental and are not part of this build yet; the keys are accepted so a configuration can be prepared. Their own credentials are references to other declared secrets.
+The name `providers` is reserved. `secrets.providers` holds the options of secret stores reached over HTTP. These providers are experimental and not part of this build: the keys have no effect yet and are accepted so a configuration can be prepared. A secret from a store fails when it is first read. Their own credentials are references to other declared secrets.
 
 | Key                    | Default    | Meaning                                                                                                                |
 | ---------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -140,22 +155,23 @@ The id of the forge whose pull requests are identified without a forge suffix (`
 
 A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one code-host instance. At least one is required.
 
-| Key                    | Default | Meaning                                                                                                                                                                                                                                                                                |
-| ---------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`                 | none    | Required. `github`, `gitlab`, `azure-devops`, `bitbucket` or `gitea`.                                                                                                                                                                                                                  |
-| `base_url`             | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                                                                                                                                                                                        |
-| `auth`                 | none    | Required. How Hail proves its identity; see below.                                                                                                                                                                                                                                     |
-| `bot_login`            | none    | The bot account's login. Needed for `reviewer` consent and shown in logs. It identifies nothing for authorization.                                                                                                                                                                     |
-| `bot_id`               | none    | Required. The bot account's stable id (digits or a UUID, quoted). Hail recognises its own writes, comments and review requests by this, never by `bot_login`.                                                                                                                          |
-| `operator_token`       | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.                                                                                                                                                                   |
-| `foreign_bots`         | `[]`    | Accounts of other bots on this forge, each by its stable id (see [Accounts](#accounts)). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. Their writes never start work, their comments are never commands, and nothing they post is trusted. |
-| `webhook.enabled`      | `true`  | Receive webhooks from this forge.                                                                                                                                                                                                                                                      |
-| `webhook.secret`       | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                            |
-| `polling.enabled`      | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                             |
-| `polling.interval`     | `2m`    | How often to poll. For more than 500 open pull requests, see the request counts in [the polling README](../src/pipeline/poll/README.md#requests-per-poll).                                                                                                                             |
-| `polling.lookback`     | `1h`    | Not read: every poll lists every open pull request, whatever its age.                                                                                                                                                                                                                  |
-| `pacing.write_spacing` | `1s`    | Minimum gap between two writes to the forge.                                                                                                                                                                                                                                           |
-| `pacing.min_remaining` | `100`   | Below this many remaining rate-limit calls, optional reads are postponed.                                                                                                                                                                                                              |
+| Key                       | Default | Meaning                                                                                                                                                                                                                                                                                |
+| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                    | none    | Required. `github`, `gitlab`, `azure-devops`, `bitbucket` or `gitea`.                                                                                                                                                                                                                  |
+| `base_url`                | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                                                                                                                                                                                        |
+| `auth`                    | none    | Required. How Hail proves its identity; see below.                                                                                                                                                                                                                                     |
+| `bot_login`               | none    | The bot account's login. Needed for `reviewer` consent and shown in logs. It identifies nothing for authorization.                                                                                                                                                                     |
+| `bot_id`                  | none    | Required. The bot account's stable id (digits or a UUID, quoted). Hail recognises its own writes, comments and review requests by this, never by `bot_login`.                                                                                                                          |
+| `operator_token`          | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.                                                                                                                                                                   |
+| `foreign_bots`            | `[]`    | Accounts of other bots on this forge, each by its stable id (see [Accounts](#accounts)). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. Their writes never start work, their comments are never commands, and nothing they post is trusted. |
+| `webhook.enabled`         | `true`  | Receive webhooks from this forge.                                                                                                                                                                                                                                                      |
+| `webhook.secret`          | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                            |
+| `webhook.previous_secret` | none    | A secret reference. The secret before a rotation: deliveries signed with it are accepted too. See [Receiving webhooks](deployment.md#receiving-webhooks).                                                                                                                              |
+| `polling.enabled`         | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                             |
+| `polling.interval`        | `2m`    | How often to poll. For more than 500 open pull requests, see the request counts in [the polling README](../src/pipeline/poll/README.md#requests-per-poll).                                                                                                                             |
+| `polling.lookback`        | `1h`    | Every poll lists every open pull request, whatever its age. **No effect yet.**                                                                                                                                                                                                         |
+| `pacing.write_spacing`    | `1s`    | Minimum gap between two writes to the forge. **No effect yet.**                                                                                                                                                                                                                        |
+| `pacing.min_remaining`    | `100`   | Below this many remaining rate-limit calls, optional reads are postponed. **No effect yet.**                                                                                                                                                                                           |
 
 Each forge needs `webhook` or `polling` enabled; otherwise no event would ever arrive.
 
@@ -163,7 +179,7 @@ Each forge needs `webhook` or `polling` enabled; otherwise no event would ever a
 
 | `type`              | Keys                                                                                                                                                                                                      | Available for  |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional)                                                                                                                                  | `github`       |
+| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional, no effect yet)                                                                                                                   | `github`       |
 | `token`             | `token` (secret reference), `username` (optional), `read_token` (optional secret reference: a read-only token of the same account; when set, reads and clones use it and `token` is used for writes only) | every kind     |
 | `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)                                                                                                                                              | `azure-devops` |
 
@@ -183,12 +199,12 @@ Keys for both types:
 | `auth.api_key_env`     | none     | Names of the environment variables that hold API keys. Names only.                                        |
 | `auth.config_home_env` | none     | The variable that points a CLI at its configuration home, when it has one.                                |
 | `timeout`              | `2h`     | The last bound on one run, however busy it is. See below.                                                 |
-| `idle_timeout`         | `10m`    | A run with no output for this long is stopped. See below.                                                 |
+| `idle_timeout`         | `20m`    | A run with no output for this long is stopped. See below.                                                 |
 | `env_passthrough`      | `[]`     | Other environment variables the agent may inherit, such as a proxy setting. Never a code-host credential. |
 | `local`                | `false`  | The endpoint is local: no usage breaker applies, and "model not loaded" is treated as temporary.          |
 | `max_output_tokens`    | none     | Upper bound on output tokens, for runners that can enforce one.                                           |
 
-The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
+The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. A test or an install that prints nothing counts as silence too, so set `idle_timeout` above the longest quiet command of your repository. After its final answer an agent gets two minutes of silence, whatever `idle_timeout` says. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
 
 Authentication (`auth`):
 
@@ -199,11 +215,12 @@ A `cli` agent must state `auth` explicitly, because it decides who is billed. A 
 
 Keys for `type: cli`:
 
-| Key          | Default | Meaning                                                     |
-| ------------ | ------- | ----------------------------------------------------------- |
-| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one. |
-| `command`    | adapter | The executable, when it is not the adapter's default.       |
-| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.              |
+| Key          | Default | Meaning                                                                                         |
+| ------------ | ------- | ----------------------------------------------------------------------------------------------- |
+| `adapter`    | none    | Required. The id of an agent CLI adapter, or a path to one.                                     |
+| `command`    | adapter | The executable, when it is not the adapter's default.                                           |
+| `extra_args` | `[]`    | Extra arguments appended to the adapter's own.                                                  |
+| `account`    | none    | The entry of [`accounts`](#accounts) this agent's sign-in belongs to. Only with `subscription`. |
 
 Keys for `type: direct`:
 
@@ -214,32 +231,56 @@ Keys for `type: direct`:
 | `mode`              | `single-shot` | `single-shot`: Hail supplies all context and the model answers once. `tool-loop`: the model may ask Hail to run a bounded tool set. |
 | `tools.commands`    | `[]`          | For `tool-loop`: commands the model may ask Hail to run, each as an argument-list prefix.                                           |
 | `tools.max_turns`   | `20`          | For `tool-loop`: the most tool turns in one run.                                                                                    |
-| `structured_output` | `false`       | Also use the provider's structured-output feature, when it has one.                                                                 |
+| `structured_output` | `false`       | Also use the provider's structured-output feature, when it has one. **No effect yet.**                                              |
 | `repair_turns`      | `1`           | Extra turns (0 to 2) to repair a missing or invalid result.                                                                         |
+
+## `accounts`
+
+A map from a name of your choosing to one vendor account that agents use through their sign-in (`auth.mode: subscription`). An agent joins it with `account: <name>`.
+
+| Key         | Default  | Meaning                                                                                                                                                            |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `max_runs`  | see text | Agent runs of this account at the same time, over all hosts. Omitted: `1` when the CLI of one of its agents renews its sign-in file (`codex`), otherwise no limit. |
+| `when_busy` | `wait`   | `wait`: a job waits until a place is free. `failover`: the role's failover agent takes the run, and the job waits only when none can.                              |
+
+```yaml
+agents:
+  codex-fast: { type: cli, adapter: codex, auth: { mode: subscription }, account: team-codex }
+  codex-deep: { type: cli, adapter: codex, auth: { mode: subscription }, account: team-codex }
+accounts:
+  team-codex: { max_runs: 1 }
+```
+
+- **Without an `account`,** the subscription agents of one host that use the same sign-in directory variable (`CODEX_HOME`, for example) count together, with the default limit, and wait.
+- **A sign-in used on more than one host needs a name.** Hail cannot see that two hosts share it, so without a name each host counts only its own runs.
+- **Hail counts its own runs only.** A session you start yourself with the same sign-in is not seen. Give Hail a sign-in directory of its own (see [runners.md](runners.md#runs-that-share-a-sign-in)).
+- A waiting job spends no attempt. It looks again after 30 seconds, and less often the longer it waits, up to every 10 minutes. It counts against `jobs.max_deferrals`.
 
 ## `reviewers`
 
 A map from a reviewer id to one external reviewer: a second opinion outside the agent loop. Repositories choose reviewers in `external_review`. A reviewer has a `type`:
 
-| `type`            | Keys                                                                                  | What it is                                              |
-| ----------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment` | An account whose comments follow recognisable patterns. |
-| `native-review`   | `accounts`                                                                            | An account that leaves the forge's own reviews.         |
-| `status-check`    | `check`                                                                               | A status check whose result is the verdict.             |
+| `type`            | Keys                                                                                                                     | What it is                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `comment-pattern` | `accounts`, `approve_pattern`, `commit_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment`, `summon_marker` | An account whose comments follow recognisable patterns. |
+| `native-review`   | `accounts`                                                                                                               | An account that leaves the forge's own reviews.         |
+| `status-check`    | `check`, `source`                                                                                                        | A status check whose result is the verdict.             |
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
-Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id.
+Patterns are regular expressions. Without `approve_pattern` a reviewer can raise findings but never approve; `hail config check` warns when a required review could then never pass. `commit_pattern` is the reviewer's own wording around the commit it reviewed, from the start of a line (`^`), with exactly one capture group; quoted lines and code blocks do not count. Without it, an approval in a comment does not count and every finding stands ([reviewers.md](reviewers.md#2-describe-the-reviewer)). In `summon_comment`, `{head}` (or `{head_sha}`) is replaced by the commit id. A comment that only mentions an account and names no command is refused, because some services take a bare mention as a request to change code. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
+
+`source` is required and says who must have reported the check, because anyone who can report a check can choose its name. It is a stable id, never a name: `app:<id>`, `app:<id>:workflow:<path>` for a check that a GitHub Actions workflow reports, or `user:<id>` for a status that an account posted. A check with the right name from anyone else is ignored. [reviewers.md](reviewers.md#1-find-the-account-id) shows how to look it up.
 
 Keys for every type:
 
-| Key                         | Default | Meaning                                                                                                  |
-| --------------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| `max_summons_per_head`      | `3`     | Requests per commit before Hail stops and posts one notice.                                              |
-| `silence`                   | never   | Time without any answer before the reviewer counts as silent.                                            |
-| `summon_identity`           | `bot`   | `bot` or `operator`: who posts the request. `operator` needs `operator_token` on the repository's forge. |
-| `auto_reviews_on_push`      | `false` | The reviewer reviews every push by itself; no request is posted.                                         |
-| `allow_time_bound_approval` | `false` | Accept an approval that names no commit when it came after the head was pushed. Weaker, so it is opt-in. |
+| Key                         | Default | Meaning                                                                                                                        |
+| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `max_summons_per_head`      | `3`     | Requests per commit before Hail stops and posts one notice.                                                                    |
+| `silence`                   | never   | Time without any answer before the reviewer counts as silent. Without it, Hail asks once and posts one notice after a day.     |
+| `summon_identity`           | `bot`   | `bot` or `operator`: who posts the request. `operator` needs `operator_token` on the repository's forge.                       |
+| `auto_reviews_on_push`      | `false` | The reviewer reviews every push by itself; no request is posted.                                                               |
+| `allow_time_bound_approval` | `false` | Changes nothing by itself: Hail cannot tell when a pull request last came to a commit, so it counts no approval by time alone. |
 
 ## `budgets`
 
@@ -279,9 +320,9 @@ What happens when something runs out. Each key holds an ordered list of actions;
 | `global`               | `[{pause: {until: reset}}]`           | The installation's budget is exhausted.                                                                    |
 | `reprobe.interval`     | `15m`                                 | How often a paused runner is probed when no reset time is known.                                           |
 | `reprobe.max_interval` | `6h`                                  | The probe interval backs off up to this.                                                                   |
-| `preserve_work`        | `true`                                | Capture uncommitted and unpushed work as a patch when a run is interrupted.                                |
-| `notify.pr_notice`     | `true`                                | Post a notice on the pull request.                                                                         |
-| `notify.webhook`       | none                                  | A secret reference to a URL that receives a notification.                                                  |
+| `preserve_work`        | `true`                                | Capture uncommitted and unpushed work as a patch when a run is interrupted. **No effect yet.**             |
+| `notify.pr_notice`     | `true`                                | Post a notice on the pull request. **No effect yet.**                                                      |
+| `notify.webhook`       | none                                  | A secret reference to a URL that receives a notification. **No effect yet.**                               |
 
 Actions:
 
@@ -303,13 +344,13 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 
 | Key                     | Default     | Meaning                                                                                                                                                                  |
 | ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `root`                  | system temp | The work root. Omitted: a `hail` directory under the operating system's temporary directory.                                                                             |
+| `root`                  | none        | The work root: an existing directory for checkouts. Needed by a worker with `--capabilities agent`.                                                                      |
 | `mode`                  | `ephemeral` | `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`.                                                             |
 | `ttl`                   | `24h`       | How long a `per-thread` checkout is kept.                                                                                                                                |
 | `host_root`             | none        | Where Hail keeps what agents must never write (the git object cache, seals, transcripts). It must not be the work root, inside it or around it. Checked at worker start. |
 | `accept_detection_only` | `false`     | `true` accepts running write roles although the start-up check could not show that agents are kept out of the host root: a change there is then detected, not prevented. |
-| `max_disk`              | `20GB`      | The most disk the work root may use.                                                                                                                                     |
-| `min_free_disk`         | `2GB`       | With less free disk than this, no agent job is started.                                                                                                                  |
+| `max_disk`              | `20GB`      | The most disk Hail's directories may use. Over it, as measured by the last cleaning, no job that needs a checkout is started.                                            |
+| `min_free_disk`         | `2GB`       | With less free disk than this, no job that needs a checkout is started; it waits in the queue.                                                                           |
 | `cache.enabled`         | `true`      | Keep a shared git object cache so fresh checkouts are fast.                                                                                                              |
 | `cache.max_size`        | `5GB`       | The most disk the cache may use.                                                                                                                                         |
 
@@ -317,37 +358,38 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 
 ## `cleanup`
 
-| Key                          | Default | Meaning                                                                                                                  |
-| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `on_worker_start`            | `true`  | Run the janitor when a worker starts.                                                                                    |
-| `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old.                                  |
-| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to.                                                                                     |
-| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed.                                                                                 |
-| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first.                                                              |
-| `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. |
-| `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                      |
+| Key                          | Default | Meaning                                                                                                                                           |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on_worker_start`            | `true`  | A long-running worker cleans its host when it starts. `false`: only when cleaning is due, every 15 minutes ([cleanup.md](cleanup.md#running-it)). |
+| `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old.                                                           |
+| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to.                                                                                                              |
+| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed.                                                                                                          |
+| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first.                                                                                       |
+| `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.**       |
+| `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                               |
 
 ## `retention`
 
 How long finished rows are kept in the database. All are durations.
 
-| Key          | Default | Rows                                       |
-| ------------ | ------- | ------------------------------------------ |
-| `deliveries` | `14d`   | Received webhook deliveries.               |
-| `jobs`       | `30d`   | Finished jobs.                             |
-| `agent_runs` | `30d`   | Finished agent runs.                       |
-| `effects`    | `90d`   | Records of side effects already performed. |
-| `audit`      | `365d`  | Audit rows.                                |
-| `usage`      | `400d`  | The usage ledger.                          |
+| Key              | Default | Rows                                                                                                          |
+| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
+| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
+| `jobs`           | `30d`   | Finished jobs.                                                                                                |
+| `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
+| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `audit`          | `365d`  | Audit rows.                                                                                                   |
+| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                          |
 
 ## `jobs`
 
 | Key                 | Default | Meaning                                                                                                                                                         |
 | ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                           |
-| `max_agent_jobs`    | `8`     | Agent jobs all workers together run at a time, over all repositories. Adding a worker does not raise it.                                                        |
+| `concurrency`       | `2`     | Heavy jobs one worker runs at a time: agent runs, security scans and measuring a change.                                                                        |
+| `max_heavy_jobs`    | `8`     | Heavy jobs all workers together run at a time, over all repositories. Adding a worker does not raise it.                                                        |
 | `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                           |
-| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).     |
+| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs a heavy job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).      |
 | `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long. |
 | `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                              |
 | `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                          |
@@ -355,21 +397,25 @@ How long finished rows are kept in the database. All are durations.
 | `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                                 |
 | `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                        |
 
+**A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read.
+
+**A worker that keeps renewing its claim while its work hangs** is not replaced by this. What a job waits for ends by itself: an agent by its `idle_timeout` and `timeout`, a configured command by its `timeout`, git after 5 minutes (20 for a fetch or push), a request to the code host when it gets no answer for 5 minutes. For a hang anywhere else, restart the worker; the job is then taken back after `lease`. Hail does not take back a job only because it is quiet: a long command that prints nothing would run twice.
+
 ## `reconcile`
 
-| Key        | Default | Meaning                                                                    |
-| ---------- | ------- | -------------------------------------------------------------------------- |
-| `enabled`  | `true`  | Periodically re-derive what should be queued, to recover from lost events. |
-| `lookback` | `24h`   | How far back to look for pull requests.                                    |
-| `settle`   | `2m`    | Leave a pull request alone for this long after its last event.             |
+| Key        | Default | Meaning                                                                                       |
+| ---------- | ------- | --------------------------------------------------------------------------------------------- |
+| `enabled`  | `true`  | Periodically re-derive what should be queued, to recover from lost events. **No effect yet.** |
+| `lookback` | `24h`   | How far back to look for pull requests. **No effect yet.**                                    |
+| `settle`   | `2m`    | Leave a pull request alone for this long after its last event. **No effect yet.**             |
 
 ## `notices`
 
-| Key             | Default | Meaning                                         |
-| --------------- | ------- | ----------------------------------------------- |
-| `max_size`      | `48KB`  | The largest comment Hail posts.                 |
-| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. |
-| `post_attempts` | `3`     | Retries when a notice could not be posted.      |
+| Key             | Default | Meaning                                                            |
+| --------------- | ------- | ------------------------------------------------------------------ |
+| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                 |
+| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.** |
+| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**      |
 
 Everything Hail posts also passes through its secret redactor.
 
@@ -377,15 +423,15 @@ Everything Hail posts also passes through its secret redactor.
 
 Structured JSON lines on stdout always work and are the default. Everything else is optional and uses no vendor library.
 
-| Key                   | Default              | Meaning                                                                               |
-| --------------------- | -------------------- | ------------------------------------------------------------------------------------- |
-| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`.                                                   |
-| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`.      |
-| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. |
-| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP.                                |
-| `traces.endpoint`     | none                 | Required while traces are enabled.                                                    |
-| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference.                             |
-| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1.                               |
+| Key                   | Default              | Meaning                                                                                                  |
+| --------------------- | -------------------- | -------------------------------------------------------------------------------------------------------- |
+| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`. **No effect yet.**                                                   |
+| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`. **No effect yet.**      |
+| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. **No effect yet.** |
+| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP. **No effect yet.**                                |
+| `traces.endpoint`     | none                 | Required while traces are enabled. **No effect yet.**                                                    |
+| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                             |
+| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                               |
 
 Log sinks: `file` takes `path`, `max_size` (default `50MB`) and `max_files` (default `5`) and rotates; `otlp` takes `endpoint` and `headers`.
 
@@ -403,14 +449,14 @@ A plugin can add or tighten rules. It cannot remove or weaken a built-in one.
 
 Hot reload for long-lived hosts. Opt-in, and not for serverless functions or container jobs.
 
-| Key              | Default | Meaning                                                                                                  |
-| ---------------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| `enabled`        | `false` | Run the worker under the supervisor.                                                                     |
-| `version_file`   | none    | A file whose change announces a new build. Omitted: reload only on request.                              |
-| `poll_interval`  | `5s`    | How often the supervisor looks for a reload request or a changed version file.                           |
-| `health_timeout` | `2m`    | How long a new generation has to report healthy. After that it is stopped and the old one keeps working. |
-| `drain_timeout`  | `2h`    | How long a draining generation may take before an operator is told. Its running agents are never killed. |
-| `self_test`      | `true`  | Run a self-test job in the new generation before it may claim work.                                      |
+| Key              | Default | Meaning                                                                                                                     |
+| ---------------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`        | `false` | Run the worker under the supervisor. **No effect yet.**                                                                     |
+| `version_file`   | none    | A file whose change announces a new build. Omitted: reload only on request. **No effect yet.**                              |
+| `poll_interval`  | `5s`    | How often the supervisor looks for a reload request or a changed version file. **No effect yet.**                           |
+| `health_timeout` | `2m`    | How long a new generation has to report healthy. After that it is stopped and the old one keeps working. **No effect yet.** |
+| `drain_timeout`  | `2h`    | How long a draining generation may take before an operator is told. Its running agents are never killed. **No effect yet.** |
+| `self_test`      | `true`  | Run a self-test job in the new generation before it may claim work. **No effect yet.**                                      |
 
 ## `routing`
 
@@ -426,11 +472,11 @@ An event for a repository that is not listed under `repos`, or is listed but not
 
 A map from a repository's path on its forge (`owner/name`, a nested `group/sub/project`, `org/project/repo`) to its entry. At least one is required. **Hail acts only on repositories listed here.**
 
-| Key       | Default         | Meaning                                                                                                                                                                       |
-| --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                  |
-| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                            |
-| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge. `off`: ignore the repository without deleting the entry. |
+| Key       | Default         | Meaning                                                                                                                                                                                                                                                                                                                                 |
+| --------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                                                                                                                                                                            |
+| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                                                                                                                                                                                      |
+| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge, except to take its own entry out of a merge queue. `off`: ignore the repository without deleting the entry. In `queue` mode set `shadow` first and `off` later, see [the merge queue](merging.md#the-merge-queue). |
 
 Every section listed under `defaults` below may also appear in a repository entry, where it overrides the default for that repository:
 
@@ -442,15 +488,15 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge`, `sync` and `queue`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge`, `sync` and `queue`.
 
 ### `trust`
 
-| Key               | Default       | Meaning                                                                                                                                                                                              |
-| ----------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maintainers`     | **none**      | Shorthand for `authz.roles.maintainer.users`: the accounts, by stable id, that hold the `maintainer` role. Each entry is an id, or a mapping with `id` and an optional `login` that is display only. |
-| `command_authors` | `maintainers` | Shorthand: accounts, by stable id, that hold the `contributor` role and may issue the review and fix commands.                                                                                       |
-| `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`.                                                                                                                        |
+| Key               | Default       | Meaning                                                                                                                                                                                                                          |
+| ----------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maintainers`     | **none**      | Shorthand for `authz.roles.maintainer.users`: the accounts, by stable id, that hold the `maintainer` role. Each entry is an id, or a mapping with `id` and an optional `login` that is display only.                             |
+| `command_authors` | `maintainers` | Shorthand: accounts, by stable id, that hold the `contributor` role and may issue the review and fix commands.                                                                                                                   |
+| `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`. `author` is treated as `last-editor`, which trusts less. With `none` no `Spec:` line counts and a hold in the text cannot be lifted by editing it. |
 
 There is deliberately no default allowlist. A repository that ends up without any source of maintainers (`trust.maintainers`, `authz.roles.maintainer`, or a forge permission level mapped to `maintainer`) is rejected.
 
@@ -492,25 +538,71 @@ How a human opts one pull request in. Whatever the mode, consent is read fresh b
 
 Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ.
 
-| Key                | Default                | Meaning                                                                                                   |
-| ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix.                                                                                           |
-| `review`           | `bot:review`           | Asks for a review.                                                                                        |
-| `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                                         |
-| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                         |
-| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                     |
-| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md). |
-| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit.           |
-| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.            |
+| Key                | Default                | Meaning                                                                                                                                                                                                                                    |
+| ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                                                                                                                                                      |
+| `review`           | `bot:review`           | Asks for a review.                                                                                                                                                                                                                         |
+| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                                                                                                                                                              |
+| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                                                                                                                                                          |
+| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                                                                                                                                                      |
+| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md).                                                                                                                                  |
+| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. The commit must follow it, as in `bot:approve 1a2b3c4`. **No effect yet;** see [authorization.md](authorization.md#when-a-command-counts). |
+| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id. **No effect yet.**                                                                                                                          |
+
+**Holding a pull request.** Start a line of the description with the `hold` tag. Whatever follows on that line is the reason. All of these hold it:
+
+```text
+bot:hold-merge
+- Bot:Hold-Merge
+bot:hold-merge waiting for the release
+**bot:hold-merge**: see the last comment
+<!-- bot:hold-merge reason="release freeze" -->
+```
+
+- Case does not matter, nor do spaces, list markers, task boxes, headings, emphasis and backticks before the tag. The hidden form may stand anywhere on a line.
+- **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
+- **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
+- In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.
+- The notice says on which line of the description, or in which comment, the hold stands.
 
 ### `markers`
 
 The hidden markers Hail leaves in what it posts. Change the prefix when another bot on the same forge already uses `hail`, or keep an older prefix readable while moving from another bot.
 
-| Key             | Default | Meaning                                            |
-| --------------- | ------- | -------------------------------------------------- |
-| `prefix`        | `hail`  | The prefix (namespace) of the markers Hail writes. |
-| `read_prefixes` | `[]`    | Older prefixes that are still read, never written. |
+| Key             | Default | Meaning                                                               |
+| --------------- | ------- | --------------------------------------------------------------------- |
+| `prefix`        | `hail`  | The prefix (namespace) of the markers Hail writes.                    |
+| `read_prefixes` | `[]`    | Older prefixes that are still read, never written. **No effect yet.** |
+
+### `mentions`
+
+Whom Hail mentions when it stops and needs an answer from a person. Nobody by default.
+
+| Key      | Default | Meaning                                                                      |
+| -------- | ------- | ---------------------------------------------------------------------------- |
+| `people` | `[]`    | Up to 10 people, written as the table below says.                            |
+| `teams`  | `[]`    | Up to 10 teams, or groups on GitLab, where the code host can mention a team. |
+
+The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do.
+
+- **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
+- **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
+- **Shadow mode mentions nobody,** because it posts nothing.
+
+Write names without the `@`:
+
+| Code host       | A person                 | A team                                        |
+| --------------- | ------------------------ | --------------------------------------------- |
+| GitHub          | the login                | `organization/team`                           |
+| GitLab          | the username             | the path of a group, such as `group/subgroup` |
+| Gitea / Forgejo | the username             | `organization/team`                           |
+| Bitbucket Cloud | the Atlassian account id | not available                                 |
+| Azure DevOps    | the user's id, a UUID    | not available                                 |
+
+A name that does not fit the repository's code host stops the configuration from loading. Teams on a host marked "not available" are ignored, and `hail config check` warns about them. Hail cannot check that an account or team exists, or that the code host will notify it: most hosts notify only people who can read the repository.
+
+These names decide nothing. Who may give Hail commands is set in [`authz`](#authz).
 
 ### `roles`
 
@@ -518,16 +610,16 @@ Who does what. There are three roles: `review`, `fix` and `resolve` (resolving r
 
 What a role may do is fixed and cannot be configured: `review` only reads; `fix` and `resolve` write only inside their workspace. No role can push, merge or reach the code host.
 
-| Key                   | Default  | Meaning                                                                                                          |
-| --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
-| `agents`              | none     | Required. Agent ids in order of preference.                                                                      |
-| `rotate_every_rounds` | `0`      | Move to the next agent every N rounds. `0`: no rotation.                                                         |
-| `pinned`              | none     | Always use this agent. It must be one of `agents`.                                                               |
-| `failover`            | `[]`     | Agents to try, in order, when the chosen one is paused or out of budget.                                         |
-| `min_enforcement`     | none     | The weakest way of holding an agent to its role that is acceptable: `sandboxed`, `tool-policy` or `prompt-only`. |
-| `model`               | agent's  | Overrides the agent's model for this role.                                                                       |
-| `effort`              | agent's  | Overrides the agent's effort for this role.                                                                      |
-| `allow_downgrade`     | see text | Whether `exhaustion` may downgrade this role. Omitted: no for `review` (it pauses instead), yes for the others.  |
+| Key                   | Default  | Meaning                                                                                                                            |
+| --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`              | none     | Required. Agent ids in order of preference.                                                                                        |
+| `rotate_every_rounds` | `0`      | Move to the next agent every N rounds. `0`: no rotation.                                                                           |
+| `pinned`              | none     | Always use this agent. It must be one of `agents`.                                                                                 |
+| `failover`            | `[]`     | Agents to try, in order, when the chosen one is paused or out of budget.                                                           |
+| `min_enforcement`     | none     | The weakest way of holding an agent to its role that is acceptable: `sandboxed`, `tool-policy` or `prompt-only`.                   |
+| `model`               | agent's  | Overrides the agent's model for this role.                                                                                         |
+| `effort`              | agent's  | Overrides the agent's effort for this role.                                                                                        |
+| `allow_downgrade`     | see text | Whether `exhaustion` may downgrade this role. Omitted: no for `review` (it pauses instead), yes for the others. **No effect yet.** |
 
 ### `review`
 
@@ -541,36 +633,51 @@ Each stage is `required`, `advisory` or `off`:
 
 Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. When no stage is `required` (both `off`, both `advisory`, or one of each), no review can block a merge: an `advisory` verdict is posted and nothing more. Hail would then merge on checks and the other gate conditions alone, so such a configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`, and the merge gate refuses by the same rule.
 
-`hail config check` prints one warning, starting `NO REVIEW IS REQUIRED`, for every repository in which no stage is required. The default (internal `required`, no external reviewer configured) prints nothing. A stage you set to `advisory` or `off` while the other is still required is listed under `notes`, which never fail `--strict`.
+[stages.md](stages.md#every-combination) lists every combination with the fixer and the merge.
 
-| Key                     | Default                                       | Meaning                                                                                                                                                                                       |
-| ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `internal`              | `required`                                    | The review by an agent: `required`, `advisory` or `off`.                                                                                                                                      |
-| `external`              | see text                                      | The external review: `required`, `advisory` or `off`. Omitted: `required` when `external_review.reviewers` names a reviewer, otherwise `off`. Anything but `off` needs at least one reviewer. |
-| `enabled`               | `true`                                        | Older spelling of `internal`: `true` is `required`, `false` is `off`. Prefer `internal`; setting `enabled: false` together with another `internal` value is an error.                         |
-| `incremental`           | `true`                                        | After the first round, review what changed plus the open findings rather than everything again.                                                                                               |
-| `full_every_rounds`     | `3`                                           | Still review the whole pull request every N rounds. The last review before a merge is always whole.                                                                                           |
-| `max_repeated_findings` | none                                          | Older spelling of `limits.no_progress.max_repeated_findings`. When set, the lower of the two applies.                                                                                         |
-| `max_rounds`            | none                                          | Older spelling of `limits.review.max_rounds_per_pr.max`. When set, the lower of the two applies.                                                                                              |
-| `max_unusable_results`  | `2`                                           | Re-runs when a run gave no valid result. No valid result means the review did not happen.                                                                                                     |
-| `blocking_severities`   | `[BLOCKER, MAJOR]`                            | Findings of these severities (`BLOCKER`, `MAJOR`, `MINOR`) send the pull request to the fixer.                                                                                                |
-| `categories`            | `[security, data-loss, correctness, ci-gate]` | The finding categories the reviewer may use.                                                                                                                                                  |
-| `skip_paths`            | `[]`                                          | When every changed file matches one of these globs, no model is called and the review passes by rule.                                                                                         |
-| `distinct_from_fixer`   | `true`                                        | The reviewer is never the agent that wrote the change under review.                                                                                                                           |
-| `max_diff_size`         | `256KB`                                       | The most diff handed to the reviewer. Beyond it, the prompt says what was cut.                                                                                                                |
+`hail config check` prints one line, starting `NO REVIEW IS REQUIRED`, for every repository in which no stage is required: a warning when Hail merges, and a note when a person does. The default (internal `required`, no external reviewer configured) prints nothing. A stage you set to `advisory` or `off` while the other is still required is listed under `notes`, which never fail `--strict`.
+
+| Key                     | Default                                       | Meaning                                                                                                                                                                                                                                 |
+| ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internal`              | `required`                                    | The review by an agent: `required`, `advisory` or `off`.                                                                                                                                                                                |
+| `external`              | see text                                      | The external review: `required`, `advisory` or `off`. Omitted: `required` when `external_review.reviewers` names a reviewer, otherwise `off`. Anything but `off` needs at least one reviewer.                                           |
+| `enabled`               | `true`                                        | Older spelling of `internal`: `true` is `required`, `false` is `off`. Prefer `internal`; setting `enabled: false` together with another `internal` value is an error.                                                                   |
+| `incremental`           | `true`                                        | After the first round, review what changed plus the open findings rather than everything again. **No effect yet.**                                                                                                                      |
+| `full_every_rounds`     | `3`                                           | Still review the whole pull request every N rounds. The last review before a merge is always whole. **No effect yet.**                                                                                                                  |
+| `max_repeated_findings` | none                                          | Older spelling of `limits.no_progress.max_repeated_findings`. When set, the lower of the two applies.                                                                                                                                   |
+| `max_rounds`            | none                                          | Older spelling of `limits.review.max_rounds_per_pr.max`. When set, the lower of the two applies.                                                                                                                                        |
+| `max_unusable_results`  | `2`                                           | Re-runs when a run gave no valid result. No valid result means the review did not happen.                                                                                                                                               |
+| `blocking_severities`   | `[BLOCKER, MAJOR]`                            | Findings of these severities (`BLOCKER`, `MAJOR`, `MINOR`) send the pull request to the fixer.                                                                                                                                          |
+| `categories`            | `[security, data-loss, correctness, ci-gate]` | The finding categories the reviewer may use. **No effect yet.**                                                                                                                                                                         |
+| `skip_paths`            | `[]`                                          | When every changed file matches one of these globs, no model is called and the review passes by rule. **No effect yet.**                                                                                                                |
+| `distinct_from_fixer`   | `require`                                     | Whether an agent may review a change it worked on, when Hail's fixer pushed it: `require` (never), `prefer` (only when no other agent can run now) or `off`. See the note below. The older `true` and `false` mean `require` and `off`. |
+| `max_diff_size`         | `256KB`                                       | The most diff handed to the reviewer. Beyond it, the prompt says what was cut.                                                                                                                                                          |
+
+**One agent for both roles.** With `distinct_from_fixer: require` and a single agent, the first review after a fix stops with one notice, because nobody else may review it. Add a second agent to `roles.review` (`agents` or `failover`), or set `prefer` to accept a review by the change's own author when there is no other. `hail config check` warns about such a configuration. A head that a person pushed excludes nobody. When a fix changed hands during the run, every agent that worked on it is excluded. When the other agents are only paused, `require` waits for them; `prefer` does not, and logs `assignment.same-agent`.
 
 ### `fix`
 
 The fixer commits in its workspace; Hail checks the commits and pushes them itself.
 
-| Key                 | Default | Meaning                                                                                                 |
-| ------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `enabled`           | `true`  | Run the fixer on findings.                                                                              |
-| `auto_retry`        | `1`     | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.              |
-| `verify_checks`     | `true`  | Run `checks.commands` before pushing, and refuse the push when they fail.                               |
-| `protected_paths`   | `[]`    | Globs a fixer commit may never touch. A commit that does is not pushed.                                 |
-| `test_paths`        | `[]`    | Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides.           |
-| `max_changed_lines` | none    | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. |
+| Key                 | Default        | Meaning                                                                                                                                                                                                                             |
+| ------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`           | `true`         | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                        |
+| `auto_retry`        | `1`            | Automatic retries after a failed fixer run, counted per commit: a new commit starts again. **No effect yet.**                                                                                                                       |
+| `verify_checks`     | `true`         | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                           |
+| `protected_paths`   | `[]`           | Globs a fixer commit may never touch. A commit that does is not pushed.                                                                                                                                                             |
+| `test_paths`        | common layouts | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file. |
+| `harness_paths`     | common files   | What decides which tests run and how: `package.json`, runner configuration, task files, CI workflows, test environment files, automatic mocks. A fixer commit that touches one is not pushed; a human decides.                      |
+| `allow`             | `[]`           | Lift one of these for the fixer: `harness-changes` (what `harness_paths` guards) or `test-changes` (changing an existing test). Deleting or switching off a test always needs a human.                                              |
+| `max_changed_lines` | none           | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                             |
+
+**How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
+
+- A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
+- With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import.
+- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or when reading takes longer than 20 seconds: "could not be determined".
+- A file that only the tests named after it import is their subject and no helper: `route.test.ts` beside `route.ts` or in a `__tests__` folder beside it, or `test/a/b.test.ts` for `src/a/b.ts`. For names that many folders have, such as `index`, `route` or `page`, the folder must match too. The test must exist at the start commit. As soon as another test imports the file, it is a shared helper, also when it has a test of its own, and a person decides. A file that exports only data is never cleared this way. An entry point that no code names and no test is named after goes to a person.
+- A pull request that is meant to change tests still works: its author changes them, or the fixer's refused change goes to a person with one notice. To let the fixer do it, set `allow`.
+- A new test runs code too, in the same process as the others. These rules make tampering visible; they are not a sandbox.
 
 ### `limits`
 
@@ -593,9 +700,13 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `review.max_rounds_per_pr`          | `{ max: 10, action: park }`                       | Internal review rounds over the life of the pull request.                                                                                    |
 | `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                        | External review rounds at one commit.                                                                                                        |
 | `external.max_rounds_per_pr`        | `{ max: 8, action: park }`                        | External review rounds over the life of the pull request.                                                                                    |
-| `max_elapsed`                       | `{ max: 2d, action: park }`                       | Wall-clock time since the loop started.                                                                                                      |
-| `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a claimed fix.                                                                                           |
-| `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings.                                                                                                      |
+| `external.max_unanswered_per_head`  | `{ max: 3, action: stop }`                        | Requests to external reviewers at one commit that ended without a verdict.                                                                   |
+| `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                       | The same over the life of the pull request.                                                                                                  |
+| `update.max_attempts_per_file`      | `{ max: 2, action: stop }`                        | Attempts of a model at one conflicting file since the last confirmed success on it.                                                          |
+| `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                        | Conflict resolutions by a model over the life of the pull request, plus base-branch updates that led to a new review.                        |
+| `max_elapsed`                       | `{ max: 12h, action: park }`                      | Time in which its jobs were running since the loop started.                                                                                  |
+| `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a fix round, whatever the fixer answered.                                                                |
+| `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings, or with only findings that do not block.                                                             |
 | `no_progress.flip_flop_rounds`      | `3`                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |
 | `no_progress.action`                | `park`                                            | What happens when the loop is not converging: `stop` or `park`.                                                                              |
 | `park_timeout`                      | `7d`                                              | How long a parked pull request waits for a command.                                                                                          |
@@ -612,20 +723,20 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default | Meaning                                                                                                 |
-| --------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`     | Approvals by humans required on the current commit.                                                     |
-| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. |
+| Key                   | Default | Meaning                                                                                                                                                                                                               |
+| --------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `human_approvals`     | `0`     | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
+| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
 
 ### `gate`
 
 The merge gate is a fixed, ordered list of conditions: `consent`, `trusted-author`, `hold`, `review-at-head`, `external-review`, `threads-resolved`, `checks-green`, `secrets-clean`, `vulns-within-policy`, `mergeable`, `not-draft`, `up-to-date`, `merge-window`, `budget`. Configuration can make the gate stricter, never looser: a condition cannot be removed.
 
-| Key             | Default | Meaning                                                                                                         |
-| --------------- | ------- | --------------------------------------------------------------------------------------------------------------- |
-| `on_unreadable` | `{}`    | A map from a condition to `refuse` or `wait`: what to do when its input cannot be read. `pass` is not accepted. |
-| `max_attempts`  | `5`     | Evaluations of a waiting gate before it stops with one notice.                                                  |
-| `retry_delay`   | `2m`    | The delay between those evaluations.                                                                            |
+| Key             | Default | Meaning                                                                                                                                                                                                                                                                                              |
+| --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on_unreadable` | `{}`    | A map from a condition to `refuse` or `wait`: what to do when its input cannot be read. `pass` is not accepted. **Not built yet:** a condition set to `refuse` blocks every merge with a notice that names this setting. An input that cannot be read is waited for, and refused when the wait ends. |
+| `max_attempts`  | `5`     | Evaluations of a waiting gate before it stops with one notice.                                                                                                                                                                                                                                       |
+| `retry_delay`   | `2m`    | The delay between those evaluations.                                                                                                                                                                                                                                                                 |
 
 ### `rules`
 
@@ -657,26 +768,75 @@ rules:
 
 ### `checks`
 
-| Key                     | Default       | Meaning                                                                                                 |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
-| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below. |
-| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                             |
-| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                               |
-| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                  |
-| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                       |
-| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                    |
-| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.      |
-| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                            |
-| `failure_log_limit`     | `32KB`        | The most log text of a failing check handed to the fixer.                                               |
-| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                  |
-| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                      |
-| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                        |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                |
-| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                               |
+| Key                     | Default       | Meaning                                                                                                                                                                        |
+| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                                                        |
+| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                                                    |
+| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. Required approvals and other rules about the merge hold either way. See [Checks](checks.md). |
+| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                                                         |
+| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                                                              |
+| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                                                           |
+| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                                                             |
+| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                                                   |
+| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check).                                   |
+| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows. **No effect yet.**                                                                                      |
+| `publish.review`        | `hail/review` | The name of the check that shows the review state. **No effect yet.**                                                                                                          |
+| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                                                            |
+| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                                                       |
+| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                                                      |
 
-A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the account or app that must have reported the check; without it, anything able to post a status under that name could satisfy the requirement.
+A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
+
+**Checking a fix before the push.** With `fix.verify_checks` on, Hail runs `setup` and then `commands`, in order, on the commit it is about to push. The first one that fails ends the run.
+
+- **A failed command:** nothing is pushed. The fixer gets the command's name and the end of its output (at most `failure_log_limit`) and corrects its commits. That is one more fix round, so the limits of the fix loop decide how often it happens (`limits.fix.max_rounds_per_head`, by default 2 rounds at one commit, so one correction). At the limit Hail stops with one notice.
+- **A command that cannot start or runs into its `timeout`, or a failed `setup` command,** says nothing about the fix. Hail does not push, keeps the work and posts one notice.
+- In shadow mode the same checks run on a fix that is stored in place of a push. One that fails is corrected in the same way and is not stored.
+- **No `commands`:** nothing runs before the push. `hail config check` and the start of a worker warn that fixes are pushed without any test. Set `fix.verify_checks` to `false` to accept this: the warnings end, and a note stays.
+- The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory, with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The code they run is the pull request's, with the account of the worker and without a sandbox.
+- A check that already failed before the fix fails here too, and the fixer is asked to repair it. Configure commands that pass on the base branch.
+
+**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven`.
+
+**What an `unproven` claim means for the merge.**
+
+- **A finding of Hail's own review** needs no person. That review is one comment and opens no review thread, so nothing is left to resolve. After the fix Hail reviews the new commit, and that review decides: when it passes, the finding no longer blocks. This is the normal case when `claim_tests` is empty. What you lose is the evidence of a test: the fix rests on the review alone.
+- **A review thread of a person or an external reviewer** stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
+
+`hail config check` prints a note for every repository with a fixer and no `claim_tests`. [`examples/full.yaml`](../examples/full.yaml) shows the setting in a whole configuration.
+
+```yaml
+checks:
+  setup:
+    - { name: install, run: [pnpm, install, --frozen-lockfile] }
+  claim_tests:
+    - files: ["**/*.test.js"]
+      report: junit
+      run:
+        - node
+        - --test
+        - --test-reporter=junit
+        - "--test-reporter-destination={report}"
+        - "--test-name-pattern={name_pattern}"
+        - "{file}"
+```
+
+| Key       | Default | Meaning                                                                                                                                                                                            |
+| --------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `files`   | none    | Required. Globs of the test files this entry can run. The first entry that matches is used.                                                                                                        |
+| `run`     | none    | Required. The command as an argument list. `{file}` is the test's file, `{name}` its name, `{name_pattern}` the name escaped for a regular expression, and `{report}` the file the report goes to. |
+| `report`  | none    | Required. `junit` (JUnit XML) or `jest-json` (the JSON of Jest and Vitest).                                                                                                                        |
+| `timeout` | `10m`   | Time limit of one run.                                                                                                                                                                             |
+
+- The run happens in a clean copy of the claimed commit (files only, without a `.git` directory), after `setup`, from the nearest directory that is a package.
+- Files in `fix.harness_paths` (manifests, runner configuration, task files) are the base branch's version, not the pull request's. When the pull request changes any of them, only a pass counts; anything else is reported as "could not tell".
+- A test that fails is run on the base branch too. When it fails there as well, the result says nothing about the fix.
+- **The test must fail without the fix.** Hail runs it a second time on the commit the fix started from, with the test files of the claimed commit (`fix.test_paths`) on top. If it passes there as well, the claim is `unproven`: a test that passes either way shows nothing.
+- A test file that cannot be loaded on the old code, for example because it imports a function the fix adds, counts as failing only when the runner reports that test or that file as failed. When the runner did not start, wrote no report, or names neither, Hail cannot tell and the claim is `unproven`.
+- Each claim is a run of its own, `setup` included, so a slow `setup` is paid once per claim.
+- **This is evidence, not proof.** The test runs the pull request's own code with the account of the worker, without a sandbox, and that code could write a false report. The fixer may also have written the test. What Hail rules out is a claim without a test, a test that was never run, a test that passes without the fix, and a fixer that changes how the tests run. A test that fails on the old code only because it imports something new still counts, whatever it checks.
 
 ### `security`
 
@@ -693,19 +853,22 @@ Everything here is done by Hail itself with fixed rules; no model is involved. T
 | `vulnerabilities.block_severity`    | `high`                         | A vulnerability the pull request introduces blocks at or above this: `low`, `moderate`, `high`, `critical`. |
 | `vulnerabilities.block_preexisting` | `false`                        | Also block on vulnerabilities that were already on the base branch. By default they are only reported.      |
 | `vulnerabilities.required`          | `true`                         | A scanner error or timeout blocks the merge.                                                                |
+| `vulnerabilities.max_age`           | `24h`                          | How long a scan result counts. After that the same commit is scanned again, because advisories change.      |
 | `risky_changes`                     | `[]`                           | Classes of change that need a human or raise a finding; see below.                                          |
 
 Allowances come from this file only. A pull request cannot allow-list itself.
 
 A vulnerability source has a `type`:
 
-| `type`              | Keys                                                           | Meaning                                                                          |
-| ------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `forge-alerts`      | none                                                           | The forge's own dependency alerts, where it has them.                            |
-| `dependency-review` | none                                                           | The forge's dependency review of the pull request.                               |
-| `command`           | `name`, `run`, `format` or `mapping`, `timeout` (default `5m`) | An audit command run by Hail. Exactly one of `format` and `mapping` is required. |
+| `type`              | Keys                                                                                          | Meaning                                                                          |
+| ------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `forge-alerts`      | none                                                                                          | The forge's own dependency alerts, where it has them.                            |
+| `dependency-review` | none                                                                                          | The forge's dependency review of the pull request.                               |
+| `command`           | `name`, `run`, `format` or `mapping`, `timeout` (default `5m`), `config_files` (default `[]`) | An audit command run by Hail. Exactly one of `format` and `mapping` is required. |
 
 `format` names an output Hail can read directly: `pnpm-audit`, `npm-audit`, `pip-audit`, `cargo-audit` or `osv-scanner`. For any other tool that prints JSON, `mapping` gives dotted paths into the output: `items` (the list of findings), and within one finding `id`, `severity` and optionally `package`.
+
+The first element of `run` is a program name or an absolute path. A relative path would name a file of the pull request and is refused. `config_files` lists globs of files in the repository that configure the tool, such as its ignore list: Hail takes them from the base branch, so a pull request cannot change them. The files of common package managers are treated this way without being listed.
 
 Each entry of `risky_changes`:
 
@@ -714,27 +877,27 @@ Each entry of `risky_changes`:
 | `id`       | none    | Required and unique. Appears in findings and notices.                                                        |
 | `paths`    | none    | Globs. The rule matches a change to any matching file.                                                       |
 | `detect`   | none    | A built-in detector: `lockfile-without-manifest` or `dependency-added`. Exactly one of `paths` and `detect`. |
-| `action`   | none    | Required. `require-approval` (a human must approve) or `finding` (raise a finding).                          |
+| `action`   | none    | Required. `require-approval` (a person who may `approve-merge` must approve) or `finding` (raise a finding). |
 | `severity` | `MAJOR` | The severity of the finding.                                                                                 |
 
 ### `merge`
 
-| Key                            | Default  | Meaning                                                                                                                                                                                                                                   |
-| ------------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `strategy`                     | `squash` | `squash`, `merge`, `rebase` or `fast-forward`. It must be one the forge and the repository allow.                                                                                                                                         |
-| `mode`                         | `direct` | Who merges and how; see below.                                                                                                                                                                                                            |
-| `title_template`               | forge's  | The commit title.                                                                                                                                                                                                                         |
-| `body_template`                | forge's  | The commit body.                                                                                                                                                                                                                          |
-| `allow_emulated_head_guard`    | `false`  | Merge on a forge that cannot bind a merge to a commit itself, where Hail re-reads the head immediately before and verifies after. Weaker than a native guard, so off unless you opt in; without it Hail refuses to merge on such a forge. |
-| `allow_unreviewed`             | `false`  | Allow merging while neither `review.internal` nor `review.external` is `required`. Without it such a configuration does not load, unless `mode` is `manual` or `dry-run`.                                                                 |
-| `co_author_trailers`           | `true`   | Add co-author trailers to the merge commit.                                                                                                                                                                                               |
-| `delete_branch`                | `false`  | Delete the head branch after the merge. Never a branch another open pull request targets.                                                                                                                                                 |
-| `ready_label`                  | none     | In `manual` mode: the label that marks a pull request ready.                                                                                                                                                                              |
-| `windows`                      | `[]`     | When merging is allowed. Empty: always. Each has `days` (`mon` to `sun`), `from` and `to` (`"09:00"`).                                                                                                                                    |
-| `timezone`                     | `UTC`    | The IANA time zone the windows are in.                                                                                                                                                                                                    |
-| `freeze`                       | `[]`     | Periods in which nothing merges. Each has `from`, `to` (timestamps with an offset) and a `reason`.                                                                                                                                        |
-| `close_linked_issues`          | `false`  | Close issues the pull request says it resolves.                                                                                                                                                                                           |
-| `notify_on_red_default_branch` | `false`  | Post one notice when the default branch goes red after a merge. Hail never reverts by itself.                                                                                                                                             |
+| Key                            | Default  | Meaning                                                                                                                                                                                                                                                      |
+| ------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `strategy`                     | `squash` | `squash`, `merge`, `rebase` or `fast-forward`. It must be one the forge and the repository allow.                                                                                                                                                            |
+| `mode`                         | `direct` | Who merges and how; see below.                                                                                                                                                                                                                               |
+| `title_template`               | forge's  | The commit title.                                                                                                                                                                                                                                            |
+| `body_template`                | forge's  | The commit body.                                                                                                                                                                                                                                             |
+| `allow_emulated_head_guard`    | `false`  | Merge on a forge that cannot bind a merge to a commit itself, where Hail re-reads the head immediately before and verifies after. Weaker than a native guard, so off unless you opt in; without it Hail refuses to merge on such a forge. **No effect yet.** |
+| `allow_unreviewed`             | `false`  | Allow merging while neither `review.internal` nor `review.external` is `required`. Without it such a configuration does not load, unless `mode` is `manual` or `dry-run`.                                                                                    |
+| `co_author_trailers`           | `true`   | Add co-author trailers to the merge commit. **No effect yet.**                                                                                                                                                                                               |
+| `delete_branch`                | `false`  | Delete the head branch after the merge. Never a branch another open pull request targets.                                                                                                                                                                    |
+| `ready_label`                  | none     | In `manual` mode: the label that marks a pull request ready. **No effect yet.**                                                                                                                                                                              |
+| `windows`                      | `[]`     | When merging is allowed. Empty: always. Each has `days` (`mon` to `sun`), `from` and `to` (`"09:00"`).                                                                                                                                                       |
+| `timezone`                     | `UTC`    | The IANA time zone the windows are in.                                                                                                                                                                                                                       |
+| `freeze`                       | `[]`     | Periods in which nothing merges. Each has `from`, `to` (timestamps with an offset) and a `reason`.                                                                                                                                                           |
+| `close_linked_issues`          | `false`  | Close issues the pull request says it resolves. **No effect yet.**                                                                                                                                                                                           |
+| `notify_on_red_default_branch` | `false`  | Post one notice when the default branch goes red after a merge. Hail never reverts by itself. **No effect yet.**                                                                                                                                             |
 
 Modes:
 
@@ -756,16 +919,16 @@ What to do when the base branch has moved. An update is always a merge of the ba
 | -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                    |
 | `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                            |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role.                                                                                    |
+| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                 |
 | `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                           |
-| `backoff`            | `10m`        | The delay between those attempts.                                                                                                      |
+| `backoff`            | `10m`        | The delay between those attempts. **No effect yet.**                                                                                   |
 | `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). |
 
 ### `queue`
 
 How much of one repository's work may run at the same time, counted over all workers. See [Limits across workers](deployment.md#limits-across-workers).
 
-| Key           | Default | Meaning                                                                                                                    |
-| ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `max_working` | `4`     | Pull requests agents may review, fix or resolve at the same time. Open pull requests that wait for something do not count. |
-| `max_sync`    | `1`     | Background jobs (bringing branches up to date, reconciling) at the same time.                                              |
+| Key           | Default | Meaning                                                                                                                                                        |
+| ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_working` | `4`     | Pull requests with heavy work under way at the same time: an agent run, a security scan or measuring. Open pull requests that wait for something do not count. |
+| `max_sync`    | `1`     | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                  |

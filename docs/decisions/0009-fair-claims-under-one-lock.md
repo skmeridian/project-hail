@@ -12,7 +12,7 @@ Workers run on several hosts and may live for one job ([ADR 0005](0005-deploymen
 ## Decision
 
 - **Repositories take turns.** A claim goes to the repository that was served longest ago. The last turn is a row (`claim_turn`), written by the claim itself.
-- **Turns are counted per lane.** The lanes are agent jobs, background sync, and short jobs. A flood of webhook events from a repository therefore does not use up the turn of that repository's agent work.
+- **Turns are counted per lane.** The lanes are heavy work (agent runs, and the security scans and measuring that clone a repository and can take minutes), background sync, and short jobs. A flood of webhook events from a repository therefore does not use up the turn of that repository's heavy work.
 - **Priority works inside a repository only.** An operator can name pull requests to serve first (`queue.priority_threads` in the runtime configuration). They go ahead of their own repository's jobs on every other turn, so the rest of the repository is never starved, and they never take another repository's turn. Nothing in a pull request can set it.
 - **Claims run one after another,** under a transaction-level advisory lock. Two claimers that decide at the same moment decide on the same past, and both serve the same repository; a limit counted across workers would be exceeded the same way.
 

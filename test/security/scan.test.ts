@@ -2,9 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { AllowList } from "../../src/security/allowList.js";
-import { EMPTY_ALLOW_LIST } from "../../src/security/allowList.js";
+import { EMPTY_ALLOW_LIST, parseAllowList } from "../../src/security/allowList.js";
+import { decidePush } from "../../src/security/gate.js";
 import { SECRET_RULES } from "../../src/security/rules.js";
-import { describeFinding, matchRules, scanDiff, scanFile } from "../../src/security/scan.js";
+import {
+  describeFinding,
+  matchRules,
+  mergeScanResults,
+  scanDiff,
+  scanFile,
+} from "../../src/security/scan.js";
 import { diffAdding, filler, SAMPLES } from "./samples.js";
 
 describe("secret rules", () => {
@@ -50,6 +57,76 @@ describe("secret rules", () => {
     assert.ok(sample !== undefined);
     const line = `${"a ".repeat(20000)}${sample.line}${" b".repeat(9000)}`;
     assert.deepEqual(matchRules(line), [sample.ruleId]);
+  });
+
+  it("finds a secret of any length, wherever it lies in a long line", () => {
+    const start = ["ey", "J"].join("");
+    const gap = " ".repeat(3_000);
+    const long: readonly (readonly [string, string])[] = [
+      ["jwt", [start + filler(3_000), start + filler(3_000), filler(43)].join(".")],
+      ["connection-string", `postgres://app:${filler(3_000)}@db.internal/app`],
+      ["assigned-password", `password = "${filler(3_000)}"`],
+      ["assigned-password", `password =${gap}"${filler(12)}"`],
+      ["assigned-secret", `api_key =${gap}"${filler(40)}"`],
+      ["authorization-header", `Authorization:${gap}Bearer ${filler(40)}`],
+    ];
+    for (const [ruleId, text] of long) {
+      for (let before = 4_000; before < 13_000; before += 500) {
+        const line = `${". ".repeat(before / 2)}${text} ;`;
+        assert.ok(matchRules(line).includes(ruleId), `${ruleId} after ${String(before)}`);
+      }
+    }
+  });
+
+  it("finds an unquoted password at the end of the line only, whatever is before it", () => {
+    const value = `local-${filler(8)}`;
+    for (const line of [
+      `PASSWORD=${value}  `,
+      `a=1 password=x_password: ${value}`,
+      `password := ${value}`,
+      `xpassword password = ${value}`,
+    ]) {
+      assert.deepEqual(matchRules(line), ["assigned-password"], line);
+    }
+    for (const line of [`password=${value} and more`, "password:=change-me", "password=short-1"]) {
+      assert.deepEqual(matchRules(line), [], line);
+    }
+  });
+
+  it("takes time in proportion to the length of a line, for every rule", () => {
+    const start = ["ey", "J"].join("");
+    const units = [
+      `-${start}aaaaaaaaa`,
+      `.${start}aaaaaaaaa`,
+      "password=",
+      "password= ",
+      "secret=",
+    ];
+    units.push("sk-", "a://b:", "a://b:cccc", "authorization ", "-----BEGIN ", "a", "a.", " ");
+    for (const unit of units) {
+      for (const tail of ["", ".", '"', " x"]) {
+        const line = unit.repeat(Math.ceil(100_000 / unit.length)) + tail;
+        const began = performance.now();
+        matchRules(line);
+        // Well under a second; a rule that reads the line again from each start takes most of a minute.
+        assert.ok(performance.now() - began < 5_000, JSON.stringify([unit, tail]));
+      }
+    }
+  });
+
+  it("scans plain data of millions of characters, and names a line it cannot scan", () => {
+    const data = "aB3x".repeat(3_000_000);
+    assert.deepEqual(matchRules(data), []);
+    const line = ["s", "k-"].join("") + data;
+    const { findings } = scanFile("dist/data.txt", `x\n${line}`, EMPTY_ALLOW_LIST, "added");
+    assert.deepEqual(findings, [
+      { ruleId: "unscanned-line", path: "dist/data.txt", line: 2, origin: "added" },
+    ]);
+    const generated = { path: "dist/**", rule: "unscanned-line", reason: "Generated." };
+    const allowed = parseAllowList({ allow: [generated] });
+    assert.deepEqual(scanFile("dist/data.txt", line, allowed, "added").findings, []);
+    const push = decidePush(scanDiff(diffAdding("dist/data.txt", [line]), EMPTY_ALLOW_LIST));
+    assert.match(push.push ? "" : push.why, /dist\/data\.txt:1 \[unscanned-line\] line too long/u);
   });
 });
 
@@ -101,7 +178,7 @@ describe("scanDiff", () => {
     ]);
   });
 
-  it("ignores deleted files and binary changes", () => {
+  it("ignores deleted files, and says that a binary file it could not see is missing", () => {
     const diff = [
       "diff --git a/old.txt b/old.txt",
       "deleted file mode 100644",
@@ -113,7 +190,10 @@ describe("scanDiff", () => {
       "Binary files a/logo.png and b/logo.png differ",
       "",
     ].join("\n");
-    assert.deepEqual(scanDiff(diff, EMPTY_ALLOW_LIST), { findings: [], suppressed: 0 });
+    const deletion = diff.split("\n").slice(0, 6).join("\n");
+    assert.deepEqual(scanDiff(deletion, EMPTY_ALLOW_LIST), { findings: [], suppressed: 0 });
+    const incomplete = { findings: [], suppressed: 0, incomplete: true };
+    assert.deepEqual(scanDiff(diff, EMPTY_ALLOW_LIST), incomplete);
   });
 });
 
@@ -172,5 +252,50 @@ describe("findings never carry the value", () => {
       }
       assert.equal(fromFile.findings[0]?.line, 2);
     }
+  });
+});
+
+describe("a history", () => {
+  const first = "a".repeat(40);
+  const second = "b".repeat(40);
+  const secret = SAMPLES[1]?.line ?? "";
+
+  it("names the commit of each finding, and a line in a file cannot forge one", () => {
+    const history = [
+      `commit ${first}\n\n${diffAdding("src/a.ts", [`commit ${second}`, secret])}`,
+      `commit ${second}\n\n${diffAdding("src/a.ts", ["clean"])}`,
+    ].join("\n");
+    for (const text of [history, history.replaceAll("\n", "\r\n")]) {
+      const { findings, incomplete } = scanDiff(text, EMPTY_ALLOW_LIST);
+      assert.deepEqual(findings, [
+        { ruleId: "github-token", path: "src/a.ts", line: 2, origin: "added", commit: first },
+      ]);
+      assert.equal(incomplete, undefined);
+      assert.match(findings.map(describeFinding).join(), /\(commit a{12}\)$/u);
+    }
+  });
+
+  it("is incomplete when it is cut off or git left a file's content out", () => {
+    const whole = diffAdding("src/a.ts", ["one", "two", "three"]);
+    assert.equal(scanDiff(whole, EMPTY_ALLOW_LIST).incomplete, undefined);
+    const cut = whole.split("\n").slice(0, -2).join("\n");
+    const binary = "diff --git a/x.bin b/x.bin\nBinary files /dev/null and b/x.bin differ\n";
+    const patch = "diff --git a/x.bin b/x.bin\nGIT binary patch\nliteral 3\n";
+    const combined = "diff --cc a.ts\n--- a/a.ts\n+++ b/a.ts\n@@@ -1,1 -1,1 +1,1 @@@\n";
+    const header = whole.slice(0, whole.indexOf(" @@"));
+    for (const text of [cut, header, combined, whole + binary, whole + patch]) {
+      assert.equal(scanDiff(text, EMPTY_ALLOW_LIST).incomplete, true);
+    }
+  });
+
+  it("does not take the words of a binary notice inside a file for the notice", () => {
+    const text = diffAdding("notes.md", ["Binary files a and b differ"]);
+    assert.equal(scanDiff(text, EMPTY_ALLOW_LIST).incomplete, undefined);
+  });
+
+  it("stays incomplete when results are merged", () => {
+    const clean = scanDiff("", EMPTY_ALLOW_LIST);
+    assert.equal(mergeScanResults([clean, { ...clean, incomplete: true }]).incomplete, true);
+    assert.equal(mergeScanResults([clean, clean]).incomplete, undefined);
   });
 });

@@ -34,31 +34,31 @@ function countOf(value: JsonValue | undefined): number | null {
 
 function repoLimitsOf(value: JsonValue | undefined): RepoClaimLimits | null {
   const object = objectOf(value);
-  const agent = countOf(object?.["agent"]);
+  const heavy = countOf(object?.["heavy"]);
   const sync = countOf(object?.["sync"]);
-  return agent === null || sync === null ? null : { agent, sync };
+  return heavy === null || sync === null ? null : { heavy, sync };
 }
 
 /** The limits a stored value holds, or null when any part of it is missing or malformed. Pure. */
 export function parseClaimLimits(value: JsonValue | null): ClaimLimits | null {
   const object = objectOf(value ?? undefined);
-  const agentTotal = countOf(object?.["agentTotal"]);
+  const heavyTotal = countOf(object?.["heavyTotal"]);
   const defaultRepo = repoLimitsOf(object?.["defaultRepo"]);
   const repos = objectOf(object?.["perRepo"]);
-  if (agentTotal === null || defaultRepo === null || repos === null) return null;
+  if (heavyTotal === null || defaultRepo === null || repos === null) return null;
   const perRepo: [string, RepoClaimLimits][] = [];
   for (const [repo, entry] of Object.entries(repos)) {
     const limits = repoLimitsOf(entry);
     if (limits === null) return null;
     perRepo.push([repo, limits]);
   }
-  return { agentTotal, defaultRepo, perRepo: Object.fromEntries(perRepo) };
+  return { heavyTotal, defaultRepo, perRepo: Object.fromEntries(perRepo) };
 }
 
 /** True when `configured` changes a value that is already stored, not when it only adds repositories. */
 function replaces(before: ClaimLimits, configured: ClaimLimits): boolean {
   return (
-    before.agentTotal !== configured.agentTotal ||
+    before.heavyTotal !== configured.heavyTotal ||
     !isDeepStrictEqual(before.defaultRepo, configured.defaultRepo) ||
     Object.entries(configured.perRepo).some(([repo, limits]) => {
       const stored = before.perRepo[repo];
@@ -98,7 +98,7 @@ export async function shareClaimLimits(
     const perRepo = { ...before?.perRepo, ...configured.perRepo };
     if (!isDeepStrictEqual(before, { ...configured, perRepo })) {
       const value = {
-        agentTotal: configured.agentTotal,
+        heavyTotal: configured.heavyTotal,
         defaultRepo: { ...configured.defaultRepo },
         perRepo: Object.fromEntries(
           Object.entries(perRepo).map(([repo, limits]) => [repo, { ...limits }]),

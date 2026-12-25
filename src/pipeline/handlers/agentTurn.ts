@@ -3,12 +3,17 @@
  * run, settle. Shared by every handler that calls a model, so no run can be
  * started without a row and a reservation, and none ends without a settle.
  */
-import type { BudgetStatus, Logger } from "../../core/types.js";
-import { RunnersPausedError, TransientError } from "../../core/types.js";
+import type { BreakerRecord, BudgetStatus, Logger, NewAgentRun } from "../../core/types.js";
+import { AccountBusyError, RunnersPausedError, TransientError } from "../../core/types.js";
 import { assignFromStore, assignmentLogEvent } from "../../runners/assignment.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
 import { enforcementTable, trustedRepoConfigTable } from "../../runners/registry.js";
-import type { CapabilityProfile, RunResult, Runner } from "../../runners/types.js";
+import type {
+  AssignmentDecision,
+  CapabilityProfile,
+  RunResult,
+  Runner,
+} from "../../runners/types.js";
 import type { AgentStepDeps, RoleSettings } from "./ports.js";
 
 /** What a turn runs with. Everything is decided by the host before the model is called. */
@@ -28,8 +33,32 @@ export interface TurnInput {
    * the checkout away from it.
    */
   readonly repoConfigTrusted: boolean;
+  /** Runners that may not take the turn, failover included: those that wrote the change under review. */
+  readonly exclude?: readonly string[];
+  /** When no other runner can run now, one of `exclude` takes the turn after all. */
+  readonly excludeIsPreference?: boolean;
+  /** Called before the job goes back to waiting for a pause only a person can end. */
+  readonly onHeld?: (held: readonly BreakerRecord[]) => Promise<void>;
+  /** When the job was made: the longer it waits for a free account, the less often it looks. */
+  readonly queuedAt?: Date;
   readonly now: Date;
   readonly log: Logger;
+}
+
+/** The first and the last time between two looks at an account without a free place. */
+const BUSY_LOOK_MS = { first: 30_000, last: 10 * 60_000 } as const;
+
+/**
+ * When a job looks again for a free place. Pure.
+ *
+ * It waits a tenth of the time it has waited already, so that a short run is
+ * followed at once and a day of waiting stays below the default number of
+ * deferrals (`jobs.max_deferrals`).
+ */
+export function busyRetryAt(now: Date, queuedAt: Date = now): Date {
+  const tenth = (now.getTime() - queuedAt.getTime()) / 10;
+  const { first, last } = BUSY_LOOK_MS;
+  return new Date(now.getTime() + Math.min(Math.max(tenth, first), last));
 }
 
 /** A run that may start: its row exists and its budget is reserved. */
@@ -59,7 +88,15 @@ export interface TurnRun {
 
 type TurnDeps = Pick<
   AgentStepDeps,
-  "breakers" | "runners" | "runnerAuth" | "runs" | "budget" | "agents" | "onExhaustion" | "hostName"
+  | "breakers"
+  | "runners"
+  | "runnerAuth"
+  | "accountOf"
+  | "runs"
+  | "budget"
+  | "agents"
+  | "onExhaustion"
+  | "hostName"
 >;
 
 /**
@@ -67,7 +104,13 @@ type TurnDeps = Pick<
  *
  * Invariants:
  * - A paused role is "not now": it throws `RunnersPausedError`, so the job
- *   is re-queued without spending an attempt and without a notice.
+ *   is re-queued without spending an attempt. When no pause ends by itself
+ *   (none has an end, or the time of its probe went by), `onHeld` is called
+ *   first, so somebody is told.
+ * - An agent whose account has no free place does not run. The job waits
+ *   (`AccountBusyError`, no attempt spent, nobody told: the place becomes free
+ *   by itself), or, where the operator chose it, the failover agent runs. It
+ *   is never a reason to let the author of a change review it.
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
  * - Nothing is reserved when a budget would be exceeded.
@@ -76,9 +119,68 @@ export async function openTicket(
   deps: TurnDeps,
   input: TurnInput,
 ): Promise<Ticket | TicketRefusal> {
-  const { settings, role, threadKey, repo } = input;
-  const decision = await assignFromStore(deps.breakers, { threadKey, repo }, input.now, {
-    assignment: settings.assignment,
+  const { role, threadKey, repo } = input;
+  /** Agents found without a free place in this call. */
+  const busy: string[] = [];
+  for (;;) {
+    const decision = await decide(deps, input, busy);
+    if (decision.kind === "halt") return decision;
+    const runner = deps.runners.get(decision.runnerId);
+    if (runner === undefined) {
+      return {
+        kind: "halt",
+        reason: `Runner ${decision.runnerId} is assigned but not configured.`,
+      };
+    }
+    const model = decision.model ?? runner.defaults.model;
+    const run: NewAgentRun = {
+      ...{ jobId: input.jobId, threadKey, role, runner: runner.id, model: model ?? null },
+      ...{ host: deps.hostName, resultPath: null, transcriptPath: null },
+    };
+    const account = deps.accountOf(runner.id);
+    const row =
+      account === null ? await deps.runs.start(run) : await deps.runs.startWithin(run, account);
+    if (row === null) {
+      busy.push(runner.id);
+      const name = account?.account ?? "";
+      input.log.event("assignment.account-busy", { role, runner: runner.id, account: name });
+      if (account?.whenBusy === "failover") continue;
+      throw accountBusy(input, busy);
+    }
+    const reserved = await deps.budget.reserve(
+      { runId: row.id, threadKey, repo, runner: runner.id },
+      input.settings.estimate,
+    );
+    if (!reserved.ok) {
+      await deps.runs.finish(row.id, { state: "exited", exitCode: null, failure: "budget" });
+      return { kind: "budget", status: reserved.status };
+    }
+    return {
+      runId: row.id,
+      reservationId: reserved.reservation.id,
+      runner,
+      ...(model === undefined ? {} : { model }),
+      ...(decision.effort === undefined ? {} : { effort: decision.effort }),
+    };
+  }
+}
+
+function accountBusy(input: TurnInput, busy: readonly string[]): AccountBusyError {
+  return new AccountBusyError(
+    `the sign-in of ${busy.join(", ")} is in use by other runs`,
+    busyRetryAt(input.now, input.queuedAt),
+  );
+}
+
+/** Which agent runs, with the agents in `busy` passed over. Throws when none can run now. */
+async function decide(
+  deps: TurnDeps,
+  input: TurnInput,
+  busy: readonly string[],
+): Promise<Exclude<AssignmentDecision, { kind: "paused" }>> {
+  const { role, threadKey, repo, exclude = [] } = input;
+  const candidates = {
+    assignment: input.settings.assignment,
     round: input.round,
     enforcement: enforcementTable(deps.runners, input.profile),
     requiresTrustedRepoConfig: trustedRepoConfigTable(
@@ -86,41 +188,31 @@ export async function openTicket(
       (id) => deps.runnerAuth(id).mode,
     ),
     repoConfigTrusted: input.repoConfigTrusted,
+    busy,
+  };
+  const subject = { threadKey, repo };
+  let decision = await assignFromStore(deps.breakers, subject, input.now, {
+    ...candidates,
+    exclude,
   });
+  // The place of a busy agent becomes free by itself, so an excluded agent does not stand in for it.
+  if (decision.kind !== "run" && busy.length > 0) throw accountBusy(input, busy);
+  if (decision.kind !== "run" && exclude.length > 0 && input.excludeIsPreference === true) {
+    decision = await assignFromStore(deps.breakers, subject, input.now, candidates);
+    if (decision.kind === "run") {
+      input.log.event("assignment.same-agent", { role, runner: decision.runnerId });
+    }
+  }
   const logged = assignmentLogEvent(role, decision);
   if (logged !== null) input.log.event(logged.event, logged.fields);
-  if (decision.kind === "paused") throw new RunnersPausedError(decision.reason, decision.retryAt);
-  if (decision.kind === "halt") return { kind: "halt", reason: decision.reason };
-  const runner = deps.runners.get(decision.runnerId);
-  if (runner === undefined) {
-    return { kind: "halt", reason: `Runner ${decision.runnerId} is assigned but not configured.` };
+  if (decision.kind === "paused") {
+    const { held, retryAt } = decision;
+    // A time that has passed and still pauses is a probe nobody made: it does not end by itself.
+    const ends = retryAt !== undefined && retryAt > input.now;
+    if (held !== undefined && !ends) await input.onHeld?.(held);
+    throw new RunnersPausedError(decision.reason, decision.retryAt);
   }
-  const model = decision.model ?? runner.defaults.model;
-  const row = await deps.runs.start({
-    jobId: input.jobId,
-    threadKey,
-    role,
-    runner: runner.id,
-    model: model ?? null,
-    host: deps.hostName,
-    resultPath: null,
-    transcriptPath: null,
-  });
-  const reserved = await deps.budget.reserve(
-    { runId: row.id, threadKey, repo, runner: runner.id },
-    settings.estimate,
-  );
-  if (!reserved.ok) {
-    await deps.runs.finish(row.id, { state: "exited", exitCode: null, failure: "budget" });
-    return { kind: "budget", status: reserved.status };
-  }
-  return {
-    runId: row.id,
-    reservationId: reserved.reservation.id,
-    runner,
-    ...(model === undefined ? {} : { model }),
-    ...(decision.effort === undefined ? {} : { effort: decision.effort }),
-  };
+  return decision;
 }
 
 /**
@@ -173,7 +265,17 @@ export async function runTicket(
 
 /** The result of running a prompt to an answer, across provider exhaustion. */
 export type TurnOutcome =
-  { readonly kind: "ran"; readonly ticket: Ticket; readonly result: RunResult } | TicketRefusal;
+  | {
+      readonly kind: "ran";
+      readonly ticket: Ticket;
+      readonly result: RunResult;
+      /**
+       * Every runner started for the turn, in order. After a failover the
+       * earlier ones may have changed the checkout too.
+       */
+      readonly started: readonly string[];
+    }
+  | TicketRefusal;
 
 /**
  * Runs a prompt, moving to a failover runner when a provider reports
@@ -193,9 +295,11 @@ export async function runTurn(
   first?: Ticket,
 ): Promise<TurnOutcome> {
   let ticket: Ticket | TicketRefusal | undefined = first;
+  const started: string[] = [];
   for (let tries = 0; tries <= deps.runners.ids().length; tries += 1) {
     ticket ??= await openTicket(deps, input);
     if ("kind" in ticket) return ticket;
+    started.push(ticket.runner.id);
     const result = await runTicket(deps, input, ticket, run);
     const failure = result.failure;
     const event = result.ok
@@ -209,7 +313,7 @@ export async function runTurn(
     if (!result.ok && (failure.class === "capacity" || failure.class === "launch")) {
       throw new TransientError(`the agent could not run (${failure.class})`);
     }
-    return { kind: "ran", ticket, result };
+    return { kind: "ran", ticket, result, started };
   }
   throw new RunnersPausedError("every runner for the role reported exhaustion");
 }

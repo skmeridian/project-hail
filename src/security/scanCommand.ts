@@ -103,7 +103,7 @@ export function runSecretScan(argv: readonly string[], source: ScanSource): Scan
     return { exitCode: 2, output: [`secret scan could not run: ${message}`] };
   }
 
-  const summary = `secret scan (${scope}): ${String(result.findings.length)} finding(s), ${String(result.suppressed)} allow-listed`;
+  const summary = `secret scan (${scope}): ${String(result.findings.length)} finding(s), ${String(result.suppressed)} allow-listed${result.incomplete === true ? "; content git calls binary was not scanned" : ""}`;
   if (result.findings.length === 0) return { exitCode: 0, output: [summary] };
   return {
     exitCode: 1,

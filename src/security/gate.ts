@@ -38,7 +38,10 @@ export interface SecurityGateInput {
   readonly riskyChanges: SecurityReadable<{
     readonly head: string;
     readonly changes: readonly RiskyChange[];
-    /** A human (not the bot, not an agent) approved exactly this head. */
+    /**
+     * A person who may approve a merge approved exactly this head. The host takes it from the
+     * policy module's `humanApprovalsAtHead`: anybody else's approval counts for nothing.
+     */
     readonly humanApprovedHead: boolean;
   }>;
 }
@@ -94,6 +97,13 @@ export const secretsClean: SecurityPredicate = {
   recheckAtMerge: true,
   check: (input) =>
     guard("secrets-clean", input.head, input.secretScan, ({ result }) => {
+      if (result.findings.length === 0 && result.incomplete === true) {
+        return {
+          reason: "secret-scan-incomplete",
+          message: "The secret scan could not read all of the change.",
+          stop: "refuse",
+        };
+      }
       if (result.findings.length === 0) return "pass";
       const rules = [...new Set(result.findings.map((finding) => finding.ruleId))].sort();
       return {
@@ -174,11 +184,18 @@ export function safePath(path: string): string {
   return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
 }
 
-function safeLine(finding: SecretFinding): string {
+function safeLine(finding: Omit<SecretFinding, "origin">): string {
   return describeFinding({ ...finding, path: safePath(finding.path) });
 }
 
 const MAX_LISTED = 20;
+
+/** The findings as lines for a notice: file, line and rule, never a value. At most 20, then how many more. */
+export function listFindings(findings: readonly Omit<SecretFinding, "origin">[]): string[] {
+  const listed = findings.slice(0, MAX_LISTED).map((finding) => `- ${safeLine(finding)}`);
+  const more = findings.length - listed.length;
+  return more > 0 ? [...listed, `- and ${String(more)} more`] : listed;
+}
 
 /** The decision on pushing an agent's commits. */
 export type PushDecision =
@@ -186,7 +203,7 @@ export type PushDecision =
   | {
       readonly push: false;
       /** Stable code for the single notice. */
-      readonly reason: "secrets-in-commit";
+      readonly reason: "secrets-in-commit" | "scan-incomplete";
       readonly what: string;
       readonly why: string;
       readonly actions: readonly string[];
@@ -194,22 +211,31 @@ export type PushDecision =
 
 /**
  * Decides whether commits an agent made may be pushed, from a scan of the
- * diff that would be pushed. Any finding refuses the push: nothing leaves
- * the host. The refusal carries the text of ONE notice that lists file, line
+ * commits that would be pushed. Any finding refuses the push, and so does a
+ * scan that did not see all of the change: nothing leaves the host. The refusal carries the text of ONE notice that lists file, line
  * and rule id for each finding and never a value.
  */
 export function decidePush(scan: SecretScanResult): PushDecision {
+  if (scan.findings.length === 0 && scan.incomplete === true) {
+    return {
+      push: false,
+      reason: "scan-incomplete",
+      what: "The fix was not pushed.",
+      why: "The secret scan could not read all of the change, so nothing shows that it holds no secret.",
+      actions: [
+        "Nothing was pushed.",
+        "Look for a very large or binary file in the change, and make the fix by hand if it is needed.",
+      ],
+    };
+  }
   if (scan.findings.length === 0) return { push: true };
-  const listed = scan.findings.slice(0, MAX_LISTED).map(safeLine);
-  const more = scan.findings.length - listed.length;
   return {
     push: false,
     reason: "secrets-in-commit",
     what: "The fix was not pushed.",
     why: [
-      `The secret scan found ${plural(scan.findings.length, "possible secret")} in the commits an agent produced:`,
-      ...listed.map((line) => `- ${line}`),
-      ...(more > 0 ? [`- and ${String(more)} more`] : []),
+      `The secret scan has ${plural(scan.findings.length, "finding")} in the commits an agent produced:`,
+      ...listFindings(scan.findings),
     ].join("\n"),
     actions: [
       "Nothing was pushed and the commits were discarded on the host.",

@@ -13,6 +13,19 @@ import {
   tag,
   text,
 } from "./primitives.js";
+import { fillHead } from "../../util/headPlaceholder.js";
+import { isLineAnchored } from "../../util/lineAnchor.js";
+import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
+
+/**
+ * `require`: never the same agent. `prefer`: another agent when one can run
+ * now, else the same one. `off`: no rule. The older booleans still read:
+ * `true` as `require`, `false` as `off`.
+ */
+const distinctFromFixer = z.union([
+  z.enum(["require", "prefer", "off"]),
+  z.boolean().transform((value): "require" | "off" => (value ? "require" : "off")),
+]);
 
 /**
  * Who is trusted. `maintainers` has no default on purpose: Hail refuses to
@@ -78,6 +91,19 @@ export const markers = z
   })
   .prefault({});
 
+/**
+ * Who is mentioned when Hail stops and needs an answer. Nobody by default.
+ * Names are written without the `@`; which form fits depends on the
+ * repository's code host (`src/util/mentions.ts`).
+ */
+export const mentions = z
+  .strictObject({
+    people: z.array(text).max(10).default([]),
+    /** Teams, or groups on GitLab. Only where the code host has a way to mention one. */
+    teams: z.array(text).max(10).default([]),
+  })
+  .prefault({});
+
 /** Severities a finding may carry. Mirrors `Severity` in the pipeline contract. */
 export const SEVERITIES = ["BLOCKER", "MAJOR", "MINOR"] as const;
 
@@ -114,8 +140,8 @@ export const review = z
     categories: z.array(id).min(1).default(["security", "data-loss", "correctness", "ci-gate"]),
     /** When every changed file matches, no model is called and the review passes by rule. */
     skip_paths: globs.default([]),
-    /** The reviewer may not be the agent that wrote the change under review. */
-    distinct_from_fixer: z.boolean().default(true),
+    /** Whether the reviewer may be the agent that wrote the change under review. */
+    distinct_from_fixer: distinctFromFixer.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
   })
@@ -131,12 +157,81 @@ export const fix = z
     verify_checks: z.boolean().default(true),
     /** Paths a fixer commit may never touch; a commit that does is not pushed. */
     protected_paths: globs.default([]),
-    /** Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides. */
-    test_paths: globs.default([]),
+    /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
+    test_paths: globs.default([...DEFAULT_TEST_PATHS]),
+    /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
+    harness_paths: globs.default([...DEFAULT_HARNESS_PATHS]),
+    /** Lets the fixer do what normally needs a human: change `harness_paths`, or what an existing test expects. */
+    allow: z.array(z.enum(["harness-changes", "test-changes"])).default([]),
     /** Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. */
     max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })
   .prefault({});
+
+/**
+ * Who reported a check, as the forge adapters write it (`CheckRun.sourceId`):
+ * `app:<id>`, `app:<id>:workflow:<path>` for a check of a workflow file, or
+ * `user:<id>` for a status an account posted. Always the stable id: anyone
+ * can report a check under any name.
+ */
+const checkSource = z
+  .string()
+  .regex(
+    /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u,
+    "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
+  );
+
+/**
+ * The comment that asks a reviewer. A bare mention is refused: some services
+ * take it as a request to change code, not to review it, so the comment must
+ * say what is wanted. `{head}` and punctuation are not a command.
+ */
+const summonComment = z
+  .string()
+  .min(1)
+  .refine((comment) => {
+    const words = fillHead(comment, " ").split(/\s+/u);
+    const command = words.some((word) => !word.startsWith("@") && /[\p{L}\p{N}]/u.test(word));
+    return command || !words.some((word) => word.startsWith("@"));
+  }, "only mentions an account and names no command: some services take a bare mention as a request to change code. Add the maker's review command after it");
+
+const BARE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+/** Whether the source is valid; `pattern` reports one that is not. */
+function compiles(source: string): boolean {
+  try {
+    new RegExp(source, "u");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How many capture groups a valid regular expression has. */
+const groupsIn = (source: string): number =>
+  (new RegExp(`${source}|`, "u").exec("")?.length ?? 1) - 1;
+
+/**
+ * Where a reviewer names the commit it reviewed. The capture group is what is
+ * compared with the head, so there is exactly one. The pattern must hold some
+ * of the reviewer's own wording: one that matches a bare commit id would take
+ * any link or number in an answer for the reviewed commit. It holds only from
+ * the start of a line, so the same words inside other text do not count.
+ */
+const commitPattern = pattern
+  .refine((source) => source.length <= 500, "must be at most 500 characters")
+  .refine(
+    (source) => !compiles(source) || groupsIn(source) === 1,
+    "must have exactly one capture group, around the commit id; write other groups as (?:...)",
+  )
+  .refine(
+    (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,40})",
+  )
+  .refine(
+    (source) => !compiles(source) || isLineAnchored(source),
+    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then at least one whole word of the reviewer's own (a space, a mark or \\b after it), with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...); the words and the commit have to stand on one line",
+  );
 
 const reviewerPolicy = {
   /** Requests per head before the host stops with one notice. */
@@ -146,7 +241,10 @@ const reviewerPolicy = {
   summon_identity: z.enum(["bot", "operator"]).default("bot"),
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
-  /** Accept an approval that names no commit when it came after the head was pushed. Weaker, so opt-in. */
+  /**
+   * Meant to accept an approval that names no commit when it came after the head was pushed.
+   * Without effect until an adapter reports when a pull request last came to its head.
+   */
   allow_time_bound_approval: z.boolean().default(false),
 };
 
@@ -160,11 +258,19 @@ export const reviewer = z.discriminatedUnion("type", [
     type: z.literal("comment-pattern"),
     /** The reviewer's accounts, by stable id. A verdict is trusted by account identity, never by login. */
     accounts: z.array(account).min(1),
-    approve_pattern: pattern,
+    /** Wording that means "no findings". Omitted: this reviewer can raise findings but never approve. */
+    approve_pattern: pattern.optional(),
+    /**
+     * The reviewer's own words around the commit it reviewed, with the commit as the one capture
+     * group. Omitted: a written approval names no commit, and a finding always stands.
+     */
+    commit_pattern: commitPattern.optional(),
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
     /** The comment that asks for a review. `{head}` is replaced by the commit id. */
-    summon_comment: z.string().min(1).optional(),
+    summon_comment: summonComment.optional(),
+    /** `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction. */
+    summon_marker: z.enum(["hidden", "none"]).default("hidden"),
     ...reviewerPolicy,
   }),
   z.strictObject({
@@ -175,7 +281,10 @@ export const reviewer = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("status-check"),
+    /** The exact name of the check. */
     check: text,
+    /** Who must have reported it. The same name from any other producer is ignored. */
+    source: checkSource,
     ...reviewerPolicy,
   }),
 ]);

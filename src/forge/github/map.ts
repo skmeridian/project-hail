@@ -17,12 +17,23 @@ const WHAT = "GitHub response";
 export const GHOST_LOGIN = "ghost";
 
 /**
- * A REST `user` object, with its stable account id. A null user (deleted
- * account) becomes the ghost account, which no allowlist contains.
+ * The account id of github.com's placeholder for deleted accounts. It is told
+ * by its id, because a login proves nothing. Another GitHub instance may use
+ * another id; there the placeholder is an ordinary account without a role.
+ */
+const GHOST_ID = 10137;
+
+/**
+ * A REST `user` object, with its stable account id. A deleted account, sent
+ * as null or as GitHub's placeholder, becomes the ghost account.
+ *
+ * Invariant: the ghost account has no id, so two deleted accounts are never
+ * taken for one person and no rule about an account id matches it.
  */
 export function restActor(user: unknown): Actor {
   if (!isRecord(user)) return { login: GHOST_LOGIN };
   const id = optInt(user, "id", WHAT);
+  if (id === GHOST_ID) return { login: GHOST_LOGIN };
   return withoutUndefined<Actor>({
     login: reqString(user, "login", WHAT),
     id: id === undefined ? undefined : String(id),
@@ -39,7 +50,8 @@ export const ACTOR_FIELDS = `__typename login
   ... on Organization { databaseId } ... on Mannequin { databaseId }`;
 
 /**
- * A GraphQL `Actor` selected with {@link ACTOR_FIELDS}, or null when absent.
+ * A GraphQL `Actor` selected with {@link ACTOR_FIELDS}, or null when absent
+ * or GitHub's placeholder for a deleted account.
  * `databaseId` is the same account id REST reports as `id`.
  *
  * GraphQL reports an App account as `name` while REST and webhooks report
@@ -52,6 +64,7 @@ export function graphqlActor(node: unknown): Actor | null {
   const login = reqString(node, "login", WHAT);
   const isBot = node["__typename"] === "Bot";
   const id = optInt(node, "databaseId", WHAT);
+  if (id === GHOST_ID) return null;
   return withoutUndefined<Actor>({
     login: isBot && !login.endsWith("[bot]") ? `${login}[bot]` : login,
     id: id === undefined ? undefined : String(id),
@@ -100,7 +113,7 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
       ? mergeMethod(reqString(autoMerge, "merge_method", WHAT))
       : undefined,
     maintainerCanModify: optBool(json, "maintainer_can_modify", WHAT),
-    // Neither is in the REST answer; `get` adds them from GraphQL.
+    // Neither is in the REST answer. `editHistory.bodyEditor` reads the editor when it is needed.
     inMergeQueue: undefined,
     bodyLastEditor: undefined,
   });
@@ -164,7 +177,8 @@ export function mapGraphqlComment(node: unknown): Comment {
     body: reqString(node, "body", WHAT),
     createdAt: reqString(node, "createdAt", WHAT),
     updatedAt: reqString(node, "updatedAt", WHAT),
-    edited: editor !== null || optString(node, "lastEditedAt", WHAT) !== undefined,
+    // Asked of the field itself: a deleted editor has no account and still edited.
+    edited: isRecord(at(node, "editor")) || optString(node, "lastEditedAt", WHAT) !== undefined,
     lastEditor: editor,
     minimized: at(node, "isMinimized") === true,
   };
@@ -199,7 +213,8 @@ export function mapReview(json: unknown): Review {
   });
 }
 
-function checkStatus(value: string): CheckStatus {
+/** Maps the status of a check run or workflow run. */
+export function checkStatus(value: string): CheckStatus {
   if (value === "completed") return "completed";
   if (value === "in_progress") return "in_progress";
   // queued, waiting, requested, pending: accepted but not started.
@@ -216,7 +231,8 @@ const CONCLUSIONS = [
   "action_required",
 ] as const;
 
-function conclusion(value: string | undefined): CheckConclusion {
+/** Maps the conclusion of a check run or workflow run; anything not known is `unknown`, never success. */
+export function conclusion(value: string | undefined): CheckConclusion {
   // A run that failed to start is a failure, not an unknown.
   if (value === "startup_failure") return "failure";
   // `stale`, a missing conclusion and anything new are all "unknown", which is never success.

@@ -84,7 +84,7 @@ export function assign(input: AssignmentInput): AssignmentDecision {
     );
   };
   const usable = (runner: string): boolean => enforced(runner) && !needsTrust(runner);
-  const allowed = (runner: string): boolean => runner !== input.exclude;
+  const allowed = (runner: string): boolean => input.exclude?.includes(runner) !== true;
 
   const preferred = preferenceOrder(assignment, input.round);
   const configuredFirst = preferred[0];
@@ -115,15 +115,28 @@ export function assign(input: AssignmentInput): AssignmentDecision {
       assignment.minEnforcement === undefined
         ? `offers the "${assignment.profile}" profile`
         : `enforces the "${assignment.profile}" profile at "${assignment.minEnforcement}" or stronger`;
-    const excluded = input.exclude === undefined ? "" : ` (excluding "${input.exclude}")`;
+    const authors = [...new Set([...preferred, ...assignment.failover])].filter(
+      (runner) => !allowed(runner) && usable(runner),
+    );
+    if (authors.length > 0) {
+      const names = authors.map((runner) => `"${runner}"`).join(", ");
+      return {
+        kind: "halt",
+        reason:
+          `Every agent that could take role "${role}" wrote the change under review (${names}). ` +
+          'Add another agent to the role\'s "agents" or "failover" list, or set ' +
+          "review.distinct_from_fixer to prefer to accept a review by the change's own author then.",
+      };
+    }
     return {
       kind: "halt",
-      reason: `No configured runner${excluded} ${need} for role "${role}".`,
+      reason: `No configured runner ${need} for role "${role}".`,
     };
   }
 
   const blocked: Breaker[] = [];
   for (const runner of candidates) {
+    if (input.busy?.includes(runner) === true) continue;
     const pause = pauseFor(breakers, runner);
     if (pause !== undefined) {
       blocked.push(pause);
@@ -142,6 +155,9 @@ export function assign(input: AssignmentInput): AssignmentDecision {
     };
   }
 
+  if (blocked.length === 0) {
+    return { kind: "paused", reason: `Every sign-in for role "${role}" is in use.` };
+  }
   const wide = blocked.find((breaker) => breaker.scope !== "runner");
   const retryAt = earliest(wide === undefined ? blocked.map(retryTime) : [retryTime(wide)]);
   const what =
@@ -150,7 +166,12 @@ export function assign(input: AssignmentInput): AssignmentDecision {
           .map((breaker) => `${breaker.scopeId}: ${breaker.reason}`)
           .join(", ")}).`
       : `Agent work is paused at ${wide.scope} scope (${wide.reason}).`;
-  return { kind: "paused", reason: what, ...(retryAt === undefined ? {} : { retryAt }) };
+  return {
+    kind: "paused",
+    reason: what,
+    held: wide === undefined ? blocked : [wide],
+    ...(retryAt === undefined ? {} : { retryAt }),
+  };
 }
 
 /** Cheaper settings chosen by the exhaustion policy's `downgrade` action. */
