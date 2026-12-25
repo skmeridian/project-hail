@@ -249,19 +249,15 @@ export async function idle(
 }
 
 /**
- * Everything between a merge commit and its arrival on the code host.
- * `resolvedBy` names the agents that wrote part of it; none for a merge the
- * host made alone. `note` is for the status text of the new head.
+ * Whether this update may still be pushed, read again: consent, ownership,
+ * the head, holds, a stack and the merge queue. Null when it may. Asked right
+ * before the push, and before checks that run the code of the pull request.
  */
-export async function pushMerge(
+export async function noLongerWanted(
   update: Update,
   settings: SyncSettings,
-  checkout: Pick<SyncCheckout, "push">,
-  merged: { readonly baseSha: string; readonly head: string },
-  resolvedBy: readonly string[] = [],
-  note: string | null = null,
-): Promise<OutcomeWithFollowUps> {
-  const { kit, ctx, target, threadKey, headSha } = update;
+): Promise<OutcomeWithFollowUps | null> {
+  const { kit, ctx, target, headSha } = update;
   const { host, pr } = target;
   const withdrawn = await consentStop(kit, ctx, UPDATE_SKIPPED_EVENT, pr);
   if (withdrawn !== null) return withdrawn;
@@ -280,6 +276,26 @@ export async function pushMerge(
       return idle(update, settings, "in-merge-queue");
     }
   }
+  return null;
+}
+
+/**
+ * Everything between a merge commit and its arrival on the code host.
+ * `resolvedBy` names the agents that wrote part of it; none for a merge the
+ * host made alone. `note` is for the status text of the new head.
+ */
+export async function pushMerge(
+  update: Update,
+  settings: SyncSettings,
+  checkout: Pick<SyncCheckout, "push">,
+  merged: { readonly baseSha: string; readonly head: string },
+  resolvedBy: readonly string[] = [],
+  note: string | null = null,
+): Promise<OutcomeWithFollowUps> {
+  const { kit, ctx, target, threadKey, headSha } = update;
+  const { host, pr } = target;
+  const unwanted = await noLongerWanted(update, settings);
+  if (unwanted !== null) return unwanted;
 
   const live = target.mode === "live";
   const detail = {

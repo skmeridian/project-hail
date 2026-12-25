@@ -443,6 +443,91 @@ test("a second conflict in a file is said with the next review, and stops nothin
 const MONA = { id: "u-mona", login: "mona" };
 const hold = (w: World) => w.harness.holds.place(THREAD, "comment:1", "held by command", MONA);
 
+const FAILED = { kind: "failed", name: "unit-tests", output: "expected 2, got 3" } as const;
+
+test("the configured checks run on the merge a model had a part in, before the push", async () => {
+  const w = conflicting();
+  w.sync.checks = { kind: "passed" };
+  w.agents.script(settled);
+  assert.equal((await run(w)).reason, "branch-updated");
+  assert.deepEqual(w.sync.calls.slice(-3), ["conclude", `runChecks:${RESOLVED}`, "push:send"]);
+
+  // The host's own clean merge holds no words of a model.
+  const clean = conflicting();
+  clean.sync.merged = { kind: "merged", baseSha: BASE, head: CLEAN };
+  clean.sync.checks = FAILED;
+  assert.equal((await run(clean)).reason, "branch-updated");
+  assert.deepEqual(clean.sync.calls.slice(-2), ["mergeBase", "push:send"]);
+});
+
+test("a merge whose checks fail or cannot run is one notice, counted, and not pushed", async (t) => {
+  const unknown = (["not-started", "stopped", "setup-failed"] as const).map(
+    (why) => ["checks-not-run", { kind: "unknown", name: "install", why }] as const,
+  );
+  for (const [reason, checks] of [["check-failed", FAILED] as const, ...unknown]) {
+    for (const mode of ["live", "shadow"] as const) {
+      await t.test(`${"why" in checks ? checks.why : reason}, ${mode}`, async () => {
+        const w = conflicting();
+        w.harness.mode = mode;
+        const from = w.head();
+        w.sync.checks = checks;
+        w.agents.script(settled);
+        const outcome = await run(w);
+        assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+        const text = noticeText(outcome);
+        assert.match(text, new RegExp(`${reason}.*${checks.name}`, "u"));
+        assert.doesNotMatch(text, /expected 2/u, "no output in public text");
+        assert.equal(text.includes("Repair the command"), reason === "checks-not-run");
+        assert.deepEqual(pushes(w), []);
+        assert.deepEqual(counted(w), ["started"]);
+        assert.equal(w.head(), from);
+        assert.equal(w.sync.released, 1);
+
+        // A duplicate says the same and runs neither a model nor a check.
+        assert.deepEqual(notices(await run(w)), notices(outcome));
+        assert.equal(w.agents.calls.length, 1);
+        assert.equal(w.sync.calls.filter((call) => call.startsWith("runChecks")).length, 1);
+      });
+    }
+  }
+});
+
+test("consent, the head and holds are read again after the checks", async (t) => {
+  const changes = {
+    "consent withdrawn": (w: World) => {
+      w.revokeConsent();
+    },
+    "somebody pushed": (w: World) => {
+      w.host.pushHead(w.pr, "9".repeat(40));
+    },
+    "a hold in the description": (w: World) => {
+      w.host.editPr(w.pr, { body: '<!-- bot:hold-merge reason="later" -->' });
+    },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    await t.test(`${name} while they ran`, async () => {
+      const w = conflicting();
+      w.agents.script(settled);
+      w.sync.checks = () => {
+        change(w);
+        return { kind: "passed" };
+      };
+      await run(w);
+      assert.equal(w.sync.calls.at(-1), `runChecks:${RESOLVED}`);
+    });
+    await t.test(`${name} before: they do not run`, async () => {
+      const w = conflicting();
+      w.sync.checks = { kind: "passed" };
+      w.agents.script((runner, request) => {
+        change(w);
+        return settled(runner, request);
+      });
+      await run(w);
+      assert.equal(w.sync.calls.at(-1), "conclude");
+    });
+  }
+});
+
 test("a hold stops a resolution before the model starts, and before the push", async (t) => {
   await t.test("held before", async () => {
     const w = conflicting();

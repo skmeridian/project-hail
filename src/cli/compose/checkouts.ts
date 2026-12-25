@@ -6,6 +6,7 @@ import type { ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import type {
+  CheckRun,
   FixCheckout,
   FixCheckoutPort,
   FixPushOutcome,
@@ -216,6 +217,18 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     }
   };
 
+  /** Runs the operator's checks on `commit`, for the job of `request`. */
+  const runChecks = async (
+    { jobId, signal, onActivity }: Pick<CheckoutRequest, "jobId" | "signal" | "onActivity">,
+    workspace: Workspace,
+    commit: string,
+  ): Promise<CheckRun> => {
+    const { runFixChecks } = options;
+    if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
+    const more = onActivity === undefined ? {} : { onActivity };
+    return runFixChecks({ workspace, commit, jobId, signal, ...more });
+  };
+
   const syncCheckout = (
     request: Omit<CheckoutRequest, "profile">,
     lease: WorkspaceLease,
@@ -235,7 +248,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     }
     /** The fetched tip of the base branch, and the merge of it that is on the branch. */
     let theirs: string | null = null;
-    let merge: Pick<PushRequest, "mergedBase" | "regenerated"> | null = null;
+    let merge: Pick<PushRequest, "mergedBase" | "regenerated" | "commit"> | null = null;
     const fetched = (): string => {
       if (theirs === null) throw new Error("the base branch was not merged yet");
       return theirs;
@@ -265,9 +278,11 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         const mergedBase = fetched();
         const done = await hostGit.concludeMerge(workspace, mergedBase, how);
         if (done.kind === "unresolved") return done;
-        merge = { mergedBase, regenerated: done.regenerated };
+        // The checks run code of the pull request before the push: only the commit they saw is pushed.
+        merge = { mergedBase, regenerated: done.regenerated, commit: done.head };
         return { kind: "merged", head: done.head };
       },
+      runChecks: (commit) => runChecks(request, workspace, commit),
       push: async (mode) => {
         if (merge === null) throw new Error("there is no base merge to push");
         const outcome = await pushFrom(workspace, hostGit, mode, { ...merge, signal });
@@ -308,11 +323,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       runChecks: async (commit) => {
         // Nothing was committed, so nothing would be pushed.
         if (commit === workspace.headSha) return { kind: "none" };
-        const { jobId, onActivity } = request;
-        const more = onActivity === undefined ? {} : { onActivity };
-        const { runFixChecks } = options;
-        if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
-        return runFixChecks({ workspace, commit, jobId, signal, ...more });
+        return runChecks(request, workspace, commit);
       },
       push: async (mode, commit) => {
         if (mode === "send" && unpushed) {
