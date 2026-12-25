@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import type { Db } from "../../src/core/db.js";
+import { PgEffectLedger } from "../../src/core/effects.js";
+import { PgHoldStore } from "../../src/core/holds.js";
 import {
   OwnershipLostError,
   ownershipWriteFence,
@@ -22,7 +24,7 @@ const REPO = "https://forge.example#id:101";
 const KEY = "octo-org/widgets#1";
 const OTHER_KEY = "octo-org/gadgets#1";
 const HEAD = "a1b2c3d";
-const TABLES = ["thread", "thread_wait", "job"] as const;
+const TABLES = ["thread", "thread_wait", "job", "effect", "hold"] as const;
 const PAST = new Date(Date.now() - 60_000);
 const RESUME = { followUp: { kind: "run.merge", payload: {} } } as const;
 
@@ -50,6 +52,8 @@ function stores(fence: WriteFence) {
   return {
     threads: new PgThreadStore(strict, { fence }),
     waits: new PgWaitStore(strict, { fence }),
+    effects: new PgEffectLedger(strict, { fence }),
+    holds: new PgHoldStore(strict, { fence }),
   };
 }
 type Stores = ReturnType<typeof stores>;
@@ -63,6 +67,11 @@ interface Case {
 const thread = (s: Stores): Promise<unknown> => s.threads.ensure(KEY, "octo-org/widgets", 1);
 const parked = (s: Stores): Promise<unknown> =>
   s.waits.wait(KEY, HEAD, "checks-pending", ["checks"], undefined, RESUME);
+
+const ALICE = { id: "1001", login: "alice" };
+const EFFECT = [KEY, "comment.post", "k1"] as const;
+const reserved = (s: Stores): Promise<unknown> => s.effects.reserve(...EFFECT, HEAD);
+const held = (s: Stores): Promise<unknown> => s.holds.place(KEY, "h1", "freeze", ALICE);
 
 const CASES: Readonly<Record<string, Case>> = {
   "threads.ensure": { write: thread },
@@ -86,6 +95,17 @@ const CASES: Readonly<Record<string, Case>> = {
   "waits.wait": { write: parked },
   "waits.resume": { seed: parked, write: (s) => s.waits.resume(KEY, "checks", HEAD) },
   "waits.clear": { seed: parked, write: (s) => s.waits.clear(KEY) },
+  "effects.reserve": { write: reserved },
+  "effects.markAttempted": { seed: reserved, write: (s) => s.effects.markAttempted(...EFFECT) },
+  "effects.confirm": { seed: reserved, write: (s) => s.effects.confirm(...EFFECT) },
+  "effects.record": { write: (s) => s.effects.record(...EFFECT) },
+  "effects.release": { seed: reserved, write: (s) => s.effects.release(...EFFECT) },
+  "effects.clearHead": {
+    seed: reserved,
+    write: (s) => s.effects.clearHead(KEY, "comment.post", HEAD),
+  },
+  "holds.place": { write: held },
+  "holds.lift": { seed: held, write: (s) => s.holds.lift(KEY, "h1", ALICE) },
 };
 
 const seeding = unfenced("seeds a fence test");
@@ -160,6 +180,41 @@ describe("ownership fence: every store write", () => {
     await claimed;
     assert.deepEqual(order, ["write", "takeover"]);
     await assert.rejects(holding(old).threads.beginCycle(KEY, 1), OwnershipLostError);
+  });
+});
+
+describe("ownership fence: an outward write", () => {
+  it("is not sent by a stale owner", async () => {
+    await reset();
+    const old = await lease("hail-a");
+    await takeover("hail-b");
+    let sent = 0;
+    const send = (): Promise<void> => {
+      sent += 1;
+      return Promise.resolve();
+    };
+    await assert.rejects(holding(old).effects.once(...EFFECT, send), OwnershipLostError);
+    assert.equal(sent, 0);
+  });
+
+  it("sent just before a takeover stays attempted, and the new owner settles it by probing", async () => {
+    await reset();
+    const old = await lease("hail-a");
+    let next: OwnershipFence | undefined;
+    let sent = 0;
+    const send = async (): Promise<void> => {
+      sent += 1;
+      next = await takeover("hail-b");
+    };
+    await assert.rejects(holding(old).effects.once(...EFFECT, send), OwnershipLostError);
+    assert.ok(next);
+    const { effects } = holding(next);
+    assert.equal((await effects.get(...EFFECT))?.state, "attempted");
+    const settled = await effects.once(...EFFECT, send, {
+      probe: () => Promise.resolve({ happened: true }),
+    });
+    assert.deepEqual(settled, { ran: false, state: "confirmed" });
+    assert.equal(sent, 1);
   });
 });
 

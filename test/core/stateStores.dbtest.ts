@@ -67,7 +67,7 @@ effectLedgerSuite(
   async () => {
     await reset();
     return {
-      ledger: new PgEffectLedger(testDb.db, { staleReservationSeconds: STALE_SECONDS }),
+      ledger: new PgEffectLedger(testDb.db, { fence, staleReservationSeconds: STALE_SECONDS }),
       jobs: new PgJobStore(testDb.db, { onExhausted: stopNotice }),
       age: async (seconds: number) => {
         await testDb.db.query(
@@ -96,7 +96,7 @@ waitStoreSuite(
 
 holdStoreSuite("PgHoldStore", async () => {
   await reset();
-  return new PgHoldStore(testDb.db);
+  return new PgHoldStore(testDb.db, { fence });
 });
 
 describe("PgRetryBudgetStore: reset", () => {
@@ -120,7 +120,7 @@ describe("PgRetryBudgetStore: reset", () => {
 describe("PgHoldStore: stored text", () => {
   it("bounds the reason it stores", async () => {
     await reset();
-    const holds = new PgHoldStore(testDb.db);
+    const holds = new PgHoldStore(testDb.db, { fence });
     const placed = await holds.place("octo-org/widgets#1", "h1", "x".repeat(5_000), {
       id: "1001",
       login: "alice",
@@ -178,7 +178,7 @@ describe("PgThreadStore: a renamed repository", () => {
     await reset();
     const threads = new PgThreadStore(testDb.db, { fence });
     const waits = new PgWaitStore(testDb.db, { fence });
-    const holds = new PgHoldStore(testDb.db);
+    const holds = new PgHoldStore(testDb.db, { fence });
     const jobs = new PgJobStore(testDb.db, { onExhausted: stopNotice });
     const budget = new PgRetryBudgetStore(testDb.db);
     const oldKey = "octo-org/widgets#7";
