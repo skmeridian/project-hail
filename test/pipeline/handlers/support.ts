@@ -29,6 +29,8 @@ export interface WorldOptions extends AgentFakeOptions {
   readonly markerNamespace?: string | null;
   /** The check Hail publishes for its reviews; none unless stated. */
   readonly reviewCheck?: string;
+  /** Whom a notice mentions; nobody unless stated. */
+  readonly mentions?: { readonly people: readonly string[]; readonly teams: readonly string[] };
 }
 
 /** Builds the harness with pull request 7 by a trusted author, opted in by a maintainer. */
@@ -42,6 +44,7 @@ export function world(options: WorldOptions = {}) {
         ? {}
         : { markerNamespace: options.markerNamespace }),
       ...(options.reviewCheck === undefined ? {} : { reviewCheck: options.reviewCheck }),
+      ...(options.mentions === undefined ? {} : { mentions: options.mentions }),
     },
   });
   const { host, clock, log, agent } = harness;

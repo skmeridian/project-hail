@@ -2,7 +2,7 @@ import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
 import { holdMarks } from "../util/holdTag.js";
 import type { HoldMark } from "../util/holdTag.js";
-import { INSTRUCTION_PREFIX, mentionsTag, scanProse } from "../util/tags.js";
+import { INSTRUCTION_PREFIX, mentionsTag, scanProse, surelyBegins } from "../util/tags.js";
 
 import type { BodyTrust, IgnoredSpecLines } from "./types.js";
 
@@ -146,6 +146,7 @@ export interface BodyProvenance {
  */
 function instructionLines(text: string): string[] {
   return scanProse(text)
+    .filter(surelyBegins)
     .filter((line) => !line.inert)
     .map((line) => line.text);
 }
