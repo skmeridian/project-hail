@@ -78,6 +78,31 @@ describe("statusOf", () => {
     assert.deepEqual(short({ closedAt: ago(3) }), ["closed", "nobody", "fact", 3]);
   });
 
+  it("takes a stop as over once a step was asked for after it", () => {
+    const stop = { reason: "limit-pr-max-files", at: ago(90) };
+    const queued = (kind: string, since: Date) =>
+      short({ stop, job: job({ kind, claimed: false, since, dueAt: ago(1) }) })[0];
+    assert.equal(queued("run.fixer", ago(2)), "queued", "bot:fix leaves the stop standing");
+    assert.equal(queued("run.merge", ago(200)), "needs-you", "a look that was planned before it");
+    assert.equal(queued("pr.labeled", ago(2)), "needs-you", "an event may lead to nothing");
+    assert.equal(queued("run.notice", ago(2)), "needs-you");
+    assert.equal(short({ stop, job: job({ kind: "run.cleanup-workspace" }) })[0], "needs-you");
+  });
+
+  it("names a notice or a cleanup only when there is nothing else", () => {
+    const notice = job({ kind: "run.notice", claimed: false, dueAt: ago(1) });
+    const wait = { reason: "external-pending", since: ago(30), until: ago(-30) };
+    const all = { shadow: true, job: notice };
+    assert.equal(short({ ...all, wait })[0], "waiting");
+    assert.equal(short({ ...all, decision: decision("would-merge") })[0], "ready");
+    assert.equal(
+      short({ ...all, wait: { ...wait, until: ago(20) } })[0],
+      "queued",
+      "it ends the wait",
+    );
+    assert.equal(statusOf(facts(all), NOW).cause, "Next is posting a notice.");
+  });
+
   it("tells what is stuck for certain from what only looks so", () => {
     const over = { reason: "external-pending", since: ago(90), until: ago(20) };
     assert.deepEqual(short({}).slice(0, 3), ["stuck", "maintainer", "fact"], "nothing is planned");

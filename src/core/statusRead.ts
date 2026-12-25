@@ -1,5 +1,5 @@
 import type { Db } from "./db.js";
-import { STATUS_STATES, statusOf } from "./status.js";
+import { HOUSEKEEPING, STATUS_STATES, statusOf } from "./status.js";
 import type { Status, StatusFacts, StatusState } from "./status.js";
 
 /** The kinds of the pipeline's effects that a status rests on. Given by the caller, because core does not know them. */
@@ -62,8 +62,9 @@ const MERGED = `${FOR_REAL} AND e.kind = $5 AND e.detail->>'state' = 'merged'`;
 
 /**
  * One row per pull request. `$1` repositories, `$2` thread key, `$3` most
- * rows, `$4` to `$7` {@link StatusEffects}, `$8` one repository. The names in the JSON are those
- * of {@link StatusFacts}; its times are told by {@link DATES}.
+ * rows, `$4` to `$7` {@link StatusEffects}, `$8` one repository, `$9`
+ * {@link HOUSEKEEPING}; the jobs are ranked as `jobRank` does. The names in the JSON are those of
+ * {@link StatusFacts}; its times are told by {@link DATES}.
  */
 const READ = `
 SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
@@ -73,7 +74,8 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
         'since', CASE j.state WHEN 'claimed' THEN j.claimed_at ELSE j.created_at END,
         'dueAt', j.available_at, 'lastSign', j.heartbeat_at, 'waitReason', j.wait_reason)
       FROM job j WHERE j.thread_key = t.thread_key AND j.state IN ('queued', 'claimed')
-      ORDER BY j.state, j.available_at, j.id LIMIT 1),
+      ORDER BY CASE WHEN j.kind = ANY ($9) THEN 2 WHEN starts_with(j.kind, 'run.') THEN 0 ELSE 1 END,
+        j.state, j.available_at, j.id LIMIT 1),
     'agent', (SELECT jsonb_build_object('startedAt', a.started_at, 'lastOutputAt', a.last_activity_at)
       FROM agent_run a JOIN job j ON j.id::text = a.job_id AND j.state = 'claimed'
       WHERE a.thread_key = t.thread_key AND a.finished_at IS NULL
@@ -149,7 +151,7 @@ export async function readStatus(
     const read = await tx.query<{ total: number; facts: string }>(READ, [
       ...[filter.repos?.map((repo) => repo.toLowerCase()) ?? null, filter.threadKey ?? null],
       ...[MAX_READ, effects.terminal, effects.merge, effects.fixPush, effects.shadowFlag],
-      filter.repo ?? null,
+      ...[filter.repo ?? null, HOUSEKEEPING],
     ]);
     const at = clock.rows[0]?.at;
     if (at === undefined) throw new Error("status: the database gave no time");
