@@ -236,8 +236,8 @@ describe("GitHost", () => {
     try {
       const ws = lease.workspace;
       const slash = (file: string): string => file.split(path.sep).join("/");
-      const marker = path.join(ws.container, "evil-ran");
-      const script = path.join(ws.container, "evil.js");
+      const marker = path.join(ws.agentDir, "evil-ran");
+      const script = path.join(ws.agentDir, "evil.js");
       await writeFile(
         script,
         `require("fs").writeFileSync(${JSON.stringify(marker)}, "x"); process.stdin.pipe(process.stdout);\n`,
@@ -245,7 +245,7 @@ describe("GitHost", () => {
       );
       const command = `\\"${slash(process.execPath)}\\" \\"${slash(script)}\\"`;
       const agentGit = path.join(ws.path, ".git");
-      const included = path.join(ws.container, "evil.inc");
+      const included = path.join(ws.agentDir, "evil.inc");
       await writeFile(included, `[core]\n\tfsmonitor = "${command}"\n`, "utf8");
       await writeFile(
         path.join(agentGit, "config"),
@@ -263,7 +263,7 @@ describe("GitHost", () => {
           "[http]",
           "\tproxy = http://127.0.0.1:9",
           "\tsslVerify = false",
-          `[url "${slash(path.join(ws.container, "nowhere"))}"]`,
+          `[url "${slash(path.join(ws.agentDir, "nowhere"))}"]`,
           `\tinsteadOf = ${slash(origin.url)}`,
           "[include]",
           `\tpath = ${slash(included)}`,
@@ -271,6 +271,25 @@ describe("GitHost", () => {
         ].join("\n"),
         "utf8",
       );
+      // The host's git directory is not inside anything the agent is given,
+      // and a decoy repository placed around the working tree is never opened.
+      assert.equal(path.relative(ws.agentDir, ws.gitDir).startsWith(".."), true);
+      await writeFile(path.join(ws.agentDir, ".git"), `gitdir: ${slash(agentGit)}\n`, "utf8");
+      await mkdir(path.join(ws.agentDir, "git"), { recursive: true });
+      await writeFile(
+        path.join(ws.agentDir, "git", "config"),
+        `[core]\n\tfsmonitor = "${command}"\n`,
+        "utf8",
+      );
+      // Replacement refs and grafts in the agent's repository must not change what the host sees.
+      await mkdir(path.join(agentGit, "refs", "replace"), { recursive: true });
+      await writeFile(
+        path.join(agentGit, "refs", "replace", topic.sha),
+        `${"1".repeat(40)}\n`,
+        "utf8",
+      );
+      await mkdir(path.join(agentGit, "info"), { recursive: true });
+      await writeFile(path.join(agentGit, "info", "grafts"), `${topic.sha}\n`, "utf8");
       await mkdir(path.join(agentGit, "hooks"), { recursive: true });
       for (const hook of [
         "pre-commit",
@@ -295,7 +314,7 @@ describe("GitHost", () => {
         cwd: ws.path,
         identity: { name: "agent", email: "agent.invalid" },
       });
-      assert.equal((await readdir(ws.container)).includes("evil-ran"), true);
+      assert.equal((await readdir(ws.agentDir)).includes("evil-ran"), true);
       await rm(marker);
       root.exec.calls.length = 0;
 
@@ -316,7 +335,7 @@ describe("GitHost", () => {
       const hostCalls = [...root.exec.calls];
       assert.equal(await remoteSha(topic.name), agentHead);
 
-      assert.equal((await readdir(ws.container)).includes("evil-ran"), false);
+      assert.equal((await readdir(ws.agentDir)).includes("evil-ran"), false);
       // Every host call named the host's git directory and none ran inside the agent's repository.
       assert.ok(hostCalls.length > 10);
       for (const call of hostCalls) {
@@ -336,27 +355,45 @@ describe("GitHost", () => {
     try {
       const ws = lease.workspace;
       await commitFiles(root.git, ws.path, { "src/topic.txt": "v2\n" }, "fix");
-      await mkdir(path.join(ws.gitDir, "hooks"), { recursive: true });
-      await writeFile(path.join(ws.gitDir, "hooks", "pre-push"), "#!/bin/sh\nexit 0\n", {
-        mode: 0o755,
-      });
-      root.exec.calls.length = 0;
-      const outcome = await rig.host.push(ws, { auth });
-      assert.deepEqual(outcome.kind === "refused" ? outcome.violations.map((v) => v.rule) : [], [
-        "git-dir-changed",
-      ]);
-      await assert.rejects(rig.host.mergeBase(ws, "main", auth), WorkspaceTamperedError);
-      await assert.rejects(rig.host.head(ws), WorkspaceTamperedError);
       const capture = {
         git: root.git,
         clock: systemClock,
         artifacts: new MemoryArtifacts(),
         maxPatchBytes: 1000,
       };
-      await assert.rejects(captureWork(capture, ws, "shutdown"), WorkspaceTamperedError);
-      // Not one git process was started.
-      assert.equal(root.exec.calls.length, 0);
+      // Each way of making the host's repository lie or run something.
+      const plants: [string, string][] = [
+        [path.join("hooks", "pre-push"), "#!/bin/sh\nexit 0\n"],
+        ["config.worktree", "[core]\n\tfsmonitor = evil\n"],
+        [path.join("refs", "replace", topic.sha), `${"1".repeat(40)}\n`],
+        [path.join("info", "grafts"), `${topic.sha}\n`],
+        ["shallow", `${topic.sha}\n`],
+        [path.join("objects", "info", "alternates"), "/somewhere/else/objects\n"],
+        [path.join("info", "attributes"), "* filter=evil merge=evil\n"],
+      ];
+      for (const [name, content] of plants) {
+        const file = path.join(ws.gitDir, name);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, content, { mode: 0o755 });
+        root.exec.calls.length = 0;
+        const outcome = await rig.host.push(ws, { auth });
+        assert.deepEqual(
+          outcome.kind === "refused" ? outcome.violations.map((v) => v.rule) : [outcome.kind],
+          ["git-dir-changed"],
+          name,
+        );
+        await assert.rejects(rig.host.mergeBase(ws, "main", auth), WorkspaceTamperedError, name);
+        await assert.rejects(rig.host.fetchBranch(ws, "main", auth), WorkspaceTamperedError, name);
+        await assert.rejects(rig.host.head(ws), WorkspaceTamperedError, name);
+        await assert.rejects(captureWork(capture, ws, "shutdown"), WorkspaceTamperedError, name);
+        // Not one git process was started.
+        assert.equal(root.exec.calls.length, 0, name);
+        await rm(file);
+        if (name.startsWith("hooks")) await rm(path.dirname(file), { recursive: true });
+      }
       assert.equal(await remoteSha(topic.name), topic.sha);
+      // With the directory back as the host left it, work continues.
+      assert.equal((await rig.host.push(ws, { auth })).kind, "pushed");
     } finally {
       await lease.release();
     }
@@ -542,6 +579,7 @@ describe("GitHost", () => {
         statusBefore,
       );
       assert.deepEqual(await readdir(ws.tempDir), []);
+      assert.deepEqual(await readdir(path.join(ws.hostDir, "tmp")), []);
       assert.deepEqual(await captureWork({ ...capture, maxPatchBytes: 10 }, ws, "budget"), {
         kind: "too-large",
         bytes: saved.patch.length,

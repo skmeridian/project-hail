@@ -137,11 +137,12 @@ export class GitWorkspaceManager implements WorkspaceManager {
     };
     try {
       const expiresAt = new Date(clock.now().getTime() + ttlMs);
-      const stamp = path.join(container, STAMP);
-      const repoDir = path.join(container, "repo");
+      const stamp = path.join(container, "host", STAMP);
+      const repoDir = path.join(container, "agent", "repo");
       let resourceId = await readStamp(stamp);
       let reused = false;
-      const gitDir = path.join(container, "git");
+      const hostDir = path.join(container, "host");
+      const gitDir = path.join(hostDir, "git");
       if (resourceId !== null && (await pathExists(path.join(gitDir, "HEAD")))) {
         try {
           await tracker.extend(resourceId, expiresAt);
@@ -150,7 +151,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
           // Nothing written there since the last job is trusted: start from the host's own configuration.
           await resetGitDirConfig(gitDir);
           await clearStaleGitLocks(gitDir, clock.now());
-          await this.options.git.run(["worktree", "prune"], { cwd: container, gitDir });
+          await this.options.git.run(["worktree", "prune"], { cwd: hostDir, gitDir });
           await mkdir(repoDir, { recursive: true });
           await this.refresh(request, container);
           reused = true;
@@ -190,21 +191,22 @@ export class GitWorkspaceManager implements WorkspaceManager {
   }
 
   /**
-   * Makes `<container>/git` the host's git directory and `<container>/repo`
+   * Makes `<container>/host/git` the host's git directory and `<container>/agent/repo`
    * a working tree of the requested head. Returns whether the cache
    * supplied the objects.
    */
   private async populate(request: WorkspaceRequest, container: string): Promise<boolean> {
     const { git, cache } = this.options;
-    const gitDir = path.join(container, "git");
+    const hostDir = path.join(container, "host");
+    const gitDir = path.join(hostDir, "git");
     const signal = request.signal === undefined ? {} : { signal: request.signal };
     const fromCache = await cache.cloneInto(request.repo, authOf(request), gitDir, request.signal);
     if (!fromCache) {
-      await git.run(["init", "--bare", "--quiet", "--", gitDir], { cwd: container, ...signal });
+      await git.run(["init", "--bare", "--quiet", "--", gitDir], { cwd: hostDir, ...signal });
     }
     // The host writes the whole configuration itself; nothing is inherited from a clone.
     await resetGitDirConfig(gitDir);
-    await mkdir(path.join(container, "repo"), { recursive: true });
+    await mkdir(path.join(container, "agent", "repo"), { recursive: true });
     await this.refresh(request, container);
     return fromCache;
   }
@@ -217,11 +219,12 @@ export class GitWorkspaceManager implements WorkspaceManager {
    */
   private async refresh(request: WorkspaceRequest, container: string): Promise<void> {
     const { git, layout } = this.options;
-    const repoDir = path.join(container, "repo");
+    const repoDir = path.join(container, "agent", "repo");
+    const hostDir = path.join(container, "host");
     const signal = request.signal === undefined ? {} : { signal: request.signal };
     const local = {
-      cwd: container,
-      gitDir: path.join(container, "git"),
+      cwd: hostDir,
+      gitDir: path.join(hostDir, "git"),
       workTree: repoDir,
       ...signal,
     };
@@ -261,7 +264,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
     if (head !== request.headSha || branch !== request.branch) {
       throw new Error("the workspace is not at the requested head after checkout");
     }
-    await writeAgentRepo(container, request.branch, request.headSha);
+    await writeAgentRepo(repoDir, path.join(hostDir, "git"), request.branch, request.headSha);
   }
 
   private async describe(
@@ -278,12 +281,14 @@ export class GitWorkspaceManager implements WorkspaceManager {
       fromCache,
     });
     return {
-      path: path.join(container, "repo"),
+      path: path.join(container, "agent", "repo"),
       container,
-      gitDir: path.join(container, "git"),
-      gitDirSeal: await sealGitDir(path.join(container, "git")),
-      homeDir: path.join(container, "home"),
-      tempDir: path.join(container, "tmp"),
+      agentDir: path.join(container, "agent"),
+      hostDir: path.join(container, "host"),
+      gitDir: path.join(container, "host", "git"),
+      gitDirSeal: await sealGitDir(path.join(container, "host", "git")),
+      homeDir: path.join(container, "agent", "home"),
+      tempDir: path.join(container, "agent", "tmp"),
       repo: request.repo,
       threadKey: request.threadKey,
       branch: request.branch,
@@ -296,10 +301,15 @@ export class GitWorkspaceManager implements WorkspaceManager {
   }
 }
 
-/** Creates the container with its per-job home and temporary directories. */
+/**
+ * Creates the container's two halves: `agent/` (working tree, home and
+ * temporary directory, everything an agent may write) and `host/` (the
+ * host's git directory and scratch space, which no agent is given).
+ */
 async function makeScratch(container: string): Promise<void> {
-  await mkdir(path.join(container, "home"), { recursive: true });
-  await mkdir(path.join(container, "tmp"), { recursive: true });
+  await mkdir(path.join(container, "agent", "home"), { recursive: true });
+  await mkdir(path.join(container, "agent", "tmp"), { recursive: true });
+  await mkdir(path.join(container, "host", "tmp"), { recursive: true });
 }
 
 /** The remote and its credentials as one value; anonymous when the request has none. */

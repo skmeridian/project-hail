@@ -97,7 +97,8 @@ describe("GitWorkspaceManager", () => {
       );
       assert.equal(await readFile(path.join(workspace.path, "src", "widget.txt"), "utf8"), "v1\n");
       // The host's git directory is outside the working tree; the agent gets its own repository.
-      assert.equal(path.relative(workspace.path, workspace.gitDir).startsWith(".."), true);
+      assert.equal(path.relative(workspace.agentDir, workspace.gitDir).startsWith(".."), true);
+      assert.equal(path.relative(workspace.agentDir, workspace.path), "repo");
       assert.equal(await pathExists(path.join(workspace.path, ".git", "HEAD")), true);
       assert.equal(
         (await root.git.run(["status", "--porcelain"], { cwd: workspace.path })).stdout,

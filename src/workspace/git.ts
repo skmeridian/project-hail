@@ -184,6 +184,9 @@ export function buildGitEnv(
   env["GIT_CONFIG_NOSYSTEM"] = "1";
   env["GIT_CONFIG_GLOBAL"] = NO_FILE;
   env["GIT_OPTIONAL_LOCKS"] = "0";
+  // History is exactly what the objects say: no replacement refs, no grafts.
+  env["GIT_NO_REPLACE_OBJECTS"] = "1";
+  env["GIT_GRAFT_FILE"] = NO_FILE;
   env["LC_ALL"] = "C";
   if (options.identity !== undefined) {
     env["GIT_AUTHOR_NAME"] = options.identity.name;

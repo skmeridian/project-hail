@@ -69,7 +69,7 @@ export class GitHost implements HostGit {
     const answers = { ...local, okExitCodes: [0, 1, 128] };
     const known = await git.run(["cat-file", "-e", `${agent.sha}^{commit}`], answers);
     if (known.exitCode !== 0) {
-      const base = path.join(workspace.tempDir, `import-${randomBytes(6).toString("hex")}`);
+      const base = path.join(workspace.hostDir, "tmp", `import-${randomBytes(6).toString("hex")}`);
       let packName = "";
       try {
         const packed = await git.run(["pack-objects", "--revs", "--quiet", base], {
@@ -123,7 +123,7 @@ export class GitHost implements HostGit {
       at(workspace, signal),
     );
     await rm(path.join(workspace.path, ".git"), { recursive: true, force: true });
-    await writeAgentRepo(workspace.container, workspace.branch, head);
+    await writeAgentRepo(workspace.path, workspace.gitDir, workspace.branch, head);
     return head;
   }
 
@@ -362,6 +362,20 @@ export class GitHost implements HostGit {
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
     const violations = evaluatePushPolicy(facts, pushPolicy);
     if (violations.length > 0) return refuse(violations);
+    // Every object about to leave the host is read and its id recomputed.
+    const verified = await git.run(
+      ["rev-list", "--objects", "--verify-objects", "--quiet", facts.newHead, "--not", expected],
+      { ...local, okExitCodes: [0, 1, 128] },
+    );
+    if (verified.exitCode !== 0) {
+      return refuse([
+        {
+          rule: "unreadable-head",
+          action: "refuse",
+          detail: "an object to be pushed is missing or does not match its id",
+        },
+      ]);
+    }
 
     // Check, then act: the remote must still be where the run believes it is.
     const before = await this.remoteHead(workspace, request.auth, request.signal);
@@ -401,6 +415,6 @@ function at(
   workspace: Workspace,
   signal?: AbortSignal,
 ): { cwd: string; gitDir: string; workTree: string; signal?: AbortSignal } {
-  const base = { cwd: workspace.container, gitDir: workspace.gitDir, workTree: workspace.path };
+  const base = { cwd: workspace.hostDir, gitDir: workspace.gitDir, workTree: workspace.path };
   return signal === undefined ? base : { ...base, signal };
 }

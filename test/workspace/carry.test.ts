@@ -247,8 +247,8 @@ describe("readCarryFacts", () => {
     try {
       const ws = lease.workspace;
       const slash = (file: string): string => file.split(path.sep).join("/");
-      const marker = path.join(ws.container, "driver-ran");
-      const script = path.join(ws.container, "driver.js");
+      const marker = path.join(ws.agentDir, "driver-ran");
+      const script = path.join(ws.agentDir, "driver.js");
       await writeFile(
         script,
         `require("fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`,
@@ -268,7 +268,7 @@ describe("readCarryFacts", () => {
         { cwd: ws.path, okExitCodes: [0, 1] },
       );
       assert.equal(inAgentRepo.exitCode, 0);
-      assert.equal((await readdir(ws.container)).includes("driver-ran"), true);
+      assert.equal((await readdir(ws.agentDir)).includes("driver-ran"), true);
       await rm(marker);
 
       const baseTip = await rig.host.fetchBranch(ws, "main", { url: origin.url });
@@ -279,7 +279,7 @@ describe("readCarryFacts", () => {
         baseTip,
         maxHops: 2,
       });
-      assert.equal((await readdir(ws.container)).includes("driver-ran"), false);
+      assert.equal((await readdir(ws.agentDir)).includes("driver-ran"), false);
       assert.equal(read.hops[0]?.treeIsCleanMerge, false);
       assert.deepEqual(decideCarry(read, OPTIONS), {
         carry: false,

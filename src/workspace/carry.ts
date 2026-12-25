@@ -133,7 +133,7 @@ export async function readCarryFacts(git: GitRunner, query: CarryQuery): Promise
   for (const sha of [query.head, query.anchor.sha, query.baseTip]) assertFullSha(sha, "a commit");
   await assertSealed(query.workspace.gitDir, query.workspace.gitDirSeal);
   const local = {
-    cwd: query.workspace.container,
+    cwd: query.workspace.hostDir,
     gitDir: query.workspace.gitDir,
     ...(query.signal === undefined ? {} : { signal: query.signal }),
   };

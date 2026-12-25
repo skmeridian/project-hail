@@ -30,7 +30,7 @@ export interface CaptureOptions {
  *
  * The capture does not disturb the workspace. It reads the working tree
  * through the host's git directory and stages into a scratch index in the
- * job's temporary directory, so the working tree and the agent's own
+ * host's own scratch directory, so the working tree and the agent's own
  * repository stay exactly as the agent left them. The agent's repository is
  * not opened with git.
  */
@@ -41,10 +41,14 @@ export async function captureWork(
   signal?: AbortSignal,
 ): Promise<CaptureOutcome> {
   const { git } = options;
-  const index = path.join(workspace.tempDir, `capture-${randomBytes(6).toString("hex")}.index`);
+  const index = path.join(
+    workspace.hostDir,
+    "tmp",
+    `capture-${randomBytes(6).toString("hex")}.index`,
+  );
   await assertSealed(workspace.gitDir, workspace.gitDirSeal);
   const local = {
-    cwd: workspace.container,
+    cwd: workspace.hostDir,
     gitDir: workspace.gitDir,
     workTree: workspace.path,
     env: { GIT_INDEX_FILE: index },
