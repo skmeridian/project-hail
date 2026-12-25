@@ -79,7 +79,7 @@ The gate is built with `gateForMerge(mergeConfig)`, so it knows whether this mer
 | `park`   | Wait for an event.                                                   | When a person can unblock it.                           |
 | `refuse` | A person must act.                                                   | Always.                                                 |
 
-**What wakes a parked gate.** An event it waits for: a check that reports, a review, a label, a command, a new commit, or a draft marked ready. Without any event it looks again every hour, because an event can get lost and polling reports no checks. An event is never evidence; the gate reads every fact again. A look asks the code host for 13 things, which is about 20 to 25 requests on GitHub, so 100 parked pull requests use about 2,500 requests an hour, half of GitHub's usual limit of 5,000. The interval is fixed. Looking again does not extend the limit of the stop. A running `hail worker` starts the hourly look, within about a minute.
+**What wakes a parked gate.** An event it waits for: a check that reports, a review, a label, a command, a new commit, or a draft marked ready. Without any event it looks again every hour, because an event can get lost and polling reports no checks. An event is never evidence; the gate reads every fact again. A look asks the code host for 13 things, which is about 20 to 25 requests on GitHub, so 100 parked pull requests use about 2,500 requests an hour, half of GitHub's usual limit of 5,000. The interval is fixed. Looking again does not extend the limit of the stop. A running `hail worker` starts the hourly look, within about a minute. Without webhooks, a wait for an external reviewer that answers with a check looks again after the same hour ([details](reviewers.md#2-describe-the-reviewer)).
 
 A notice is posted once per reason and head. Notices are built from fixed text, counts and codes; pull request text (for example the reason written in a hold marker) is never repeated in them.
 
@@ -171,7 +171,9 @@ After a confirmed merge the waits of the pull request are dropped and the branch
 
 ## The merge queue
 
-In `queue` mode Hail tracks the entry it created (`nextQueueStep`):
+In `queue` mode Hail also follows an entry that somebody else made. It never removes that one, and looks every five minutes whether it is still there. After `merge.queue_stuck_after` one notice says that it is stuck, and Hail goes on looking. When the code host reports a merge, Hail records it. When the entry is gone without a merge, Hail does not know why, so it posts one notice and does not queue that commit itself: a new commit or a retry by a person does that.
+
+Its own entry Hail tracks step by step (`nextQueueStep`):
 
 | Observation                                          | Step                                                           |
 | ---------------------------------------------------- | -------------------------------------------------------------- |
@@ -185,9 +187,11 @@ In `queue` mode Hail tracks the entry it created (`nextQueueStep`):
 | Unreadable                                           | Nothing changes; look again.                                   |
 
 - **An eviction is a fact bound to the head.** Hail will not enqueue that same commit again by itself: a pull request the queue keeps rejecting is not fed back in a loop. A new head, or a person asking for a retry, clears it.
+- **The notice says what failed in the queue.** The checks of a queue run on a commit the queue builds, so they do not show on the pull request. Hail reads the last removal from the code host, the failed checks at that commit, and the first failed test or error in their logs, and names them. A queue can test several pull requests in one commit, so the notice does not say whose fault it is. What cannot be read is said to be unread. Only the GitHub adapter reads this today.
 - **A hold takes the pull request out of the queue,** whether it was placed by command or written into the description. Hail looks as soon as the comment or the edit arrives, and at every regular look. **Holds that cannot be read count as a hold:** Hail reads them again for a while (below) and then takes the pull request out, without a notice of a hold, because nobody placed one. When the hold is lifted, or the holds can be read again, the gate decides again and the same commit may be queued again. The code host may finish a merge in the moment before Hail asks; that merge stands. Hail takes out only entries it made: it does not touch one a person made.
 - **A stop takes Hail's entry out.** When consent is withdrawn, the author is no longer allowed, the repository goes to shadow mode or the kill switch is switched on, Hail takes its own entry out of the queue. This is the only thing it writes after a stop ([ADR 0010](decisions/0010-leaving-the-merge-queue-after-a-stop.md)). A label, a comment and the kill switch act at once, a changed configuration at the next look, within five minutes.
 - **What cannot be read counts as a stop or a hold, after a while.** Hail reads again first, so that one fault does not empty the queue: twice within seconds when the code host refuses (forbidden, not found), for two minutes after any other error, and until the reset after a rate limit, five minutes at most. Then the entry comes out, and the gate queues the commit again later.
+- **A request without an answer is settled first.** When the answer to Hail's own request got lost, Hail looks whether the entry is there and is its own, before it looks at stops and holds. So such an entry comes out like any other.
 - **Only its own.** Before it takes an entry out, for a hold or for a stop, Hail compares the entry with its own record: the account that queued it, and the entry's id, or the commit and the time it was queued. An entry that is somebody else's, or not certain, stays. When the pull request is on hold then, one notice says that it is in the queue by somebody else's hand.
 - **A held pull request that does not leave the queue** within two minutes gets one notice that says how to take it out by hand. Hail keeps trying every minute.
 - **An entry that cannot be read** is looked at every five minutes. After half an hour one notice says so, and Hail keeps looking. When it can be read again, the clock starts over.

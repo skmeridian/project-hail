@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+
+import { Loop } from "./support/loop.js";
+import type { Stage } from "./support/loop.js";
+
+/** Each job with the outcome on record after it, or null while there is none. */
+const outcomes = (stages: readonly Stage[]): [string, string | null][] =>
+  stages.map(({ job, decisions }) => [job, decisions[0]?.outcome ?? null]);
+
+describe("a pull request without findings in shadow mode", () => {
+  let loop: Loop | undefined;
+  afterEach(() => loop?.close());
+
+  it("waits for the external reviewer, passes the gate, and is recorded as one that would merge", async () => {
+    loop = await Loop.start("shadow", 2);
+    const { head } = loop.host;
+    await loop.poll();
+    const asked = await loop.stages();
+    assert.deepEqual(
+      outcomes(asked.stages),
+      [
+        ["pr.opened job", null],
+        ["run.internal-review review-pass", null],
+        ["run.external-review external-waiting", null],
+      ],
+      await loop.trace(asked.text),
+    );
+
+    loop.host.secondOpinion = "success";
+    await loop.endWaits();
+    const { stages, text } = await loop.stages();
+    const why = await loop.trace(asked.text + text);
+    assert.deepEqual(
+      outcomes(stages),
+      [
+        ["run.external-review external-approved", null],
+        ["run.merge secrets-clean-pending", "would-merge-if"],
+        ["run.scan scanned", "would-merge-if"],
+        ["run.merge gate-pass", "would-merge-if"],
+        ["run.merge merge-shadowed", "would-merge"],
+      ],
+      why,
+    );
+
+    const open = stages[1]?.decisions[0];
+    assert.deepEqual(
+      open?.onlyIf.map(({ condition }) => condition),
+      ["secrets-clean", "vulns-within-policy"],
+      why,
+    );
+    const [row, ...others] = stages.at(-1)?.decisions ?? [];
+    assert.ok(row !== undefined, why);
+    assert.deepEqual([row.head, row.commit, others], [head, head, []], why);
+    assert.deepEqual([row.because, row.onlyIf, row.notice, row.decisions], [[], [], null, 2], why);
+    assert.deepEqual(row.review, { source: "internal", commit: head, verdict: "pass" }, why);
+    const external = { source: "second-opinion", commit: head, verdict: "approved" };
+    assert.deepEqual(row.external, external, why);
+
+    assert.deepEqual(await loop.agents(), ["judge"], why);
+    assert.deepEqual([loop.github.unknown, loop.writes(), loop.host.head], [[], [], head], why);
+  });
+});

@@ -268,8 +268,11 @@ describe("gitlab comments and threads", () => {
       author: { login: "carol", id: "13" },
       body: "note 3",
       createdAt: "2026-01-02T00:00:00.000Z",
+      edited: false,
       reviewCommit: SHA_A,
-      replies: [{ author: { login: "bob", id: "12" }, body: "fixed", published: true }],
+      replies: [
+        { author: { login: "bob", id: "12" }, body: "fixed", published: true, edited: false },
+      ],
     });
     assert.deepEqual([threads[1]?.path, threads[1]?.line], [null, null]);
   });

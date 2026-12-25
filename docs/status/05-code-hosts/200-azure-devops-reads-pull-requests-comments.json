@@ -1,0 +1,9 @@
+{
+  "item": "Azure DevOps: reads (pull requests, comments, reviews, repository facts)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/azure-devops.md", "test/forge/azure-devops/reads.test.ts"],
+  "limits": "Passes the shared conformance suite over a stub transport. No server-side diff: the host must diff with local `git`.",
+  "covers": ["forge:azure-devops"]
+}

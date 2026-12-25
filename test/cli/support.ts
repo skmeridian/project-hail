@@ -62,6 +62,7 @@ export function testContext(overrides: Partial<CliContext> = {}): {
     },
     env: {},
     files: new FakeConfigFiles(),
+    createFile: () => assert.fail("no file is written in this test"),
     connectDb: () => assert.fail("no database in this test"),
     readMigrations: () => Promise.resolve([]),
     fetch: () => assert.fail("no network in this test"),

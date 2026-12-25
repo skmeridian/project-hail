@@ -1,3 +1,4 @@
+import { unreadableRefusals } from "../../config/checks/noEffect.js";
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
@@ -20,12 +21,13 @@ import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
-import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
-import { toTrustPolicy } from "./access.js";
+import type { SecretValueRegistry } from "../../secrets/registry.js";
+import { toCheckLogSettings } from "./agentSettings.js";
+import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { requiredChecksOf } from "./requiredChecks.js";
+import { failingQueueChecks, requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -48,6 +50,8 @@ export interface GateStepInput {
   readonly scans: Pick<GateFactSources, "scans" | "runScans">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
+  /** Finds known credentials in the output of a check before a notice quotes it. */
+  readonly registry: Pick<SecretValueRegistry, "spans">;
 }
 
 /**
@@ -61,6 +65,8 @@ export function uncomposedConditions(config: HailConfig, repo: RepoConfig): stri
   return [
     ...(config.policy.plugins.length > 0 ? ["policy.plugins"] : []),
     ...required.sort(),
+    ...(repo.approval.human_approvals > 0 ? ["approval.human_approvals"] : []),
+    ...(unreadableRefusals(repo.gate.on_unreadable).length > 0 ? ["gate.on_unreadable"] : []),
     ...(repo.security.risky_changes.some((rule) => rule.action === "require-approval")
       ? ["security.risky_changes"]
       : []),
@@ -140,20 +146,7 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
  * hold marker that somebody deleted is not remembered.
  */
 export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequest): BodyTrust {
-  const { body, author, bodyLastEditor } = pull;
-  return assessBody(
-    {
-      ...{ body, author, stored: null },
-      lastEditor: bodyLastEditor ?? null,
-      editHistoryKnown: bodyLastEditor !== undefined,
-    },
-    toTrustPolicy(config, repo),
-    {
-      ...DEFAULT_BODY_MARKERS,
-      hold: repo.commands.hold,
-      requireEvidence: repo.commands.require_evidence,
-    },
-  );
+  return trustOfBody(config, repo, pull);
 }
 
 /**
@@ -202,6 +195,9 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
+    queueChecks: (repo, commit, baseBranch) =>
+      failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+    checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),
     killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
 
