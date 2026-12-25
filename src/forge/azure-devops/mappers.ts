@@ -18,16 +18,63 @@ import type { WireThread } from "./wire.js";
 export type AdoLoginSource = "unique-name" | "id";
 
 /**
+ * The stable account id (`Actor.id`) of an identity: its `id` in lower case,
+ * so one account has one spelling in role lists. Undefined when the identity
+ * carries none; an actor without an id holds no role.
+ */
+export function accountIdOf(identity: WireIdentity | null | undefined): string | undefined {
+  const id = (identity?.id ?? "").trim().toLowerCase();
+  return id === "" ? undefined : id;
+}
+
+/**
  * The account behind an identity. A display name is never used as a login: it
  * is not unique and its owner can change it, so trusting it would let one
  * account pass for another. An identity with no usable field gets an empty
  * login, which matches no allowlist.
+ *
+ * `id` is always the identity id, whichever field the login is taken from:
+ * the sign-in name can be changed, the id cannot.
  */
 export function actorOf(identity: WireIdentity | null | undefined, source: AdoLoginSource): Actor {
   const unique = identity?.uniqueName ?? "";
-  const id = identity?.id ?? "";
-  if (source === "unique-name" && unique !== "") return { login: unique };
-  return { login: id };
+  const accountId = accountIdOf(identity);
+  const id = accountId === undefined ? {} : { id: accountId };
+  if (source === "unique-name" && unique !== "") return { login: unique, ...id };
+  return { login: identity?.id ?? "", ...id };
+}
+
+/**
+ * One thread comment as a conversation comment.
+ *
+ * Edit state: the service reports when a comment's CONTENT was last updated
+ * (`lastContentUpdatedDate`) apart from when anything about it last changed.
+ * When that and the publication time are both present, `edited` says whether
+ * they differ. When either is missing, `edited` is left out and the state
+ * falls to the shared timestamp rule; with no `lastUpdatedDate` either it is
+ * unknown. The service never names the editor, so an edited comment is never
+ * a command.
+ */
+export function commentOf(
+  threadId: number,
+  comment: WireComment,
+  source: AdoLoginSource,
+  fallbackCreatedAt = "",
+): Comment {
+  const published = comment.publishedDate ?? "";
+  const contentUpdated = comment.lastContentUpdatedDate ?? "";
+  const known = published !== "" && contentUpdated !== "";
+  const a = Date.parse(published);
+  const b = Date.parse(contentUpdated);
+  const edited = Number.isNaN(a) || Number.isNaN(b) ? published !== contentUpdated : a !== b;
+  return {
+    id: commentIdOf(threadId, comment.id),
+    author: actorOf(comment.author, source),
+    body: comment.content ?? "",
+    createdAt: published === "" ? fallbackCreatedAt : published,
+    ...(comment.lastUpdatedDate == null ? {} : { updatedAt: comment.lastUpdatedDate }),
+    ...(known ? { edited } : {}),
+  };
 }
 
 /** `active` is open, `completed` is merged, anything else is closed. An unknown status is never "open". */
@@ -229,13 +276,7 @@ export function conversationCommentsOf(
     for (const c of humanComments(thread)) {
       const createdAt = c.publishedDate ?? thread.publishedDate ?? "";
       if (Date.parse(createdAt) < floor) continue;
-      result.push({
-        id: commentIdOf(thread.id, c.id),
-        author: actorOf(c.author, source),
-        body: c.content ?? "",
-        createdAt,
-        ...(c.lastUpdatedDate == null ? {} : { updatedAt: c.lastUpdatedDate }),
-      });
+      result.push(commentOf(thread.id, c, source, createdAt));
     }
   }
   return result.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
