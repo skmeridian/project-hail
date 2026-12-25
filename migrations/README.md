@@ -16,6 +16,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `130`-`139` | Authorization audit and command spend                        |
 | `140`-`149` | Ingest: processed object versions, polling cursors           |
 | `150`-`159` | State of the job handlers, by mode                           |
+| `160`-`169` | Security scan results                                        |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
@@ -47,6 +48,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `010_thread_cycle_op.sql`      | Adds `thread.cycle_op`: the call that last moved the cycle, for replay-safe cycle writes                                                                         | `src/core/threads.ts`                                   |
 | `011_agent_run.sql`            | `agent_run`: one supervised agent run, recorded before its process exists                                                                                        | `src/core/agentRunsPg.ts`                               |
 | `017_thread_former_keys.sql`   | Adds `thread.former_keys`: the keys a thread had before a rename                                                                                                 | `src/core/threadNames.ts`                               |
+| `018_job_wait_reason.sql`      | Adds `job.wait_reason`: what a job waits for, or what it waited for when that ended it                                                                           | `src/core/queue.ts`, `src/core/breakerClear.ts`         |
 | `100_resource.sql`             | `resource`, `resource_host`: the resource ledger and the hosts that own resources                                                                                | `src/core/resourcesPg.ts`                               |
 | `110_usage.sql`                | `usage_ledger`: one row per agent run, reserved before the run and settled after                                                                                 | `src/core/usageStore.ts`                                |
 | `111_breakers.sql`             | `breaker`, `breaker_audit`: durable pauses of agent work per scope                                                                                               | `src/core/breakerStore.ts`                              |
@@ -64,6 +66,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `153_verdict.sql`              | `verdict`: the append-only log of review verdicts, each bound to a commit                                                                                        | `src/core/verdictsPg.ts`                                |
 | `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
 | `156_work_log.sql`             | `work_log`: when a job of a pull request was running, written by a trigger on `job`                                                                              | `src/core/workLog.ts`                                   |
+| `160_scan_result.sql`          | `scan_result`: the newest conclusive secret and vulnerability scan of a pull request, bound to head, base and settings                                           | `src/core/scanResultsPg.ts`                             |
 
 ## Status
 
