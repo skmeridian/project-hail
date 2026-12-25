@@ -165,6 +165,9 @@ function issueComment(ctx: Context): NormalisedEvent | null {
     reqInt(body, "issue.number", WHAT),
     compact({
       commentId,
+      // The same field the comments API reports, so a polled copy has the same version.
+      editVersion:
+        optString(body, "comment.updated_at", WHAT) ?? optString(body, "comment.created_at", WHAT),
       // The author of the text, not the account that edited it: `comment.user`
       // is null for a deleted account, then the sender is the best hint.
       ...accountOf(body, "comment.user"),
@@ -209,6 +212,7 @@ function pullRequestReview(ctx: Context): NormalisedEvent | null {
     reqInt(body, "pull_request.number", WHAT),
     compact({
       reviewId,
+      editVersion: optString(body, "review.submitted_at", WHAT),
       reviewState: reqString(body, "review.state", WHAT).toLowerCase(),
       ...accountOf(body, "review.user"),
       body: optString(body, "review.body", WHAT) ?? "",

@@ -172,6 +172,27 @@ describe("GitHub webhook source: comments and reviews", () => {
     assert.equal(parsed("issue_comment", noId).payload.authorId, undefined);
   });
 
+  it("reports the version of a comment and of a review from the forge's own times", () => {
+    const comment = {
+      id: 9001,
+      user: { login: "alice", id: 101 },
+      body: "bot:review",
+      created_at: "2026-03-01T10:31:00Z",
+    };
+    const fresh = parsed("issue_comment", issueCommentBody("created", { comment }));
+    assert.equal(fresh.payload.editVersion, "2026-03-01T10:31:00Z");
+    const edited = parsed(
+      "issue_comment",
+      issueCommentBody("edited", { comment: { ...comment, updated_at: "2026-03-01T10:45:00Z" } }),
+    );
+    assert.equal(edited.payload.editVersion, "2026-03-01T10:45:00Z");
+    // A payload without the times has no version; ingest then makes no version check.
+    assert.equal(
+      parsed("issue_comment", issueCommentBody("created")).payload.editVersion,
+      undefined,
+    );
+  });
+
   it("ignores comments on plain issues and deleted comments", () => {
     const onIssue = issueCommentBody("created", { issue: { number: 7 } });
     assert.equal(parse("issue_comment", onIssue), null);

@@ -14,6 +14,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `110`-`119` | Usage ledger, breakers, preserved work |
 | `120`-`129` | Worker generations (supervisor)        |
 | `130`-`139` | Authorization audit and command spend  |
+| `140`-`149` | Ingest: processed object versions      |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs, verdicts) and are numbered one by one.
 
