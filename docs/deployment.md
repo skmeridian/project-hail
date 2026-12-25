@@ -41,7 +41,8 @@ What it is not yet:
 - **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal.
 - **GitHub only.** A served repository on another forge kind is refused at start.
 - **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
-- **No review or fix round starts.** The worker has no loop governor composed yet, and nothing may start without one. An event that would start a round ends as a failed job with one notice. The review and fix agents themselves are composed, the fixer for shadow mode only.
+- **Reviews and fixes run in shadow mode only.** A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
+- **The object cache is not cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry, but no janitor runs in this build, so neither the expiry nor `workspace.cache.max_size` is enforced. Set `workspace.cache.enabled: false` to keep none.
 - **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick`, `hail gc` and `hail serve` do not exist.
 - A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
@@ -50,10 +51,12 @@ The manifests under `deploy/` still show the target command lines (`--loop`, `--
 
 Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`.
 
-| Capability | Jobs                                                                  | Needs                                                                                 | Time                                                                                      |
-| ---------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `short`    | Routing events, the merge gate, merging, notices, reconciliation      | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
-| `agent`    | AI review, AI fix, conflict resolution, branch updates in a workspace | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+| Capability | Jobs                                                                       | Needs                                                                                 | Time                                                                                      |
+| ---------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `short`    | Routing events, the merge gate, merging, notices, reconciliation           | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
+| `agent`    | AI review, AI fix, conflict resolution, branch updates, measuring a change | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+
+A repository that uses only an external review still needs one worker with `git` and a workspace: it measures each change before the reviewer is asked (`run.measure`). The request to the reviewer itself is a short job.
 
 Where each can run:
 
@@ -146,7 +149,7 @@ Things this topology leaves to you: network reachability from the function to Po
 
 ### Installations without inbound webhooks
 
-Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and run `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container); it makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It exits 1 when a repository could not be read. `polling.interval` and `polling.lookback` are not used by it: the timer sets the interval, and the stored cursor says how far back to look. It has not been run against github.com.
+Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and run `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container); it makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It also puts jobs whose worker went silent for `jobs.lease` back in the queue, as every running worker does. It exits 1 when a repository could not be read. `polling.interval` and `polling.lookback` are not used by it: the timer sets the interval, and the stored cursor says how far back to look. It has not been run against github.com.
 
 ## Configuration without a file
 

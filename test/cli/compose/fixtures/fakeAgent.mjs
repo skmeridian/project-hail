@@ -4,8 +4,8 @@
 //
 //   node fakeAgent.mjs <mode> <record file>
 //
-// Modes: `review` answers with one finding; `fix` closes the widget in a commit
-// and says so; `fix-tested` also adds a test that it names;
+// Modes: `review` answers with one finding; `pass` with none; `fix` closes the widget in a
+// commit and says so; `fix-tested` also adds a test that it names;
 // `fix-script` also edits what the test command runs; `exhausted` reports a used-up
 // allowance; `hang` prints nothing until it is killed.
 import { execFileSync } from "node:child_process";
@@ -67,21 +67,23 @@ if (mode === "hang") {
   });
 } else {
   const head = /\b[0-9a-f]{40}\b/u.exec(prompt)?.[0] ?? "";
+  const findings = [
+    {
+      id: "F1",
+      severity: "MAJOR",
+      category: "correctness",
+      title: "The widget is not closed",
+      body: "Close it.",
+      file,
+      line: 1,
+    },
+  ];
+  const passes = mode === "pass";
   const result = {
-    verdict: "changes",
+    verdict: passes ? "pass" : "changes",
     head,
-    summary: "One problem.",
-    findings: [
-      {
-        id: "F1",
-        severity: "MAJOR",
-        category: "correctness",
-        title: "The widget is not closed",
-        body: "Close it.",
-        file,
-        line: 1,
-      },
-    ],
+    summary: passes ? "No problem." : "One problem.",
+    findings: passes ? [] : findings,
   };
   answer(result);
 }

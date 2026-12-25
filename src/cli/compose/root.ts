@@ -40,15 +40,14 @@ import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { assertRootIsolation } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
-import { unavailableGovernor } from "./unavailableGovernor.js";
-import { unavailableMergeStep } from "./unavailableMergeStep.js";
+import { composeGateStep } from "./gateStep.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
   readonly mode: WorkerMode;
   /** What this host offers; a worker claims only kinds whose needs it covers. Empty: short jobs only. */
   readonly capabilities: ReadonlySet<JobNeed>;
-  /** Replaces the loop governor. Default: `unavailableGovernor`, which starts no round. */
+  /** Replaces the loop governor, for tests that bound nothing. Default: the one over the Postgres stores. */
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
   readonly configDir?: string;
@@ -189,14 +188,16 @@ export async function composeWorker(
     log,
   );
   const state = createStateStores(db, forges, fence);
-  const agentStep = await composeSteps({
-    ...{ config, runtime, forges, db, log, protect, state, fence },
+  const effects = new PgEffectLedger(db, { fence });
+  const { agentStep, loopGovernor } = await composeSteps({
+    ...{ config, runtime, forges, db, log, protect, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(async (error: unknown) => {
     await db.close().catch(() => undefined);
     throw error;
   });
   const threadStore = new PgThreadStore(db, { fence });
+  const runtimeConfig = new PgRuntimeConfigStore(db);
   const deps = composeHandlerDeps({
     config,
     forges,
@@ -208,7 +209,7 @@ export async function composeWorker(
         transaction: (fn) => db.transaction((tx) => fn(loose(tx))),
       }),
       threads: threadStore,
-      effects: new PgEffectLedger(db, { fence }),
+      effects,
       waits: new PgWaitStore(db, { fence }),
       holds: new PgHoldStore(db, { fence }),
       optIns: state.optIns,
@@ -220,9 +221,9 @@ export async function composeWorker(
     instanceId,
     clock,
     log,
-    loopGovernor: options.loopGovernor ?? unavailableGovernor,
+    loopGovernor: options.loopGovernor ?? loopGovernor,
     agentStep,
-    mergeStep: unavailableMergeStep(),
+    mergeStep: composeGateStep({ config, forges, db, clock, runtimeConfig }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
@@ -283,7 +284,7 @@ export async function composeWorker(
             failureNotice: defaultFailureNotice,
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
-            runtimeConfig: new PgRuntimeConfigStore(db),
+            runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,

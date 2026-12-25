@@ -108,7 +108,13 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
         ? { kind: "tampered" }
         : {
             kind: "refused",
-            violations: outcome.violations.map(({ rule, action }) => ({ rule, action })),
+            violations: outcome.violations.map(({ rule, action, path, basis, importedBy }) => ({
+              ...{ rule, action },
+              // Paths are untrusted text: they go on only where the notice needs them.
+              ...(path === undefined || basis === undefined
+                ? {}
+                : { helper: { path, basis, ...(importedBy === undefined ? {} : { importedBy }) } }),
+            })),
           };
     default:
       return outcome;

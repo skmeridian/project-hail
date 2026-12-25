@@ -14,6 +14,7 @@ import type { LoopLimitsConfig } from "../../../src/pipeline/limits/loopTypes.js
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
+import { MemoryConflictTries } from "../../fakes/memoryConflictTries.js";
 import { MemoryLimitGrantLog } from "../../fakes/limitGrantLog.js";
 import { answer, notices, THREAD, world } from "./support.js";
 import type { ScriptedStep, World } from "./support.js";
@@ -79,10 +80,12 @@ async function loop(w: World, limits?: LoopLimitsConfig) {
             limitsFor: () => ({
               ...{ limits, blockingSeverities: ["BLOCKER", "MAJOR"] },
               stages: { internal: "required", external: "required" },
+              checksConfigured: true,
             }),
             effects: w.effects,
             ...{ verdicts: w.verdicts, steps: w.steps, optIns: w.harness.optIns, grants },
-            fixClaims: () => Promise.resolve({}),
+            conflicts: new MemoryConflictTries(),
+            workLog: { spans: () => Promise.resolve([]) },
             measure: ({ headSha }) => {
               assert.equal(headSha, w.head(), "only the head on the code host is measured");
               const tree = { baseGeneratedPaths: [], manifestPaths: [], baseManifestPaths: [] };

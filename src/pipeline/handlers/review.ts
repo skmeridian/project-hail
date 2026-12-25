@@ -270,9 +270,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       },
       log,
     );
-    if (governed !== null) {
+    if (governed.stopped !== null) {
       skipped("loop-governor");
-      return governed;
+      return governed.stopped;
     }
     const advisory = settings.stages.internal === "advisory";
     const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>

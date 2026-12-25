@@ -3,13 +3,13 @@ import { isDeepStrictEqual } from "node:util";
 import type { Handler, JsonObject, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import type { FindingRef } from "../../reviewers/types.js";
-import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice, roundBrakeNotice } from "../notices.js";
+import { buildNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
-import { ROUND_STEPS } from "../limits/roundSteps.js";
-import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
+import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
+import { externalLimit } from "./externalLimit.js";
+import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
@@ -155,7 +155,6 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       summary,
       followUps: [stopJob(notice)],
     });
-    const context = { threadKey, head, retryTag: settings.tags.retry };
 
     if (mode === "off") {
       const skipped = ignore(ctx, EVENT, "stage-off", "external review is switched off here");
@@ -182,27 +181,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       headSince(deps, target, threadKey, head),
       deps.threads.ensure(threadKey, ref.repo.slug, ref.number, ref.repo.id),
     ]);
-    /** Asks the governor for one more `step`: null, or the outcome that ends this job instead. */
-    const govern = async (step: "fix" | "external"): Promise<StageOutcome | null> => {
-      const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
-      if (loop.action === "continue") return null;
-      if (mode === "advisory") {
-        const summary = `not asked again (${loop.reason}, advisory)`;
-        return { kind: "done", reason: "external-limited", summary, followUps: toGate };
-      }
-      if (loop.action === "park" && loop.until > deps.clock.now()) {
-        await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
-          onExpiry: "resume",
-          followUp: { kind: "run.external-review", payload: { headSha: head } },
-        });
-        const summary = `parked by the loop governor (${loop.reason})`;
-        return { kind: "done", reason: "external-parked", summary, followUps: [] };
-      }
-      return stop(
-        roundBrakeNotice(context, loop.reason, loop.detail, limitNoticeKind(loop.action)),
-        "the loop limit was reached",
-      );
-    };
+    const govern = (step: "fix" | "external"): Promise<StageOutcome | null> =>
+      externalLimit(deps, target, threadKey, step);
 
     const chain = { deps, target, setup, threadKey, activity, headSince: since };
     let reading: ChainReading = await readChain(chain);

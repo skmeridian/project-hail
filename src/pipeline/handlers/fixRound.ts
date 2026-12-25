@@ -9,7 +9,7 @@ import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import { parseResult } from "../protocol/parse.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ParsedResult } from "../types.js";
+import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { runTurn } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
 import { markDone } from "./effect.js";
@@ -145,11 +145,14 @@ export async function runFixRound(
     refuted: judged.filter((claim) => claim.judgement === "refuted").length,
     unanswered: unanswered.length,
   });
-  const claims = scene.findings.flatMap(({ id, fingerprint }) => {
+  const claims = scene.findings.map(({ id, fingerprint }) => {
     const claim = judged.find((item) => item.finding === id);
-    return claim === undefined
-      ? []
-      : [{ fingerprint: { ...fingerprint }, claimed: claim.claimed, judged: claim.judgement }];
+    const judgement: ClaimJudgement = claim?.judgement ?? "unanswered";
+    return {
+      fingerprint: { ...fingerprint },
+      claimed: claim?.claimed ?? null,
+      judged: judgement,
+    };
   });
   const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key: headSha, head: headSha };
   await markDone(deps.kit, scope, record, { claims });

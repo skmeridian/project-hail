@@ -17,7 +17,7 @@ import { logIgnoredSpec } from "./ignoredSpec.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { Scene } from "./reviewPost.js";
 import { openUnpushed } from "./reviewSubject.js";
-import { governRound, refusalStop, stopNotice, stopWith } from "./shared.js";
+import { governRound, heldStop, refusalStop, stopNotice, stopWith } from "./shared.js";
 import type { StepEntry } from "./shared.js";
 import {
   afterShadowFix,
@@ -35,6 +35,7 @@ import {
  * - The findings are those of the review of this very commit. External
  *   findings, review threads and checks belong to the head on the code host
  *   and are not handed on again.
+ * - A pull request on hold is not worked on, as at a head.
  * - The limits are the ordinary ones: the governor, the retry brake and the
  *   budget. Each ends the loop in one notice, about the head a person can see.
  * - Nothing is pushed, replied, resolved or posted, and no pass is recorded.
@@ -78,10 +79,13 @@ export async function runShadowFix(
     return stopWith(notice, "this repository has no fixer; the loop of shadow mode ends");
   }
 
+  const held = await heldStop(deps.kit, scope, at, ctx.log, "start", pull);
+  if (held !== null) return held;
   const spent = await deps.steps.byHead(threadKey, ROUND_STEPS.fix);
   const question = { threadKey, headSha: pull.headSha, unpushedSha: commit, step: "fix" as const };
   const governed = await governRound(deps, question, ctx.log);
-  if (governed !== null) return governed;
+  if (governed.stopped !== null) return governed.stopped;
+  const { lineAllowance } = governed;
   if (
     (await deps.steps.read({ threadKey, headSha: commit, step: FIX_STEP })) >
     settings.maxAutoRetries
@@ -105,13 +109,14 @@ export async function runShadowFix(
     const prompt = renderFixPrompt({
       ...{ pull, headSha: commit, files: opened.files, diff: opened.diff },
       ...{ findings, threads: [], instructions, settings: fix.fix, nonce },
+      lineAllowance,
     });
     const turn = fixTurn(scene, fix, spent, entry.consent.authorTrusted);
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return refusalStop(ticket, at);
     const round: FixScene = {
       ...{ ...scene, fix, pull, findings, startSha: commit },
-      ...{ specLines: instructions.specLines, threadIds: [] },
+      ...{ specLines: instructions.specLines, threadIds: [], lineAllowance },
     };
     const start = { prompt: prompt.text, nonce };
     const ended = await runFixRound(deps, round, start, turn, ticket, () =>
