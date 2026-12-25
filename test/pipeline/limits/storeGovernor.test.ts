@@ -3,10 +3,10 @@ import { describe, it } from "node:test";
 
 import { TransientError } from "../../../src/core/types.js";
 import type { JsonObject, VerdictRecord } from "../../../src/core/types.js";
-import { FIX_ROUND_STEP } from "../../../src/pipeline/limits/loopFacts.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import type { LoopStep } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
+import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { StoreGovernorDeps } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { SizeFacts } from "../../../src/pipeline/limits/sizeTypes.js";
@@ -54,8 +54,16 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     log,
     ...over,
   });
-  const review = (headSha: string, detail: JsonObject = {}, rest: Partial<VerdictRecord> = {}) =>
-    verdicts.record({
+  const spend = (step: LoopStep, headSha: string) =>
+    steps.spend({ threadKey: THREAD, headSha, step: ROUND_STEPS[step] });
+  /** What the review handler leaves behind: the round, then the verdict. */
+  const review = async (
+    headSha: string,
+    detail: JsonObject = {},
+    rest: Partial<VerdictRecord> = {},
+  ) => {
+    await spend("review", headSha);
+    return verdicts.record({
       threadKey: THREAD,
       headSha,
       source: "internal",
@@ -64,56 +72,45 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       detail,
       ...rest,
     });
-  const fix = (headSha: string) =>
-    steps.spend({ threadKey: THREAD, headSha, step: FIX_ROUND_STEP });
+  };
+  const fix = (headSha: string) => spend("fix", headSha);
   const may = async (step: LoopStep, headSha: string): Promise<string> => {
     const answer = await ask({ threadKey: THREAD, headSha, step });
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
   };
-  return { clock, optIns, grants, log, ask, review, fix, may };
+  return { clock, optIns, grants, log, verdicts, ask, spend, review, fix, may };
 }
 
 describe("storeGovernor", () => {
-  it("counts review rounds from the verdict log, at the head and for the pull request", async () => {
-    const s = await setup();
-    await s.review("h1", {}, { verdict: "pass" });
-    assert.equal(await s.may("review", "h1"), "continue");
-    await s.review("h1", {}, { verdict: "pass" });
-    assert.equal(await s.may("review", "h1"), "stop limit-review-max-rounds-per-head");
-    assert.equal(await s.may("review", "h2"), "continue");
-    for (const head of ["h2", "h3", "h4", "h5"]) await s.review(head, {}, { verdict: "pass" });
-    assert.equal(await s.may("review", "h6"), "stop limit-review-max-rounds-per-pr");
+  it("counts every step from its rows in the step ledger, at the head and for the pull request", async () => {
+    for (const step of ["review", "fix", "external"] as const) {
+      const s = await setup();
+      const { perHead, perPr } = MAX[step];
+      for (let i = 1; i < perHead.max; i += 1) await s.spend(step, "h1");
+      assert.equal(await s.may(step, "h1"), "continue");
+      await s.spend(step, "h1");
+      assert.equal(await s.may(step, "h1"), `stop limit-${step}-max-rounds-per-head`);
+      assert.equal(await s.may(step, "h2"), "continue");
+      for (let i = perHead.max; i < perPr.max; i += 1) await s.spend(step, `g${String(i)}`);
+      assert.equal(await s.may(step, "h2"), `stop limit-${step}-max-rounds-per-pr`);
+    }
   });
 
-  it("does not count a carried verdict or an accepted decline", async () => {
+  it("a verdict alone is not a round: nothing is counted from the verdict log", async () => {
     const s = await setup();
+    const row = {
+      threadKey: THREAD,
+      headSha: "h1",
+      cycle: 0,
+      detail: {},
+      verdict: "pass",
+    } as const;
     for (let i = 0; i < 9; i += 1) {
-      await s.review("h1", {}, { verdict: "pass", carriedFrom: "h0" });
-      await s.review("h1", {}, { verdict: "pass", source: "decline" });
+      await s.verdicts.record({ ...row, source: "internal" });
+      await s.verdicts.record({ ...row, source: "second-opinion" });
     }
     assert.equal(await s.may("review", "h1"), "continue");
     assert.equal(await s.may("external", "h1"), "continue");
-  });
-
-  it("counts fix rounds from the step budget, whatever the head", async () => {
-    const s = await setup();
-    for (let i = 1; i < MAX.fix.perPr.max; i += 1) await s.fix(`h${i}`);
-    assert.equal(await s.may("fix", "h9"), "continue");
-    await s.fix("h8");
-    assert.equal(await s.may("fix", "h9"), "stop limit-fix-max-rounds-per-pr");
-  });
-
-  it("counts one external round when several reviewers answer it", async () => {
-    const s = await setup();
-    const answers = async (): Promise<void> => {
-      await s.review("h1", {}, { source: "second-opinion", verdict: "pass" });
-      await s.review("h1", {}, { source: "third-opinion", verdict: "pass" });
-    };
-    await answers();
-    await answers();
-    assert.equal(await s.may("external", "h1"), "continue");
-    await answers();
-    assert.equal(await s.may("external", "h1"), "stop limit-external-max-rounds-per-head");
   });
 
   it("parks a loop whose findings do not decrease, ignoring findings that do not block", async () => {

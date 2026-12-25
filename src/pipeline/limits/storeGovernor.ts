@@ -5,16 +5,11 @@ import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
 import type { FindingFingerprint } from "../types.js";
 import { decideLoop } from "./governor.js";
-import {
-  externalRounds,
-  FIX_ROUND_STEP,
-  fixRoundCount,
-  reviewHistory,
-  reviewRounds,
-} from "./loopFacts.js";
+import { reviewHistory, roundCount } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { LoopState, LoopStep } from "./loopTypes.js";
+import { ROUND_STEPS } from "./roundSteps.js";
 import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
@@ -120,9 +115,11 @@ export function storeGovernor(
   return async (question) => {
     const { threadKey, headSha, step } = question;
     const { limits, blockingSeverities } = deps.limitsFor(threadKey);
-    const [log, fixes, optIn, grants, claims, size] = await Promise.all([
+    const [log, reviews, fixes, externals, optIn, grants, claims, size] = await Promise.all([
       deps.verdicts.history(threadKey),
-      deps.steps.byHead(threadKey, FIX_ROUND_STEP),
+      deps.steps.byHead(threadKey, ROUND_STEPS.review),
+      deps.steps.byHead(threadKey, ROUND_STEPS.fix),
+      deps.steps.byHead(threadKey, ROUND_STEPS.external),
       deps.optIns.get(threadKey),
       deps.grants.list(threadKey),
       deps.fixClaims(threadKey),
@@ -130,9 +127,9 @@ export function storeGovernor(
     ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
-      review: reviewRounds(log, headSha),
-      fix: fixRoundCount(fixes, headSha),
-      external: externalRounds(log, headSha),
+      review: roundCount(reviews, headSha),
+      fix: roundCount(fixes, headSha),
+      external: roundCount(externals, headSha),
     };
     const now = deps.clock.now();
     const state = {
