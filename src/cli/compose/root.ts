@@ -33,6 +33,7 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
+import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
@@ -43,9 +44,10 @@ import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
-import { assertRootIsolation } from "./startChecks.js";
+import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
+import { warnLeftBehind } from "./queueLeftBehind.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -162,6 +164,7 @@ export async function composeWorker(
     );
   }
   await assertRootIsolation(config, options);
+  warnUncheckedFixes(config, options);
 
   const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
@@ -238,6 +241,7 @@ export async function composeWorker(
       optIns: state.optIns,
       limitGrants: state.limitGrants,
       commandConsent: state.commandConsent,
+      shadowDecisions: state.shadowDecisions,
     },
     ownership,
     identities,
@@ -246,7 +250,9 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? loopGovernor,
     agentStep,
-    mergeStep: composeGateStep({ config, forges, db, clock, log, scans, runtimeConfig }),
+    mergeStep: composeGateStep({
+      ...{ config, forges, db, clock, log, scans, runtimeConfig, registry: secrets },
+    }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
@@ -280,6 +286,7 @@ export async function composeWorker(
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
+        await warnLeftBehind(db, config, instanceId, log);
         // Renewal is a convenience, not a guard: every job and every write reads the lease again.
         const renew = (): void => {
           if (released) return;
@@ -354,7 +361,9 @@ export async function composeWorker(
           // The first request lets in-flight jobs finish; a second one interrupts them.
           worker.stop(stops > 1 ? { abortInFlight: true } : {});
         });
-        return { ...(await worker.done), failed };
+        const endDueWork = workerDueWork({ config, clock, log, db, forges, mode: options.mode });
+        const summary = await worker.done.finally(() => endDueWork(stops > 0));
+        return { ...summary, failed };
       } finally {
         removeStop?.();
         // No renewal may land after the release: stop the timer, then wait out one in flight.

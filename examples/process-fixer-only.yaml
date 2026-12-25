@@ -53,12 +53,16 @@ defaults:
     protected_paths: [".github/**"]
   merge:
     mode: manual
-    ready_label: ready-to-merge
   checks:
     # Name what must be green, and which app must have reported it.
     required:
       - { name: build, source: "app:4242" }
       - { name: test, source: "app:4242" }
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
   security:
     # The secret scan is on by default and needs no review stage.
     risky_changes:

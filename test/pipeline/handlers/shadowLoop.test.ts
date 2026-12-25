@@ -5,10 +5,17 @@ import { test } from "node:test";
 import type { NewJob } from "../../../src/core/types.js";
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { answeredAt, FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
+import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
+import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import type { StepHandler } from "../../../src/pipeline/handlers/ports.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { DECLINE_SOURCE, UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
-import { unpushedFixJob, unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
+import {
+  FIX_SHADOWED_EFFECT,
+  unpushedFixJob,
+  unpushedReviewJob,
+} from "../../../src/pipeline/handlers/shadowLoop.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import type { LoopLimitsConfig } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
@@ -21,7 +28,7 @@ import type { ScriptedStep, World } from "./support.js";
 
 const commit = (n: number): string => `c${String(n)}`.repeat(20);
 
-/** A review that finds one new problem each time, in another file, or passes. */
+/** A review that finds one problem, the same each time (a number in a title is not compared), or passes. */
 let found = 0;
 const review = (verdict: "pass" | "changes", category = "correctness"): ScriptedStep =>
   answer((request) => {
@@ -83,6 +90,7 @@ async function loop(w: World, limits?: LoopLimitsConfig) {
               checksConfigured: true,
             }),
             effects: w.effects,
+            isShadow: () => w.harness.mode !== "live",
             ...{ verdicts: w.verdicts, steps: w.steps, optIns: w.harness.optIns, grants },
             conflicts: new MemoryConflictTries(),
             workLog: { spans: () => Promise.resolve([]) },
@@ -117,9 +125,11 @@ async function loop(w: World, limits?: LoopLimitsConfig) {
   return { reasons, last };
 }
 
-const ends = (w: World) => w.log.events.filter((event) => event.name === "shadow.loop-ended");
+/** The commits that were handed to the gate, from the jobs of the last step. */
+const toGate = (last: OutcomeWithFollowUps) =>
+  (last.followUps ?? []).filter(({ kind }) => kind === "run.merge").map(({ payload }) => payload);
 
-test("the loop runs several rounds on stored commits and ends in one recorded line, never a pass", async () => {
+test("the loop runs several rounds on stored commits and ends at the gate", async () => {
   const w = await shadowWorld();
   const remote = w.head();
   w.agents.script(review("changes"), fixes(), review("changes"), fixes(), review("pass"));
@@ -130,13 +140,10 @@ test("the loop runs several rounds on stored commits and ends in one recorded li
     "fix-shadowed",
     "shadow-review-changes",
     "fix-shadowed",
-    "shadow-loop-ended",
+    "shadow-to-gate",
   ]);
-  assert.deepEqual(last.followUps ?? [], [], "no check, external review or gate is asked");
-  assert.deepEqual(
-    ends(w).map((event) => event.fields),
-    [{ commit: commit(2), head: remote, next: "run.external-review" }],
-  );
+  assert.equal(last.followUps?.length, 1, "no external review is asked");
+  assert.deepEqual(toGate(last), [{ headSha: remote, unpushedSha: commit(2) }]);
   const second = w.agents.calls[3]?.request;
   assert.equal(second?.headSha, commit(1), "the second fix starts from the first one");
   assert.match(second.prompt, /\+round 1/u);
@@ -166,17 +173,23 @@ test("the loop runs several rounds on stored commits and ends in one recorded li
   }
   const { payload } = unpushedReviewJob(THREAD, remote, commit(2));
   const end = await createReviewHandler(w.deps)(w.context("run.internal-review", payload));
-  assert.equal(end.reason, "shadow-loop-ended");
-  assert.equal(ends(w).length, 1);
+  assert.equal(end.reason, "shadow-to-gate");
+  assert.deepEqual(end.followUps, last.followUps);
   assert.equal(w.agents.calls.length, 5);
 });
 
-test("the limit on rounds and the no-progress rule both end the loop, each in one notice", async () => {
-  const { rounds } = DEFAULT_LOOP_LIMITS;
+test("the limit on rounds and the no-progress rules end the loop as they would live, each in one notice", async () => {
+  const { rounds, noProgress } = DEFAULT_LOOP_LIMITS;
   const two = { ...rounds, fix: { ...rounds.fix, perPr: { ...rounds.fix.perPr, max: 2 } } };
   const cases: [LoopLimitsConfig, RegExp, number][] = [
     [{ ...DEFAULT_LOOP_LIMITS, rounds: two }, /^limit-fix-max-rounds-per-pr$/u, 2],
-    [DEFAULT_LOOP_LIMITS, /^no-progress-findings-not-decreasing$/u, 3],
+    // Read from the answers to the finding, which shadow mode records apart from live ones.
+    [DEFAULT_LOOP_LIMITS, /^no-progress-repeated-finding$/u, 3],
+    [
+      { ...DEFAULT_LOOP_LIMITS, noProgress: { ...noProgress, maxRepeatedFindings: 9 } },
+      /^no-progress-findings-not-decreasing$/u,
+      3,
+    ],
   ];
   for (const [limits, reason, fixed] of cases) {
     const w = await shadowWorld();
@@ -189,8 +202,76 @@ test("the limit on rounds and the no-progress rule both end the loop, each in on
       w.agents.calls.filter(({ request }) => request.profile === "workspace-write").length,
       fixed,
     );
-    assert.deepEqual(ends(w), []);
+    assert.deepEqual(toGate(last), []);
   }
+});
+
+const PASSED: CheckRun = { kind: "passed" };
+const FAILED: CheckRun = { kind: "failed", name: "unit-tests", output: "expected 2, got 3" };
+const stored = (w: World) => w.fixCheckouts.calls.filter((call) => call === "keepCommit").length;
+
+test("a failed check of a stored fix is corrected in the same round code, and only the corrected commit is stored", async () => {
+  const w = await shadowWorld();
+  const remote = w.head();
+  w.fixCheckouts.checkRuns = [PASSED, FAILED, PASSED];
+  w.agents.script(review("changes"), fixes(), review("changes"), fixes(), fixes(), review("pass"));
+  const { reasons } = await loop(w, DEFAULT_LOOP_LIMITS);
+  assert.deepEqual(reasons, [
+    ...["review-changes", "fix-shadowed", "shadow-review-changes", "fix-shadowed"],
+    "shadow-to-gate",
+  ]);
+  const [failed, corrected] = w.agents.calls.slice(3, 5).map(({ request }) => request);
+  assert.doesNotMatch(failed?.prompt ?? "", /unit-tests/u);
+  assert.match(corrected?.prompt ?? "", /unit-tests[\s\S]*expected 2, got 3/u);
+  assert.equal(corrected?.headSha, commit(1));
+  const spent = await w.steps.byHead(THREAD, ROUND_STEPS.fix);
+  assert.deepEqual(spent, { [remote]: 1, [commit(1)]: 2 }, "counted where the round started");
+  assert.equal(stored(w), 2, "one commit per finished round");
+  const record = (key: string) => w.effects.get(THREAD, FIX_CLAIMS_EFFECT, key);
+  assert.equal(await record(commit(1)), null, "nothing of the failed round was judged");
+  const { claims, shadow } = (await record(`${commit(1)}:2`))?.detail ?? {};
+  assert.deepEqual([(claims as unknown[] | undefined)?.length, shadow], [1, true]);
+  assert.deepEqual(w.posted(), []);
+});
+
+test("checks that keep failing end the loop at the limit of the commit the round started from, and store nothing", async () => {
+  for (const [checks, startsAt, kept] of [
+    [[FAILED], "remote", 0],
+    [[PASSED, FAILED], commit(1), 1],
+  ] as const) {
+    const w = await shadowWorld();
+    const remote = w.head();
+    w.fixCheckouts.checkRuns = [...checks];
+    w.agents.script(review("changes"), fixes());
+    if (kept === 1) w.agents.script(review("changes"));
+    w.agents.script(fixes(), fixes(), fixes());
+    const { last } = await loop(w, DEFAULT_LOOP_LIMITS);
+    assert.equal(last.reason, "limit-fix-max-rounds-per-head");
+    assert.equal(notices(last).length, 1);
+    assert.match(JSON.stringify(notices(last)[0]), /unit-tests/u);
+    assert.equal(notices(last)[0]?.["headSha"], remote, "a person can see this head");
+    const start = startsAt === "remote" ? remote : startsAt;
+    assert.equal((await w.steps.byHead(THREAD, ROUND_STEPS.fix))[start], 2);
+    assert.equal(stored(w), kept);
+    const scope = { host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo };
+    assert.equal(await answeredAt(agentStepDeps(w.deps), scope, THREAD, start), false);
+    assert.equal(w.fixCheckouts.calls.at(-1), "preserve");
+    assert.deepEqual(w.posted(), []);
+  }
+});
+
+test("a repository that goes live while a stored fix is checked sends nothing", async () => {
+  const w = await shadowWorld();
+  w.fixCheckouts.checkRuns = [PASSED, PASSED];
+  let runs = 0;
+  w.fixCheckouts.duringChecks = () => {
+    runs += 1;
+    if (runs === 2) w.harness.mode = "live";
+  };
+  w.agents.script(review("changes"), fixes(), review("changes"), fixes());
+  await assert.rejects(loop(w), /more often than the test scripted/u, "then an ordinary review");
+  assert.equal(stored(w), 1);
+  assert.ok(!w.fixCheckouts.calls.includes("push:send"));
 });
 
 test("a budget that is spent ends the loop in one notice", async () => {
@@ -214,12 +295,37 @@ test("findings that need no commit end the loop without a pass", async () => {
       return fixes(kind)(runner, request);
     });
     const { last } = await loop(w);
-    assert.equal(last.reason, kind === "declined" ? "shadow-loop-ended" : "findings-open");
+    assert.equal(last.reason, kind === "declined" ? "shadow-to-gate" : "findings-open");
     assert.equal(notices(last).length, kind === "declined" ? 0 : 1);
     const passes = w.verdicts.rows.filter((row) => row.verdict === "pass");
     assert.deepEqual(passes, []);
+    const accepted = await w.effects.has(THREAD, "shadow-accepted", commit(1));
+    assert.equal(accepted, kind === "declined", "only a declined finding is settled");
     assert.ok(!w.verdicts.rows.some((row) => row.source === DECLINE_SOURCE));
   }
+});
+
+test("every round on a stored commit keeps its own judgement, apart from live rounds", async () => {
+  const w = await shadowWorld();
+  const deferred: ScriptedStep = (runner, request) => {
+    w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: commit(1) };
+    return fixes("deferred")(runner, request);
+  };
+  w.agents.script(review("changes"), fixes(), review("changes"), deferred, deferred);
+  assert.equal((await loop(w)).last.reason, "findings-open");
+  const { kind, payload } = unpushedFixJob(THREAD, w.head(), commit(1));
+  await createFixHandler(w.deps)(w.context(kind, payload));
+
+  for (const key of [commit(1), `${commit(1)}:2`]) {
+    const row = await w.effects.get(THREAD, "fix-claims", key);
+    const [claim] = (row?.detail?.["claims"] ?? []) as { judged: unknown }[];
+    assert.deepEqual([claim?.judged, row?.detail?.["shadow"]], ["deferred", true], key);
+  }
+  const scope = { host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo };
+  const answered = () => answeredAt(agentStepDeps(w.deps), scope, THREAD, commit(1));
+  assert.equal(await answered(), true);
+  w.harness.mode = "live";
+  assert.equal(await answered(), false);
 });
 
 test("a finding about size alone goes to a person", async () => {
@@ -268,18 +374,50 @@ test("a fix with no usable answer is asked for once more, about the same commit"
   w.agents.script(review("changes"), fixes(), review("changes"), silent, silent, fixes());
   w.agents.script(review("pass"));
   const { reasons } = await loop(w);
-  assert.deepEqual(reasons.slice(3), ["fix-unusable-retry", "fix-shadowed", "shadow-loop-ended"]);
+  assert.deepEqual(reasons.slice(3), ["fix-unusable-retry", "fix-shadowed", "shadow-to-gate"]);
   assert.equal(w.agents.calls[5]?.request.headSha, commit(1));
 });
 
-test("a review stage that is switched off meanwhile ends the loop in its recorded line", async () => {
+test("a review stage that is switched off meanwhile goes to the gate", async () => {
   const w = await shadowWorld();
   const { payload } = unpushedReviewJob(THREAD, w.head(), commit(1));
   w.harness.stages = { ...w.harness.stages, internal: "off" };
   const outcome = await createReviewHandler(w.deps)(w.context("run.internal-review", payload));
-  assert.equal(outcome.reason, "shadow-loop-ended");
-  assert.deepEqual(outcome.followUps ?? [], []);
-  assert.equal(ends(w).length, 1);
+  assert.equal(outcome.reason, "shadow-to-gate");
+  assert.deepEqual(toGate(outcome), [payload]);
+});
+
+test("a worker that dies while it records a round leaves no finished round without a commit", async () => {
+  const w = await shadowWorld();
+  w.agents.script(review("changes"), fixes());
+  const confirm = w.effects.confirm.bind(w.effects);
+  let writes = 0;
+  w.effects.confirm = (...args) => {
+    if (args[1] !== FIX_SHADOWED_EFFECT) return confirm(...args);
+    writes += 1;
+    return Promise.reject(new Error("the worker died"));
+  };
+  await assert.rejects(loop(w), /worker died/u);
+  assert.equal(writes, 1);
+  const row = await w.effects.get(THREAD, FIX_SHADOWED_EFFECT, w.head());
+  assert.notEqual(row?.state, "confirmed", "the round is not marked as finished");
+});
+
+test("a finished round without a commit on record is undecided, with one notice", async () => {
+  const w = await shadowWorld();
+  const head = w.head();
+  w.agents.script(review("changes"), fixes());
+  await createReviewHandler(w.deps)(w.context("run.internal-review", { headSha: head }));
+  await createFixHandler(w.deps)(w.context("run.fixer", { headSha: head }));
+  // What a worker of the version before left behind when it died between its two writes.
+  await w.effects.confirm(THREAD, FIX_SHADOWED_EFFECT, head, { shadow: true });
+  const again = await createFixHandler(w.deps)(w.context("run.fixer", { headSha: head }));
+  assert.equal(notices(again)[0]?.["reason"], "shadow-commit-gone");
+  assert.equal(notices(again).length, 1);
+  const row = await w.harness.shadowDecisions.read(THREAD, head);
+  assert.equal(row?.outcome, "undecided");
+  assert.deepEqual(row.because, [{ condition: "shadow-commit", reason: "commit-not-recorded" }]);
+  assert.equal(w.agents.calls.length, 2, "no fix is repeated");
 });
 
 test("jobs about two commits do not replace each other, and one commit has one job of a kind", () => {

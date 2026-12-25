@@ -5,7 +5,8 @@ import type { MergeQueueEntry } from "../../forge/types.js";
 
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { recordFact, standingRow } from "./effect.js";
+import { liveKeyOf, recordFact, standingRow } from "./effect.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -25,23 +26,29 @@ export function queuedAt(row: Pick<EffectRecord, "detail">): string {
 /** How far Hail's clock and the code host's may be apart for one moment of queueing. */
 const SAME_MOMENT_MS = 2 * 60_000;
 
+/** What a merge record says about the entry Hail made. */
+export type QueueRecord = Pick<EffectRecord, "head" | "key" | "detail">;
+
 /** Whose entry stands in the merge queue: the one Hail made, somebody else's, or not certain. */
 export type EntryOwner = "hail" | "other" | "unsure";
 
 /**
  * Compares an entry the code host reports now with what Hail recorded when it
- * queued the pull request (`detail` of the merge record). Pure.
+ * queued the pull request (`record`, the merge record). Pure.
  *
  * Invariant: `hail` needs both the account id and the entry itself to agree.
  * The account alone is not enough: a person may use the same account, or
  * queue the same commit again after Hail's entry left. The entry is told by
- * its id, or, where one of the two ids is missing, by the time it was queued.
+ * its id, or, where one of the two ids is missing, by the head and the time it
+ * was queued. The recorded id decides before the head: Hail's own entry stays
+ * Hail's when a code host keeps it after a push.
  */
 export function ownerOfEntry(
   ownIds: readonly string[],
-  entry: Pick<MergeQueueEntry, "id" | "enqueuedAt" | "enqueuedBy">,
-  detail: JsonObject | null,
+  entry: Pick<MergeQueueEntry, "id" | "headSha" | "enqueuedAt" | "enqueuedBy">,
+  record: QueueRecord | null,
 ): EntryOwner {
+  const detail = record?.detail;
   const by = entry.enqueuedBy?.id;
   if (by !== undefined && by !== "" && !ownIds.includes(by)) return "other";
   const recorded = detail?.["entryId"];
@@ -50,6 +57,7 @@ export function ownerOfEntry(
   }
   if (by === undefined || by === "") return "unsure";
   if (typeof recorded === "string" && entry.id === recorded) return "hail";
+  if (record !== null && entry.headSha !== (record.head ?? record.key)) return "other";
   const at = detail?.["enqueuedAt"];
   const apart = Date.parse(entry.enqueuedAt ?? "") - Date.parse(typeof at === "string" ? at : "");
   return Math.abs(apart) <= SAME_MOMENT_MS ? "hail" : "unsure";
@@ -59,11 +67,11 @@ export function ownerOfEntry(
 export async function readOwner(
   deps: Pick<HandlerDeps, "self">,
   scope: Scope,
-  detail: JsonObject | null,
+  record: QueueRecord | null,
 ): Promise<EntryOwner | null> {
   const entry = (await scope.host.mergeQueue?.entry(scope.pr)) ?? null;
   if (entry === null) return null;
-  return ownerOfEntry(deps.self(scope.repo.forgeId).accountIds, entry, detail);
+  return ownerOfEntry(deps.self(scope.repo.forgeId).accountIds, entry, record);
 }
 
 /** True when Hail's entry is certainly gone: the queue holds none, or somebody else's. */
@@ -88,6 +96,43 @@ export async function entryIdentity(
   } catch {
     return {};
   }
+}
+
+/**
+ * Settles a request to queue `head` that was never answered, when its entry
+ * is there now: the record then says that Hail made it, and every stop and
+ * hold treats it like any other entry of Hail's. Asked before those are
+ * looked at, because they take out only what is on record.
+ *
+ * Invariant: the entry must be Hail's by account and by id or time
+ * ({@link ownerOfEntry}), with the attempt as the time. Any other entry, none,
+ * or one that cannot be read leaves the attempt as it is; the merge settles it
+ * by reading and never asks twice.
+ */
+export async function claimUnanswered(
+  deps: Pick<HandlerDeps, "self" | "effects" | "metrics">,
+  scope: Scope,
+  threadKey: string,
+  head: string,
+): Promise<void> {
+  const queue = scope.host.mergeQueue;
+  if (queue === undefined) return;
+  const key = await liveKeyOf(deps, { threadKey, kind: MERGE_EFFECT, key: head });
+  const row = await deps.effects.get(threadKey, MERGE_EFFECT, key);
+  if (row?.state !== "attempted") return;
+  const entry = await queue.entry(scope.pr).catch(() => null);
+  if (entry === null) return;
+  const detail = { enqueuedAt: row.updatedAt.toISOString(), absent: 0 };
+  const own = deps.self(scope.repo.forgeId).accountIds;
+  if (ownerOfEntry(own, entry, { key: head, head, detail }) !== "hail") return;
+  await deps.effects.confirm(threadKey, MERGE_EFFECT, key, {
+    ...detail,
+    ...(entry.id === undefined ? {} : { entryId: entry.id }),
+    mode: "queue",
+    state: "requested",
+  });
+  await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
+  deps.metrics.inc("hail_merges_total", { mode: "queue", result: "requested" });
 }
 
 /**

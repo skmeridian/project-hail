@@ -257,6 +257,25 @@ describe("router", () => {
     assert.deepEqual(kinds(again.queued), ["run.merge"], "a duplicate adds nothing");
   });
 
+  it("does not leave a thread to a queued comment or a message that nobody has to act on", async () => {
+    for (const [kind, notice, expected] of [
+      ["comment", "", true],
+      ["run.notice", "resumed", true],
+      ["run.notice", "gate-blocked", false],
+      ["run.merge", "", false],
+    ] as const) {
+      const harness = createHarness();
+      const pr = harness.addOptedInPr();
+      const threadKey = harness.threadKey(pr.ref);
+      await harness.run(harness.jobFor("pr.opened", pr.ref));
+      await harness.store.supersedeQueued(threadKey, "test");
+      await harness.store.enqueue(harness.jobFor(kind, pr.ref, { notice }, "waiting"));
+      const event = await harness.run(harness.jobFor("review", pr.ref, BY_BOB, "r1"));
+      const planned = kinds(event.queued).includes("run.internal-review");
+      assert.equal(planned, expected, `${kind} ${notice}`);
+    }
+  });
+
   it("asks the governor about (thread, head, step) and passes no counter of its own", async () => {
     const harness = createHarness();
     const pr = harness.addOptedInPr();
@@ -402,6 +421,11 @@ describe("router", () => {
     assert.equal(report.job.outcome?.reason, "pr-closed");
     assert.deepEqual(kinds(report.queued), ["run.cleanup-workspace"]);
     assert.equal(await harness.optIns.get(harness.threadKey(pr.ref)), null);
+    assert.deepEqual([...harness.threads.closed], [harness.threadKey(pr.ref)]);
+
+    harness.host.editPr(pr.ref, { state: "open" });
+    await harness.run(harness.jobFor("pr.reopened", pr.ref));
+    assert.deepEqual([...harness.threads.closed], [], "open again, so its counts must stay");
   });
 
   it("ignores an event that names no pull request", async () => {

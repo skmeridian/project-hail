@@ -1,0 +1,12 @@
+{
+  "item": "Effect ledger (once-only side effects, fenced by the lease)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/core/stateStores.dbtest.ts",
+    "test/core/suites/effectLedger.suite.ts",
+    "test/e2e/shadowOnce.dbtest.ts"
+  ],
+  "limits": "The same suite runs against the in-memory fake. The handlers of `hail worker` record their effects in it."
+}

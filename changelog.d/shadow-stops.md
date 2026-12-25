@@ -1,0 +1,1 @@
+Changed: In shadow mode a pull request that stops before the merge gate (a limit, a budget, a reviewer who did not answer, a failed job) has its row in `shadow_decision` too, with the notice Hail did not post.

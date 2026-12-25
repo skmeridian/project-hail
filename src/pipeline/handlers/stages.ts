@@ -67,6 +67,9 @@ export function stepJob(kind: JobKind, threadKey: string, headSha: string): NewJ
   return { kind, threadKey, dedupeKey: `${threadKey}:${kind}`, payload: { headSha } };
 }
 
+/** Ends the key of the gate's look at the end of a wait for a scan. It is hours away, and the scan wakes the gate itself. */
+export const OVERDUE_LOOK = ":scan-overdue";
+
 const LOOP_STEPS: Partial<Record<JobKind, LoopStep>> = {
   "run.internal-review": "review",
   "run.external-review": "external",

@@ -3,6 +3,7 @@ import {
   LeaseLostError,
   RateLimitedError,
   TransientError,
+  isLeaseNotHeld,
 } from "../../core/types.js";
 import type { EffectRecord, HandlerContext } from "../../core/types.js";
 import { HostError, isHostError } from "../../forge/types.js";
@@ -124,7 +125,7 @@ export async function leaveQueueWhenStopped(
   if ("value" in now && now.value === null && asked === null) return null;
   const stop = "error" in now ? "unreadable" : (now.value ?? "lifted");
 
-  const owner = await tryRead(() => readOwner(deps, scope, row.detail));
+  const owner = await tryRead(() => readOwner(deps, scope, row));
   if ("value" in owner && (owner.value === "other" || owner.value === "unsure")) {
     ctx.log.event("merge.queue_foreign", { head, stop, owner: owner.value });
     // Somebody else's decision. Followed as before, unless Hail has no part in it any more.
@@ -183,7 +184,11 @@ export async function leaveQueueWhenStopped(
 /** The entry Hail made, as a ledger key: the same head may be queued again later. */
 const entryKey = (row: EffectRecord): string => `${row.head ?? row.key}:${queuedAt(row)}`;
 
-/** Asks for the removal, once per entry. A failure is not thrown: the caller reads what became of it. */
+/**
+ * Asks for the removal, once per entry. A failure is not thrown: the caller
+ * reads what became of it. Except a lease that is lost or cannot be read:
+ * nothing was sent, and the job must not go on.
+ */
 async function remove(
   deps: GateDeps,
   ctx: HandlerContext,
@@ -205,7 +210,7 @@ async function remove(
           lost = true;
           throw new EffectNotSentError("the repository's ownership changed before the write");
         }
-        if ((await readOwner(deps, scope, row.detail)) !== "hail") {
+        if ((await readOwner(deps, scope, row)) !== "hail") {
           throw new EffectNotSentError("the merge queue holds no entry of Hail's");
         }
         await leaveQueueAfterStop(host, pr, row, stop);
@@ -213,13 +218,13 @@ async function remove(
       {
         lease: ctx.lease,
         head,
-        probe: async () => ({ happened: isGone(await readOwner(deps, scope, row.detail)) }),
+        probe: async () => ({ happened: isGone(await readOwner(deps, scope, row)) }),
       },
     );
     if (!done.ran && done.leaseLost === true) throw new LeaseLostError();
   } catch (error) {
     if (lost) return "not-owned";
-    if (error instanceof LeaseLostError || isHostError(error, "rate_limited")) throw error;
+    if (isLeaseNotHeld(error) || isHostError(error, "rate_limited")) throw error;
     ctx.log.event("merge.queue_leave_failed", { head, stop });
   }
   return "asked";
