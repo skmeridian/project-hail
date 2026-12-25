@@ -126,6 +126,11 @@
               "changes_pattern": { "$ref": "#/$defs/__schema22" },
               "decline_pattern": { "$ref": "#/$defs/__schema22" },
               "summon_comment": { "type": "string", "minLength": 1 },
+              "summon_marker": {
+                "default": "hidden",
+                "type": "string",
+                "enum": ["hidden", "none"]
+              },
               "max_summons_per_head": { "$ref": "#/$defs/__schema23" },
               "silence": { "$ref": "#/$defs/__schema24" },
               "summon_identity": { "$ref": "#/$defs/__schema25" },
@@ -158,13 +163,17 @@
             "properties": {
               "type": { "type": "string", "const": "status-check" },
               "check": { "$ref": "#/$defs/__schema2" },
+              "source": {
+                "type": "string",
+                "pattern": "^(?:app:[0-9]+(?::workflow:\\S(?:.*\\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$"
+              },
               "max_summons_per_head": { "$ref": "#/$defs/__schema23" },
               "silence": { "$ref": "#/$defs/__schema24" },
               "summon_identity": { "$ref": "#/$defs/__schema25" },
               "auto_reviews_on_push": { "$ref": "#/$defs/__schema26" },
               "allow_time_bound_approval": { "$ref": "#/$defs/__schema27" }
             },
-            "required": ["type", "check"],
+            "required": ["type", "check", "source"],
             "additionalProperties": false
           }
         ]

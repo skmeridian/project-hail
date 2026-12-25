@@ -1,0 +1,2 @@
+Added: `reviewers.<id>.summon_marker: none` posts the request for an external review with nothing added to it, for a service that reads any text after its command as an instruction.
+Changed: A reviewer of type `status-check` now needs `source`, the stable id of the app or account that reports the check. A configuration without it is refused, because anyone who can report a check can choose its name.
