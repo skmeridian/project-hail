@@ -1,1 +1,1 @@
-Security: a JSON Web Token with a header longer than 1,024 characters, such as one with a certificate chain, is removed from logs and posts as well.
+Security: a JSON Web Token with a header longer than 1,024 characters, such as one with a certificate chain, is removed from logs and posts as well. A text that cannot be searched for secrets, because it has a run of several million characters, is dropped as a whole.

@@ -138,6 +138,34 @@ describe("looksLikeSecret", () => {
 });
 
 describe("redact on hostile text", () => {
+  it("leaves one unbroken run of millions of characters as it is", () => {
+    const run = "a".repeat(8_000_000);
+    for (const text of [run, `${run}.txt`, `${run}.aaaaaaaaa.aaaaaaaaa`, `x.${run}`]) {
+      // Not assert.equal: it would print both texts.
+      assert.ok(redact(text) === text);
+    }
+  });
+
+  it("drops all of a text that the regex engine cannot search, and never throws", () => {
+    const run = "a1".repeat(4_000_000);
+    const header = ["ey", "J"].join("") + run;
+    const starts = [
+      ["gh", "p_"],
+      ["s", "k-"],
+      ["client_sec", "ret="],
+      ["Authorization: Bea", "rer "],
+    ];
+    for (const text of [
+      `${header}.${run}.${run}`,
+      ...starts.map((start) => start.join("") + run),
+    ]) {
+      const clean = redact(`before ${text} after`);
+      assert.ok(clean === "[REDACTED:unreadable]", clean.slice(0, 100));
+      assert.ok(redact(clean) === clean);
+      assert.equal(looksLikeSecret(text), true);
+    }
+  });
+
   it("takes time in proportion to the length, not to its square", () => {
     const start = `-${["ey", "J"].join("")}aaaaaaaaa`;
     const tails = ["", ".aaaaaaaa", ".aaaaaaaa.aaaaaaa", ".aaaaaaaa.aaaaaaaa"];
