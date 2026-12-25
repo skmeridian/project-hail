@@ -1,0 +1,1 @@
+Added: the loop governor reads what the fixer reported about each finding, so `no_progress.max_repeated_findings` works. A reviewer that keeps asking for changes without a blocking finding now parks the pull request too, after `no_progress.stalled_rounds` rounds.

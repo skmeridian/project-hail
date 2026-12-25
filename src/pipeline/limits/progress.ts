@@ -11,7 +11,9 @@ export interface ReviewRound {
   readonly source: string;
   /** The host-computed fingerprints of the review's blocking findings; empty for a pass. */
   readonly findings: readonly FindingFingerprint[];
-  /** The findings the fixer claimed to have fixed in answer to this review. */
+  /** The review asked for changes and raised no blocking finding. */
+  readonly minorOnly?: true;
+  /** The findings the fixer reported as handled (fixed, or declined) in answer to this review. */
   readonly claimedFixed: readonly FindingFingerprint[];
 }
 
@@ -71,6 +73,12 @@ export type Progress =
       readonly reason: "findings-not-decreasing";
       readonly source: string;
       readonly counts: readonly number[];
+    }
+  | {
+      readonly kind: "no-progress";
+      readonly reason: "only-minor-findings";
+      readonly source: string;
+      readonly rounds: number;
     };
 
 /** One source's rounds with repeated reviews of the same head folded into the newest. */
@@ -160,6 +168,10 @@ function judgeSource(rounds: readonly ReviewRound[], config: NoProgressConfig): 
     }
   }
 
+  const minor = rounds.length - 1 - rounds.findLastIndex((round) => round.minorOnly !== true);
+  if (minor >= config.stalledRounds)
+    return { ...stop, reason: "only-minor-findings", rounds: minor };
+
   const counts = rounds.slice(-(config.stalledRounds + 1)).map((round) => round.findings.length);
   const stalled =
     counts.length === config.stalledRounds + 1 &&
@@ -179,9 +191,10 @@ function samePlace(a: FindingFingerprint, b: FindingFingerprint, lineWindow: num
  * whether the loop has stopped converging. Reasons, first match wins:
  * the head tree equals an earlier head's tree with a different tree in
  * between; a finding that went away has come back; a finding came back
- * `maxRepeatedFindings` times after the fixer claimed it fixed; a reviewer
+ * `maxRepeatedFindings` times after the fixer reported it as handled; a reviewer
  * raised a new, different finding on the same lines for `flipFlopRounds`
- * rounds running; the number of findings did not go down over
+ * rounds running; a reviewer asked for changes `stalledRounds` rounds running
+ * without one blocking finding; the number of findings did not go down over
  * `stalledRounds` rounds.
  *
  * Invariants: only recorded rounds count (nothing is inferred from a missing

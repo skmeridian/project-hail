@@ -29,7 +29,7 @@
 | Start of the loop         | The opt-in in force                                                                                                                                                    |
 | Working time              | `work_log` (finished stretches, written by a trigger on `job`) and the job that is running, through `WorkLog`                                                          |
 | Extensions, and their use | Limit grants                                                                                                                                                           |
-| Claimed fixes             | The `fixClaims` reader. No store holds the fixer's claims yet; without them the "same finding came back" rule cannot fire, the others can                              |
+| Claimed fixes             | Effect ledger, `fix-claims` rows, one per head the fixer ran at; claims of `fixed` and `declined` count, `deferred` does not                                           |
 | Size of the change        | `measurePullRequest`, through the port `ChangeSource`. See below                                                                                                       |
 
 ## An unmeasured change

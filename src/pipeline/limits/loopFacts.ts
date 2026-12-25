@@ -1,4 +1,4 @@
-import type { VerdictRecord } from "../../core/types.js";
+import type { JsonObject, VerdictRecord } from "../../core/types.js";
 import type { FindingFingerprint } from "../types.js";
 import type { ReviewRound } from "./progress.js";
 
@@ -63,6 +63,25 @@ function blockingOf(row: VerdictRecord, severities: readonly string[]): FindingF
   });
 }
 
+/** Claims by which the fixer says a finding needs no more work. A deferred one stays open. */
+const HANDLED: readonly unknown[] = ["fixed", "declined"];
+
+/**
+ * The findings the fixer reported as handled, from the detail of one
+ * `fix-claims` effect row. What the host judged of a claim is left aside: a
+ * finding that comes back after any such claim is one the two do not agree on.
+ */
+export function handledFindings(detail: JsonObject | null): FindingFingerprint[] {
+  const raw: unknown = detail?.["claims"];
+  const claims: readonly unknown[] = Array.isArray(raw) ? raw : [];
+  return claims.flatMap((claim) => {
+    if (typeof claim !== "object" || claim === null) return [];
+    const { claimed, fingerprint } = claim as Record<string, unknown>;
+    const print = HANDLED.includes(claimed) ? fingerprintOf(fingerprint) : null;
+    return print === null ? [] : [print];
+  });
+}
+
 /**
  * The review history the no-progress detector reads, from the verdict log in
  * `seq` order.
@@ -75,10 +94,14 @@ export function reviewHistory(
   claims: Readonly<Record<string, readonly FindingFingerprint[]>>,
   blockingSeverities: readonly string[],
 ): ReviewRound[] {
-  return log.filter(isReview).map((row) => ({
-    headSha: row.headSha,
-    source: row.source,
-    findings: blockingOf(row, blockingSeverities),
-    claimedFixed: Object.hasOwn(claims, row.headSha) ? (claims[row.headSha] ?? []) : [],
-  }));
+  return log.filter(isReview).map((row) => {
+    const findings = blockingOf(row, blockingSeverities);
+    return {
+      headSha: row.headSha,
+      source: row.source,
+      findings,
+      claimedFixed: Object.hasOwn(claims, row.headSha) ? (claims[row.headSha] ?? []) : [],
+      ...(row.verdict === "changes" && findings.length === 0 ? { minorOnly: true as const } : {}),
+    };
+  });
 }

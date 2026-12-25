@@ -30,8 +30,10 @@ const MAX_PATH_CHARS = 200;
 
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
-  "repeated-finding": "the same finding came back after the fixer claimed to have fixed it",
+  "repeated-finding": "the same finding came back after the fixer reported it as fixed or declined",
   "reviewer-flip-flop": "the reviewer keeps raising a different finding on the same lines",
+  "only-minor-findings":
+    "the reviewer keeps asking for changes without a finding severe enough to block",
   "findings-not-decreasing": "the number of findings has stopped going down",
 };
 

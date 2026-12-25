@@ -57,7 +57,6 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     optIns,
     workLog: { spans: () => Promise.resolve([{ from: START, to: null }]) },
     grants,
-    fixClaims: () => Promise.resolve({}),
     measure: () => Promise.resolve(sized(1)),
     clock,
     log,
@@ -92,11 +91,31 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       await effects.record(THREAD, "fix-push", pushed, { startHead: headSha, files: 1 });
     }
   };
+  /** What the fix handler records about finding `a` when a round is finished. */
+  const claim = (headSha: string, claimed: string) =>
+    effects.record(THREAD, "fix-claims", headSha, {
+      claims: [{ fingerprint: { ...print("a") }, claimed, judged: "verified" }],
+    });
   const may = async (step: LoopStep, headSha: string): Promise<string> => {
     const answer = await ask({ threadKey: THREAD, headSha, step });
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
   };
-  return { clock, steps, cleanUpdate, optIns, grants, log, verdicts, ask, spend, review, fix, may };
+  return {
+    clock,
+    steps,
+    effects,
+    claim,
+    cleanUpdate,
+    optIns,
+    grants,
+    log,
+    verdicts,
+    ask,
+    spend,
+    review,
+    fix,
+    may,
+  };
 }
 
 describe("storeGovernor", () => {
@@ -175,21 +194,59 @@ describe("storeGovernor", () => {
     assert.equal(await s.may("external", "h1"), "continue");
   });
 
-  it("parks a loop whose findings do not decrease, ignoring findings that do not block", async () => {
+  it("parks a loop whose findings do not decrease, and a pass is no minor round", async () => {
     const s = await setup();
     const minor = { findings: [{ severity: "MINOR", fingerprint: { ...print("m") } }] };
-    for (const head of ["h1", "h2", "h3", "h4"]) await s.review(head, minor);
+    for (const head of ["h1", "h2"]) await s.review(head, minor);
+    await s.review("h3", {}, { verdict: "pass" });
+    await s.review("h4", minor);
     assert.equal(await s.may("fix", "h4"), "continue");
     const t = await setup();
     for (const name of ["a", "b", "c", "d"]) await t.review(`h-${name}`, found(name));
     assert.equal(await t.may("fix", "h-d"), "park no-progress-findings-not-decreasing");
   });
 
-  it("sees a finding come back when the fixer's claims are read", async () => {
-    const claims = { h1: [print("a")], h2: [print("a")] };
-    const s = await setup({ fixClaims: () => Promise.resolve(claims) });
-    for (const head of ["h1", "h2", "h3"]) await s.review(head, found("a"));
-    assert.equal(await s.may("fix", "h3"), "park no-progress-repeated-finding");
+  for (const claimed of ["fixed", "declined"] as const) {
+    it(`parks when a finding comes back after the fixer reported it as ${claimed}`, async () => {
+      const s = await setup();
+      for (const head of ["h1", "h2"]) {
+        await s.review(head, found("a"));
+        await s.fix(head);
+        await s.claim(head, claimed);
+      }
+      await s.review("h3", found("a"));
+      assert.equal(await s.may("fix", "h3"), "park no-progress-repeated-finding");
+    });
+  }
+
+  it("a deferred finding, or a claim nobody can read, is not a repeated fix", async () => {
+    const s = await setup();
+    for (const head of ["h1", "h2"]) {
+      await s.review(head, found("a"));
+      await s.fix(head);
+    }
+    await s.claim("h1", "deferred");
+    await s.effects.record(THREAD, "fix-claims", "h2", { claims: [null, { claimed: "fixed" }] });
+    await s.review("h3", found("a"));
+    assert.equal(await s.may("fix", "h3"), "continue");
+  });
+
+  it("parks a reviewer that keeps asking for changes without a blocking finding", async () => {
+    const s = await setup();
+    const { stalledRounds } = DEFAULT_LOOP_LIMITS.noProgress;
+    for (let i = 1; i <= stalledRounds; i += 1) {
+      assert.equal(await s.may("fix", `h${i}`), "continue");
+      const finding = { severity: "MINOR", fingerprint: { ...print(`f${i}`, "external") } };
+      await s.verdicts.record({
+        threadKey: THREAD,
+        headSha: `h${i}`,
+        source: "second-opinion",
+        verdict: "changes",
+        cycle: 0,
+        detail: { findings: [finding] },
+      });
+    }
+    assert.equal(await s.may("fix", "h9"), "park no-progress-only-minor-findings");
   });
 
   it("measures time from the recorded opt-in", async () => {

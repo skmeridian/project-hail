@@ -3,12 +3,13 @@ import type { Clock, EffectLedger, Logger, VerdictLog } from "../../core/types.j
 import type { WorkLog } from "../../core/workLog.js";
 import type { StagePolicy, LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
 import { liveKeyOf } from "../handlers/effect.js";
+import { FIX_CLAIMS_EFFECT } from "../handlers/fix.js";
 import { FIX_PUSH_EFFECT } from "../handlers/fixPush.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
 import type { FindingFingerprint } from "../types.js";
 import { decideLoop } from "./governor.js";
-import { reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
+import { handledFindings, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
@@ -33,14 +34,12 @@ export interface StoreGovernorDeps {
   limitsFor(threadKey: string): ThreadLimits;
   readonly verdicts: Pick<VerdictLog, "history">;
   readonly steps: Pick<StepLedger, "byHead">;
-  /** Read for the fixer's own pushes: which head answered which reviewed head. */
+  /** Read for what the fixer pushed and claimed: which head answered which reviewed head. */
   readonly effects: Pick<EffectLedger, "get">;
   readonly optIns: Pick<OptInStore, "get">;
   /** When the thread's jobs were running: the time `max_elapsed` counts. */
   readonly workLog: WorkLog;
   readonly grants: Pick<LimitGrantLog, "list" | "use">;
-  /** Per head, the findings the fixer claimed to have fixed in answer to the review of that head. */
-  fixClaims(threadKey: string): Promise<Readonly<Record<string, readonly FindingFingerprint[]>>>;
   /** The measured change at the head, or why there is none: see `measurePullRequest`. */
   measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
@@ -85,6 +84,24 @@ async function fixedHeads(
     found.push({ head, from, review: had(rounds.review), external: had(rounds.external) });
   }
   return found;
+}
+
+/**
+ * Per head the fixer ran at, the findings it reported as handled. The fix
+ * handler keeps one row per head, that of the first round it finished there.
+ */
+async function handledByHead(
+  effects: StoreGovernorDeps["effects"],
+  threadKey: string,
+  heads: readonly string[],
+): Promise<Record<string, FindingFingerprint[]>> {
+  const byHead: Record<string, FindingFingerprint[]> = {};
+  for (const head of heads) {
+    const effect = { threadKey, kind: FIX_CLAIMS_EFFECT, key: head, head };
+    const row = await effects.get(threadKey, effect.kind, await liveKeyOf({ effects }, effect));
+    byHead[head] = handledFindings(row?.detail ?? null);
+  }
+  return byHead;
 }
 
 /** How far one grant raises a limit: one round, or for size and time as much again as is configured. */
@@ -168,33 +185,20 @@ export function storeGovernor(
   return async (question) => {
     const { threadKey, headSha, step } = question;
     const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
-    const [
-      log,
-      reviews,
-      fixes,
-      externals,
-      updates,
-      clean,
-      unanswered,
-      optIn,
-      work,
-      grants,
-      claims,
-      size,
-    ] = await Promise.all([
-      deps.verdicts.history(threadKey),
-      deps.steps.byHead(threadKey, ROUND_STEPS.review),
-      deps.steps.byHead(threadKey, ROUND_STEPS.fix),
-      deps.steps.byHead(threadKey, ROUND_STEPS.external),
-      deps.steps.byHead(threadKey, ROUND_STEPS.update),
-      deps.steps.byHead(threadKey, CLEAN_UPDATE_STEP),
-      deps.steps.byHead(threadKey, UNANSWERED_STEP),
-      deps.optIns.get(threadKey),
-      deps.workLog.spans(threadKey),
-      deps.grants.list(threadKey),
-      deps.fixClaims(threadKey),
-      deps.measure(question, limits),
-    ]);
+    const [log, reviews, fixes, externals, updates, clean, unanswered, optIn, work, grants, size] =
+      await Promise.all([
+        deps.verdicts.history(threadKey),
+        deps.steps.byHead(threadKey, ROUND_STEPS.review),
+        deps.steps.byHead(threadKey, ROUND_STEPS.fix),
+        deps.steps.byHead(threadKey, ROUND_STEPS.external),
+        deps.steps.byHead(threadKey, ROUND_STEPS.update),
+        deps.steps.byHead(threadKey, CLEAN_UPDATE_STEP),
+        deps.steps.byHead(threadKey, UNANSWERED_STEP),
+        deps.optIns.get(threadKey),
+        deps.workLog.spans(threadKey),
+        deps.grants.list(threadKey),
+        deps.measure(question, limits),
+      ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const resolved = roundCount(updates, headSha);
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
@@ -206,6 +210,7 @@ export function storeGovernor(
         forPr: resolved.forPr + reviewedUpdates(clean, [reviews, externals]),
       },
     };
+    const claims = await handledByHead(deps.effects, threadKey, Object.keys(fixes));
     const fixed = await fixedHeads(deps.effects, question, grants, {
       review: reviews,
       external: externals,
