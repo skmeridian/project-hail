@@ -85,7 +85,10 @@ describe("a worker that lost its job to another one", () => {
       ...{ workRoot: path.join(root.dir, "work"), hostRoot: path.join(root.dir, "host") },
       ...{ forges: w.deps.forges, tracker: new MemoryResourceTracker(), clock: systemClock },
       artifacts: { save: () => Promise.resolve({ id: "patch-1" }) as never },
-      shadowCommits: { save: () => Promise.reject(new Error("no commit is stored here")) },
+      shadowCommits: {
+        save: () => Promise.reject(new Error("no commit is stored here")),
+        read: () => Promise.resolve(null),
+      },
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
       ...{ hostEnv: process.env, pushPolicyFor: () => TEST_POLICY, maxPatchBytes: 100_000 },
       fixChecks: {

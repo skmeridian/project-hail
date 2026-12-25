@@ -82,7 +82,10 @@ describe("the checks before a push", () => {
     const ports = await composeCheckouts({
       ...{ ...roots, forges: { get: () => guarded }, tracker, clock: systemClock },
       artifacts: { save: () => Promise.reject(new Error("no work is preserved here")) },
-      shadowCommits: { save: () => Promise.reject(new Error("no commit is stored here")) },
+      shadowCommits: {
+        save: () => Promise.reject(new Error("no commit is stored here")),
+        read: () => Promise.resolve(null),
+      },
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED },
       ...{ pushPolicyFor: () => TEST_POLICY, maxPatchBytes: 100_000 },

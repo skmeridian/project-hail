@@ -253,6 +253,36 @@ describe("storeGovernor", () => {
     assert.equal(await t.may("fix", "h-d"), "park no-progress-findings-not-decreasing");
   });
 
+  it("counts a round on a commit of shadow mode at that commit, and its review as the internal one", async () => {
+    const asked: string[] = [];
+    const s = await setup({
+      measure: ({ headSha }) => {
+        asked.push(headSha);
+        return Promise.resolve(sized(1));
+      },
+    });
+    for (let i = 0; i < MAX.review.perHead.max; i += 1) await s.spend("review", "c1");
+    const at = { threadKey: THREAD, headSha: "h1", step: "review" as const };
+    assert.equal((await s.ask(at)).action, "continue");
+    assert.equal((await s.ask({ ...at, unpushedSha: "c1" })).action, "stop");
+    assert.deepEqual(asked, ["h1", "h1"], "only the head on the code host can be measured");
+
+    const u = await setup();
+    for (let i = 0; i < DEFAULT_LOOP_LIMITS.unanswered.perHead.max; i += 1) {
+      await u.steps.spend({ threadKey: THREAD, headSha: "c1", step: UNANSWERED_STEP });
+    }
+    const external = { threadKey: THREAD, headSha: "h1", step: "external" as const };
+    assert.equal((await u.ask(external)).action, "continue");
+    assert.equal((await u.ask({ ...external, unpushedSha: "c1" })).action, "stop");
+
+    const t = await setup();
+    await t.review("h1", found("a"));
+    for (const name of ["b", "c", "d"]) {
+      await t.review(`c-${name}`, found(name), { source: "internal-unpushed" });
+    }
+    assert.equal(await t.may("fix", "c-d"), "park no-progress-findings-not-decreasing");
+  });
+
   /** Finding `a` at four heads, with a fix round after each of the first three; what the governor says then. */
   const comesBack = async (
     s: Awaited<ReturnType<typeof setup>>,
