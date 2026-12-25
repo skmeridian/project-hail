@@ -1,6 +1,7 @@
 /**
  * Why the loop is telling a human something. Each kind is a stop that needs a
- * person, except the informational `budget-warning` and `merged`.
+ * person, except the informational `budget-warning`, `merged` and
+ * `resumed` (a stop that was announced no longer holds).
  */
 export type NoticeKind =
   | "gate-blocked"
@@ -17,7 +18,8 @@ export type NoticeKind =
   | "config-invalid"
   | "job-failed"
   | "wait-expired"
-  | "merged";
+  | "merged"
+  | "resumed";
 
 /**
  * One message to the humans on a pull request. A stop posts exactly one: the

@@ -11,6 +11,7 @@ import type {
 } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import type { ReviewRound } from "../../../src/pipeline/limits/progress.js";
+import type { UnmeasuredSize } from "../../../src/pipeline/limits/sizeTypes.js";
 import { limitNoticeKind, toLoopVerdict } from "../../../src/pipeline/limits/verdict.js";
 import { buildNotice } from "../../../src/pipeline/notices.js";
 import { LIMIT_BOUNDS } from "../../../src/util/limitBounds.js";
@@ -150,10 +151,62 @@ describe("decideLoop", () => {
     );
   });
 
-  it("an unmeasured change never continues", () => {
-    assert.equal(decide(state({ size: null }), CONFIG).kind, "unmeasured");
-    const over = state({ size: null, roundsForPr: CONFIG.rounds.fix.perPr.max });
-    assert.equal(decide(over, CONFIG).kind, "park");
+  describe("a change that could not be measured", () => {
+    const LINES = LIMIT_BOUNDS["pr.max_changed_lines"].ceiling;
+    const FILES = LIMIT_BOUNDS["pr.max_files"].ceiling;
+    const unread = (
+      changedLines: number | null,
+      files: number | null,
+      unmeasured: UnmeasuredSize["unmeasured"] = "file-list-unreadable",
+    ) => ({ unmeasured, totals: { changedLines, files } }) as const;
+    const warnOnly = { action: "warn" } as const;
+    const pr = {
+      maxChangedLines: { max: LINES, ...warnOnly },
+      maxFiles: { max: FILES, ...warnOnly },
+    };
+    const lenient = { ...CONFIG, size: { ...CONFIG.size, pr } };
+
+    it("never continues below the hard ceiling, whatever the limits are set to", () => {
+      for (const size of [unread(null, null), unread(1, 1), unread(LINES, FILES)]) {
+        for (const config of [CONFIG, lenient]) {
+          const { kind } = decide(state({ size }), config);
+          assert.equal(kind, "unmeasured");
+        }
+      }
+    });
+
+    it("stops when the totals alone are past a hard ceiling, and no grant helps", () => {
+      const grants = [grant({ limit: "pr.max_files", amount: 10 ** 6 })];
+      for (const [size, limit] of [
+        [unread(LINES + 1, 1), "pr.max_changed_lines"],
+        [unread(null, FILES + 1), "pr.max_files"],
+      ] as const) {
+        const decision = decideLoop(state({ size, grants }), lenient);
+        assert.equal(decision.kind, "stop");
+        assert.equal(decision.limit, limit);
+        assert.match(decision.notice.why, /own total is \d+/u);
+        assert.doesNotMatch(decision.notice.actions.join(" "), /excluded_paths|bot:extend/u);
+      }
+    });
+
+    it("stops at once when the code host lists only part of the files: trying again cannot help", () => {
+      for (const size of [
+        unread(null, null, "file-list-truncated"),
+        unread(1, 1, "file-list-truncated"),
+      ]) {
+        const decision = decideLoop(state({ size }), lenient);
+        assert.equal(decision.kind, "stop");
+        assert.equal(decision.notice.reason, "size-unmeasurable");
+        assert.match(decision.notice.why, /lists only part of the files/u);
+        assert.match(decision.notice.actions.join(" "), /Split the change/u);
+        assert.doesNotMatch(decision.notice.actions.join(" "), /bot:extend/u);
+      }
+    });
+
+    it("another limit that is reached still stops the loop", () => {
+      const at = { size: unread(null, null), roundsForPr: CONFIG.rounds.fix.perPr.max };
+      assert.equal(decideLoop(state(at), CONFIG).kind, "park");
+    });
   });
 
   it("parks when the loop is not converging", () => {

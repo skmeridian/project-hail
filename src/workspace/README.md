@@ -22,28 +22,30 @@
 - **Shared dependency stores are bounded.** A package manager's store may be shared between ephemeral workspaces through `DependencyStore`; each store is a ledger resource with a time-to-live and a size limit, and is removed whole when over it.
 - **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits.
 
-| File           | What it provides                                                                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `types.ts`     | The contract handlers use: `WorkspaceManager`, `Workspace`, policies, errors                                                                           |
-| `manager.ts`   | `GitWorkspaceManager`: ephemeral and per-thread workspaces                                                                                             |
-| `cache.ts`     | `MirrorCache`: the bounded shared object cache                                                                                                         |
-| `git.ts`       | `GitRunner`: hardened, credential-safe `git` invocation; `GitError`                                                                                    |
-| `exec.ts`      | `Exec`: the process boundary, with process-tree kill on timeout or abort                                                                               |
-| `lock.ts`      | `KeyedLock`: in-process queue per directory plus a required cross-process lock                                                                         |
-| `paths.ts`     | Work root layout, safe directory names, containment check                                                                                              |
-| `preflight.ts` | `checkRootIsolation`: startup check that agents cannot write the host root                                                                             |
-| `refs.ts`      | Validation of branch names, refs and commit ids                                                                                                        |
-| `remove.ts`    | `removeTree`, stale git lock cleanup                                                                                                                   |
-| `agentRepo.ts` | The host/agent repository split: the agent's throwaway repository, reading its head as data, the seal                                                  |
-| `hostGit.ts`   | `GitHost`: adopting agent commits, base merge, merge prediction, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
-| `policy.ts`    | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                                   |
-| `history.ts`   | `readHistory`: what each commit of a range adds, commit by commit, as text                                                                             |
-| `scanTrees.ts` | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                                   |
-| `inspect.ts`   | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                                    |
-| `capture.ts`   | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                                          |
-| `glob.ts`      | Path patterns for policy rules                                                                                                                         |
-| `carry.ts`     | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                                    |
-| `store.ts`     | `DependencyStore`: bounded shared directories for package-manager stores                                                                               |
+| File             | What it provides                                                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `types.ts`       | The contract handlers use: `WorkspaceManager`, `Workspace`, policies, errors                                                                           |
+| `manager.ts`     | `GitWorkspaceManager`: ephemeral and per-thread workspaces                                                                                             |
+| `cache.ts`       | `MirrorCache`: the bounded shared object cache                                                                                                         |
+| `git.ts`         | `GitRunner`: hardened, credential-safe `git` invocation; `GitError`                                                                                    |
+| `exec.ts`        | `Exec`: the process boundary, with process-tree kill on timeout or abort                                                                               |
+| `lock.ts`        | `KeyedLock`: in-process queue per directory plus a required cross-process lock                                                                         |
+| `paths.ts`       | Work root layout, safe directory names, containment check                                                                                              |
+| `preflight.ts`   | `checkRootIsolation`: startup check that agents cannot write the host root                                                                             |
+| `refs.ts`        | Validation of branch names, refs and commit ids                                                                                                        |
+| `remove.ts`      | `removeTree`, stale git lock cleanup                                                                                                                   |
+| `agentRepo.ts`   | The host/agent repository split: the agent's throwaway repository, reading its head as data, the seal                                                  |
+| `hostGit.ts`     | `GitHost`: adopting agent commits, base merge, merge prediction, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
+| `policy.ts`      | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                                   |
+| `history.ts`     | `readHistory`: what each commit of a range adds, commit by commit, as text                                                                             |
+| `scanTrees.ts`   | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                                   |
+| `inspect.ts`     | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                                    |
+| `ownChange.ts`   | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                                                 |
+| `testChanges.ts` | Pure: tells new tests from changes to existing ones, and finds the files tests rely on                                                                 |
+| `capture.ts`     | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                                          |
+| `glob.ts`        | Path patterns for policy rules                                                                                                                         |
+| `carry.ts`       | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                                    |
+| `store.ts`       | `DependencyStore`: bounded shared directories for package-manager stores                                                                               |
 
 Layout under the work root:
 
