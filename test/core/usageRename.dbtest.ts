@@ -68,6 +68,26 @@ async function spend(repo: string, pr: number, tokens: number): Promise<void> {
 const tokens = async (filter: { threadKey?: string; repo?: string }): Promise<number> =>
   (await ledger().totals(filter)).tokens;
 
+/** A budget of `limit` tokens for each pull request. */
+const budgetOf = (limit: number) =>
+  createBudgetLedger({
+    rules: [
+      {
+        id: "pr",
+        scope: "thread",
+        window: { kind: "per_pr" },
+        unit: "tokens",
+        limit,
+        softRatio: 0.8,
+      },
+    ],
+    ledger: ledger(),
+    exclusive: exclusiveLedger(ledgerDb()),
+    now: () => NOW,
+    unpricedCostUsd: null,
+  });
+const estimate = (inputTokens: number) => ({ inputTokens, outputTokens: 0, estimated: true });
+
 describe("usage of a renamed repository", () => {
   it("moves with the pull request, so its budget is still spent", async () => {
     await see(OLD, 7);
@@ -75,22 +95,7 @@ describe("usage of a renamed repository", () => {
     await see(NEW, 7);
     assert.equal(await tokens({ threadKey: `${NEW}#7` }), 100);
     assert.equal(await tokens({ threadKey: `${OLD}#7` }), 0);
-    const budget = createBudgetLedger({
-      rules: [
-        {
-          id: "pr",
-          scope: "thread",
-          window: { kind: "per_pr" },
-          unit: "tokens",
-          limit: 100,
-          softRatio: 0.8,
-        },
-      ],
-      ledger: ledger(),
-      exclusive: exclusiveLedger(ledgerDb()),
-      now: () => NOW,
-      unpricedCostUsd: null,
-    });
+    const budget = budgetOf(100);
     const next = await budget.reserve(
       { runId: "next", threadKey: `${NEW}#7`, repo: NEW, runner: "alpha" },
       { inputTokens: 1, outputTokens: 0, estimated: true },
@@ -150,5 +155,30 @@ describe("usage of a renamed repository", () => {
     });
     await renamed;
     assert.equal(await tokens({ threadKey: `${NEW}#7` }), 5);
+  });
+
+  it("counts what a job that ran during the rename spends under the old key", async () => {
+    await see(OLD, 7);
+    await spend(OLD, 7, 60);
+    await see(NEW, 7);
+    await see("octo-org/sprockets", 7);
+    const running = { threadKey: `${OLD}#7`, repo: OLD, runner: "alpha" };
+    const budget = budgetOf(100);
+    assert.equal((await budget.reserve({ runId: "late", ...running }, estimate(30))).ok, true);
+    assert.equal(await budget.settle("late", { ...estimate(35), estimated: false }), true);
+    assert.equal(await tokens({ threadKey: "octo-org/sprockets#7" }), 95);
+    assert.equal(await tokens({ repo: "octo-org/sprockets" }), 95);
+    assert.equal(await tokens({ repo: OLD }), 0);
+    assert.equal((await budget.status(running))[0]?.used, 95);
+    const refused = await budget.reserve({ runId: "later", ...running }, estimate(30));
+    assert.equal(refused.ok, false, "the check sees the earlier spend");
+  });
+
+  it("gives the old key to another repository's pull request once that is seen", async () => {
+    await see(OLD, 7);
+    await see(NEW, 7);
+    await see(OLD, 7, "repo-99");
+    const names = await ledger().currentNames(`${OLD}#7`, OLD);
+    assert.deepEqual([names.threadKey, names.repo], [`${OLD}#7`, OLD]);
   });
 });
