@@ -20,4 +20,4 @@
 | `healthcheck.ts`     | Container health decision and the HTTP probe behind an interface        |
 | `healthcheckMain.ts` | Process entry point for the Dockerfile `HEALTHCHECK`                    |
 
-Status: the wrappers and the health check are implemented and unit-tested. The ingest function they wrap is not implemented yet: its contract (`HandleWebhook` in `src/webhook/types.ts`) exists, and the wrappers are written against it.
+Status: the wrappers and the health check are implemented and unit-tested. The ingest function they wrap (`createWebhookHandler` in `src/webhook`) exists; nothing composes the two yet, because no `hail` command builds the handler and there is no Postgres job store for it to write to.

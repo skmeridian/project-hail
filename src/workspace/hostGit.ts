@@ -303,9 +303,21 @@ export class GitHost implements HostGit {
     for (const file of toRegenerate) {
       const rule = ruleFor(file);
       if (rule === undefined || options.regenerate === undefined) continue;
-      // Take the version being merged in (stage 3) as the starting point,
-      // then let the package manager rebuild the file from the merged manifests.
-      await git.run(["checkout", "--theirs", "--", file], local);
+      if (conflicted.includes(file)) {
+        // A conflicted file holds conflict markers. Start the rebuild from
+        // the incoming side's version instead (in a merge, `--theirs` is
+        // the commit being merged in). A file that merged cleanly is left
+        // as git merged it. When the incoming side deleted the file there
+        // is no such version: that is a real conflict, not a regeneration.
+        const taken = await git.run(["checkout", "--theirs", "--", file], {
+          ...local,
+          okExitCodes: [0, 1],
+        });
+        if (taken.exitCode !== 0) {
+          await abort();
+          return { kind: "conflict", theirs, conflictedPaths: conflicted, lockfilesOnly: false };
+        }
+      }
       const ok = await options.regenerate({ workspace, lockfile: file, command: rule.command });
       if (!ok) {
         await abort();

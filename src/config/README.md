@@ -31,4 +31,4 @@
 
 After changing the schema, run `pnpm schema:write` and update `docs/configuration.md`; tests fail when the published JSON Schema or the reference page disagrees with the code.
 
-Status: schema, loader, per-repository resolution and `checkConfig` are implemented and tested. Nothing consumes the configuration yet, and the `hail config check` command is not wired into the CLI: `checkConfig` and `formatConfigCheck` produce what it will print.
+Status: schema, loader, per-repository resolution and `checkConfig` are implemented and tested. The mappers from configuration to each module's options are in `src/cli/compose`; no command calls them yet, and the `hail config check` command is not wired into the CLI: `checkConfig` and `formatConfigCheck` produce what it will print.
