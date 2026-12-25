@@ -111,19 +111,43 @@ export function usageLedgerContract(name: string, make: () => Promise<UsageLedge
       assert.deepEqual([totals.tokens, totals.estimated, totals.costUsd], [15, true, 0]);
     });
 
-    it("gives back the hold of an expired reservation, keeps the run, and never settles it later", async () => {
-      await ledger.reserve(reservation("old", { expiresAt: at("2026-03-01T11:00:00Z") }));
+    it("keeps an expired reservation as estimated spend and still settles it later", async () => {
+      await ledger.reserve(
+        reservation("old", { expiresAt: at("2026-03-01T11:00:00Z"), estimatedCostUsd: 0.75 }),
+      );
       await ledger.reserve(reservation("new"));
       const now = at("2026-03-01T11:00:00Z");
       assert.equal(await ledger.expireReservations(at("2026-03-01T10:59:59Z")), 0);
       assert.equal(await ledger.expireReservations(now), 1);
       assert.equal(await ledger.expireReservations(now), 0);
       const totals = await ledger.totals({});
-      assert.deepEqual([totals.tokens, totals.agentRuns], [900, 2]);
-      assert.equal((await ledger.get("old"))?.state, "expired");
-      assert.equal(await ledger.settle("old", settlement(1, 1), now), false);
+      assert.deepEqual(
+        [totals.tokens, totals.costUsd, totals.agentRuns, totals.estimated],
+        [1800, 0.75, 2, true],
+      );
+      const old = await ledger.get("old");
+      assert.deepEqual([old?.state, old?.inputTokens, old?.estimated], ["expired", 900, true]);
+      // The run was alive after all: its real figures replace the estimate, once.
+      assert.equal(await ledger.settle("old", settlement(1, 1), now), true);
+      assert.equal(await ledger.settle("old", settlement(5, 5), now), false);
+      assert.equal((await ledger.get("old"))?.state, "settled");
       assert.equal(await ledger.settle("new", settlement(1, 1), now), true);
-      assert.equal((await ledger.totals({})).tokens, 2);
+      const after = await ledger.totals({});
+      assert.deepEqual([after.tokens, after.costUsd], [4, 0]);
+    });
+
+    it("holds a reservation's estimated cost until it settles", async () => {
+      await ledger.reserve(reservation("r1", { estimatedCostUsd: 1.5 }));
+      await ledger.reserve(reservation("r2"));
+      await ledger.reserve(reservation("r3", { estimatedCostUsd: -4 }));
+      assert.equal((await ledger.totals({})).costUsd, 1.5);
+      assert.equal((await ledger.get("r1"))?.costUsd, 1.5);
+      assert.equal((await ledger.get("r2"))?.costUsd, undefined);
+      const paid = settlement(1, 1, {
+        usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.25, estimated: false },
+      });
+      await ledger.settle("r1", paid, at("2026-03-01T10:01:00Z"));
+      assert.equal((await ledger.totals({})).costUsd, 0.25);
     });
 
     it("releases an unsettled reservation, and only that", async () => {
