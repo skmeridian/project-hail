@@ -1,9 +1,17 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
 import type { ProcessHost } from "../types.js";
-import { describeCommand, runAllowedCommand, type AllowedCommand } from "./commands.js";
-import { isInside, isVcsSegment, resolveWorkspacePath, type WorkspacePath } from "./paths.js";
+import { describeCommand, type AllowedCommand, type SandboxWrapper } from "./commandPolicy.js";
+import { runAllowedCommand } from "./commands.js";
+import {
+  isDependencyStoreSegment,
+  isInside,
+  isVcsSegment,
+  resolveWorkspacePath,
+  type WorkspacePath,
+} from "./paths.js";
 import {
   ToolError,
   type CommandResult,
@@ -51,6 +59,10 @@ export interface WorkspaceToolOptions {
   readonly processHost?: ProcessHost;
   /** The complete environment of a started command. Never a code-host credential. */
   readonly commandEnv?: Readonly<Record<string, string>>;
+  /** An operating-system sandbox every command is started through. */
+  readonly sandbox?: SandboxWrapper;
+  /** Further directory names no edit may write under, besides the built-in dependency stores. */
+  readonly protectedDirs?: readonly string[];
 }
 
 const DEFAULT_IGNORE_DIRS = ["node_modules"];
@@ -80,11 +92,19 @@ function splitLines(text: string): string[] {
  * A path is checked twice. First lexically ({@link resolveWorkspacePath}),
  * then against the real file system: the deepest existing part of the path
  * is resolved through its symbolic links and must still lie inside the real
- * root and outside version-control metadata. A write additionally refuses a
- * target that is itself a symbolic link. A checked path could still be
- * swapped between check and use by another process in the workspace; the
- * only processes there are the allow-listed commands, which is why that list
- * must be short.
+ * root and outside version-control metadata.
+ *
+ * A write additionally refuses: a target that is itself a symbolic link; a
+ * target with more than one hard link (its content is shared with a file
+ * somewhere else, typically a package store); and any path under a
+ * dependency store, by its name or by where its links lead. An existing file
+ * is never written in place: the new content goes to a fresh file beside it
+ * that is then renamed over it, so a link that appeared after the check
+ * keeps the old content and a failed write leaves the file whole.
+ *
+ * A checked path could still be swapped between check and use by another
+ * process in the workspace; the only processes there are the allow-listed
+ * commands, which is why that list must be short.
  */
 export function createWorkspaceToolHost(
   run: { readonly cwd: string; readonly profile: "read-only" | "workspace-write" },
@@ -99,8 +119,18 @@ export function createWorkspaceToolHost(
   let realRootPromise: Promise<string> | undefined;
   const realRoot = (): Promise<string> => (realRootPromise ??= fs.realpath(run.cwd));
 
-  /** Resolves a checked path through symbolic links; returns the real path of its deepest existing part. */
-  async function confine(target: WorkspacePath): Promise<void> {
+  const protectedDirs = options.protectedDirs ?? [];
+  const isProtected = (segment: string): boolean =>
+    isDependencyStoreSegment(segment, protectedDirs);
+  const DEPENDENCY_REFUSAL =
+    "installed dependencies cannot be edited; change the manifest or the repository's own source instead";
+
+  /**
+   * Resolves a checked path through symbolic links and checks where its
+   * deepest existing part really is. `forWrite` also refuses a real location
+   * under a dependency store.
+   */
+  async function confine(target: WorkspacePath, forWrite = false): Promise<void> {
     const root = await realRoot();
     let probe = target.absolute;
     for (;;) {
@@ -123,9 +153,24 @@ export function createWorkspaceToolHost(
       if (path.relative(root, real).split(path.sep).some(isVcsSegment)) {
         throw new ToolError("forbidden-path", "version-control metadata is not accessible");
       }
+      if (forWrite && path.relative(root, real).split(path.sep).some(isProtected)) {
+        throw new ToolError("forbidden-path", DEPENDENCY_REFUSAL);
+      }
       return;
     }
     throw new ToolError("outside-workspace", "path leads outside the repository");
+  }
+
+  /** Writes `content` to a new file beside `absolute` and renames it into place. Never writes through an existing inode. */
+  async function replaceFile(absolute: string, content: string, mode: number): Promise<void> {
+    const temp = path.join(path.dirname(absolute), `.hail-edit-${randomUUID()}.tmp`);
+    try {
+      await fs.writeFile(temp, content, { encoding: "utf8", flag: "wx", mode: mode & 0o777 });
+      await fs.rename(temp, absolute);
+    } catch {
+      await fs.rm(temp, { force: true });
+      throw new ToolError("failed", "the file could not be written");
+    }
   }
 
   async function checked(requested: unknown): Promise<WorkspacePath> {
@@ -302,10 +347,14 @@ export function createWorkspaceToolHost(
       if (typeof input.oldText !== "string" || typeof input.newText !== "string") {
         throw new ToolError("invalid-input", "old_text and new_text must be strings");
       }
-      const target = await checked(input.path);
+      const target = resolveWorkspacePath(run.cwd, input.path);
       if (target.segments.length === 0) {
         throw new ToolError("invalid-input", "path must name a file");
       }
+      if (target.segments.some(isProtected)) {
+        throw new ToolError("forbidden-path", DEPENDENCY_REFUSAL);
+      }
+      await confine(target, true);
       let existing;
       try {
         existing = await fs.lstat(target.absolute);
@@ -314,6 +363,12 @@ export function createWorkspaceToolHost(
       }
       if (existing?.isSymbolicLink() === true) {
         throw new ToolError("outside-workspace", "refusing to write through a symbolic link");
+      }
+      if (existing?.isFile() === true && existing.nlink > 1) {
+        throw new ToolError(
+          "forbidden-path",
+          `${target.relative} shares its content with another file through a hard link and cannot be edited`,
+        );
       }
       if (Buffer.byteLength(input.newText, "utf8") > limits.maxFileBytes) {
         throw new ToolError("too-large", "new_text is larger than the file size limit");
@@ -328,7 +383,7 @@ export function createWorkspaceToolHost(
         }
         await fs.mkdir(path.dirname(target.absolute), { recursive: true });
         // The parent may have been a link created meanwhile; check the place we are about to write.
-        await confine(target);
+        await confine(target, true);
         await fs.writeFile(target.absolute, input.newText, { encoding: "utf8", flag: "wx" });
         return { created: true };
       }
@@ -361,7 +416,7 @@ export function createWorkspaceToolHost(
       if (Buffer.byteLength(updated, "utf8") > limits.maxFileBytes) {
         throw new ToolError("too-large", "the edited file would exceed the file size limit");
       }
-      await fs.writeFile(target.absolute, updated, "utf8");
+      await replaceFile(target.absolute, updated, existing.mode);
       return { created: false };
     },
 
@@ -372,6 +427,7 @@ export function createWorkspaceToolHost(
         processHost: options.processHost,
         cwd: await realRoot(),
         env: options.commandEnv ?? {},
+        ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
         timeoutMs: limits.commandTimeoutMs,
         maxOutputChars: limits.maxOutputChars,
       });

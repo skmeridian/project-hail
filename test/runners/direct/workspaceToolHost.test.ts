@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { parseAllowedCommand } from "../../../src/runners/direct/commandPolicy.js";
+import type { AllowedCommand } from "../../../src/runners/direct/commandPolicy.js";
 import { ToolError } from "../../../src/runners/direct/toolHost.js";
 import type { ToolHost } from "../../../src/runners/direct/toolHost.js";
 import { createWorkspaceToolHost } from "../../../src/runners/direct/workspaceToolHost.js";
@@ -16,8 +18,15 @@ const live = new AbortController().signal;
 let base = "";
 let repo = "";
 let outside = "";
-/** False where the operating system refuses to create symbolic links (Windows without the privilege). */
-let symlinks = true;
+/**
+ * False only on a Windows host that lacks the privilege to create a FILE
+ * symbolic link. Directory links never depend on it: on Windows they are
+ * junctions, which need no privilege, so every escape through a directory
+ * link is tested on every operating system.
+ */
+let fileLinks = true;
+const NO_FILE_LINKS =
+  "file symbolic links need a privilege this Windows host lacks; the junction cases of this test ran";
 
 async function write(root: string, relative: string, content: string | Buffer): Promise<void> {
   const target = path.join(root, ...relative.split("/"));
@@ -26,14 +35,18 @@ async function write(root: string, relative: string, content: string | Buffer): 
 }
 
 async function link(target: string, at: string, kind: "file" | "dir"): Promise<void> {
+  if (kind === "dir") {
+    await fs.symlink(target, at, process.platform === "win32" ? "junction" : "dir");
+    return;
+  }
   try {
-    await fs.symlink(target, at, kind);
+    await fs.symlink(target, at, "file");
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "EPERM") {
-      symlinks = false;
-      return;
-    }
-    throw error;
+    const eperm =
+      typeof error === "object" && error !== null && "code" in error && error.code === "EPERM";
+    // Anywhere but Windows a refused link is a broken test host, not a reason to test less.
+    if (!eperm || process.platform !== "win32") throw error;
+    fileLinks = false;
   }
 }
 
@@ -55,6 +68,7 @@ before(async () => {
   await link(path.join(outside, "dir"), path.join(repo, "link-to-dir"), "dir");
   await link(path.join(repo, ".git"), path.join(repo, "link-to-vcs"), "dir");
   await link(path.join(repo, "src", "app.ts"), path.join(repo, "link-inside"), "file");
+  await link(path.join(repo, "node_modules"), path.join(repo, "link-to-deps"), "dir");
 });
 
 after(async () => {
@@ -225,10 +239,8 @@ describe("workspace tool host: staying inside the workspace", () => {
     await assert.rejects(fs.stat(path.join(repo, ".git", "hooks", "post-checkout")));
   });
 
-  it("refuses a symbolic link that leads outside, for a file and for a directory", async (t) => {
-    if (!symlinks) return t.skip("this host cannot create symbolic links");
+  it("refuses a link that leads outside, for a file and for a directory", async (t) => {
     const tools = host("workspace-write");
-    assert.equal(await code(tools.readFile({ path: "link-to-file" })), "outside-workspace");
     assert.equal(
       await code(tools.readFile({ path: "link-to-dir/inner.txt" })),
       "outside-workspace",
@@ -240,7 +252,11 @@ describe("workspace tool host: staying inside the workspace", () => {
     );
     assert.equal(
       await code(
-        tools.applyEdit({ path: "link-to-file", oldText: "outside-only", newText: "changed" }),
+        tools.applyEdit({
+          path: "link-to-dir/inner.txt",
+          oldText: "outside-only",
+          newText: "changed",
+        }),
       ),
       "outside-workspace",
     );
@@ -249,14 +265,25 @@ describe("workspace tool host: staying inside the workspace", () => {
       "outside-workspace",
     );
     assert.equal(
-      await fs.readFile(path.join(outside, "secret.txt"), "utf8"),
+      await fs.readFile(path.join(outside, "dir", "inner.txt"), "utf8"),
       "outside-only widgets\n",
     );
     await assert.rejects(fs.stat(path.join(outside, "dir", "new.txt")));
+    if (!fileLinks) return t.diagnostic(NO_FILE_LINKS);
+    assert.equal(await code(tools.readFile({ path: "link-to-file" })), "outside-workspace");
+    assert.equal(
+      await code(
+        tools.applyEdit({ path: "link-to-file", oldText: "outside-only", newText: "changed" }),
+      ),
+      "outside-workspace",
+    );
+    assert.equal(
+      await fs.readFile(path.join(outside, "secret.txt"), "utf8"),
+      "outside-only widgets\n",
+    );
   });
 
   it("refuses a link into version-control metadata and never writes through any link", async (t) => {
-    if (!symlinks) return t.skip("this host cannot create symbolic links");
     const tools = host("workspace-write");
     assert.equal(await code(tools.readFile({ path: "link-to-vcs/config" })), "forbidden-path");
     assert.equal(
@@ -265,6 +292,8 @@ describe("workspace tool host: staying inside the workspace", () => {
       ),
       "forbidden-path",
     );
+    await assert.rejects(fs.stat(path.join(repo, ".git", "hooks", "pre-push")));
+    if (!fileLinks) return t.diagnostic(NO_FILE_LINKS);
     // A link that stays inside may be read, but an edit must name the real file.
     assert.equal((await tools.readFile({ path: "link-inside" })).totalLines, 2);
     assert.equal(
@@ -273,8 +302,7 @@ describe("workspace tool host: staying inside the workspace", () => {
     );
   });
 
-  it("never follows a link while searching the whole workspace", async (t) => {
-    if (!symlinks) return t.skip("this host cannot create symbolic links");
+  it("never follows a link while searching the whole workspace", async () => {
     const result = await host("read-only").search({ query: "outside-only" }, live);
     assert.deepEqual(result.matches, []);
   });
@@ -284,7 +312,7 @@ describe("workspace tool host: editing", () => {
   it("refuses every write in a read-only run and changes nothing", async () => {
     const tools = host("read-only", {
       processHost: new FakeProcessHost(),
-      commands: [{ command: "git" }],
+      commands: [{ command: "git", args: [{ kind: "literal", value: "status" }] }],
     });
     assert.equal(tools.canWrite, false);
     assert.deepEqual(tools.commands, []);
@@ -356,6 +384,75 @@ describe("workspace tool host: editing", () => {
     );
   });
 
+  it("refuses a file that shares its content through a hard link, and leaves both names alone", async () => {
+    const tools = host("workspace-write");
+    await write(outside, "store/shared.js", "module.exports = 1;\n");
+    await fs.mkdir(path.join(repo, "edit"), { recursive: true });
+    await fs.link(path.join(outside, "store", "shared.js"), path.join(repo, "edit", "shared.js"));
+    assert.equal(
+      await code(tools.applyEdit({ path: "edit/shared.js", oldText: "1", newText: "2" })),
+      "forbidden-path",
+    );
+    assert.equal(
+      await fs.readFile(path.join(outside, "store", "shared.js"), "utf8"),
+      "module.exports = 1;\n",
+    );
+  });
+
+  it("replaces a file by rename, so content reachable under another name is never rewritten", async () => {
+    const tools = host("workspace-write");
+    await write(repo, "edit/renamed.txt", "before\n");
+    const target = path.join(repo, "edit", "renamed.txt");
+    // An open handle keeps the ORIGINAL file's content reachable, as a link made after the check would.
+    const original = await fs.open(target, "r");
+    try {
+      const before = await fs.stat(target);
+      await tools.applyEdit({ path: "edit/renamed.txt", oldText: "before", newText: "after" });
+      assert.equal(await fs.readFile(target, "utf8"), "after\n");
+      assert.equal((await original.readFile("utf8")).toString(), "before\n");
+      if (process.platform !== "win32") {
+        assert.notEqual((await fs.stat(target)).ino, before.ino);
+        assert.equal((await fs.stat(target)).mode, before.mode);
+      }
+    } finally {
+      await original.close();
+    }
+    const leftovers = (await fs.readdir(path.join(repo, "edit"))).filter((name) =>
+      name.startsWith(".hail-edit-"),
+    );
+    assert.deepEqual(leftovers, []);
+  });
+
+  it("denies every write under a dependency store, by name, by spelling and through a link", async () => {
+    const tools = host("workspace-write", { protectedDirs: ["third_party"] });
+    const refused: [string, string, string][] = [
+      ["node_modules/dep/index.js", "widgets", "poisoned"],
+      ["node_modules/dep/new.js", "", "x"],
+      ["packages/a/node_modules/x.js", "", "x"],
+      ["NODE_MODULES/dep/index.js", "widgets", "poisoned"],
+      ["node_modules./dep/new.js", "", "x"],
+      [".pnpm-store/v3/file", "", "x"],
+      [".venv/lib/site.py", "", "x"],
+      ["third_party/lib.c", "", "x"],
+      ["link-to-deps/dep/index.js", "widgets", "poisoned"],
+      ["link-to-deps/dep/new.js", "", "x"],
+    ];
+    for (const [target, oldText, newText] of refused) {
+      assert.equal(
+        await code(tools.applyEdit({ path: target, oldText, newText })),
+        "forbidden-path",
+        target,
+      );
+    }
+    assert.equal(
+      await fs.readFile(path.join(repo, "node_modules", "dep", "index.js"), "utf8"),
+      "module.exports = 'widgets';\n",
+    );
+    await assert.rejects(fs.stat(path.join(repo, "node_modules", "dep", "new.js")));
+    // Reading an installed dependency stays possible: only writes are denied.
+    assert.equal((await tools.readFile({ path: "node_modules/dep/index.js" })).totalLines, 1);
+  });
+
   it("refuses content over the file size limit", async () => {
     const tools = host("workspace-write", { limits: { maxFileBytes: 20 } });
     assert.equal(
@@ -371,16 +468,22 @@ describe("workspace tool host: editing", () => {
 });
 
 describe("workspace tool host: commands", () => {
-  const commands = [
-    { command: "pnpm", args: ["test"] },
-    { command: "git", args: ["commit"] },
-    { command: "lint-all" },
-  ];
+  const commands: AllowedCommand[] = [
+    ["git", "add", "--", "{paths}"],
+    ["git", "commit", "-m", "{text}"],
+    ["git", "diff", "--stat"],
+    ["lint-all"],
+  ].map((entry) => parseAllowedCommand(entry, { sandboxed: false }));
 
   it("runs only an allow-listed command, as an argument array in the workspace root", async () => {
     const processHost = new FakeProcessHost({ stdout: ["ok 1"], stderr: ["warn"] });
     const tools = host("workspace-write", { processHost, commands, commandEnv: { PATH: "bin" } });
-    assert.deepEqual(tools.commands, ["pnpm test", "git commit", "lint-all"]);
+    assert.deepEqual(tools.commands, [
+      "git add -- {paths}",
+      "git commit -m {text}",
+      "git diff --stat",
+      "lint-all",
+    ]);
     const result = await tools.runCommand(
       { command: "git", args: ["commit", "-m", "fix: a; rm -rf / && echo $HOME"] },
       live,
@@ -398,20 +501,51 @@ describe("workspace tool host: commands", () => {
     assert.equal(spec.cwd, await fs.realpath(repo));
     assert.deepEqual(spec.env, { PATH: "bin" });
     assert.equal(spec.limits?.wallClockMs, 120_000);
+
+    await tools.runCommand(
+      { command: "git", args: ["add", "--", "src\\app.ts", "./README.md"] },
+      live,
+    );
+    // Paths are passed on normalised, one argument each.
+    assert.deepEqual(processHost.spawned[1]?.args, ["add", "--", "src/app.ts", "README.md"]);
   });
 
-  it("refuses anything off the list and starts nothing", async () => {
+  it("matches the whole argument vector: an entry is never a prefix", async () => {
     const processHost = new FakeProcessHost();
     const tools = host("workspace-write", { processHost, commands });
     const refused: [string, string[]][] = [
+      // Extra arguments after a complete shape.
+      ["git", ["diff", "--stat", "--output=../../outside/x"]],
+      ["git", ["commit", "-m", "fix", "--no-verify"]],
+      ["git", ["commit", "-m", "fix", "--amend"]],
+      ["lint-all", ["--fix"]],
+      // Too few.
+      ["git", ["commit", "-m"]],
+      ["git", ["add", "--"]],
+      ["git", ["diff"]],
+      // Options before the subcommand, the classic alias and configuration escapes.
+      ["git", ["-c", "alias.x=!sh -c id", "x"]],
+      ["git", ["-c", "core.hooksPath=x", "commit", "-m", "fix"]],
+      ["git", ["-C", ".", "push"]],
+      // A placeholder value is never an option.
+      ["git", ["commit", "-m", "--amend"]],
+      ["git", ["commit", "-m", "-F/etc/hostname"]],
+      ["git", ["commit", "-m", ""]],
+      ["git", ["add", "--", "--force"]],
+      ["git", ["add", "--", "src/app.ts", "-A"]],
+      // A path value stays in the workspace and out of version-control metadata.
+      ["git", ["add", "--", "../outside/secret.txt"]],
+      ["git", ["add", "--", "/etc/hostname"]],
+      ["git", ["add", "--", "C:\\Windows\\win.ini"]],
+      ["git", ["add", "--", ".git/config"]],
+      ["git", ["add", "--", ":(top)x"]],
+      // Other subcommands and other programs.
       ["git", ["push", "origin", "main"]],
       ["git", []],
-      ["git", ["-c", "core.hooksPath=x", "commit"]],
-      ["pnpm", ["install"]],
-      ["sh", ["-c", "pnpm test"]],
-      ["pnpm test", []],
-      ["./pnpm", ["test"]],
-      ["GIT", ["commit"]],
+      ["sh", ["-c", "git diff --stat"]],
+      ["git diff", ["--stat"]],
+      ["./git", ["diff", "--stat"]],
+      ["GIT", ["diff", "--stat"]],
     ];
     for (const [command, args] of refused) {
       assert.equal(
@@ -421,10 +555,27 @@ describe("workspace tool host: commands", () => {
       );
     }
     assert.equal(
-      await code(tools.runCommand({ command: "git", args: ["commit", "a\0b"] }, live)),
+      await code(tools.runCommand({ command: "git", args: ["commit", "-m", "a\0b"] }, live)),
       "invalid-input",
     );
     assert.deepEqual(processHost.spawned, []);
+  });
+
+  it("starts every command through the sandbox wrapper when one is configured", async () => {
+    const processHost = new FakeProcessHost();
+    const sandboxed = [parseAllowedCommand(["pnpm", "test"], { sandboxed: true })];
+    const tools = host("workspace-write", {
+      processHost,
+      commands: sandboxed,
+      sandbox: { command: "sandbox-run", args: ["--no-network", "--"] },
+    });
+    await tools.runCommand({ command: "pnpm", args: ["test"] }, live);
+    assert.equal(processHost.spawned[0]?.command, "sandbox-run");
+    assert.deepEqual(processHost.spawned[0]?.args, ["--no-network", "--", "pnpm", "test"]);
+    assert.equal(
+      await code(tools.runCommand({ command: "pnpm", args: ["test", "--", "x"] }, live)),
+      "not-allowed",
+    );
   });
 
   it("offers no command tool without a process host or without an allow-list", async () => {

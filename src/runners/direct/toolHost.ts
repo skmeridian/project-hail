@@ -7,7 +7,7 @@ export type ToolErrorCode =
   | "invalid-input"
   /** The path leaves the workspace, by `..`, an absolute path or a symbolic link. */
   | "outside-workspace"
-  /** The path is inside the workspace but off limits (version-control metadata). */
+  /** The path is inside the workspace but off limits (version-control metadata, a dependency store, a hard-linked file). */
   | "forbidden-path"
   | "not-found"
   /** The tool or the command is not available under this run's profile. */
@@ -61,16 +61,20 @@ export interface CommandResult {
 
 /**
  * The tools a model may ask for, executed by the HOST inside one workspace.
- * This is the boundary that keeps a model from touching anything else: the
- * model never gets a shell, a credential or a path outside the root.
+ * The model is given no shell, no credential and no path outside the root.
+ * That is a policy applied by this layer, not an operating-system sandbox:
+ * a command the operator allow-lists is an ordinary process running as the
+ * host user, and whatever that program can be made to do, the model can do.
  *
  * Every implementation must hold these invariants, whatever the model sends:
  *
  * - Every path is relative to the workspace root and stays inside it after
  *   symbolic links are resolved. Version-control metadata is off limits.
  * - `applyEdit` and `runCommand` are refused unless `canWrite` is true.
- * - `runCommand` runs only allow-listed commands, from an argument array,
- *   never through a shell.
+ * - `applyEdit` never writes under a dependency store, never through a hard
+ *   link, and replaces a file by rename instead of writing in place.
+ * - `runCommand` runs only allow-listed commands, matched on their whole
+ *   argument vector, from an argument array, never through a shell.
  * - Every output is capped; a cap is reported, never silently applied.
  *
  * Methods reject with a {@link ToolError} for anything the model can cause.
