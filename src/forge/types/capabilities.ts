@@ -1,7 +1,48 @@
-import type { ForgeKind } from "./domain.js";
+import type { Actor, ForgeKind, IsoTime } from "./domain.js";
 
-/** How a forge proves a webhook is authentic. `none` means inbound webhooks cannot be trusted; use polling. */
+/**
+ * How a forge proves a webhook is authentic.
+ *
+ * Only `hmac-sha256` authenticates the BODY: the signature is computed over
+ * the bytes, so a verified request's content is what the forge sent.
+ * `token-header` and `basic-auth` prove only that the sender knows a shared
+ * secret; the secret travels with every request, is the same for every
+ * request, and says nothing about the bytes, so anyone who has seen one
+ * request (a proxy, a log) can send any body. `none` proves nothing.
+ *
+ * For those three kinds an event is therefore only a wake-up call. Nothing in
+ * it may be believed until confirmed: the installation must either run the
+ * polling ingest as the source of events, or have every handler re-read the
+ * event's subject from the forge before any decision, and startup refuses a
+ * configuration that does neither. See {@link webhookAuthenticatesBody}.
+ */
 export type WebhookAuthKind = "hmac-sha256" | "token-header" | "basic-auth" | "none";
+
+/**
+ * True only when a verified webhook of this kind proves its body came from
+ * the forge unchanged. False means: confirm by polling or by re-reading.
+ */
+export function webhookAuthenticatesBody(kind: WebhookAuthKind): boolean {
+  return kind === "hmac-sha256";
+}
+
+/** How an installation makes up for a webhook kind that does not authenticate the body. */
+export type WebhookConfirmation = "polling" | "re-read";
+
+/**
+ * Checks a forge's webhook setup. @returns null when it is acceptable, or a
+ * host-written reason to refuse the configuration at startup.
+ *
+ * Invariant: a webhook whose body is not authenticated is accepted only with
+ * a declared confirmation; there is no way to configure "believe it anyway".
+ */
+export function checkWebhookAuth(
+  kind: WebhookAuthKind,
+  confirmation: WebhookConfirmation | null,
+): string | null {
+  if (webhookAuthenticatesBody(kind) || confirmation !== null) return null;
+  return `webhook authentication "${kind}" does not authenticate the request body; configure polling or re-read confirmation`;
+}
 
 /**
  * What one forge adapter can do. Declared by the adapter, printed as a table
@@ -65,7 +106,16 @@ export type ConsentMode = "label" | "reviewer" | "command" | "branch";
  * means "no consent". A withdrawal that races a call already in flight cannot
  * be prevented; it is detected by the read after the call and reported with a notice.
  *
- * - `label`: the pull request carries the label.
+ * - `label`: the pull request carries the label AND the forge says who put
+ *   it there: an account that may opt a pull request in, now. A label is not
+ *   consent by existing. On most forges anyone with triage rights, an
+ *   automation or another bot can add one, so the consent read returns a
+ *   {@link ConsentGrant} and the decision is made on its actor. A label
+ *   applied by an account without the required role, by the bot itself, or
+ *   by nobody the forge can name is not consent, and a grant that cannot be
+ *   read is no consent. Where the forge cannot say who applied a label
+ *   (`EditHistory.labelAppliedBy` is absent), `label` consent grants nothing
+ *   and startup refuses it; use another mode.
  * - `reviewer`: the bot account is a requested reviewer or assignee.
  * - `command`: a trusted author commented the `on` tag (and no later `off` tag); the state is stored by Hail.
  * - `branch`: the head branch matches the pattern.
@@ -75,6 +125,21 @@ export type ConsentPolicy =
   | { readonly mode: "reviewer" }
   | { readonly mode: "command"; readonly on: string; readonly off: string }
   | { readonly mode: "branch"; readonly pattern: string };
+
+/**
+ * Who gave consent and when, as the forge recorded it.
+ *
+ * Invariant: `actor.id` is the forge's stable account id and is always
+ * present; a grant whose actor cannot be identified by id is not a grant.
+ * The role check uses the role the account holds NOW, not the one it held at
+ * `at`. A read that cannot produce this (an error, a rate limit, a truncated
+ * event list) means no consent.
+ */
+export interface ConsentGrant {
+  readonly actor: Actor & { readonly id: string };
+  /** When the signal was applied. Commands issued before it predate the opt-in and do not count. */
+  readonly at: IsoTime;
+}
 
 /** One row of the startup capability table. */
 export interface CapabilityRow {

@@ -129,7 +129,7 @@ describe("gitea code host", () => {
     transport
       .on("GET", `${R}/pulls/7`, { json: pullFixture() })
       .on("POST", `${R}/pulls/7/reviews`, { json: { id: 1 } });
-    await codeHost.reviews.approve(pr, "Looks good.");
+    await codeHost.reviews.approve(pr, "Looks good.", { expectedHead: HEAD });
     assert.deepEqual(transport.requests.at(-1)?.body, {
       event: "APPROVED",
       body: "Looks good.",

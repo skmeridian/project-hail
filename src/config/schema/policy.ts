@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  account,
   count,
   duration,
   glob,
@@ -18,10 +19,10 @@ import {
  */
 export const trust = z
   .strictObject({
-    /** Logins whose pull requests Hail may act on and whose comments are instructions. */
-    maintainers: z.array(text).min(1).optional(),
-    /** Logins that may issue command tags. Omitted: the maintainers. */
-    command_authors: z.array(text).min(1).optional(),
+    /** Accounts (by stable id) whose pull requests Hail may act on and whose comments are instructions. */
+    maintainers: z.array(account).min(1).optional(),
+    /** Accounts (by stable id) that may issue command tags. Omitted: the maintainers. */
+    command_authors: z.array(account).min(1).optional(),
     /** Whose pull request body is trusted: the last editor's, the author's, or nobody's. */
     body_trust: z.enum(["last-editor", "author", "none"]).default("last-editor"),
   })
@@ -46,19 +47,29 @@ export const consent = z
   ])
   .prefault({ mode: "auto" });
 
-/** Command tags and marker names. Tags are plain text in comments, so they work on every forge. */
+/** Command words. Tags are plain text in comments, so they work on every forge. */
 export const commands = z
   .strictObject({
     fix: tag.default("bot:fix"),
     review: tag.default("bot:review"),
+    /** Asks for one more automatic attempt after a stop at the current head. */
+    retry: tag.default("bot:retry"),
+    /** Approves a risky change at the current head, where the forge has no commit-bound approval. */
+    approve: tag.default("bot:approve"),
     /** Body marker that holds a merge. */
     hold: tag.default("bot:hold-merge"),
     /** Body marker that demands evidence from the fixer. */
     require_evidence: tag.default("bot:require-evidence"),
-    /** Namespace of the hidden markers Hail writes. */
-    marker_namespace: id.default("hail"),
-    /** Older namespaces that are still read, never written. */
-    read_namespaces: z.array(id).default([]),
+  })
+  .prefault({});
+
+/** The hidden markers Hail writes, so an installation can coexist with, or take over from, another bot. */
+export const markers = z
+  .strictObject({
+    /** Prefix (namespace) of the markers Hail writes. */
+    prefix: id.default("hail"),
+    /** Older prefixes that are still read, never written. */
+    read_prefixes: z.array(id).default([]),
   })
   .prefault({});
 
@@ -129,7 +140,8 @@ const reviewerPolicy = {
 export const reviewer = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("comment-pattern"),
-    logins: z.array(text).min(1),
+    /** The reviewer's accounts, by stable id. A verdict is trusted by account identity, never by login. */
+    accounts: z.array(account).min(1),
     approve_pattern: pattern,
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
@@ -139,7 +151,8 @@ export const reviewer = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("native-review"),
-    logins: z.array(text).min(1),
+    /** The reviewer's accounts, by stable id. A verdict is trusted by account identity, never by login. */
+    accounts: z.array(account).min(1),
     ...reviewerPolicy,
   }),
   z.strictObject({

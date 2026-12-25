@@ -48,7 +48,7 @@ const never = (): never => {
 
 describe("core contracts", () => {
   it("lists the stable job kinds and derives the long lane from needs", () => {
-    assert.equal(JOB_KINDS.length, 20);
+    assert.equal(JOB_KINDS.length, 21);
     assert.equal(new Set(JOB_KINDS).size, JOB_KINDS.length);
     assert.deepEqual([...LONG_KINDS].sort(), [
       "run.fixer",
@@ -145,7 +145,7 @@ describe("core contracts", () => {
       ensure: never,
       beginCycle: () => Promise.resolve(1),
       setPhase: () => Promise.resolve(true),
-      setHead: () => Promise.resolve(),
+      setHead: () => Promise.resolve(true),
       list: () => Promise.resolve([]),
     };
     const effects: EffectStore = {

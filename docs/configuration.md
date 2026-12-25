@@ -7,7 +7,7 @@ Project Hail (HAIL: Human AI Loop) is configured by one YAML file, `hail.config.
 Two examples, both checked by the test suite:
 
 - [`examples/minimal.yaml`](../examples/minimal.yaml): one forge, one agent, one repository, every default.
-- [`examples/full.yaml`](../examples/full.yaml): two forges, three agents, an external reviewer, budgets, the security gate, checks and merge windows.
+- [`examples/full.yaml`](../examples/full.yaml): two forges, three agents, an external reviewer, budgets, the security gate, checks and merge windows, declared secrets, roles and permissions, observability, a policy plugin and a repository in shadow mode.
 
 A JSON Schema for editors is published at [`schema/hail.config.schema.json`](../schema/hail.config.schema.json). It describes keys, types and defaults. Rules that span several settings are enforced only by Hail itself, so a file that passes the JSON Schema can still be rejected when it is loaded.
 
@@ -25,7 +25,7 @@ Setting both `HAIL_CONFIG` and `HAIL_CONFIG_FILE` is an error; Hail does not gue
 ## Rules that apply everywhere
 
 - **Unknown keys are errors.** A misspelt key stops loading and the message names its path, for example `repos["octo-org/widgets"].merge.stratgy: unknown key`. Every problem found is reported at once.
-- **Secrets are never written in the file.** Where a secret is needed, write a reference: `${env:NAME}` reads an environment variable, `file:<path>` reads a file (for example a mounted container secret). A value that looks like a credential is refused wherever it appears.
+- **Secrets are never written in the file.** Where a secret is needed, write a reference. The preferred form is `${secret:NAME}`, which names an entry of the [`secrets`](#secrets) section; a reference to a name that is not declared there stops loading. `${env:NAME}` (an environment variable) and `file:<path>` (a file, for example a mounted container secret) are accepted in the same places. A value that looks like a credential is refused wherever it appears.
 - **Error messages never repeat a value.** They name the setting, a position, or an environment variable, so a configuration error is always safe to paste into a bug report.
 - **Durations** are a whole number and one unit: `500ms`, `90s`, `5m`, `2h`, `14d`. No spaces, no fractions, no zero.
 - **Sizes** are a whole number and one unit: `512MB`, `20GB` (units `B`, `KB`, `MB`, `GB`, `TB`; 1 KB is 1024 B).
@@ -34,29 +34,103 @@ Setting both `HAIL_CONFIG` and `HAIL_CONFIG_FILE` is an error; Hail does not gue
 - **YAML** is read as YAML 1.2: `on`, `off`, `yes` and `no` are text, not booleans. Duplicate keys and merge keys (`<<`) are rejected.
 - **Model ids are always your configuration.** Hail has no built-in model name. The ids in the examples are placeholders.
 
+## Accounts
+
+Wherever the configuration names an account that holds trust (`trust.maintainers`, `trust.command_authors`, `authz.roles.<role>.users`, `authz.blocked`, `forges.<id>.foreign_bots`, `forges.<id>.bot_id`, `reviewers.<id>.accounts`), it takes the forge's **stable account id**, never a login. A login can be renamed, and a deleted login can be registered again by someone else; the id cannot. Write an entry in one of two ways:
+
+```yaml
+maintainers:
+  - "1001" # the id alone, as a quoted string
+  - { id: "1002", login: bob } # the id, with the login for people reading the file
+```
+
+The id decides. The login is display only: it grants nothing, Hail never looks an id up from it, and it may be out of date without any effect. A bare login is refused when the file is loaded.
+
+An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without braces, exactly as the forge reports it (Azure DevOps, Bitbucket). Quote it, so YAML reads it as text. To find one, ask the forge's user API for the account (on GitHub, `GET /users/<login>` returns `id`), or read the `sender` of a webhook delivery from that account. See [authorization.md](authorization.md).
+
+## Checking a configuration
+
+`checkConfig` (in `src/config/check.ts`) is the logic behind `hail config check`. The command itself is not wired into the CLI yet. Given the YAML text it reports:
+
+- **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
+- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
+
+The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
+
+```text
+configuration is valid
+
+installation:
+  version = 1
+  forges.main.webhook.secret = (set, not shown)
+  ...
+
+repo octo-org/gadgets:
+  mode = "live"
+  merge.strategy = "squash"
+  merge.mode = "manual"
+```
+
 ## Top-level keys
 
-| Key             | Required | Holds                                                      |
-| --------------- | -------- | ---------------------------------------------------------- |
-| `version`       | yes      | The file format version. Must be `1`.                      |
-| `default_forge` | see text | Which forge is the default one.                            |
-| `forges`        | yes      | The code hosts Hail connects to.                           |
-| `agents`        | yes      | The AI agents Hail may run.                                |
-| `reviewers`     | no       | External reviewers.                                        |
-| `budgets`       | no       | Limits on tokens, cost, runs, rounds and time.             |
-| `exhaustion`    | no       | What happens when a budget or a provider runs out.         |
-| `workspace`     | no       | Where agent work happens on disk, and the disk budget.     |
-| `cleanup`       | no       | What the janitor removes.                                  |
-| `retention`     | no       | How long finished database rows are kept.                  |
-| `jobs`          | no       | Queue and worker settings.                                 |
-| `reconcile`     | no       | Recovery from lost events.                                 |
-| `notices`       | no       | Limits on what Hail posts.                                 |
-| `defaults`      | yes      | Per-repository settings applied to every repository.       |
-| `repos`         | yes      | The repositories Hail serves, each with its own overrides. |
+| Key             | Required | Holds                                                        |
+| --------------- | -------- | ------------------------------------------------------------ |
+| `version`       | yes      | The file format version. Must be `1`.                        |
+| `default_forge` | see text | Which forge is the default one.                              |
+| `secrets`       | no       | Where each secret lives; the one place secrets are declared. |
+| `forges`        | yes      | The code hosts Hail connects to.                             |
+| `agents`        | yes      | The AI agents Hail may run.                                  |
+| `reviewers`     | no       | External reviewers.                                          |
+| `budgets`       | no       | Limits on tokens, cost, runs, rounds and time.               |
+| `exhaustion`    | no       | What happens when a budget or a provider runs out.           |
+| `workspace`     | no       | Where agent work happens on disk, and the disk budget.       |
+| `cleanup`       | no       | What the janitor removes.                                    |
+| `retention`     | no       | How long finished database rows are kept.                    |
+| `jobs`          | no       | Queue and worker settings.                                   |
+| `reconcile`     | no       | Recovery from lost events.                                   |
+| `notices`       | no       | Limits on what Hail posts.                                   |
+| `observability` | no       | Logs, metrics and traces.                                    |
+| `policy`        | no       | Policy plugins supplied by the deployment.                   |
+| `supervisor`    | no       | Hot reload on long-lived hosts.                              |
+| `routing`       | no       | Which listed repositories this instance serves.              |
+| `defaults`      | yes      | Per-repository settings applied to every repository.         |
+| `repos`         | yes      | The repositories Hail serves, each with its own overrides.   |
 
 ## `version`
 
 Must be `1`. A file without it, or with a version this build does not know, is rejected.
+
+## `secrets`
+
+A map from a name of your choosing (a letter, then letters, digits, `_`, `.` or `-`) to where that secret lives. Everything else in the file refers to a secret by name, as `${secret:NAME}`, so every credential Hail uses is declared in one place. The value is a source, or a mapping with a `source` and options:
+
+| Key        | Default  | Meaning                                                                                                  |
+| ---------- | -------- | -------------------------------------------------------------------------------------------------------- |
+| `source`   | none     | Required. A URI whose scheme selects the provider: `env:NAME`, `file:/absolute/path`, `exec:<label>`.    |
+| `ttl`      | provider | How long a resolved value is served from memory before it is read again.                                 |
+| `command`  | none     | `exec` only, and required for it: the program and its arguments as a list. Never passed through a shell. |
+| `pass_env` | `[]`     | `exec` only: names of environment variables the command may inherit.                                     |
+| `timeout`  | provider | `exec` only: how long the command may run.                                                               |
+
+A source that looks like a secret value is refused, and no message repeats what was written as a source.
+
+The name `providers` is reserved. `secrets.providers` holds the options of secret stores reached over HTTP. These providers are experimental and are not part of this build yet; the keys are accepted so a configuration can be prepared. Their own credentials are references to other declared secrets.
+
+| Key                    | Default    | Meaning                                                                                                                |
+| ---------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `vault.address`        | none       | Required for `vault`. The server's URL.                                                                                |
+| `vault.token`          | none       | Required for `vault`. A secret reference.                                                                              |
+| `vault.namespace`      | none       | The namespace, where the server uses them.                                                                             |
+| `vault.allow_insecure` | `false`    | Allow a plain `http` address. For a local development server only.                                                     |
+| `aws.region`           | none       | Required for `aws`.                                                                                                    |
+| `aws.access_key_id`    | none       | With `secret_access_key` (a secret reference); both or neither. Neither: the host's identity.                          |
+| `aws.session_token`    | none       | A secret reference, for temporary credentials.                                                                         |
+| `aws.endpoint`         | vendor     | A non-default endpoint URL.                                                                                            |
+| `azure.identity`       | `managed`  | `managed` or `client-credentials`. The latter needs `tenant_id`, `client_id` and `client_secret` (a secret reference). |
+| `azure.dns_suffix`     | vendor     | For a sovereign cloud.                                                                                                 |
+| `google.identity`      | `metadata` | `metadata` or `service-account`. The latter needs `client_email` and `private_key` (a secret reference).               |
+| `google.endpoint`      | vendor     | A non-default endpoint URL.                                                                                            |
 
 ## `default_forge`
 
@@ -66,21 +140,22 @@ The id of the forge whose pull requests are identified without a forge suffix (`
 
 A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one code-host instance. At least one is required.
 
-| Key                    | Default | Meaning                                                                                                                   |
-| ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `kind`                 | none    | Required. `github`, `gitlab`, `azure-devops`, `bitbucket` or `gitea`.                                                     |
-| `base_url`             | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                           |
-| `auth`                 | none    | Required. How Hail proves its identity; see below.                                                                        |
-| `bot_login`            | none    | The bot account's login. Needed for `reviewer` consent and to recognise the bot's own activity.                           |
-| `operator_token`       | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.      |
-| `automation_logins`    | `[]`    | Other automation accounts on this forge. Like the bot's own, their comments never count as commands and never start work. |
-| `webhook.enabled`      | `true`  | Receive webhooks from this forge.                                                                                         |
-| `webhook.secret`       | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.               |
-| `polling.enabled`      | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                |
-| `polling.interval`     | `2m`    | How often to poll.                                                                                                        |
-| `polling.lookback`     | `1h`    | How far back each poll looks.                                                                                             |
-| `pacing.write_spacing` | `1s`    | Minimum gap between two writes to the forge.                                                                              |
-| `pacing.min_remaining` | `100`   | Below this many remaining rate-limit calls, optional reads are postponed.                                                 |
+| Key                    | Default | Meaning                                                                                                                                                                                                                                                                                |
+| ---------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                 | none    | Required. `github`, `gitlab`, `azure-devops`, `bitbucket` or `gitea`.                                                                                                                                                                                                                  |
+| `base_url`             | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                                                                                                                                                                                        |
+| `auth`                 | none    | Required. How Hail proves its identity; see below.                                                                                                                                                                                                                                     |
+| `bot_login`            | none    | The bot account's login. Needed for `reviewer` consent and shown in logs. It identifies nothing for authorization.                                                                                                                                                                     |
+| `bot_id`               | none    | The bot account's stable id. Hail recognises its own writes and comments by this.                                                                                                                                                                                                      |
+| `operator_token`       | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.                                                                                                                                                                   |
+| `foreign_bots`         | `[]`    | Accounts of other bots on this forge, each by its stable id (see [Accounts](#accounts)). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. Their writes never start work, their comments are never commands, and nothing they post is trusted. |
+| `webhook.enabled`      | `true`  | Receive webhooks from this forge.                                                                                                                                                                                                                                                      |
+| `webhook.secret`       | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                            |
+| `polling.enabled`      | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                             |
+| `polling.interval`     | `2m`    | How often to poll.                                                                                                                                                                                                                                                                     |
+| `polling.lookback`     | `1h`    | How far back each poll looks.                                                                                                                                                                                                                                                          |
+| `pacing.write_spacing` | `1s`    | Minimum gap between two writes to the forge.                                                                                                                                                                                                                                           |
+| `pacing.min_remaining` | `100`   | Below this many remaining rate-limit calls, optional reads are postponed.                                                                                                                                                                                                              |
 
 Each forge needs `webhook` or `polling` enabled; otherwise no event would ever arrive.
 
@@ -144,11 +219,13 @@ Keys for `type: direct`:
 
 A map from a reviewer id to one external reviewer: a second opinion outside the agent loop. Repositories choose reviewers in `external_review`. A reviewer has a `type`:
 
-| `type`            | Keys                                                                                | What it is                                              |
-| ----------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `comment-pattern` | `logins`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment` | An account whose comments follow recognisable patterns. |
-| `native-review`   | `logins`                                                                            | An account that leaves the forge's own reviews.         |
-| `status-check`    | `check`                                                                             | A status check whose result is the verdict.             |
+| `type`            | Keys                                                                                  | What it is                                              |
+| ----------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment` | An account whose comments follow recognisable patterns. |
+| `native-review`   | `accounts`                                                                            | An account that leaves the forge's own reviews.         |
+| `status-check`    | `check`                                                                               | A status check whose result is the verdict.             |
+
+`accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
 Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id.
 
@@ -166,10 +243,11 @@ Keys for every type:
 
 Hail's own limits. Reaching one never passes silently: what happens next is decided by `exhaustion`.
 
-| Key          | Default | Meaning                                                 |
-| ------------ | ------- | ------------------------------------------------------- |
-| `soft_ratio` | `0.8`   | The fraction of a limit at which one warning is issued. |
-| `limits`     | `[]`    | The list of limits.                                     |
+| Key                        | Default | Meaning                                                                                                                                                    |
+| -------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `soft_ratio`               | `0.8`   | The fraction of a limit at which one warning is issued.                                                                                                    |
+| `limits`                   | `[]`    | The list of limits.                                                                                                                                        |
+| `unpriced_reservation_usd` | `5`     | The cost, in US dollars, reserved for a run that has no price estimate (an unpriced model). Without it such a run would hold nothing against a cost limit. |
 
 Each entry of `limits`:
 
@@ -289,14 +367,62 @@ How long finished rows are kept in the database. All are durations.
 
 Everything Hail posts also passes through its secret redactor.
 
+## `observability`
+
+Structured JSON lines on stdout always work and are the default. Everything else is optional and uses no vendor library.
+
+| Key                   | Default              | Meaning                                                                               |
+| --------------------- | -------------------- | ------------------------------------------------------------------------------------- |
+| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`.                                                   |
+| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`.      |
+| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. |
+| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP.                                |
+| `traces.endpoint`     | none                 | Required while traces are enabled.                                                    |
+| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference.                             |
+| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1.                               |
+
+Log sinks: `file` takes `path`, `max_size` (default `50MB`) and `max_files` (default `5`) and rotates; `otlp` takes `endpoint` and `headers`.
+
+Metrics exporters: `prometheus` takes `path` (default `/metrics`); `otlp` takes `endpoint`, `headers` and `interval` (default `60s`); `statsd` takes `host` (default `127.0.0.1`), `port` (default `8125`), `dialect` (`statsd` or `dogstatsd`) and `prefix` (default `hail`).
+
+## `policy`
+
+| Key       | Default | Meaning                                                                                                        |
+| --------- | ------- | -------------------------------------------------------------------------------------------------------------- |
+| `plugins` | `[]`    | Policy plugin modules: paths relative to the configuration file, or package names. See [policy.md](policy.md). |
+
+A plugin can add or tighten rules. It cannot remove or weaken a built-in one.
+
+## `supervisor`
+
+Hot reload for long-lived hosts. Opt-in, and not for serverless functions or container jobs.
+
+| Key              | Default | Meaning                                                                                                  |
+| ---------------- | ------- | -------------------------------------------------------------------------------------------------------- |
+| `enabled`        | `false` | Run the worker under the supervisor.                                                                     |
+| `version_file`   | none    | A file whose change announces a new build. Omitted: reload only on request.                              |
+| `poll_interval`  | `5s`    | How often the supervisor looks for a reload request or a changed version file.                           |
+| `health_timeout` | `2m`    | How long a new generation has to report healthy. After that it is stopped and the old one keeps working. |
+| `drain_timeout`  | `2h`    | How long a draining generation may take before an operator is told. Its running agents are never killed. |
+| `self_test`      | `true`  | Run a self-test job in the new generation before it may claim work.                                      |
+
+## `routing`
+
+| Key           | Default           | Meaning                                                                   |
+| ------------- | ----------------- | ------------------------------------------------------------------------- |
+| `owned_repos` | every listed repo | The repositories this instance serves. Each must be listed under `repos`. |
+
+An event for a repository that is not listed under `repos`, or is listed but not in `owned_repos`, is dropped before any work. This is how two instances, or Hail and another bot, share a forge without both acting on the same repository.
+
 ## `repos`
 
 A map from a repository's path on its forge (`owner/name`, a nested `group/sub/project`, `org/project/repo`) to its entry. At least one is required. **Hail acts only on repositories listed here.**
 
-| Key       | Default         | Meaning                                                               |
-| --------- | --------------- | --------------------------------------------------------------------- |
-| `forge`   | `default_forge` | The id of the forge the repository lives on.                          |
-| `enabled` | `true`          | `false`: Hail ignores the repository without the entry being deleted. |
+| Key       | Default         | Meaning                                                                                                                                                                       |
+| --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                  |
+| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                            |
+| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge. `off`: ignore the repository without deleting the entry. |
 
 Every section listed under `defaults` below may also appear in a repository entry, where it overrides the default for that repository:
 
@@ -308,17 +434,39 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `consent`, `commands`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
 
 ### `trust`
 
-| Key               | Default       | Meaning                                                                                       |
-| ----------------- | ------------- | --------------------------------------------------------------------------------------------- |
-| `maintainers`     | **none**      | Required. The logins whose pull requests Hail may act on and whose comments are instructions. |
-| `command_authors` | `maintainers` | The logins that may issue command tags.                                                       |
-| `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`.                 |
+| Key               | Default       | Meaning                                                                                                                                                                                              |
+| ----------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maintainers`     | **none**      | Shorthand for `authz.roles.maintainer.users`: the accounts, by stable id, that hold the `maintainer` role. Each entry is an id, or a mapping with `id` and an optional `login` that is display only. |
+| `command_authors` | `maintainers` | Shorthand: accounts, by stable id, that hold the `contributor` role and may issue the review and fix commands.                                                                                       |
+| `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`.                                                                                                                        |
 
-There is deliberately no default allowlist. A repository that ends up without `maintainers` (from `defaults` or from its own entry) is rejected.
+There is deliberately no default allowlist. A repository that ends up without any source of maintainers (`trust.maintainers`, `authz.roles.maintainer`, or a forge permission level mapped to `maintainer`) is rejected.
+
+`maintainers` and `command_authors` are the short way to write the common case; [`authz`](#authz) is the full model, and both spellings are merged. A maintainer may always do what a contributor may. Setting `command_authors` lowers the minimum role of `command.review` and `command.fix` to `contributor` for that repository and nothing else; it cannot be combined with another source of contributors, where `authz.permissions` must say what contributors may do.
+
+### `authz`
+
+Who may make Hail do work. Deny by default: an account holds a role only when a source that could be read says so, and an unreadable source grants nothing. Roles, lowest first: `contributor`, `maintainer`, `operator`; a higher role includes the lower.
+
+| Key                        | Default    | Meaning                                                                                                                                                                                                                              |
+| -------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `roles.<role>.users`       | `[]`       | Accounts that hold the role (`roles.contributor`, `roles.maintainer`, `roles.operator`), each by its stable id. See [Accounts](#accounts). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. |
+| `roles.<role>.teams`       | `[]`       | Forge teams or groups whose members hold the role, read live.                                                                                                                                                                        |
+| `blocked`                  | `[]`       | Accounts, by stable id, that never hold a role, whatever another source says.                                                                                                                                                        |
+| `forge_permission.enabled` | `false`    | Use the forge's own permission level as a source, read live.                                                                                                                                                                         |
+| `forge_permission.<level>` | see text   | The role for `admin` and `maintain` (default `maintainer`), `write` (`contributor`), `triage` and `read` (`none`). No level makes an operator.                                                                                       |
+| `permissions`              | see text   | The minimum role per action.                                                                                                                                                                                                         |
+| `edited_commands`          | `ignore`   | `ignore`: an edited comment is never a command. `trusted-editor`: it is when its last editor also holds the role.                                                                                                                    |
+| `fork_policy`              | `ignore`   | Pull requests from forks and from authors without a role: `ignore` or `review-only-after-maintainer-opt-in`.                                                                                                                         |
+| `rate_limits.per_actor`    | 10 an hour | Commands per account: `max` and `window`.                                                                                                                                                                                            |
+| `rate_limits.per_pr`       | 30 an hour | Commands per pull request: `max` and `window`.                                                                                                                                                                                       |
+| `denial_notice`            | `once`     | A refused command gets one terse notice per account and pull request (`once`) or none (`silent`).                                                                                                                                    |
+
+`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge` and `override-finding` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
 
 ### `consent`
 
@@ -336,14 +484,23 @@ How a human opts one pull request in. Whatever the mode, consent is read fresh b
 
 Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ.
 
-| Key                | Default                | Meaning                                                           |
-| ------------------ | ---------------------- | ----------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix.                                                   |
-| `review`           | `bot:review`           | Asks for a review.                                                |
-| `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                 |
-| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer. |
-| `marker_namespace` | `hail`                 | The namespace of the hidden markers Hail writes.                  |
-| `read_namespaces`  | `[]`                   | Older namespaces that are still read, never written.              |
+| Key                | Default                | Meaning                                                                                         |
+| ------------------ | ---------------------- | ----------------------------------------------------------------------------------------------- |
+| `fix`              | `bot:fix`              | Asks for a fix.                                                                                 |
+| `review`           | `bot:review`           | Asks for a review.                                                                              |
+| `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                               |
+| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                               |
+| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                           |
+| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. |
+
+### `markers`
+
+The hidden markers Hail leaves in what it posts. Change the prefix when another bot on the same forge already uses `hail`, or keep an older prefix readable while moving from another bot.
+
+| Key             | Default | Meaning                                            |
+| --------------- | ------- | -------------------------------------------------- |
+| `prefix`        | `hail`  | The prefix (namespace) of the markers Hail writes. |
+| `read_prefixes` | `[]`    | Older prefixes that are still read, never written. |
 
 ### `roles`
 
@@ -484,20 +641,21 @@ Each entry of `risky_changes`:
 
 ### `merge`
 
-| Key                            | Default  | Meaning                                                                                                |
-| ------------------------------ | -------- | ------------------------------------------------------------------------------------------------------ |
-| `strategy`                     | `squash` | `squash`, `merge`, `rebase` or `fast-forward`. It must be one the forge and the repository allow.      |
-| `mode`                         | `direct` | Who merges and how; see below.                                                                         |
-| `title_template`               | forge's  | The commit title.                                                                                      |
-| `body_template`                | forge's  | The commit body.                                                                                       |
-| `co_author_trailers`           | `true`   | Add co-author trailers to the merge commit.                                                            |
-| `delete_branch`                | `false`  | Delete the head branch after the merge. Never a branch another open pull request targets.              |
-| `ready_label`                  | none     | In `manual` mode: the label that marks a pull request ready.                                           |
-| `windows`                      | `[]`     | When merging is allowed. Empty: always. Each has `days` (`mon` to `sun`), `from` and `to` (`"09:00"`). |
-| `timezone`                     | `UTC`    | The IANA time zone the windows are in.                                                                 |
-| `freeze`                       | `[]`     | Periods in which nothing merges. Each has `from`, `to` (timestamps with an offset) and a `reason`.     |
-| `close_linked_issues`          | `false`  | Close issues the pull request says it resolves.                                                        |
-| `notify_on_red_default_branch` | `false`  | Post one notice when the default branch goes red after a merge. Hail never reverts by itself.          |
+| Key                            | Default  | Meaning                                                                                                                                                                                                                                   |
+| ------------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `strategy`                     | `squash` | `squash`, `merge`, `rebase` or `fast-forward`. It must be one the forge and the repository allow.                                                                                                                                         |
+| `mode`                         | `direct` | Who merges and how; see below.                                                                                                                                                                                                            |
+| `title_template`               | forge's  | The commit title.                                                                                                                                                                                                                         |
+| `body_template`                | forge's  | The commit body.                                                                                                                                                                                                                          |
+| `allow_emulated_head_guard`    | `false`  | Merge on a forge that cannot bind a merge to a commit itself, where Hail re-reads the head immediately before and verifies after. Weaker than a native guard, so off unless you opt in; without it Hail refuses to merge on such a forge. |
+| `co_author_trailers`           | `true`   | Add co-author trailers to the merge commit.                                                                                                                                                                                               |
+| `delete_branch`                | `false`  | Delete the head branch after the merge. Never a branch another open pull request targets.                                                                                                                                                 |
+| `ready_label`                  | none     | In `manual` mode: the label that marks a pull request ready.                                                                                                                                                                              |
+| `windows`                      | `[]`     | When merging is allowed. Empty: always. Each has `days` (`mon` to `sun`), `from` and `to` (`"09:00"`).                                                                                                                                    |
+| `timezone`                     | `UTC`    | The IANA time zone the windows are in.                                                                                                                                                                                                    |
+| `freeze`                       | `[]`     | Periods in which nothing merges. Each has `from`, `to` (timestamps with an offset) and a `reason`.                                                                                                                                        |
+| `close_linked_issues`          | `false`  | Close issues the pull request says it resolves.                                                                                                                                                                                           |
+| `notify_on_red_default_branch` | `false`  | Post one notice when the default branch goes red after a merge. Hail never reverts by itself.                                                                                                                                             |
 
 Modes:
 

@@ -10,6 +10,12 @@ import type { Outcome } from "./types.js";
 export interface RetryPolicy {
   /** A transient failure on this attempt or later is terminal. */
   readonly maxAttempts: number;
+  /**
+   * The same bound for a step that runs an agent. An agent run is paid work
+   * with an identical prompt, so it gets one automatic retry per head: the
+   * default is 2 attempts. Never raises `maxAttempts`.
+   */
+  readonly maxAgentAttempts: number;
   /** Backoff grows by this many seconds per spent attempt. */
   readonly backoffStepSeconds: number;
   /** Upper bound of the transient backoff. */
@@ -33,9 +39,13 @@ export interface RetryPolicy {
   readonly maxNotNowRequeues: number;
 }
 
-/** The defaults: six attempts, backoff `min(45 s x attempts, 300 s)`, paused jobs wait 30 minutes. */
+/**
+ * The defaults: six attempts (two for an agent step), backoff
+ * `min(45 s x attempts, 300 s)`, paused jobs wait 30 minutes.
+ */
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
   maxAttempts: 6,
+  maxAgentAttempts: 2,
   backoffStepSeconds: 45,
   backoffCapSeconds: 300,
   pausedDelaySeconds: 30 * 60,
@@ -86,6 +96,9 @@ export function errorText(err: unknown): string {
  * - `requeue`: re-queue at `availableAt` and refund the attempt ("not now").
  * - `fail`: end the job as failed; a human is told once.
  * - `superseded`: end the job quietly; nothing is wrong and no notice is posted.
+ * - `replan`: end the job quietly and enqueue `followUp`-style re-planning for
+ *   the thread in the same finish (the worker supplies the job); the decision
+ *   was made on a stale head, so it is made again from a fresh read.
  * - `lease-lost`: another worker owns the job; write nothing at all.
  */
 export type ErrorDisposition =
@@ -98,7 +111,11 @@ export type ErrorDisposition =
     }
   | { readonly action: "fail"; readonly outcome: Outcome; readonly error: string }
   | { readonly action: "superseded"; readonly outcome: Outcome }
+  | { readonly action: "replan"; readonly outcome: Outcome; readonly error: string }
   | { readonly action: "lease-lost" };
+
+/** Reason code of the outcome a job ends with when its plan went stale and it is planned again. */
+export const REPLAN_REASON = "head-moved";
 
 /** The facts {@link decideAfterError} needs about the job; all come from the claimed row. */
 export interface ErrorDecisionInput {
@@ -111,6 +128,8 @@ export interface ErrorDecisionInput {
   readonly attempt: number;
   /** Refunded re-queues so far in the same scope, this one included, when known. */
   readonly notNowCount?: number;
+  /** True when the step runs an agent; it is then bounded by `maxAgentAttempts`. */
+  readonly agentStep?: boolean;
   /** When the job row was created; bounds how long attempts are refunded. */
   readonly createdAt: Date;
   readonly now: Date;
@@ -123,7 +142,11 @@ function spendAttempt(
   delaySeconds: number,
   exhaustedReason: string,
 ): ErrorDisposition {
-  if (input.attempt >= policy.maxAttempts) {
+  const limit =
+    input.agentStep === true
+      ? Math.min(policy.maxAttempts, Math.max(1, policy.maxAgentAttempts))
+      : policy.maxAttempts;
+  if (input.attempt >= limit) {
     return {
       action: "fail",
       error,
@@ -140,9 +163,12 @@ function spendAttempt(
  * Invariants:
  * - An error that declares no valid class is fatal, so a bug can never become
  *   an endless retry loop.
- * - Every path is bounded: transient failures by `maxAttempts`, refunded
+ * - Every path is bounded: transient failures by `maxAttempts` (an agent
+ *   step by `maxAgentAttempts`: one automatic retry per head), refunded
  *   re-queues by the job's age (`notNowBudgetSeconds`) and, when counted, by
  *   their number (`maxNotNowRequeues`).
+ * - A stale plan (`replan`) is never a failure and never a notice. It cannot
+ *   spin by itself: each one needs the head to have moved again.
  * - A refunded re-queue is clamped to `[min, max]` delay, so neither a reset
  *   time in the past nor one far in the future can spin or strand the job.
  */
@@ -162,6 +188,13 @@ export function decideAfterError(
       return {
         action: "superseded",
         outcome: { kind: "superseded", summary: error, reason: "superseded" },
+      };
+
+    case "replan":
+      return {
+        action: "replan",
+        error,
+        outcome: { kind: "superseded", summary: error, reason: REPLAN_REASON },
       };
 
     case "transient":

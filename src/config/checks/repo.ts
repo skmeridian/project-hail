@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { MAINTAINER_FLOOR } from "../schema/access.js";
 import type { repoSettings, root } from "../schema/root.js";
 
 type Root = z.output<typeof root>;
@@ -98,11 +99,32 @@ export function checkRepo(
   forge: Root["forges"][string] | undefined,
   report: RepoIssueSink,
 ): void {
-  if (settings.trust.maintainers === undefined) {
+  const { roles, forge_permission: forgePermission, permissions } = settings.authz;
+  const named =
+    (settings.trust.maintainers?.length ?? 0) +
+    roles.maintainer.users.length +
+    roles.maintainer.teams.length;
+  const fromForge =
+    forgePermission.enabled &&
+    [forgePermission.admin, forgePermission.maintain, forgePermission.write].includes("maintainer");
+  if (named === 0 && !fromForge) {
     report(
       ["trust", "maintainers"],
-      "is required and has no default: list the logins whose pull requests Hail may act on",
+      "is required and has no default: list the accounts whose pull requests Hail may act on",
     );
+  }
+  const contributorSource =
+    roles.contributor.users.length + roles.contributor.teams.length > 0 || forgePermission.enabled;
+  if (settings.trust.command_authors !== undefined && contributorSource) {
+    report(
+      ["trust", "command_authors"],
+      "is shorthand that cannot be combined with other contributor sources; use authz.roles and authz.permissions",
+    );
+  }
+  for (const [action, role] of Object.entries(permissions)) {
+    if (role === "contributor" && MAINTAINER_FLOOR.includes(action)) {
+      report(["authz", "permissions", action], "cannot be below maintainer");
+    }
   }
   checkRoles(settings, config, report);
   checkExternalReview(settings, config, forge, report);
@@ -119,6 +141,8 @@ export function checkRepo(
   const tags: [string, string][] = [
     ["commands.fix", commands.fix],
     ["commands.review", commands.review],
+    ["commands.retry", commands.retry],
+    ["commands.approve", commands.approve],
     ["commands.hold", commands.hold],
     ["commands.require_evidence", commands.require_evidence],
   ];

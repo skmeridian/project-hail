@@ -29,6 +29,11 @@ export interface CliRunnerOptions {
    * this against a role's minimum, so it must state the truth.
    */
   readonly enforcement?: Readonly<Partial<Record<CapabilityProfile, Enforcement>>>;
+  /**
+   * Turns a spec option on or off for this runner, by name. Unmentioned
+   * options keep the spec's default.
+   */
+  readonly options?: Readonly<Record<string, boolean>>;
   /** Runs the version probe. Injected by composition code; the adapter itself never spawns. */
   readonly probe?: (command: string, args: readonly string[]) => Promise<ProbeResult>;
 }
@@ -36,8 +41,9 @@ export interface CliRunnerOptions {
 /**
  * Creates a CLI runner from a spec (validated here if it is not already).
  *
- * @throws {TypeError} when the spec is invalid, or an enforcement override
- * names a profile the spec does not offer.
+ * @throws {TypeError} when the spec is invalid, an enforcement override
+ * names a profile the spec does not offer, or an option is set that the
+ * spec does not declare.
  */
 export function createCliRunner(specInput: unknown, options: CliRunnerOptions): AgentRunner {
   const spec: AdapterSpec = parseAdapterSpec(specInput, `adapter spec for "${options.id}"`);
@@ -52,8 +58,18 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
       throw new TypeError(`Runner "${options.id}" has no "${name}" profile to override.`);
     }
   }
+  for (const name of Object.keys(options.options ?? {})) {
+    if (!Object.hasOwn(spec.options, name)) {
+      throw new TypeError(
+        `Runner "${options.id}" sets an option "${name}" its adapter does not declare.`,
+      );
+    }
+  }
   const authModes = (["subscription", "api-key"] as const).filter(
     (mode): mode is AuthMode => spec.auth[mode] !== undefined,
+  );
+  const needsTrustedRepo = authModes.filter(
+    (mode) => spec.auth[mode]?.requires_trusted_repo_config === true,
   );
   const probe = options.probe;
   const versionArgs = spec.version_args;
@@ -65,12 +81,18 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
     authModes,
     defaults: { ...options.defaults },
     local: spec.local,
+    ...(needsTrustedRepo.length === 0 ? {} : { requiresTrustedRepoConfig: needsTrustedRepo }),
     plan: (request) =>
-      planLaunch(spec, command, {
-        ...request,
-        ...pick("model", request.model ?? options.defaults?.model),
-        ...pick("effort", request.effort ?? options.defaults?.effort),
-      }),
+      planLaunch(
+        spec,
+        command,
+        {
+          ...request,
+          ...pick("model", request.model ?? options.defaults?.model),
+          ...pick("effort", request.effort ?? options.defaults?.effort),
+        },
+        options.options,
+      ),
     parser: () => createParser(spec),
     classify: (exit) => classifyExit(spec, exit),
     ...(probe !== undefined && versionArgs !== undefined

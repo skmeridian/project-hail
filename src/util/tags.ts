@@ -10,17 +10,26 @@
  * and a command nobody typed is not.
  */
 
-interface Line {
+/**
+ * Why the start of a line is not prose: a fenced code line or fence
+ * delimiter, a quote (or a paragraph line continuing one), an indented line,
+ * the inside of an HTML comment opened on an earlier line, or the inside of
+ * an inline code span that began on an earlier line.
+ */
+export type InertReason = "fence" | "quote" | "indent" | "comment" | "code-span";
+
+/** One line of scanned text, as {@link scanProse} reports it. */
+export interface ScannedLine {
   readonly text: string;
   /** The line terminator that followed the text; empty for the last line. */
   readonly eol: string;
-  /**
-   * True when the start of the line is not prose: a fenced or indented code
-   * line, a fence delimiter, a quote, an HTML comment, or the inside of an
-   * inline code span that began on an earlier line.
-   */
+  /** True when the start of the line is not prose. See {@link InertReason}. */
   readonly inert: boolean;
+  /** Why the line is inert; null for a prose line. */
+  readonly reason: InertReason | null;
 }
+
+type Line = ScannedLine;
 
 interface Fence {
   readonly char: string;
@@ -121,7 +130,7 @@ function scanLines(text: string): Line[] {
     eols.push(pieces[i + 1] ?? "");
   }
 
-  const inert = texts.map(() => false);
+  const inert = texts.map((): InertReason | null => null);
   /** Runs of consecutive prose lines; a code span cannot cross between them. */
   const paragraphs: number[][] = [];
   let paragraph: number[] | null = null;
@@ -146,13 +155,13 @@ function scanLines(text: string): Line[] {
         fence = null;
       } else {
         if (closesFence(rest, indent, fence)) fence = null;
-        inert[at] = true;
+        inert[at] = "fence";
         return;
       }
     }
 
     if (inComment) {
-      inert[at] = true;
+      inert[at] = "comment";
       if (line.includes(COMMENT_CLOSE)) inComment = false;
       return;
     }
@@ -165,7 +174,7 @@ function scanLines(text: string): Line[] {
     }
 
     if (indent <= 3 && rest.startsWith(">")) {
-      inert[at] = true;
+      inert[at] = "quote";
       endParagraph();
       const content = line.replace(QUOTE_PREFIX, "");
       if (quoteFence !== null) {
@@ -198,7 +207,7 @@ function scanLines(text: string): Line[] {
     const opener = bodyIndent - base <= 3 ? fenceOpener(body, base) : null;
     if (opener !== null) {
       fence = opener;
-      inert[at] = true;
+      inert[at] = "fence";
       quoteParagraph = false;
       endParagraph();
       return;
@@ -206,12 +215,12 @@ function scanLines(text: string): Line[] {
 
     // A paragraph line directly after a quoted paragraph continues the quote.
     if (quoteParagraph && marker === null) {
-      inert[at] = true;
+      inert[at] = "quote";
       return;
     }
 
     // Four or more columns: indented code, or a continuation; never a command.
-    if (indent >= 4) inert[at] = true;
+    if (indent >= 4) inert[at] = "indent";
 
     if (paragraph === null) {
       paragraph = [];
@@ -237,15 +246,27 @@ function scanLines(text: string): Line[] {
     members.forEach((at, i) => {
       const start = starts[i] ?? 0;
       // Strictly inside: a line that itself opens with the delimiter is not a tag anyway.
-      if (spans.some(([from, to]) => start > from && start < to)) inert[at] = true;
+      if (spans.some(([from, to]) => start > from && start < to)) inert[at] ??= "code-span";
     });
   }
 
-  return texts.map((line, at) => ({
-    text: line,
-    eol: eols[at] ?? "",
-    inert: inert[at] ?? true,
-  }));
+  return texts.map((line, at) => {
+    const reason = inert[at] ?? null;
+    return { text: line, eol: eols[at] ?? "", inert: reason !== null, reason };
+  });
+}
+
+/**
+ * Scans text line by line and says, for each line, whether its start renders
+ * as prose and, when it does not, why.
+ *
+ * Invariant: this is the one scanner. Every reader that decides whether text
+ * is an instruction (a command tag, a `Spec:` line) or a marker goes through
+ * it, so two readers can never disagree about what is code, a quote or a
+ * comment. {@link mentionsTag} and {@link defangTags} use the same scan.
+ */
+export function scanProse(text: string): readonly ScannedLine[] {
+  return scanLines(text);
 }
 
 function lineStartsWithTag(line: string, tag: string): boolean {

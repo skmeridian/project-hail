@@ -36,9 +36,12 @@ describe("toolSpecsFor", () => {
       "search",
       "apply_edit",
     ]);
-    const specs = toolSpecsFor({ canWrite: true, commands: ["pnpm test", "git commit"] });
+    const specs = toolSpecsFor({ canWrite: true, commands: ["git add -- {paths}", "git commit"] });
     assert.equal(specs.at(-1)?.name, "run_command");
-    assert.match(specs.at(-1)?.description ?? "", /Allowed: pnpm test; git commit\./u);
+    assert.match(
+      specs.at(-1)?.description ?? "",
+      /one of these shapes.*: git add -- \{paths\}; git commit\./u,
+    );
   });
 
   it("declares closed JSON Schema objects", () => {

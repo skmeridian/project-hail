@@ -31,6 +31,13 @@ export interface FailOptions {
   readonly delaySeconds?: number;
   /** Typed outcome stored for a terminal failure. Defaults to `{kind: "failed"}` with the error as summary. */
   readonly outcome?: Outcome;
+  /**
+   * Jobs enqueued in the SAME transaction as a terminal failure: the job that
+   * posts the one notice. A failed job with no notice behind it leaves a
+   * thread with no job, no wait and no notice, so the two are one write.
+   * Enqueued only when `retry` is false and the lease still holds.
+   */
+  readonly followUps?: readonly NewJob[];
 }
 
 /** Preconditions for {@link JobStore.supersede}; every given field must match the row. */
@@ -93,6 +100,16 @@ export interface JobFilter {
  */
 export interface JobStore {
   /**
+   * True when {@link finish} and a terminal {@link fail} store their
+   * `followUps` in the same transaction as the ending. A store written
+   * against contract v1 accepts the extra argument and silently drops it, so
+   * the worker asks for this declaration and refuses to start without it:
+   * enqueueing follow-ups in a separate call can leave the follow-ups of a
+   * superseded job queued, or a finished job with nothing behind it.
+   */
+  readonly transactionalFollowUps?: true;
+
+  /**
    * Records a delivery and enqueues its jobs in one transaction. Idempotent on
    * `delivery.deliveryId`: a repeat returns `duplicate: true` and changes nothing.
    */
@@ -132,7 +149,11 @@ export interface JobStore {
    */
   finish(lease: Lease, outcome: Outcome, followUps?: readonly NewJob[]): Promise<boolean>;
 
-  /** Ends the attempt as failed, retrying or not per `options`. @returns false when the lease is lost. */
+  /**
+   * Ends the attempt as failed, retrying or not per `options`. A terminal
+   * failure enqueues `options.followUps` in the same transaction; a retry and
+   * a lost lease enqueue nothing. @returns false when the lease is lost.
+   */
   fail(lease: Lease, options: FailOptions): Promise<boolean>;
 
   /**
@@ -159,17 +180,33 @@ export interface JobStore {
   supersedeQueued(threadKey: string, reason: string, kinds?: readonly JobKind[]): Promise<number>;
 
   /**
-   * Recovers claimed jobs whose heartbeat is older than `staleSeconds`.
-   * Idempotent and safe to run concurrently from several hosts.
+   * Recovers claimed jobs that stopped making progress. Two independent tests,
+   * either of which reaps:
+   *
+   * - worker liveness: `heartbeatAt` is older than `staleSeconds`;
+   * - work liveness, when `idleSeconds` is given: `lastActivityAt` (the claim
+   *   time while it is still null) is older than `idleSeconds`. A worker whose
+   *   timer still heartbeats while its handler or agent hangs is caught by
+   *   this test and by nothing else, so the tick passes it for every job kind
+   *   that reports activity.
+   *
+   * Both ages are measured on the store's clock. Idempotent and safe to run
+   * concurrently from several hosts.
    */
-  reap(staleSeconds: number): Promise<ReapResult>;
+  reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult>;
 
   /**
    * Recovers claimed jobs held by workers that no longer exist. Considers only
-   * jobs whose `claimed_by` starts with `workerIdPrefix` (one host's workers)
-   * and is not in `liveWorkerIds`, so one host never reaps another host's work.
+   * jobs whose `claimed_by` EQUALS one of `hostWorkerIds` (the ids this host
+   * has issued, as recorded for its worker generations) and is not in
+   * `liveWorkerIds`. The match is exact, never a prefix: with prefixes, host
+   * `web-1` would also reap the jobs of `web-10`, and one host must never
+   * reap another host's work.
    */
-  reapDeadHolders(workerIdPrefix: string, liveWorkerIds: readonly string[]): Promise<ReapResult>;
+  reapDeadHolders(
+    hostWorkerIds: readonly string[],
+    liveWorkerIds: readonly string[],
+  ): Promise<ReapResult>;
 
   /** Queue counters. */
   stats(): Promise<QueueStats>;

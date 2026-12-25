@@ -1,4 +1,81 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
+import { afterStatus, anyOf, atLineStart } from "./anchor.js";
+
+/**
+ * The only `git` subcommands a `workspace-write` run may start: enough to
+ * inspect the tree and to stage and commit. Nothing that talks to a remote,
+ * changes configuration or rewrites history.
+ */
+export const CLAUDE_CODE_GIT_SUBCOMMANDS = [
+  "status",
+  "diff",
+  "log",
+  "show",
+  "add",
+  "rm",
+  "mv",
+  "commit",
+] as const;
+
+/**
+ * The subcommands that print history or differences. `git` lets each of
+ * them start a program (an external diff driver or a text-conversion
+ * filter, both named by configuration and attributes inside the checkout)
+ * and write its output to any path (`--output`). They are allowed only in
+ * the form that begins with {@link CLAUDE_CODE_GIT_SAFE_DIFF}.
+ */
+export const CLAUDE_CODE_GIT_DIFF_SUBCOMMANDS = ["diff", "log", "show"] as const;
+
+/** The options a history or difference subcommand must begin with: no external diff driver, no text conversion. */
+export const CLAUDE_CODE_GIT_SAFE_DIFF = "--no-ext-diff --no-textconv";
+
+function isDiffSubcommand(subcommand: string): boolean {
+  return (CLAUDE_CODE_GIT_DIFF_SUBCOMMANDS as readonly string[]).includes(subcommand);
+}
+
+/**
+ * Permission rules that allow each named subcommand, bare and with
+ * arguments; `diff`, `log` and `show` only when they begin with
+ * {@link CLAUDE_CODE_GIT_SAFE_DIFF}. The rule names the subcommand as the FIRST word after `git`, so
+ * an option placed before it (`git -c …`, `git -C …`, `git --exec-path=…`),
+ * an alias and every other subcommand match no rule. With
+ * `--permission-prompts none`, what matches no allow rule is denied.
+ */
+export const CLAUDE_CODE_GIT_ALLOW: readonly string[] = CLAUDE_CODE_GIT_SUBCOMMANDS.flatMap(
+  (subcommand) => {
+    const head = isDiffSubcommand(subcommand)
+      ? `git ${subcommand} ${CLAUDE_CODE_GIT_SAFE_DIFF}`
+      : `git ${subcommand}`;
+    return [`Bash(${head})`, `Bash(${head} *)`];
+  },
+);
+
+/**
+ * Deny rules for the known escapes. They repeat what the allow list already
+ * implies. The CLI's documentation gives a deny rule precedence over an
+ * allow rule, so they are meant to hold even if an allow rule from another
+ * settings source is wider than ours; that precedence was not observed here.
+ */
+export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
+  "Bash(git -c *)",
+  "Bash(git -C *)",
+  "Bash(git --exec-path*)",
+  "Bash(git --git-dir*)",
+  "Bash(git --work-tree*)",
+  "Bash(git --config-env*)",
+  "Bash(git config)",
+  "Bash(git config *)",
+  "Bash(git push)",
+  "Bash(git push *)",
+  "Bash(git remote *)",
+  "Bash(git submodule *)",
+  // A later option would undo the required prefix, and --output writes to any path.
+  ...CLAUDE_CODE_GIT_DIFF_SUBCOMMANDS.flatMap((subcommand) => [
+    `Bash(git ${subcommand} *--output*)`,
+    `Bash(git ${subcommand} *--ext-diff*)`,
+    `Bash(git ${subcommand} *--textconv*)`,
+  ]),
+];
 
 /**
  * Claude Code (`claude`), non-interactive print mode with a JSON event stream.
@@ -7,10 +84,28 @@ import type { AdapterSpecInput } from "../spec/schema.js";
  * wording follow the vendor's published documentation and are not exercised
  * against a live session. See docs/runners.md for the verification record.
  *
- * Confinement is by tool policy: `--tools` limits which built-in tools exist
- * for the run and `--permission-prompts none` denies anything that would ask,
- * so a read-only run has no edit or shell tool at all. User-level tool
- * servers are excluded by `--strict-mcp-config`.
+ * A `read-only` run is confined by tool policy: `--tools` limits which
+ * built-in tools exist for the run and `--permission-prompts none` denies
+ * anything that would ask, so the run has no edit or shell tool at all.
+ * User-level tool servers are excluded by `--strict-mcp-config`.
+ *
+ * A `workspace-write` run is given permission rules that allow file edits
+ * and only the `git` subcommands in {@link CLAUDE_CODE_GIT_SUBCOMMANDS}.
+ * The profile is nevertheless declared `prompt-only`: whether those rules
+ * hold depends on how the CLI matches them (exact rules, deny over allow,
+ * compound shell commands, a `*` in the middle of a rule), which was read
+ * in its help and never observed. And `git commit` is a way to run code:
+ * it executes the hooks under `.git/hooks`, which the agent's file tools may
+ * be able to write. An operator who
+ * has checked those points on their CLI version may raise the runner to
+ * `tool-policy` with the `enforcement` override; docs/runners.md lists the
+ * checks.
+ *
+ * The `restricted` option (on by default) passes `--restricted`, which
+ * keeps the settings files of the repository, which a pull request
+ * controls, from adding permission rules. A CLI version without the flag
+ * rejects it; that failure is classified `outdated`, and the option can be
+ * turned off per runner.
  */
 export const claudeCode: AdapterSpecInput = {
   command: "claude",
@@ -19,24 +114,30 @@ export const claudeCode: AdapterSpecInput = {
   args: [
     ["--print", "--output-format", "stream-json", "--verbose"],
     ["--no-session-persistence", "--strict-mcp-config", "--permission-prompts", "none"],
+    ["{option:restricted}"],
     ["--model", "{model}"],
     ["--effort", "{effort}"],
     ["{auth}"],
     ["{profile}"],
   ],
+  options: {
+    restricted: { default: true, args: ["--restricted"] },
+  },
   profiles: {
     "read-only": { enforcement: "tool-policy", args: ["--tools", "Read,Grep,Glob"] },
     "workspace-write": {
-      enforcement: "tool-policy",
+      // Not `tool-policy`: the rules below were never observed in a live session. See the note above.
+      enforcement: "prompt-only",
       args: [
         "--permission-mode",
         "acceptEdits",
         "--tools",
         "Read,Grep,Glob,Edit,Write,Bash",
+        // One rule per argument: both options take a list, and a rule contains spaces.
         "--allowedTools",
-        "Bash(git *)",
+        ...CLAUDE_CODE_GIT_ALLOW,
         "--disallowedTools",
-        "Bash(git push *)",
+        ...CLAUDE_CODE_GIT_DENY,
       ],
     },
   },
@@ -98,22 +199,46 @@ export const claudeCode: AdapterSpecInput = {
   failures: [
     {
       class: "usage-exhausted",
-      pattern:
-        "(?:hit|reached) your (?:[a-z0-9-]+ )?(?:usage )?limit|usage limit (?:reached|exceeded)|out of (?:extra )?usage|credit balance is too low",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "you(?:'ve| have) (?:hit|reached) your (?:[a-z0-9-]+ )?(?:usage )?limit",
+        "(?:claude )?usage limit (?:reached|exceeded)",
+        "you(?:'re| are) out of (?:extra )?usage",
+        "your credit balance is too low",
+      ),
     },
     {
       class: "auth",
-      pattern:
-        "invalid api key|not logged in|please run /login|authentication_error|oauth token (?:has )?expired",
+      self_exited_only: true,
+      pattern: anyOf(
+        atLineStart(
+          "invalid api key",
+          "not logged in",
+          "please run /login",
+          "(?:your )?oauth token (?:has )?expired",
+        ),
+        afterStatus("authentication_error"),
+      ),
     },
     {
       class: "outdated",
-      pattern:
-        "(?:needs|requires) an? (?:update|upgrade)|version (?:is )?no longer supported|please (?:update|upgrade) claude",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "(?:this|your) (?:client|version|cli)[^\\n]{0,40}(?:needs|requires) an? (?:update|upgrade)",
+        "(?:this|your) version (?:is )?no longer supported",
+        "please (?:update|upgrade) claude",
+        // The option parser's answer to a flag this version does not have.
+        "unknown option '?--restricted\\b",
+      ),
     },
     {
       class: "capacity",
-      pattern: "overloaded|rate_limit_error|at capacity|temporarily unavailable",
+      pattern: anyOf(
+        atLineStart(
+          "(?:the )?(?:service|server|model|api) is (?:overloaded|at capacity|temporarily unavailable)",
+        ),
+        afterStatus("overloaded_error|rate_limit_error"),
+      ),
     },
   ],
 };

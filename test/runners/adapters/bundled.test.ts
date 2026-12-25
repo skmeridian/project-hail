@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
+import {
+  CLAUDE_CODE_GIT_ALLOW,
+  CLAUDE_CODE_GIT_DENY,
+} from "../../../src/runners/adapters/claudeCode.js";
 import { BUNDLED_ADAPTERS, bundledAdapterNames } from "../../../src/runners/adapters/index.js";
+import { assign } from "../../../src/runners/assignment.js";
+import { createCliRunner } from "../../../src/runners/spec/runner.js";
 import { parseAdapterSpec } from "../../../src/runners/spec/schema.js";
 import { bundled, request, withKey } from "./support.js";
 
@@ -90,6 +96,178 @@ describe("bundled adapters", () => {
   }
 });
 
+describe("claude-code workspace-write git policy", () => {
+  /** How a rule matches, as the CLI documents it: the text is literal and `*` stands for any text. */
+  const matches = (rule: string, command: string): boolean => {
+    const body = /^Bash\((.*)\)$/u.exec(rule)?.[1] ?? "";
+    const source = body
+      .split("*")
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+      .join(".*");
+    return new RegExp(`^${source}$`, "su").test(command);
+  };
+  const allowed = (command: string): boolean =>
+    CLAUDE_CODE_GIT_ALLOW.some((rule) => matches(rule, command)) &&
+    !CLAUDE_CODE_GIT_DENY.some((rule) => matches(rule, command));
+
+  it("allows only named subcommands: no rule covers `git` with anything after it", () => {
+    for (const rule of CLAUDE_CODE_GIT_ALLOW) {
+      assert.match(
+        rule,
+        /^Bash\(git (?:status|add|rm|mv|commit|(?:diff|log|show) --no-ext-diff --no-textconv)(?: \*)?\)$/u,
+        rule,
+      );
+    }
+    assert.ok(!CLAUDE_CODE_GIT_ALLOW.includes("Bash(git *)"));
+    for (const command of [
+      "git status",
+      "git diff --no-ext-diff --no-textconv",
+      "git diff --no-ext-diff --no-textconv --stat",
+      "git log --no-ext-diff --no-textconv -p -3",
+      "git show --no-ext-diff --no-textconv HEAD",
+      "git add src/widget.ts",
+      "git commit -m fix",
+    ]) {
+      assert.equal(allowed(command), true, command);
+    }
+  });
+
+  it("lets diff, log and show neither start a program nor write a file", () => {
+    for (const subcommand of ["diff", "log", "show"]) {
+      for (const command of [
+        // Without the required prefix an external diff driver or a text-conversion filter may run.
+        `git ${subcommand}`,
+        `git ${subcommand} --stat`,
+        `git ${subcommand} HEAD~1`,
+        `git ${subcommand} --no-ext-diff`,
+        `git ${subcommand} --no-textconv --no-ext-diff`,
+        // A later option that undoes the prefix.
+        `git ${subcommand} --no-ext-diff --no-textconv --ext-diff`,
+        `git ${subcommand} --no-ext-diff --no-textconv --textconv HEAD`,
+        // Writing the output anywhere on the host.
+        `git ${subcommand} --no-ext-diff --no-textconv --output=/tmp/x`,
+        `git ${subcommand} --no-ext-diff --no-textconv --output ../outside`,
+        `git ${subcommand} --no-ext-diff --no-textconv -p --output=x HEAD`,
+      ]) {
+        assert.equal(allowed(command), false, command);
+      }
+    }
+    for (const rule of [
+      "Bash(git diff *--output*)",
+      "Bash(git log *--ext-diff*)",
+      "Bash(git show *--textconv*)",
+    ]) {
+      assert.ok(CLAUDE_CODE_GIT_DENY.includes(rule), rule);
+    }
+  });
+
+  it("matches none of the known escapes", () => {
+    for (const command of [
+      "git -c alias.x=!id x",
+      "git -c core.sshCommand=id fetch",
+      "git -C . push",
+      "git --exec-path=/tmp/x status",
+      "git --git-dir=/tmp/x status",
+      "git config core.hooksPath hooks",
+      "git config --global alias.x !id",
+      "git push",
+      "git push origin main",
+      "git x",
+      "git fetch",
+      "git remote add evil example.invalid",
+      "git submodule update",
+      "git commit-tree HEAD",
+      "git addx",
+      "id",
+    ]) {
+      assert.equal(allowed(command), false, command);
+    }
+  });
+
+  it("denies each escape by its own rule too, so a wider allow rule elsewhere cannot re-open it", () => {
+    for (const command of [
+      "git -c alias.x=!id x",
+      "git -C . push",
+      "git --exec-path=/tmp/x status",
+      "git config core.hooksPath hooks",
+      "git push origin main",
+    ]) {
+      assert.ok(
+        CLAUDE_CODE_GIT_DENY.some((rule) => matches(rule, command)),
+        command,
+      );
+    }
+  });
+});
+
+/** One line per adapter that its rules must recognise at the start of a line, and only there. */
+const SAMPLES: Record<string, string[]> = {
+  "claude-code": [
+    "You've hit your usage limit.",
+    "Not logged in.",
+    'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"x"}}',
+    '529 {"type":"error","error":{"type":"overloaded_error"}}',
+    "error: unknown option '--restricted'",
+  ],
+  codex: [
+    "ERROR: You've hit your usage limit.",
+    'unexpected status 429 Too Many Requests: {"error":{"code":"insufficient_quota"}}',
+    "stream disconnected before completion",
+  ],
+  gemini: ["API key not valid.", "status: RESOURCE_EXHAUSTED"],
+  opencode: ["Request failed with status code 401", "Insufficient credits for this request."],
+  aider: ["litellm.AuthenticationError: the key was rejected"],
+};
+
+describe("bundled adapters: failure rules cannot pause a healthy runner", () => {
+  const BREAKER = ["usage-exhausted", "auth", "outdated"];
+  for (const name of bundledAdapterNames()) {
+    const spec = parseAdapterSpec(BUNDLED_ADAPTERS[name]);
+
+    it(`${name}: every pattern is anchored to the start of a line`, () => {
+      assert.ok(spec.failures.length > 0);
+      for (const rule of spec.failures) {
+        assert.ok(rule.pattern.startsWith("^"), rule.pattern);
+        // No free-length prefix before the phrase: only the fixed timestamp and level shapes.
+        assert.ok(!/^\^\[\^/u.test(rule.pattern), rule.pattern);
+        // The CLI's own line matches; the same line after any other text does not.
+        const re = new RegExp(rule.pattern, "imu");
+        for (const lead of ["note: ", "> ", "the log says ", "- ", '"', "x"]) {
+          for (const sample of SAMPLES[name] ?? []) {
+            assert.equal(re.test(`${lead}${sample}`), false, `${lead}${sample}`);
+          }
+        }
+      }
+      const patterns = spec.failures.map((rule) => new RegExp(rule.pattern, "imu"));
+      for (const sample of SAMPLES[name] ?? []) {
+        assert.ok(
+          patterns.some((re) => re.test(sample)),
+          sample,
+        );
+      }
+    });
+
+    it(`${name}: every rule that can open a breaker applies only to a self-exited process`, () => {
+      for (const rule of spec.failures) {
+        const classes = [rule.class, ...Object.values(rule.by_capture ?? {})];
+        if (classes.some((value) => value !== undefined && BREAKER.includes(value))) {
+          assert.equal(rule.self_exited_only, true, rule.pattern);
+        }
+      }
+    });
+  }
+
+  it("only aider reads repository configuration, and only in subscription mode", () => {
+    for (const name of bundledAdapterNames()) {
+      assert.deepEqual(
+        bundled(name).requiresTrustedRepoConfig,
+        name === "aider" ? ["subscription"] : undefined,
+        name,
+      );
+    }
+  });
+});
+
 describe("bundled adapter launch plans", () => {
   it("claude-code: print mode, isolated tool servers, tool policy per profile", () => {
     const runner = bundled("claude-code");
@@ -105,6 +283,7 @@ describe("bundled adapter launch plans", () => {
       "--strict-mcp-config",
       "--permission-prompts",
       "none",
+      "--restricted",
       "--model",
       "example-model",
       "--effort",
@@ -119,12 +298,83 @@ describe("bundled adapter launch plans", () => {
     );
     assert.ok(write.args.includes("--bare"));
     assert.ok(!write.args.includes("--safe-mode"));
-    assert.deepEqual(write.args.slice(-2), ["--disallowedTools", "Bash(git push *)"]);
+    const allowAt = write.args.indexOf("--allowedTools");
+    const denyAt = write.args.indexOf("--disallowedTools");
+    // One permission rule per argument, the allow list ended by the next option.
+    assert.deepEqual(write.args.slice(allowAt + 1, denyAt), CLAUDE_CODE_GIT_ALLOW);
+    assert.deepEqual(write.args.slice(denyAt + 1), CLAUDE_CODE_GIT_DENY);
+    assert.ok(write.args.includes("--restricted"));
     assert.deepEqual(write.env.set, { CLAUDE_CONFIG_DIR: join("scratch", "home") });
+    // The write profile's rules were never observed in a session, so it claims nothing.
     assert.deepEqual(runner.profiles, {
       "read-only": "tool-policy",
-      "workspace-write": "tool-policy",
+      "workspace-write": "prompt-only",
     });
+  });
+
+  it("claude-code: an operator who verified the rules can raise the write profile, and only then", () => {
+    const fix = {
+      assignment: {
+        role: "fix",
+        profile: "workspace-write" as const,
+        runners: ["fixer"],
+        failover: [],
+        minEnforcement: "tool-policy" as const,
+      },
+      round: 1,
+      breakers: [],
+    };
+    const asShipped = createCliRunner(BUNDLED_ADAPTERS["claude-code"], { id: "fixer" });
+    const refused = assign({
+      ...fix,
+      enforcement: { fixer: asShipped.profiles["workspace-write"] },
+    });
+    assert.equal(refused.kind, "halt");
+    const verified = createCliRunner(BUNDLED_ADAPTERS["claude-code"], {
+      id: "fixer",
+      enforcement: { "workspace-write": "tool-policy" },
+    });
+    assert.deepEqual(
+      assign({ ...fix, enforcement: { fixer: verified.profiles["workspace-write"] } }),
+      { kind: "run", runnerId: "fixer" },
+    );
+  });
+
+  it("claude-code: --restricted is an option, on by default, that a runner can turn off", () => {
+    for (const profile of ["read-only", "workspace-write"] as const) {
+      assert.ok(bundled("claude-code").plan(request({ profile })).args.includes("--restricted"));
+      const without = createCliRunner(BUNDLED_ADAPTERS["claude-code"], {
+        id: "older-cli",
+        options: { restricted: false },
+      });
+      const args = without.plan(request({ profile })).args;
+      assert.ok(!args.includes("--restricted"));
+      assert.ok(args.every((arg) => !arg.includes("{option")));
+    }
+  });
+
+  it("claude-code: a CLI that does not know --restricted is outdated, not an ordinary failure", () => {
+    const runner = bundled("claude-code");
+    const base = {
+      exitCode: 1,
+      stdout: "",
+      durationMs: 5,
+      timedOut: false,
+      idleKilled: false,
+      postFinalKilled: false,
+      readFile: () => null,
+    };
+    for (const stderr of ["error: unknown option '--restricted'", "Unknown option --restricted"]) {
+      assert.equal(runner.classify({ ...base, stderr }).class, "outdated", stderr);
+    }
+    // Another unknown flag is somebody's typing mistake, and a quoted mention is not the CLI's error.
+    assert.deepEqual(runner.classify({ ...base, stderr: "error: unknown option '--frobnicate'" }), {
+      class: "failed",
+    });
+    assert.deepEqual(
+      runner.classify({ ...base, stderr: "the log says: error: unknown option '--restricted'" }),
+      { class: "failed" },
+    );
   });
 
   it("codex: exec mode, sandbox per profile, prompt on stdin", () => {

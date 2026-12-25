@@ -1,13 +1,36 @@
 import path from "node:path";
 
 import { quoteArgument } from "./command.js";
+import { RUN_MARKER_ENV, isRunMarker } from "./marker.js";
 
-/** The line the launcher prints on stderr when it could not put itself in a job object. */
-export const JOB_UNAVAILABLE_LINE = "hail-job: unavailable";
+/**
+ * How the launcher's stderr notice starts when it could not put itself in a
+ * job object. The full line ends with the run's nonce (see
+ * {@link jobUnavailableLine}); the prefix alone means nothing.
+ */
+export const JOB_UNAVAILABLE_PREFIX = "hail-job: unavailable";
+
+/** The launcher's exit code when it refused to start the command without a job object. */
+export const JOB_REFUSED_EXIT_CODE = 125;
+
+/**
+ * The exact stderr line by which one launcher reports that it has no job
+ * object. The nonce is random per run and is removed from the environment
+ * before the command starts, so the command cannot print this line itself:
+ * what a child writes can never be mistaken for the launcher's notice.
+ */
+export function jobUnavailableLine(nonce: string): string {
+  return `${JOB_UNAVAILABLE_PREFIX} ${nonce}`;
+}
+
+/** What to do when the job object cannot be created. */
+export type JobMode = "required" | "best-effort";
 
 const FILE_ENV = "HAIL_JOB_FILE";
 const ARGS_ENV = "HAIL_JOB_ARGS";
 const DROP_ENV = "HAIL_JOB_DROP";
+const NONCE_ENV = "HAIL_JOB_NONCE";
+const MODE_ENV = "HAIL_JOB_MODE";
 
 /**
  * The launcher script. It declares four kernel32 functions through
@@ -28,6 +51,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $file = $env:${FILE_ENV}
 $line = $env:${ARGS_ENV}
+$nonce = $env:${NONCE_ENV}
+$required = $env:${MODE_ENV} -ne 'best-effort'
 $entered = $false
 try {
   $name = [System.Reflection.AssemblyName]::new('HailJob')
@@ -62,7 +87,10 @@ try {
       $kernel::AssignProcessToJobObject($job, $kernel::GetCurrentProcess())
   }
 } catch { }
-if (-not $entered) { [Console]::Error.WriteLine('${JOB_UNAVAILABLE_LINE}') }
+if (-not $entered) {
+  [Console]::Error.WriteLine('${JOB_UNAVAILABLE_PREFIX} ' + $nonce)
+  if ($required) { exit ${JOB_REFUSED_EXIT_CODE} }
+}
 foreach ($name in ($env:${DROP_ENV} -split ';')) {
   if ($name) { [Environment]::SetEnvironmentVariable($name, $null) }
 }
@@ -77,6 +105,23 @@ try {
 $child.WaitForExit()
 exit $child.ExitCode
 `;
+
+/** The comment line that tags a launcher with its run marker, padded so its encoding stands alone. */
+function markerLine(marker: string): string {
+  const text = `#hail-run:${marker}`;
+  // Base64 works on groups of three bytes; a line of 3n characters (6n bytes) encodes without
+  // borrowing from what follows, so the same marker always yields the same text on a command line.
+  return `${text.padEnd(Math.ceil((text.length + 1) / 3) * 3 - 1)}\n`;
+}
+
+/**
+ * The text a launcher's command line contains when it was started for this
+ * run marker. Another process's environment cannot be read on Windows without
+ * native code; its command line can, so the marker is put there.
+ */
+export function launcherMarkerToken(marker: string): string {
+  return Buffer.from(markerLine(marker), "utf16le").toString("base64");
+}
 
 /** A command as it is about to be started. */
 export interface StartPlan {
@@ -100,10 +145,14 @@ function hasName(env: Readonly<Record<string, string>>, name: string): boolean {
  * What this guarantees: every process the command starts, however deep and
  * however detached, is a member of the job from its first instruction, and
  * Windows kills all of them when the launcher ends, whether the command
- * exited by itself or the tree was killed. What it
- * does not: when the launcher cannot create the job (a locked-down host
- * that restricts what PowerShell may call), it says so on stderr with
- * {@link JOB_UNAVAILABLE_LINE} and runs the command without one.
+ * exited by itself or the tree was killed.
+ *
+ * When the launcher cannot create the job (a locked-down host that restricts
+ * what PowerShell may call), it says so on stderr with
+ * {@link jobUnavailableLine} and, in `required` mode, exits with
+ * {@link JOB_REFUSED_EXIT_CODE} WITHOUT starting the command: nothing runs
+ * that could not be cleaned up. Only `best-effort` mode runs the command
+ * anyway.
  *
  * The launcher needs a few variables to start at all (`SystemRoot`, a
  * temporary directory). When the child's environment lacks them they are
@@ -114,10 +163,11 @@ function hasName(env: Readonly<Record<string, string>>, name: string): boolean {
 export function wrapInWindowsJob(
   plan: StartPlan,
   hostEnv: Readonly<Record<string, string | undefined>>,
+  job: { readonly nonce: string; readonly mode: JobMode; readonly script?: string },
 ): StartPlan {
   const line = plan.verbatim ? plan.args.join(" ") : plan.args.map(quoteArgument).join(" ");
   const env: Record<string, string> = { ...plan.env };
-  const drop = [FILE_ENV, ARGS_ENV, DROP_ENV];
+  const drop = [FILE_ENV, ARGS_ENV, DROP_ENV, NONCE_ENV, MODE_ENV];
   for (const name of ["SystemRoot", "TEMP", "TMP"]) {
     const lent = hostEnv[name] ?? hostEnv[name.toUpperCase()];
     if (hasName(env, name) || lent === undefined) continue;
@@ -129,7 +179,11 @@ export function wrapInWindowsJob(
   env[FILE_ENV] = plan.file;
   env[ARGS_ENV] = line;
   env[DROP_ENV] = drop.join(";");
+  env[NONCE_ENV] = job.nonce;
+  env[MODE_ENV] = job.mode;
 
+  const marker = plan.env[RUN_MARKER_ENV];
+  const tag = marker !== undefined && isRunMarker(marker) ? markerLine(marker) : "";
   const systemRoot = hostEnv["SystemRoot"] ?? hostEnv["SYSTEMROOT"];
   const shell =
     systemRoot === undefined
@@ -146,7 +200,7 @@ export function wrapInWindowsJob(
       "-OutputFormat",
       "Text",
       "-EncodedCommand",
-      Buffer.from(JOB_LAUNCHER_SCRIPT, "utf16le").toString("base64"),
+      Buffer.from(tag + (job.script ?? JOB_LAUNCHER_SCRIPT), "utf16le").toString("base64"),
     ],
     verbatim: false,
     env,

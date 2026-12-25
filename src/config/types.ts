@@ -8,11 +8,15 @@
  * and secrets appear only as references.
  */
 import type { z } from "zod";
+import type { AUTHZ_ACTIONS, GrantableRole } from "./schema/access.js";
+import type { REPO_MODES } from "./schema/platform.js";
 import type { repoSettings, root } from "./schema/root.js";
 
 export { ConfigError } from "./errors.js";
 export type { ConfigIssue } from "./errors.js";
-export type { SecretRef } from "./schema/primitives.js";
+export { accountOf } from "./schema/primitives.js";
+export type { AccountEntry, AccountInput, SecretRef } from "./schema/primitives.js";
+import type { AccountEntry } from "./schema/primitives.js";
 
 /** Makes a type read-only all the way down. A loaded configuration is frozen. */
 export type DeepReadonly<T> = T extends (infer Item)[]
@@ -47,24 +51,62 @@ export type MergeConfig = DeepReadonly<Settings["merge"]>;
 /** The consent policy as configured; `auto` is settled against the forge's capabilities at startup. */
 export type ConsentConfig = DeepReadonly<Settings["consent"]>;
 
-/** Who is trusted in one repository. After loading, both lists are always present and non-empty. */
+/** The observability settings of the installation. */
+export type ObservabilityConfig = DeepReadonly<Root["observability"]>;
+/** The supervisor (hot reload) settings. */
+export type SupervisorConfig = DeepReadonly<Root["supervisor"]>;
+/** The `secrets:` section as written: declarations by name, plus `providers`. */
+export type SecretsConfig = DeepReadonly<Root["secrets"]>;
+
+/**
+ * Who is trusted in one repository: the `trust` shorthand after loading.
+ * `maintainers` is every explicitly listed maintainer (from `trust` and from
+ * `authz.roles`); it is empty only when maintainers come from teams or the
+ * forge's permission levels. Authorization decisions read {@link AuthzConfig}.
+ */
 export interface TrustConfig {
-  readonly maintainers: readonly string[];
-  readonly command_authors: readonly string[];
+  readonly maintainers: readonly AccountEntry[];
+  readonly command_authors: readonly AccountEntry[];
   readonly body_trust: Settings["trust"]["body_trust"];
 }
+
+/** Who holds one role after resolution. Accounts are stable ids; a login beside one is display only. */
+export interface RoleGrantConfig {
+  readonly users: readonly AccountEntry[];
+  readonly teams: readonly string[];
+}
+
+/**
+ * Authorization for one repository, with the `trust` shorthand folded into
+ * the roles, every account normalised to `{ id, login? }` and every action
+ * of the permission matrix filled in. Nothing here maps a login to an id:
+ * the id is what the operator wrote.
+ */
+export type AuthzConfig = DeepReadonly<
+  Omit<Settings["authz"], "permissions" | "roles" | "blocked">
+> & {
+  readonly roles: Readonly<Record<GrantableRole, RoleGrantConfig>>;
+  readonly blocked: readonly AccountEntry[];
+  readonly permissions: Readonly<Record<(typeof AUTHZ_ACTIONS)[number], GrantableRole>>;
+};
 
 /**
  * Everything Hail knows about one repository: `defaults` with the
  * repository's overrides layered on top and every default applied.
  */
-export type RepoConfig = DeepReadonly<Omit<Settings, "trust">> & {
+export type RepoConfig = DeepReadonly<Omit<Settings, "trust" | "authz">> & {
   /** The repository's path on its forge. */
   readonly slug: string;
   /** The id of the forge instance it lives on; always a key of `forges`. */
   readonly forge: string;
+  /** False exactly when `mode` is `off`. */
   readonly enabled: boolean;
+  /** `live`: act. `shadow`: decide and log every effect, write nothing. `off`: ignore. */
+  readonly mode: (typeof REPO_MODES)[number];
+  /** Whether this instance serves the repository (`routing.owned_repos`). Events for others are dropped. */
+  readonly owned: boolean;
   readonly trust: TrustConfig;
+  readonly authz: AuthzConfig;
 };
 
 /**

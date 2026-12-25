@@ -11,8 +11,10 @@ Hail is pre-alpha. The direct runner is in the tree (`src/runners/direct`) and t
 
 | Mode          | What the model gets                                                                   | Profiles                                              | Use it for                                            |
 | ------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------- |
-| `single-shot` | One prompt holding everything the host pre-computed (diff, findings, files). No tools | `read-only`, enforced as `sandboxed`                  | Review and classification. The default and cheapest.  |
+| `single-shot` | One prompt holding everything the host pre-computed (diff, findings, files). No tools | `read-only`, `tool-policy` (see below)                | Review and classification. The default and cheapest.  |
 | `tool-loop`   | The prompt plus a small set of tools the **host** runs inside the workspace           | `read-only` and `workspace-write`, both `tool-policy` | Fixing, conflict resolution, review of a large change |
+
+A `single-shot` run is declared `sandboxed` only when the host gives the run its own model client: a network door pinned to the configured endpoint, with the key attached by the host. Until a host does that, the run holds a general `fetch` and reads its key by name, so the only thing confining it is the runner's own code, and it is declared `tool-policy`. A role that sets `min_enforcement: sandboxed` therefore does not accept a direct runner today.
 
 `single-shot` needs no tool calling at all, so it works with any chat model. `tool-loop` needs a model and a server that support tool calls.
 
@@ -121,15 +123,17 @@ Whatever the model, the host verifies what it can without one: the result block 
 
 ## The tools of a tool-loop run
 
-The model never gets a shell, a credential or a path outside the workspace. It may ask for these tools, and the host runs them:
+The model is given no shell and no credential, and the file tools do not leave the workspace. It may ask for these tools, and the host runs them:
 
-| Tool          | Profile           | What it does                                                               |
-| ------------- | ----------------- | -------------------------------------------------------------------------- |
-| `read_file`   | both              | Returns numbered lines of a text file, optionally a line range             |
-| `list_dir`    | both              | Lists a directory                                                          |
-| `search`      | both              | Finds lines containing a literal text. Never a regular expression          |
-| `apply_edit`  | `workspace-write` | Replaces one exact, unique occurrence of a text, or creates a new file     |
-| `run_command` | `workspace-write` | Runs an allow-listed command from an argument array, in the workspace root |
+**This is not the same as "the model cannot run code".** `run_command` starts real programs as the host user, with no operating-system sandbox. A model that can edit a file and then start a program that executes that file runs whatever it wrote. The allow-list rules below exist to keep that from happening by accident; read [what the allow-list does not do](#what-the-allow-list-does-not-do) before you add an entry.
+
+| Tool          | Profile           | What it does                                                           |
+| ------------- | ----------------- | ---------------------------------------------------------------------- |
+| `read_file`   | both              | Returns numbered lines of a text file, optionally a line range         |
+| `list_dir`    | both              | Lists a directory                                                      |
+| `search`      | both              | Finds lines containing a literal text. Never a regular expression      |
+| `apply_edit`  | `workspace-write` | Replaces one exact, unique occurrence of a text, or creates a new file |
+| `run_command` | `workspace-write` | Runs a command whose whole command line is on the allow-list           |
 
 A tool the run may not use is not offered to the model, and a call to it is refused anyway.
 
@@ -137,21 +141,43 @@ Rules the host enforces on every call:
 
 - **Paths stay inside the workspace.** Absolute paths, `..` climbs, drive letters and backslash variants are refused before the file system is touched. Then the path is resolved through symbolic links and must still be inside the real workspace root. A write never goes through a symbolic link.
 - **Version-control metadata is off limits**, for reads and writes, in every spelling a case-insensitive file system would accept. Writing there could plant a hook that runs on the host.
-- **Commands come from an allow-list.** An entry is a command and the leading arguments an invocation must start with, such as `["git", "commit"]`. There is no shell, so nothing in an argument is interpreted. Keep the list short and list only commands that are safe with arbitrary further arguments: the allow-list fixes how a command starts, not everything it can be told to do.
+- **Edits stay out of installed dependencies.** No write goes under `node_modules`, `.pnpm-store`, `.pnpm`, `.yarn`, `bower_components`, `jspm_packages`, `.venv`, `venv`, `site-packages`, `.bundle`, `.gradle`, `.m2` or `.cargo`, at any depth, in any letter case, or through a link that leads there. Package managers fill those directories with links into a store shared by every checkout on the host, so one edit could change every other workspace.
+- **A hard-linked file is never edited.** A file with more than one link shares its content with a file somewhere else. An existing file is also never written in place: the new content goes to a new file beside it, which is then renamed over it, so a failed write leaves the old file whole.
+- **Commands come from an allow-list that fixes the whole command line.** An entry is a command and the complete list of arguments, such as `["git", "diff", "--stat"]`. A call with other, extra or missing arguments is refused: an entry is never a prefix. Variable arguments are named explicitly:
+
+  | Placeholder | Stands for                                               |
+  | ----------- | -------------------------------------------------------- |
+  | `{path}`    | Exactly one path inside the workspace                    |
+  | `{paths}`   | One or more such paths; only as the last element         |
+  | `{text}`    | Exactly one free-text argument, such as a commit message |
+
+  A placeholder value never starts with `-`, so it cannot become an option, and a path value must be relative, stay inside the workspace and outside version-control metadata. There is no placeholder for "any arguments". There is no shell, so nothing in an argument is interpreted.
+
+- **Programs that run code are refused as entries.** A shell, an interpreter, a package manager or build tool, a test runner, a launcher such as `env` or `xargs`, or a relative path to a program cannot be on the allow-list: `["pnpm", "test"]` and `["python", "{path}"]` are rejected when the runner is built. The exception is a runner configured with an operating-system sandbox wrapper (see [options without a configuration key](#options-without-a-configuration-key)), where every command is started inside the wrapper.
 - **Everything is capped**: file size, output per call, directory entries, search matches, files scanned, command run time. A cap is reported to the model, never applied silently.
 - **Tool output is redacted** for secret-shaped text before it is sent to the provider, and file content is always presented to the model as data.
 
-Limits of this protection, stated plainly: enforcement is `tool-policy`, not an operating-system sandbox. An allow-listed command is an ordinary process with the environment the host gives it. Another process changing the workspace between a path check and its use could defeat the check; inside a run the only such processes are the allow-listed commands.
+### What the allow-list does not do
+
+Enforcement is `tool-policy`, not an operating-system sandbox. Stated plainly:
+
+- **An allowed command is an ordinary process running as the host user**, with the environment the host gives it. The allow-list decides which program starts and with which arguments. It does not confine what that program then does.
+- **The refusal of code-running programs is a list of well-known names, and no such list is complete.** Any program you allow may have a way to execute a file, load a plugin or read a configuration file from the workspace, all of which the model can write. That includes `git` itself, which runs hooks and configured helpers; the entries in the example fix its subcommand and leave no room for an option. Check each program you add, and prefer none.
+- **A sandbox wrapper is taken on trust.** Hail starts commands through the wrapper you name and cannot check what it confines. Naming one does not raise the declared enforcement level.
+- **Do not run the repository's tests here.** Tests are code from the pull request. Run them through the host's own check commands, where the host decides what runs and with which permissions.
+- Another process changing the workspace between a path check and its use could defeat the check; inside a run the only such processes are the allow-listed commands.
 
 ### Bounds of the loop
 
 | Bound                        | Default                                      | What happens at the bound                                                            |
 | ---------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------ |
 | Model requests (`max_turns`) | 24; the configuration file defaults it to 20 | The last request tells the model to answer. If it asks for tools again, nothing runs |
-| Total tokens                 | none                                         | The run stops before the next request and fails with the usage spent so far          |
+| Total tokens                 | 1,000,000                                    | The run stops before the next request and fails with the usage spent so far          |
 | Tool calls per turn          | 8                                            | Further calls in that turn are answered with an error                                |
 | Characters per tool result   | 30,000                                       | The result is cut and marked                                                         |
 | Repair turns                 | 1                                            | An answer that is still unusable counts as no result                                 |
+
+Every bound has a default and none can be switched off: a value that is zero, negative, fractional or infinite is rejected when the runner is built.
 
 ## Spending few tokens
 
@@ -206,16 +232,19 @@ Checked against the vendors' published documentation on **2026-12-24**. "Verifie
 
 The runner (`createDirectRunner` and `directRunnerFromSettings` in `src/runners/direct`) understands more than the configuration file can express today. Until the configuration schema grows these keys they are reachable only from code:
 
-| Runner setting                        | What it does                                                                        |
-| ------------------------------------- | ----------------------------------------------------------------------------------- |
-| `repair: answer-only`                 | The cheaper repair turn described above                                             |
-| `max_tokens_field`                    | Send `max_tokens` instead of `max_completion_tokens` (OpenAI-compatible)            |
-| `system_role`                         | Send instructions as `developer` instead of `system` (OpenAI-compatible)            |
-| `api_version`                         | The `anthropic-version` header                                                      |
-| `stream`                              | Turn streaming off for a server that does not support it                            |
-| `send_effort`                         | Pass the effort tier to the provider (`reasoning_effort` or `output_config.effort`) |
-| `headers`, `extra_body`               | Extra non-credential headers and extra top-level request fields                     |
-| `tools.max_total_tokens` and the caps | The token bound of a run and the per-tool caps                                      |
+| Runner setting                        | What it does                                                                                                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `repair: answer-only`                 | The cheaper repair turn described above                                                                                                                |
+| `max_tokens_field`                    | Send `max_tokens` instead of `max_completion_tokens` (OpenAI-compatible)                                                                               |
+| `system_role`                         | Send instructions as `developer` instead of `system` (OpenAI-compatible)                                                                               |
+| `api_version`                         | The `anthropic-version` header                                                                                                                         |
+| `stream`                              | Turn streaming off for a server that does not support it                                                                                               |
+| `send_effort`                         | Pass the effort tier to the provider (`reasoning_effort` or `output_config.effort`)                                                                    |
+| `headers`, `extra_body`               | Extra non-credential headers and extra top-level request fields                                                                                        |
+| `tools.max_total_tokens` and the caps | The token bound of a run (default 1,000,000) and the per-tool caps                                                                                     |
+| `tools.sandbox_wrapper`               | The argument list that starts an operating-system sandbox; every command is appended to it. Required before a code-running program can be allow-listed |
+| `tools.protected_dirs`                | Further directory names no edit may write under                                                                                                        |
+| `hostMediatedModel` (composition)     | States that the host supplies its model client to every run; only then is `single-shot` declared `sandboxed`, and a run without the client is refused  |
 
 ## Known gaps
 

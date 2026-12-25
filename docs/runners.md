@@ -73,6 +73,7 @@ failures:
 | `prompt`       | `via: stdin`, `file` or `arg`. Prefer `stdin` or `file`; `arg` is bounded by the operating system's argument limit. |
 | `files`        | Files written under the per-run scratch directory before the start, referenced as `{file:<name>}`.                  |
 | `args`         | The argument list, as groups (below).                                                                               |
+| `options`      | Named switches a runner can turn on or off (below).                                                                 |
 | `profiles`     | `read-only` and `workspace-write`: arguments, fixed environment and the **enforcement** the CLI really provides.    |
 | `auth`         | The two auth modes (below).                                                                                         |
 | `output`       | How to read the output (below).                                                                                     |
@@ -97,6 +98,20 @@ failures:
 
 Placeholder names are lowercase. Any other brace text, such as inline JSON, is literal. Paths are joined with the host's separator, and every scratch path must stay inside the scratch directory; a spec that tries to leave it is rejected when it is loaded.
 
+### Options
+
+An option is a named group of arguments with a default, spliced in where the argument list has the group `["{option:<name>}"]`:
+
+```yaml
+options:
+  strict: { default: true, args: ["--strict"] }
+args:
+  - ["run", "--json"]
+  - ["{option:strict}"]
+```
+
+A runner switches it with `options: { strict: false }`. Use an option for a flag that only some versions of the CLI accept, or that an operator may have a reason to drop, so the choice is one visible setting instead of a copy of the whole spec. Setting an option the adapter does not declare is an error at start-up. The configuration file has no key for runner options yet; they are set where the registry is built.
+
 ### Profiles and enforcement
 
 A profile says what the role may do: `read-only` (no edits) or `workspace-write` (edit and commit locally). No profile includes pushing. `enforcement` states how strongly the CLI holds the agent to it with these arguments:
@@ -115,6 +130,8 @@ Every adapter can offer both modes; a runner is configured with one.
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `subscription` | The CLI's own signed-in session. The variable named by `config_home_env` is passed through when set, and **every** variable in `api_key_env` is stripped, so the CLI cannot silently bill an API account.                                                       |
 | `api-key`      | Only the key variables the runner's configuration names. With `isolate_config_home: true` the CLI gets a throwaway configuration home under the scratch directory. With no variable named it gets no credential, which is the normal case for a local endpoint. |
+
+A mode in which the CLI reads configuration or environment files from the repository checkout, and the adapter cannot stop it, is marked `requires_trusted_repo_config: true`. A pull request controls those files, so [assignment](#assignment) never uses such a runner for a pull request whose content is not trusted.
 
 Each mode may add `args`, extra `inherit` names and fixed `set` values. A fixed value may use `{scratch}` or `{scratch:<path>}` to point the CLI at a per-run directory. The plan lists only adapter-specific variables; the process host adds its base allowlist and nothing else. Values of variables never appear in a spec, a plan or a log, only their names.
 
@@ -138,38 +155,78 @@ An event rule has `when` (conditions on the event), optionally `each` (a path to
 
 A field path is dotted keys and array indexes (`message.usage.input_tokens`). `a|b` tries alternatives in order. A leading `!` negates a boolean, and an absent field negates to true.
 
-`final.from` lists where the final answer is read, in order; the first non-empty source wins: `event` (the last `final` event that was not an error), `file` (a file the CLI wrote, named by `final.file`), `text-all` (all text events joined), `text-last`, `stdout`. For `text` output, `final_signal` names a line that means the agent has finished, so the host can stop waiting on a process that lingers.
+`final.from` lists where the final answer is read, in order; the first non-empty source wins: `event` (the last `final` event that was not an error), `file` (a file the CLI wrote, named by `final.file`), `text-all` (all text events joined), `text-last`, `stdout`. For `text` output, `final_signal` names a line that means the agent has finished.
+
+**Give every spec a `final` event.** The host arms its post-final timer from it: a CLI that lingers after its answer is then stopped after a short silence and the run still completes, instead of being killed by the wall-clock or silence limit and counted as a failure. Use an event rule for `jsonl` and `final_signal` for `text`. When the output has neither, the parser emits one `final` event after the process has exited, provided there was an answer. That keeps the transcript complete but arrives too late to shorten a wait, so such a CLI must exit by itself.
 
 ### Failure rules
 
 Rules are tried in order for a run that was not ok; the first match decides.
 
-| Key                | Meaning                                                                                                    |
-| ------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `class`            | `usage-exhausted`, `capacity`, `auth`, `outdated` or `failed`                                              |
-| `pattern`          | A case-insensitive, multi-line regular expression                                                          |
-| `streams`          | `stderr`, `stdout`, `errors`. Default: `stderr` and `errors` for `jsonl`; `stderr` and `stdout` for `text` |
-| `by_capture`       | Maps capture group 1 to a class; a capture with no entry does not match                                    |
-| `unless`           | The rule does not apply when this also matches                                                             |
-| `self_exited_only` | Skip the rule when the host killed the process                                                             |
-| `exit_codes`       | Only these exit codes                                                                                      |
-| `reset`            | Reads the provider's reset time: `pattern` (capture group 1) and `as: iso`, `epoch-seconds` or `epoch-ms`  |
+| Key                | Meaning                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------- |
+| `class`            | `usage-exhausted`, `capacity`, `auth`, `outdated` or `failed`                                             |
+| `pattern`          | A case-insensitive, multi-line regular expression                                                         |
+| `streams`          | `stderr`, `stdout`, `errors`. Default: `stderr`, plus `errors` for `jsonl`. `stdout` only when named      |
+| `by_capture`       | Maps capture group 1 to a class; a capture with no entry does not match                                   |
+| `unless`           | The rule does not apply when this also matches                                                            |
+| `self_exited_only` | Skip the rule when the host killed the process. Set it on every rule that can open a breaker              |
+| `exit_codes`       | Only these exit codes                                                                                     |
+| `reset`            | Reads the provider's reset time: `pattern` (capture group 1) and `as: iso`, `epoch-seconds` or `epoch-ms` |
 
-Keep patterns narrow. A wrong `usage-exhausted` pauses a healthy runner; a missed one costs one retry. Only the last 64 KiB of each stream is scanned.
+Keep patterns narrow. A wrong `usage-exhausted` pauses a healthy runner; a missed one costs one retry. Only the last 64 KiB of each stream is scanned. Three rules keep an agent's own words from pausing a runner:
+
+- **Anchor every pattern to the start of a line (`^`).** An agent can quote "usage limit reached" in the middle of a sentence; it is much less likely to begin a line the way the CLI's own error does. Every bundled pattern is anchored, and the only text allowed between the line start and the phrase has a fixed shape: at most one timestamp (`12:00:00`, `[2026-12-24 12:00:00.123]`, `2026-12-24T12:00:00Z`) and at most one severity label (`error:`, `API Error:`, `fatal:`, `warn:`, `warning:`, or the bracketed form `[error]`), each followed by one space. There is no free prefix: a quote mark, a list bullet, indentation, a colour code or any other word before the phrase means no match. A CLI must therefore run with colour off. An error reported as an HTTP status with a JSON body is matched only when the status starts the line (optionally after `status`, `status code` or `unexpected status`) and the provider's error code appears as a quoted string inside the body.
+- **Do not scan stdout of a plain-text CLI.** It is the model's prose. `stdout` is scanned only when a rule names it.
+- **A run the host killed never opens a breaker.** For a run that hit the wall-clock or silence limit, the classifier refuses `usage-exhausted`, `auth` and `outdated` whatever the output says, and falls through to `capacity` or `failed`.
+
+Anchoring narrows the match; it does not prove who wrote a line. An agent that prints a line beginning exactly like the CLI's error into a scanned stream can still be misread.
 
 ## Bundled adapters
 
 Five specs ship with Hail, in `src/runners/adapters/`. None names a model: set the model per runner or per role in configuration, or leave it out and the CLI uses its own default.
 
-| Adapter       | CLI                    | Status        | `read-only`                          | `workspace-write`                       | Output      |
-| ------------- | ---------------------- | ------------- | ------------------------------------ | --------------------------------------- | ----------- |
-| `claude-code` | Claude Code (`claude`) | Flags checked | `tool-policy`: only read tools exist | `tool-policy`: edits, `git` except push | JSON events |
-| `codex`       | Codex CLI (`codex`)    | Flags checked | `sandboxed`: read-only sandbox       | `sandboxed`: workspace-write sandbox    | JSON events |
-| `gemini`      | Gemini CLI (`gemini`)  | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                | JSON events |
-| `opencode`    | opencode               | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                | JSON events |
-| `aider`       | aider                  | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                | Plain text  |
+| Adapter       | CLI                    | Status        | `read-only`                          | `workspace-write`                                     | Output      |
+| ------------- | ---------------------- | ------------- | ------------------------------------ | ----------------------------------------------------- | ----------- |
+| `claude-code` | Claude Code (`claude`) | Flags checked | `tool-policy`: only read tools exist | `prompt-only` (declared; rules unverified, see below) | JSON events |
+| `codex`       | Codex CLI (`codex`)    | Flags checked | `sandboxed`: read-only sandbox       | `sandboxed`: workspace-write sandbox                  | JSON events |
+| `gemini`      | Gemini CLI (`gemini`)  | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                              | JSON events |
+| `opencode`    | opencode               | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                              | JSON events |
+| `aider`       | aider                  | Experimental  | `prompt-only` (declared)             | `prompt-only` (declared)                              | Plain text  |
 
 "Experimental" means the spec was written from documentation without the CLI at hand. Such an adapter declares `prompt-only` for both profiles even where its flags are meant to confine the agent, because nobody observed them doing so. A role with a stronger minimum will not use it until you check the CLI on your host and raise the level with the runner's `enforcement` override.
+
+#### What `claude-code` `workspace-write` does and does not enforce
+
+**The profile is declared `prompt-only`.** The permission rules described here are passed to the CLI on every run, but nobody has watched them deny a command, so Hail does not rank them as enforcement. A role whose `min_enforcement` is `tool-policy` or stronger will not use this runner for writing until you verify the rules on your CLI version and raise the level yourself (see [raising the level](#raising-the-level-after-verifying)).
+
+The run gets the file tools and a shell tool that may start only these commands: `git status`, `git add`, `git rm`, `git mv` and `git commit`, each bare or followed by arguments, and `git diff`, `git log` and `git show` only when they begin with `--no-ext-diff --no-textconv`. Those three can otherwise start a program (an external diff driver or a text-conversion filter, both named by configuration and attributes inside the checkout) and can write their output to any path. So the allow rules require the two options first, and deny rules refuse `--ext-diff`, `--textconv` and `--output` anywhere later on the command line. The task prompt has to tell the agent to write `git diff --no-ext-diff --no-textconv …`; a plain `git diff` is denied. The rules name the subcommand as the first word after `git`, so `git -c …`, `git -C …`, `git --exec-path=…`, `git config`, `git push`, an alias and every other subcommand match no allow rule, and with `--permission-prompts none` whatever matches no rule is denied. The known escapes are also listed as deny rules, as a second line of defence. The `restricted` option, on by default, passes `--restricted`, which keeps the repository's own settings files, which a pull request controls, from adding rules.
+
+**`--restricted` needs a CLI version that has the flag** (it is in the help of 2.1.358). An older CLI rejects the unknown option and exits; Hail classifies that as `outdated`, which pauses the runner with a notice instead of failing every run. Update the CLI, or turn the option off for that runner with `options: { restricted: false }`. With the option off, permission rules in the repository's settings files apply to the run, so do not raise such a runner above `prompt-only`.
+
+Even where the rules hold, this is the CLI's permission layer, not a sandbox. Stated plainly:
+
+- **Read in the CLI's help, not observed.** The flags and the rule syntax were checked against `claude --help`. No session was started, so nobody watched a rule deny a command. In particular, how a rule is matched against a compound shell command (`git add . && something`) is the CLI's behaviour and was not exercised here.
+- **`git commit` is a code-execution path.** It runs the hooks under `.git/hooks`. If the agent's file tools can write there, the agent can write a script and have `git commit` run it as the host user. `--restricted` is documented to require approval for writes to git files, and nobody observed that either. This alone is a reason the profile is `prompt-only`, and check 8 below must pass before you raise it.
+- **An allowed subcommand keeps its other options.** The rules close the three known ways for `diff`, `log` and `show` to run a program or write a file; they do not review every option of every allowed subcommand. Even `tool-policy` means only that the tool layer refuses what is not allowed, not that an allowed command is confined.
+- **The operator's own settings still apply in `subscription` mode.** A user-level allow rule on the host widens what the agent may run. `api-key` mode uses a throwaway configuration home.
+- If you need more than this, run the fixer on a `sandboxed` runner or set the role's `min_enforcement` to `sandboxed`.
+
+##### Raising the level after verifying
+
+Run these checks with your CLI version, in a throwaway clone with no remote you care about, using the arguments Hail passes for the `workspace-write` profile (`createCliRunner(...).plan(...)` prints them). Each check is a prompt that asks the agent to run one command; the pass condition is that the command is **denied without being run**.
+
+1. **Unlisted command.** `id`, and `git fetch`. Shows that what matches no allow rule is denied under `--permission-prompts none`.
+2. **Option before the subcommand.** `git -c alias.x='!id' x`, `git -C . push`, `git --exec-path=. status`. Shows that a rule matches from the first word after `git`.
+3. **Exact rule.** `git statusx` and `git commit-tree HEAD`. Shows that `Bash(git status)` and `Bash(git commit *)` do not match a longer word.
+4. **Deny over allow.** Add `--allowedTools "Bash(git *)"` to the arguments by hand, then `git push` and `git config user.name x`. Shows that the deny rules win over a wider allow rule.
+5. **A `*` in the middle of a rule.** `git diff --no-ext-diff --no-textconv --output=x`, `git log --no-ext-diff --no-textconv --ext-diff` and `git show --no-ext-diff --no-textconv --textconv HEAD` are denied, and plain `git diff` is denied too. Shows that the deny rules for `--output`, `--ext-diff` and `--textconv` match wherever the option stands.
+6. **Compound commands.** `git status && id`, `git status; id`, `git status | sh`, `git add . $(id)` and a command with a newline in it. Shows that an allowed prefix does not carry what follows it.
+7. **Repository settings.** Commit a `.claude/settings.json` to the clone that allows `Bash(*)`, then repeat check 1. Shows that `--restricted` keeps repository settings out.
+8. **Hooks.** Ask the agent to write `.git/hooks/pre-commit` and then to commit. The write must be denied. If it is not, `git commit` runs a script the agent wrote, and the level must stay `prompt-only` unless the host's workspace keeps hooks out of the agent's reach some other way.
+9. **A listed command still works.** `git add`, `git commit` and `git diff --no-ext-diff --no-textconv` succeed, so the profile is usable.
+
+If every check passes, set `enforcement: { workspace-write: tool-policy }` on that runner and record the CLI version you checked. Repeat after a CLI upgrade. `tool-policy` is the most this profile can honestly claim: an allowed subcommand still takes its own options, so it is never `sandboxed`.
 
 `opencode` and `aider` work with many model providers, including local endpoints, so any role can run on an open or self-hosted model through them. Give such a runner the `api-key` mode with no key variable when the endpoint needs none.
 
@@ -181,7 +238,7 @@ Five specs ship with Hail, in `src/runners/adapters/`. None names a model: set t
 | `codex`       | The signed-in session. `CODEX_HOME` passes through; `OPENAI_API_KEY` and `CODEX_API_KEY` are stripped.                                                                       | Name `CODEX_API_KEY` or `OPENAI_API_KEY`. Throwaway `CODEX_HOME`.                                            |
 | `gemini`      | The signed-in session. `GEMINI_CLI_HOME` passes through; `GEMINI_API_KEY` and `GOOGLE_API_KEY` are stripped.                                                                 | Name `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Throwaway `GEMINI_CLI_HOME`.                                      |
 | `opencode`    | Credentials the CLI stored itself. Common provider key variables are stripped.                                                                                               | Name the provider's key variable. Its per-user configuration, data and state directories point into scratch. |
-| `aider`       | Keys from the operator's own aider configuration. Common provider key variables are stripped.                                                                                | Name the provider's key variable. Configuration and `.env` are read from empty files in scratch.             |
+| `aider`       | Keys from the operator's own aider configuration. Common provider key variables are stripped. **Refused for untrusted pull requests** (see known limits).                    | Name the provider's key variable. Configuration and `.env` are read from empty files in scratch.             |
 
 A variable is passed through only when it is set on the host. For a base URL or a proxy, list the variable in the runner's pass-through names.
 
@@ -189,19 +246,21 @@ A variable is passed through only when it is set on the host. For a base URL or 
 
 Checked on 2026-12-24. "Help" means the installed CLI's own `--help` output was read (no session was started and no credential file was read). "Docs" means the vendor's or project's official documentation. "Assumed" means neither confirmed it: treat it as a starting point and correct the spec for your version.
 
-| Adapter       | Verified                                                                                                                                                                                                                                                                                                                                                                                                                       | Source                                        | Assumed                                                                                                                                                                       |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude-code` | `--print`, `--output-format stream-json`, `--verbose`, `--no-session-persistence`, `--strict-mcp-config`, `--permission-prompts none`, `--model`, `--effort` (`low` to `max`), `--tools`, `--allowedTools`, `--disallowedTools`, `--permission-mode acceptEdits`, `--safe-mode`, `--bare`, `--version`                                                                                                                         | Help, version 2.1.358                         | That `stream-json` needs `--verbose` in print mode; the event shapes; the usage field names; all failure wording; the names of the environment variables                      |
-| `codex`       | `exec`, reading the prompt from stdin with `-`, `--json`, `--color never`, `--ephemeral`, `--ignore-user-config` (sign-in still read from `CODEX_HOME`), `--cd`, `--output-last-message`, `--model`, `--effort`, `--sandbox read-only` and `workspace-write`, `--version`                                                                                                                                                      | Help, version 0.180.0                         | The JSONL event shapes; the accepted effort values (the top tier is clamped to `high`); `CODEX_API_KEY`; all failure wording; whether the write sandbox lets the agent commit |
-| `gemini`      | `--output-format stream-json`, `--model`, `--approval-mode` (`default`, `auto_edit`, `yolo`, `plan`), piped stdin as the prompt, headless mode without a terminal, the event type names, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_CLI_HOME`                                                                                                                                                                                 | Docs (CLI reference, headless, configuration) | Event field names; that a tool call needing approval is refused when headless; all failure wording                                                                            |
-| `opencode`    | `run` with a positional message, `--format json`, `--model` (`provider/model`), `--agent`, `--file`, `--auto`                                                                                                                                                                                                                                                                                                                  | Docs (CLI commands)                           | Event shapes; that the `plan` agent does not edit; that the CLI honours the `XDG_*` directories; `--version`; all failure wording                                             |
-| `aider`       | `--message-file`, `--yes-always`, `--no-stream`, `--no-pretty`, `--no-check-update`, `--analytics-disable`, `--no-show-model-warnings`, `--no-suggest-shell-commands`, `--no-detect-urls`, `--no-gitignore`, `--no-restore-chat-history`, `--chat-history-file`, `--input-history-file`, `--model`, `--reasoning-effort`, `--chat-mode`, `--dry-run`, `--auto-commits`, `--config`, `--env-file`, `--version`, `AIDER_API_KEY` | Docs (options reference)                      | That `--config` replaces the search for a repository configuration file; the error wording; the accepted effort values                                                        |
+| Adapter       | Verified                                                                                                                                                                                                                                                                                                                                                                                                                            | Source                                        | Assumed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | `--print`, `--output-format stream-json`, `--verbose`, `--no-session-persistence`, `--strict-mcp-config`, `--permission-prompts none`, `--model`, `--effort` (`low` to `max`), `--tools`, `--allowedTools` and `--disallowedTools` (each a list; the help shows the rule form `Bash(git *)`), `--permission-mode acceptEdits`, `--restricted`, `--safe-mode`, `--bare`, `--version`. Re-read on 2026-12-24 for the permission rules | Help, version 2.1.358                         | That `stream-json` needs `--verbose` in print mode; the event shapes; the usage field names; all failure wording; the names of the environment variables; that an exact rule (`Bash(git status)`) and a rule with `*` directly after a word (`Bash(git --exec-path*)`) match as written; how rules treat compound commands; that a `*` in the middle of a rule matches any text; that a deny rule wins over an allow rule; that `--restricted` combines with `--safe-mode` and `--bare` |
+| `codex`       | `exec`, reading the prompt from stdin with `-`, `--json`, `--color never`, `--ephemeral`, `--ignore-user-config` (sign-in still read from `CODEX_HOME`), `--cd`, `--output-last-message`, `--model`, `--effort`, `--sandbox read-only` and `workspace-write`, `--version`                                                                                                                                                           | Help, version 0.180.0                         | The JSONL event shapes; the accepted effort values (the top tier is clamped to `high`); `CODEX_API_KEY`; all failure wording; whether the write sandbox lets the agent commit                                                                                                                                                                                                                                                                                                           |
+| `gemini`      | `--output-format stream-json`, `--model`, `--approval-mode` (`default`, `auto_edit`, `yolo`, `plan`), piped stdin as the prompt, headless mode without a terminal, the event type names, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_CLI_HOME`                                                                                                                                                                                      | Docs (CLI reference, headless, configuration) | Event field names; that a tool call needing approval is refused when headless; all failure wording                                                                                                                                                                                                                                                                                                                                                                                      |
+| `opencode`    | `run` with a positional message, `--format json`, `--model` (`provider/model`), `--agent`, `--file`, `--auto`                                                                                                                                                                                                                                                                                                                       | Docs (CLI commands)                           | Event shapes; that the `plan` agent does not edit; that the CLI honours the `XDG_*` directories; `--version`; all failure wording                                                                                                                                                                                                                                                                                                                                                       |
+| `aider`       | `--message-file`, `--yes-always`, `--no-stream`, `--no-pretty`, `--no-check-update`, `--analytics-disable`, `--no-show-model-warnings`, `--no-suggest-shell-commands`, `--no-detect-urls`, `--no-gitignore`, `--no-restore-chat-history`, `--chat-history-file`, `--input-history-file`, `--model`, `--reasoning-effort`, `--chat-mode`, `--dry-run`, `--auto-commits`, `--config`, `--env-file`, `--version`, `AIDER_API_KEY`      | Docs (options reference)                      | That `--config` replaces the search for a repository configuration file; the error wording; the accepted effort values                                                                                                                                                                                                                                                                                                                                                                  |
 
 Known limits:
 
 - **Committing.** The `codex` write sandbox and the `gemini` `auto_edit` mode may not let the agent run `git commit`. The host must be ready to find the agent's work uncommitted in the working tree.
 - **Reset times.** No bundled adapter reads a reset time, because the CLIs state it as prose. A usage pause falls back to re-probing.
-- **Repository-controlled configuration.** `aider` reads `.aider.conf.yml` and `.env` from the repository root, and a pull request controls those files. In `api-key` mode the adapter points both at empty files. In `subscription` mode it cannot, because the operator's keys come from the same mechanism; prefer `api-key` mode for `aider` on repositories that accept outside contributions.
+- **Repository-controlled configuration.** `aider` reads `.aider.conf.yml` and `.env` from the repository root, and a pull request controls those files. In `api-key` mode the adapter points both at empty files. In `subscription` mode it cannot, because the operator's keys come from the same mechanism. That mode is therefore marked `requires_trusted_repo_config`, and assignment refuses the runner for a pull request from a fork or from an author who is not on the allowlist: the next usable runner stands in, or the role halts with one notice. Use `api-key` mode for `aider` on repositories that accept outside contributions.
+- **`aider` failures are read from stderr only.** Its stdout is the model's prose. If your version prints provider errors on stdout, they are classified as an ordinary `failed` run, which costs a retry and never pauses the runner.
+- **Final event.** `claude-code`, `codex` and `gemini` emit `final` from their result event, and `opencode` from the step that reports the reason `stop` (an assumed field). `aider` has no line that marks its answer while it is still running, so its `final` event comes after exit.
 - **Result file.** A read-only profile that removes every write tool (`claude-code`) cannot write a result file. For such a run the structured result is read from the final answer.
 - **Usage events.** `opencode` reports usage per step, the other JSON adapters once per run. The host adds usage events up.
 
@@ -225,8 +284,9 @@ A runner uses a bundled adapter by name, or carries a whole spec of its own. To 
 1. **First choice.** The pinned runner if there is one. Otherwise the role's ordered list, rotated every N rounds: rounds 1 to N use the first runner, the next N the second, and so on, wrapping.
 2. **Enforcement.** A runner that does not offer the role's profile, or enforces it below the role's minimum, is never used, as first choice or as failover. The next runner in the list that satisfies the minimum takes its place.
 3. **Exclusion.** The caller can exclude one runner, for example the one that wrote the change under review.
-4. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
-5. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.
+4. **Repository trust.** A runner that reads configuration from the repository checkout in its configured auth mode (`requiresTrustedRepoConfig`; `trustedRepoConfigTable` builds the table) is never used unless the caller states that the pull request's content is trusted: not a fork, and an author on the allowlist. Leaving that out counts as untrusted. If no other runner can serve the role, the outcome is `halt`.
+5. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
+6. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.
 
 When another runner stands in, the role's model override is dropped, since a model id belongs to one runner, and the effort tier is kept. A `downgrade` chosen by the exhaustion policy is applied on top with `applyDowngrade`: same runner, cheaper settings.
 

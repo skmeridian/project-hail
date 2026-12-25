@@ -46,12 +46,18 @@ agents:
     local: true
     tools:
       max_turns: 20
-      # Each entry is a command and the arguments an invocation must start
-      # with. No shell is involved. Keep this list short.
+      # Each entry is the WHOLE command line an invocation must have: a call
+      # with other, extra or missing arguments is refused. {path}, {paths} and
+      # {text} stand for one path, one or more paths and one free-text
+      # argument; none of them may start with a dash. No shell is involved.
+      #
+      # An allowed command runs as the host user with no sandbox around it, so
+      # a shell, an interpreter, a package manager or a test runner is refused
+      # here: the model edits the files those programs execute. Run the
+      # repository's tests through the host's own check commands instead.
       commands:
-        - [git, add]
-        - [git, commit]
-        - [pnpm, test]
+        - [git, add, --, "{paths}"]
+        - [git, commit, -m, "{text}"]
 
   # A stronger hosted model behind an OpenAI-compatible gateway.
   hosted-fix:
@@ -65,8 +71,8 @@ agents:
       api_key_env: [EXAMPLE_GATEWAY_KEY]
     tools:
       commands:
-        - [git, add]
-        - [git, commit]
+        - [git, add, --, "{paths}"]
+        - [git, commit, -m, "{text}"]
 
   # The Anthropic Messages API, single-shot.
   hosted-review:
@@ -81,7 +87,9 @@ agents:
 defaults:
   trust:
     # Required, and there is no default: whose pull requests Hail may act on.
-    maintainers: [alice, bob]
+    maintainers:
+      - { id: "1001", login: alice }
+      - { id: "1002", login: bob }
   roles:
     # Fully local: both roles on your own hardware.
     #   review: { agents: [local-review] }

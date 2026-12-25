@@ -1,12 +1,14 @@
-import type { Actor, IsoTime } from "../forge/types.js";
+import type { IsoTime } from "../forge/types.js";
 import { mentionsTag } from "../util/tags.js";
 
 import { authorize } from "./matrix.js";
-import { isBotIdentity, loginListed, resolveRole } from "./roles.js";
+import { isBotIdentity, resolveRole, sameAccount } from "./roles.js";
 import type {
+  Account,
   Action,
   Decision,
   DenyReason,
+  EditState,
   EditedCommandPolicy,
   PermissionMatrix,
   Readable,
@@ -15,22 +17,18 @@ import type {
   RoleSources,
 } from "./types.js";
 
-/** The parts of a comment the command rules read. A forge `Comment` fits. */
+/** The parts of a comment the command rules read. */
 export interface CommandComment {
-  readonly author: Actor;
+  /** The forge's id for the comment. */
+  readonly id: string;
+  readonly author: Account;
   /** Untrusted text. Only searched for the tag; never interpreted otherwise. */
   readonly body: string;
   readonly createdAt: IsoTime;
-  /** Last change, when the forge reports one. Later than `createdAt` means the comment was edited. */
-  readonly updatedAt?: IsoTime;
+  /** What is known about edits. `unknown` is treated as edited by an unknown party. */
+  readonly edit: EditState;
   /** True when the forge shows the comment as hidden or minimised. */
   readonly minimized?: boolean;
-}
-
-/** Who last edited a comment, with the facts for that account's role read now. */
-export interface CommandEditor {
-  readonly actor: Actor;
-  readonly facts: RoleFacts;
 }
 
 /** The authorization settings for one repository. */
@@ -49,8 +47,12 @@ export interface CommandRequest {
   readonly comment: CommandComment;
   /** Facts for the comment author's role, read immediately before this call. */
   readonly authorFacts: RoleFacts;
-  /** The comment's last editor: null when the forge says nobody edited it; unreadable when it cannot say. */
-  readonly lastEditor: Readable<CommandEditor | null>;
+  /**
+   * Facts for the last editor's role, read immediately before this call.
+   * Needed only when the comment was edited by another account under
+   * `trusted-editor`; null means they were not read, which refuses.
+   */
+  readonly editorFacts: RoleFacts | null;
   /** When the pull request's current opt-in began; null when it is not opted in. */
   readonly optIn: Readable<{ readonly at: IsoTime } | null>;
   readonly policy: CommandPolicy;
@@ -63,22 +65,22 @@ function deny(action: Action, role: Role, reason: DenyReason): Decision {
   return { allowed: false, action, role, reason };
 }
 
-function sameLogin(a: string, b: string, caseSensitive: boolean): boolean {
-  return loginListed(a, [b], caseSensitive);
-}
-
 /**
- * Decides whether a comment is a command that counts. Pure.
+ * Decides whether a comment is a command that counts. Pure. This is the one
+ * command-trust predicate: no other module decides whether comment text is a
+ * command.
  *
  * A command counts only if all of these hold, and every doubt is a refusal:
  * the tag opens a line outside any quote or code block; the comment is not
- * hidden; its author is not a bot or a listed bot identity; it was not
- * edited (or, under `trusted-editor`, its last editor is readable, is not a
- * bot and holds the role too); the author holds the action's minimum role
- * now; and the comment was created after the pull request's current opt-in.
+ * hidden; its author is not a bot or a listed bot identity; the forge
+ * positively reports that it was never edited (or, under `trusted-editor`,
+ * names a last editor who is not a bot and holds the role too); the author
+ * holds the action's minimum role now; and the comment was created after the
+ * pull request's current opt-in.
  *
- * Invariant: an account with role `none` is refused for every action, so an
- * outsider's comment causes no work.
+ * Invariants: an account with role `none` is refused for every action, so an
+ * outsider's comment causes no work; a comment whose edit history is unknown
+ * is refused under every policy; accounts are told apart by id, never login.
  */
 export function authorizeCommand(request: CommandRequest): Decision {
   const { action, comment, policy } = request;
@@ -92,22 +94,17 @@ export function authorizeCommand(request: CommandRequest): Decision {
   const role = author.role;
 
   const createdAt = Date.parse(comment.createdAt);
-  const updatedAt = comment.updatedAt === undefined ? createdAt : Date.parse(comment.updatedAt);
-  if (Number.isNaN(createdAt) || Number.isNaN(updatedAt))
-    return deny(action, role, "bad-timestamp");
+  if (Number.isNaN(createdAt)) return deny(action, role, "bad-timestamp");
 
-  const editor = request.lastEditor;
-  const editedByAnother =
-    editor.ok &&
-    editor.value !== null &&
-    !sameLogin(editor.value.actor.login, comment.author.login, sources.caseSensitiveLogins);
-  if (updatedAt > createdAt || editedByAnother) {
+  const edit = comment.edit;
+  if (edit.kind === "edited") {
     if (policy.edited !== "trusted-editor") return deny(action, role, "edited");
-    if (!editor.ok || editor.value === null) return deny(action, role, "editor-unreadable");
-    if (isBotIdentity(editor.value.actor, sources)) {
-      return deny(action, role, "editor-not-authorized");
-    }
-    const editorRole = resolveRole(editor.value.actor, sources, editor.value.facts);
+    if (isBotIdentity(edit.editor, sources)) return deny(action, role, "editor-not-authorized");
+    const facts = sameAccount(edit.editor, comment.author)
+      ? request.authorFacts
+      : request.editorFacts;
+    if (facts === null) return deny(action, role, "editor-unreadable");
+    const editorRole = resolveRole(edit.editor, sources, facts);
     if (!authorize(action, editorRole.role, matrix).allowed) {
       return deny(
         action,
@@ -115,6 +112,8 @@ export function authorizeCommand(request: CommandRequest): Decision {
         editorRole.unreadable.length > 0 ? "editor-unreadable" : "editor-not-authorized",
       );
     }
+  } else if (edit.kind !== "never-edited") {
+    return deny(action, role, "editor-unreadable");
   }
 
   const byRole = authorize(action, role, matrix);

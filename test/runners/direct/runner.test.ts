@@ -45,10 +45,22 @@ describe("direct runner: declaration", () => {
     const runner: Runner = createDirectRunner(options({ effort: "low" }));
     assert.equal(runner.family, "in-process");
     assert.equal(runner.id, "local-review");
-    assert.deepEqual(runner.profiles, { "read-only": "sandboxed" });
+    // A raw fetch and a readable key: nothing but the runner's own conduct confines it.
+    assert.deepEqual(runner.profiles, { "read-only": "tool-policy" });
     assert.deepEqual(runner.authModes, ["api-key"]);
     assert.deepEqual(runner.defaults, { model: MODEL, effort: "low" });
     assert.ok(!("probe" in runner));
+  });
+
+  it("is sandboxed only when host-mediated, and then refuses a run without the model client", async () => {
+    const runner = createDirectRunner(options({ hostMediatedModel: true }));
+    assert.deepEqual(runner.profiles, { "read-only": "sandboxed" });
+    const fake = new FakeFetch([answer(resultBlock())]);
+    await assert.rejects(
+      runner.run(makeRequest(), makeContext(fake).context),
+      /declared host-mediated, but the host supplied no model client/u,
+    );
+    assert.equal(fake.calls.length, 0);
   });
 
   it("guesses `local` from a loopback address and lets configuration override it", () => {

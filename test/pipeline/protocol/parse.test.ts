@@ -15,6 +15,9 @@ import {
 import type { CheckedFixResult } from "../../../src/pipeline/protocol/index.js";
 import type { ResolveResult, ReviewResult } from "../../../src/pipeline/types.js";
 
+/** The nonce of the run under test. */
+const N = "n1";
+
 const head = "a".repeat(40);
 const sha = "b".repeat(40);
 
@@ -68,21 +71,33 @@ function detailOf(parsed: { ok: boolean; detail?: string; why?: string }): strin
 
 describe("parseResult round trip", () => {
   it("reads back each role's result exactly", () => {
-    assert.deepEqual(parseReviewResult(formatResultBlock(review)), { ok: true, value: review });
-    assert.deepEqual(parseFixResult(formatResultBlock(fix)), { ok: true, value: fix });
-    assert.deepEqual(parseResolveResult(formatResultBlock(resolve)), { ok: true, value: resolve });
+    assert.deepEqual(parseReviewResult(formatResultBlock(review, N), { nonce: N }), {
+      ok: true,
+      value: review,
+    });
+    assert.deepEqual(parseFixResult(formatResultBlock(fix, N), { nonce: N }), {
+      ok: true,
+      value: fix,
+    });
+    assert.deepEqual(parseResolveResult(formatResultBlock(resolve, N), { nonce: N }), {
+      ok: true,
+      value: resolve,
+    });
   });
 
   it("carries the nonce through", () => {
     const text = formatResultBlock(review, "n1");
     assert.equal(parseResult("review", text, { nonce: "n1" }).ok, true);
-    assert.equal(parseResult("review", text).ok, false);
+    assert.equal(parseResult("review", text, { nonce: "n2" }).ok, false);
   });
 
   it("passes extraction failures through unchanged", () => {
-    assert.equal(detailOf(parseReviewResult("verdict: pass")).startsWith("missing"), true);
-    const twice = `${formatResultBlock(review)}\n${formatResultBlock(review)}`;
-    assert.equal(detailOf(parseReviewResult(twice)).startsWith("multiple"), true);
+    assert.equal(
+      detailOf(parseReviewResult("verdict: pass", { nonce: N })).startsWith("missing"),
+      true,
+    );
+    const twice = `${formatResultBlock(review, N)}\n${formatResultBlock(review, N)}`;
+    assert.equal(detailOf(parseReviewResult(twice, { nonce: N })).startsWith("multiple"), true);
   });
 });
 
@@ -263,7 +278,7 @@ describe("failure details and repair", () => {
   });
 
   it("builds a short repair message from the host's own words", () => {
-    const failed = parseReviewResult("I think this passes.");
+    const failed = parseReviewResult("I think this passes.", { nonce: N });
     assert.ok(!failed.ok);
     const message = repairMessage(failed, "n1");
     assert.match(message, /missing/u);

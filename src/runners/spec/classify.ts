@@ -6,10 +6,16 @@
  * default is `failed`, because pausing a healthy runner on a guess is worse
  * than retrying once.
  *
- * Output is untrusted and can echo the prompt, so rules for JSON streams
- * look at stderr and at the CLI's own error events by default, not at the
- * model's prose. Only the tail of each stream is scanned, which bounds the
- * cost of any pattern.
+ * Output is untrusted and can echo the prompt, so by default rules look at
+ * stderr and, for JSON streams, at the CLI's own error events: never at
+ * stdout, which is the model's prose. A rule may name `stdout` explicitly.
+ * Only the tail of each stream is scanned, which bounds the cost of any
+ * pattern.
+ *
+ * A run the host killed (wall-clock timeout, silence) never yields a class
+ * that opens a breaker, whatever its output says: the kill is the host's
+ * own doing, and the text a half-finished run left behind is no evidence
+ * that the account is exhausted, signed out or outdated.
  */
 import type { ExitInfo, FailureClass, FailureVerdict } from "../types.js";
 import { newParseState, parseJsonLine } from "./parser.js";
@@ -18,6 +24,9 @@ import type { AdapterSpec, FailureRule } from "./schema.js";
 /** How much of the end of each stream is scanned. Failure messages are printed last. */
 export const CLASSIFY_TAIL_CHARS = 64 * 1024;
 const DETAIL_CHARS = 160;
+
+/** Classes that open a breaker and pause a runner. Only a process that exited by itself can earn one. */
+const BREAKER_CLASSES: ReadonlySet<FailureClass> = new Set(["usage-exhausted", "auth", "outdated"]);
 
 function tail(text: string): string {
   return text.length > CLASSIFY_TAIL_CHARS ? text.slice(-CLASSIFY_TAIL_CHARS) : text;
@@ -48,7 +57,7 @@ export function classifyExit(spec: AdapterSpec, exit: ExitInfo): FailureVerdict 
   const selfExited = !exit.timedOut && !exit.idleKilled && !exit.postFinalKilled;
   const stdout = tail(exit.stdout);
   const texts = { stderr: tail(exit.stderr), stdout, errors: errorText(spec, stdout) };
-  const defaults = spec.output.format === "jsonl" ? ["stderr", "errors"] : ["stderr", "stdout"];
+  const defaults = spec.output.format === "jsonl" ? ["stderr", "errors"] : ["stderr"];
 
   for (const rule of spec.failures) {
     if (rule.self_exited_only && !selfExited) continue;
@@ -66,6 +75,7 @@ export function classifyExit(spec: AdapterSpec, exit: ExitInfo): FailureVerdict 
         failure = Object.hasOwn(rule.by_capture, key) ? rule.by_capture[key] : undefined;
       }
       if (failure === undefined) continue;
+      if (!selfExited && BREAKER_CLASSES.has(failure)) continue;
       const resetAt = resetTime(rule, text);
       return {
         class: failure,

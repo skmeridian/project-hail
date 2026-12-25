@@ -35,6 +35,12 @@ export const budgets = z
     /** Fraction of a limit at which one warning is issued, unless the limit sets its own. */
     soft_ratio: softRatio.default(0.8),
     limits: z.array(limit).default([]),
+    /**
+     * The cost reserved for a run that has no price estimate (an unpriced
+     * model). Without it such a run would hold nothing against a cost limit
+     * and several could start past it.
+     */
+    unpriced_reservation_usd: z.number().positive().default(5),
   })
   .prefault({});
 

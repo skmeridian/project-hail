@@ -1,5 +1,7 @@
 import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
+import { mentionsTag, scanProse } from "../util/tags.js";
+
 import type { BodyTrust } from "./types.js";
 
 /**
@@ -137,27 +139,27 @@ export interface BodyProvenance {
   readonly stored: StoredBodyState | null;
 }
 
-const FENCE = /^[ \t]*(`{3,}|~{3,})/u;
+/**
+ * The lines of a text that may instruct: those whose start renders as prose.
+ * The one scanner in `src/util/tags.ts` decides; this module has none of its own.
+ */
+function instructionLines(text: string): string[] {
+  return scanProse(text)
+    .filter((line) => !line.inert)
+    .map((line) => line.text);
+}
 
-/** The lines of a text that are prose: not inside a fenced block and not a `>` quote. */
-function proseLines(text: string): string[] {
-  const out: string[] = [];
-  let fence: string | null = null;
-  for (const line of text.split(/\r\n|\r|\n/u)) {
-    const run = FENCE.exec(line)?.[1];
-    if (fence === null) {
-      if (run !== undefined) fence = run;
-      else if (!line.trimStart().startsWith(">")) out.push(line);
-    } else if (
-      run !== undefined &&
-      run.startsWith(fence.charAt(0)) &&
-      run.length >= fence.length &&
-      line.trim() === run
-    ) {
-      fence = null;
-    }
-  }
-  return out;
+/**
+ * The lines of a text a marker is read from: every line except those inside
+ * a fenced block or a quote, as the one scanner sees them. Wider than
+ * {@link instructionLines} on purpose. A marker is itself an HTML comment and
+ * a hold fails closed, so a marker on an indented line or after a stray
+ * unclosed comment still counts.
+ */
+function markerLines(text: string): string[] {
+  return scanProse(text)
+    .filter((line) => line.reason !== "fence" && line.reason !== "quote")
+    .map((line) => line.text);
 }
 
 function escapeRegExp(text: string): string {
@@ -212,7 +214,10 @@ function union(first: readonly string[], second: readonly string[]): string[] {
  *   stays in force while the body is untrusted or was last edited by the
  *   host, so deleting the marker lifts nothing unless a trusted human did it.
  * - Text inside a fenced block or a `>` quote is an example or someone
- *   else's words: it is neither a `Spec:` line nor a marker.
+ *   else's words: it is neither a `Spec:` line nor a marker. A `Spec:` line
+ *   must also render as prose: one inside an HTML comment, an indented code
+ *   block or a multi-line code span instructs nobody. What is prose is
+ *   decided by the one scanner in `src/util/tags.ts`.
  *
  * Hold reasons and evidence requirements are untrusted text.
  */
@@ -226,12 +231,12 @@ export function assessBody(
   const trusted = hostEdit
     ? input.stored?.trusted === true
     : input.editHistoryKnown && isInstructionSource(owner, policy);
-  const lines = proseLines(input.body);
+  const lines = markerLines(input.body);
   let specLines: string[] = [];
   if (hostEdit) {
     specLines = trusted ? [...(input.stored?.specLines ?? [])] : [];
   } else if (trusted && markers.specPrefix !== "") {
-    for (const line of lines) {
+    for (const line of instructionLines(input.body)) {
       const text = line.trimStart();
       if (!text.startsWith(markers.specPrefix)) continue;
       const rest = clip(text.slice(markers.specPrefix.length));
@@ -278,18 +283,40 @@ export type CommandReading =
         | "untrusted-editor";
     };
 
-/** Finds command tags without reference to trust. Mirrors `mentionsTag` in `src/util/tags.ts`. */
+/**
+ * Finds command tags without reference to trust. `mentionsTag` in
+ * `src/util/tags.ts` is the only reader of what counts as a tag.
+ */
 function tagsIn(body: string, tags: CommandTags): CommandName[] {
-  const lines = proseLines(body).map((line) => line.trimStart());
-  return (Object.keys(tags) as CommandName[]).filter((name) => {
-    const tag = tags[name];
-    if (tag === "" || /\s/u.test(tag)) return false;
-    return lines.some((line) => {
-      if (!line.startsWith(tag)) return false;
-      const next = line.charAt(tag.length);
-      return next === "" || /\s/u.test(next);
-    });
-  });
+  return (Object.keys(tags) as CommandName[]).filter((name) => mentionsTag(body, tags[name]));
+}
+
+/**
+ * SEAM (single command-trust predicate). Whether the accounts behind a
+ * comment may command is decided here and nowhere else in the pipeline.
+ * `src/authz` does not yet expose a predicate over the same facts
+ * (`authorizeCommand` decides from roles and still reads edits differently).
+ * When it does, this function's body becomes a call to it and the checks
+ * below are deleted, so exactly one predicate exists.
+ *
+ * Returns null when the comment may command, otherwise the refusal code.
+ */
+function commandTrustRefusal(
+  comment: Comment,
+  policy: TrustPolicy,
+): Exclude<Extract<CommandReading, { kind: "none" }>["reason"], "no-tag"> | null {
+  if (comment.minimized === true) return "minimized";
+  if (comment.lastEditor === undefined && comment.updatedAt === undefined) return "edit-unknown";
+  const authors = commandAuthors(comment);
+  if (authors === null || authors.length === 0) return "edit-unknown";
+  for (const [index, account] of authors.entries()) {
+    if (isSelf(account, policy)) return "self";
+    if (account.isBot === true) return "bot";
+    if (!isInstructionSource(account, policy)) {
+      return index === 0 ? "untrusted-author" : "untrusted-editor";
+    }
+  }
+  return null;
 }
 
 /**
@@ -306,6 +333,9 @@ function tagsIn(body: string, tags: CommandTags): CommandName[] {
  *   never a command: such comments can carry model output, and the bot's
  *   own writes must not start work.
  * - A hidden comment is not a command.
+ * - A tag counts only where `mentionsTag` says it opens a line of prose: not
+ *   in a fenced or indented code block (in a list too), a quote, an HTML
+ *   comment or a code span, even one that began on an earlier line.
  */
 export function readCommands(
   comment: Comment,
@@ -314,18 +344,7 @@ export function readCommands(
 ): CommandReading {
   const commands = tagsIn(comment.body, tags);
   if (commands.length === 0) return { kind: "none", reason: "no-tag" };
-  if (comment.minimized === true) return { kind: "none", reason: "minimized" };
-  if (comment.lastEditor === undefined && comment.updatedAt === undefined) {
-    return { kind: "none", reason: "edit-unknown" };
-  }
-  const authors = commandAuthors(comment);
-  if (authors === null || authors.length === 0) return { kind: "none", reason: "edit-unknown" };
-  for (const [index, account] of authors.entries()) {
-    if (isSelf(account, policy)) return { kind: "none", reason: "self" };
-    if (account.isBot === true) return { kind: "none", reason: "bot" };
-    if (!isInstructionSource(account, policy)) {
-      return { kind: "none", reason: index === 0 ? "untrusted-author" : "untrusted-editor" };
-    }
-  }
+  const refusal = commandTrustRefusal(comment, policy);
+  if (refusal !== null) return { kind: "none", reason: refusal };
   return { kind: "commands", commands };
 }
