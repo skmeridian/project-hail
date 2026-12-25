@@ -13,20 +13,13 @@ import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { runTurn } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
 import { markDone } from "./effect.js";
+import { FIX_CLAIMS_EFFECT, fixClaimsKey } from "./fixClaims.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import { answerable, finishInCheckout } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
 import type { AgentStepDeps } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
 import { refusalStop } from "./shared.js";
-
-/**
- * What the fixer claimed about each finding of a head, keyed by the head it
- * was given: `{ claims: [{ fingerprint, claimed, judged }] }`, host-computed
- * values only. The loop governor reads it to see a finding return after a
- * claimed fix. The first finished round of a head is the one recorded.
- */
-export const FIX_CLAIMS_EFFECT = "fix-claims";
 
 /** The turn of a fix round: whose it is and which round of the pull request it is. */
 export function fixTurn(
@@ -58,6 +51,8 @@ export interface FinishedRound extends Pushed {
  * - The ticket's budget is given back when no checkout can be made.
  * - A run that gave a final answer is spent once in the step ledger, at the
  *   commit the round started from, before anything is judged.
+ * - What the host judged is recorded once per round, at that same commit, be
+ *   it a head or a stored commit (`fixClaimsKey`).
  * - Work is preserved unless it was pushed, stored or refused, and the
  *   checkout is released on every path.
  */
@@ -84,6 +79,7 @@ export async function runFixRound(
 
   const keep = { work: true };
   let ended: OutcomeWithFollowUps | Pushed;
+  let round = 1;
   try {
     await ctx.heartbeat();
     const run = {
@@ -118,7 +114,7 @@ export async function runFixRound(
     }
     if (first.result.ok) {
       // Before anything is judged: an answer that is refused later has cost its tokens all the same.
-      await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+      round = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
     }
     ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
   } finally {
@@ -154,7 +150,8 @@ export async function runFixRound(
       judged: judgement,
     };
   });
-  const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key: headSha, head: headSha };
+  const key = fixClaimsKey(headSha, round);
+  const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key, head: headSha };
   await markDone(deps.kit, scope, record, { claims });
   return { ...ended, unanswered };
 }
