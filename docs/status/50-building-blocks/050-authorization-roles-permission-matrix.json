@@ -1,0 +1,14 @@
+{
+  "item": "Authorization: roles, permission matrix, command rules, rate limits",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/authz/roles.test.ts",
+    "test/authz/matrix.test.ts",
+    "test/authz/command.test.ts",
+    "test/authz/rateLimit.test.ts",
+    "test/cli/compose/mappers.test.ts"
+  ],
+  "limits": "The command and fix handlers ask it; no command was ever taken through `hail worker` in a test. Roles from forge permissions depend on the per-forge permission lookup in the code-host table."
+}

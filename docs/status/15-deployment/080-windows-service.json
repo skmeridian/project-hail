@@ -1,0 +1,8 @@
+{
+  "item": "Windows service",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/hot-reload.md", "docs/deployment.md"],
+  "limits": "No service definition is shipped. The guidance in `docs/hot-reload.md` is prose and was never tried on a Windows host."
+}

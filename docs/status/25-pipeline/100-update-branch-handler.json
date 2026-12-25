@@ -1,0 +1,9 @@
+{
+  "item": "Update-branch handler",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/pipeline/handlers/updateBranch.test.ts", "test/cli/compose/checkouts.test.ts"],
+  "limits": "The host merges the base and pushes, with no model; a conflict is handed on. Tested with in-memory fakes, and the checkout with real git against a local repository. The worker composes it in shadow mode only, which no end-to-end test covers yet; for a live repository its checkout refuses. A stacked pull request is left to a person. An approval is not carried to the new head: it is reviewed again.",
+  "covers": ["job:run.update-branch"]
+}
