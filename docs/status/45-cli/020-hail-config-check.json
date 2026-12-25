@@ -5,6 +5,7 @@
   "date": "2026-12-25",
   "evidence": [
     "test/cli/compose/cloneProbe.test.ts",
+    "test/cli/compose/machineCheck.test.ts",
     "test/cli/onlineCheck.test.ts",
     "test/cli/run.test.ts",
     "test/config/bot-roles.test.ts",
@@ -12,6 +13,6 @@
     "test/config/stages.test.ts",
     "test/config/workerStart.test.ts"
   ],
-  "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings, and fails for one that `hail worker` refuses. With `--online` it asks the code host whether a repository, its label, its rules and the configured accounts are as Hail needs them, and git whether it can be cloned; tested with stand-ins for GitHub and git, not yet run with a real configuration. It does not look at directories, the database or the agent programs.",
+  "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings, and fails for one that `hail worker` refuses. With `--online` it asks the code host whether a repository, its label, its rules and the configured accounts are as Hail needs them, and git whether it can be cloned; tested with stand-ins for GitHub and git, not yet run with a real configuration. With `--here` it looks at the directories, the agent programs and the names of their sign-in variables; tested with an invented machine. It does not look at the database, and never tries a sign-in.",
   "covers": ["command:config check"]
 }

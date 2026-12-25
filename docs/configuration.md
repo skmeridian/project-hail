@@ -71,7 +71,19 @@ With `--online` it then asks the code host of every served repository whether Ha
 | Is every id of a maintainer, contributor, operator, external reviewer and `bot_id` an account?                     | problem; a login beside the id that is another one now is a warning                       |
 | Can any maintainer opt a pull request in? (not a bot, not in `authz.blocked`; teams and forge roles are not asked) | problem                                                                                   |
 
-A problem exits 1. What could not be asked, for example because the code host did not answer, is a warning. It does not look at directories, the database or the agent programs, and it cannot see which App permissions for writing are missing.
+A problem exits 1. What could not be asked, for example because the code host did not answer, is a warning. Only when the code host does not even answer the first question, nothing is known about that repository, and that is a problem. It cannot see which App permissions for writing are missing.
+
+With `--here` it looks at the machine it runs on. Use it where the worker will run, as the same user and with the same variables. Nothing is started or written:
+
+| Question                                                                                                            | When the answer is no                                         |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Are `workspace.root` and `workspace.host_root` there, and kept from the agents? Asked as a worker does at its start | problem, or a warning when `accept_detection_only` accepts it |
+| Is the program of every agent that a role names on `PATH`, or at the full path in `command`?                        | problem                                                       |
+| Are the workspace directories kept out of `PATH`?                                                                   | warning                                                       |
+| Is a variable with its API key set?                                                                                 | problem                                                       |
+| For a subscription: is the variable set that says where its sign-in is?                                             | warning                                                       |
+
+It does not try whether a sign-in or a key is still valid, and it does not look at the database.
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
 
