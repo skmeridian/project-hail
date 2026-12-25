@@ -16,6 +16,7 @@ import type {
 import { detectNoProgress } from "./progress.js";
 import { evaluateSizeLimits, SIZE_CEILING } from "./size.js";
 import type { UnmeasuredSize } from "./sizeTypes.js";
+import { workingMs } from "./workingTime.js";
 
 const whole = (value: number): number =>
   Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
@@ -67,6 +68,18 @@ class Grants {
     );
   }
 
+  /** Grants of the limit that were used earlier. */
+  usedFor(limit: LimitId): ExtendGrant[] {
+    return this.matching(limit).filter((grant) => whole(grant.used) > 0);
+  }
+
+  /** Uses the rest of the first unexpired grant with any left, and returns that grant. */
+  takeWhole(limit: LimitId): ExtendGrant | null {
+    const before = new Map(this.spent);
+    if (this.take(limit, Number.MAX_SAFE_INTEGER) === 0) return null;
+    return this.matching(limit).find(({ id }) => this.spent.get(id) !== before.get(id)) ?? null;
+  }
+
   /** Uses up to `units` from the first unexpired grant with any left; returns what was used. */
   take(limit: LimitId, units: number): number {
     for (const grant of this.matching(limit)) {
@@ -112,17 +125,38 @@ function check(
   actual: number,
   base: number,
   ceiling: number,
-  mode: { readonly counter: boolean; readonly unit?: number },
+  mode: { readonly counter: boolean },
 ): Omit<Halt, "action"> | null {
-  const unit = mode.unit ?? 1;
   const within = (max: number): boolean => (mode.counter ? actual < max : actual <= max);
-  let max = Math.min(ceiling, base + grants.inForce(limit) * unit);
+  let max = Math.min(ceiling, base + grants.inForce(limit));
   while (!within(max) && max < ceiling) {
     const used = grants.take(limit, mode.counter ? 1 : Number.MAX_SAFE_INTEGER);
     if (used === 0) break;
-    max = Math.min(ceiling, max + used * unit);
+    max = Math.min(ceiling, max + used);
   }
   return within(max) ? null : { limit, actual, max, atCeiling: !within(ceiling) };
+}
+
+/**
+ * Checks the working time of the loop: the time since it started without the
+ * pauses. A grant allows its amount of working time from the moment it was
+ * given, however long the loop had run by then. The ceiling is on the whole.
+ */
+function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt, "action"> | null {
+  const limit = "max_elapsed";
+  const { ceiling } = LIMIT_BOUNDS[limit];
+  const workedAt = (at: Date): number => workingMs(state.loopStartedAt, at, state.pauses);
+  const worked = workedAt(state.now);
+  const actual = Number.isFinite(worked) ? worked : Infinity;
+  const raised = (grant: ExtendGrant): number =>
+    Math.min(ceiling, workedAt(grant.grantedAt) + whole(grant.amount) * 60_000);
+  let max = Math.max(base, ...grants.usedFor(limit).map(raised));
+  while (actual > max && max < ceiling) {
+    const grant = grants.takeWhole(limit);
+    if (grant === null) break;
+    max = Math.max(max, raised(grant));
+  }
+  return actual <= max ? null : { limit, actual, max, atCeiling: actual > ceiling };
 }
 
 /** The highest thresholds configuration can set. A loop stuck by these is stuck whatever was configured or granted. */
@@ -166,7 +200,7 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
 /**
  * The loop governor: the one decision made before every review, fix and
  * external-review round. It combines the round counts of the step (at this
- * head and over the pull request's life), elapsed time, the size limits and
+ * head and over the pull request's life), working time, the size limits and
  * the no-progress detector, and answers continue, stop or park.
  *
  * Invariants:
@@ -195,7 +229,7 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     key: LimitBoundKey & LimitId,
     actual: number,
     configured: LoopBound,
-    mode: { readonly counter: boolean; readonly unit?: number },
+    mode: { readonly counter: boolean },
   ): void => {
     const base = clampToBound(key, configured.max);
     const halt = check(grants, key, actual, base, LIMIT_BOUNDS[key].ceiling, mode);
@@ -221,16 +255,8 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     }
   }
 
-  const elapsed = state.now.getTime() - state.loopStartedAt.getTime();
-  bounded(
-    "max_elapsed",
-    Number.isFinite(elapsed) ? Math.max(0, elapsed) : Infinity,
-    config.maxElapsedMs,
-    {
-      counter: false,
-      unit: 60_000,
-    },
-  );
+  const late = checkElapsed(grants, state, clampToBound("max_elapsed", config.maxElapsedMs.max));
+  if (late !== null) halts.push({ ...late, action: actionOf(late, config.maxElapsedMs.action) });
 
   const unmeasured = "unmeasured" in state.size ? state.size : null;
   if ("unmeasured" in state.size) {

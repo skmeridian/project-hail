@@ -1,5 +1,6 @@
 import { TransientError } from "../../core/types.js";
 import type { Clock, EffectLedger, Logger, VerdictLog } from "../../core/types.js";
+import type { WaitLog } from "../../core/waitLog.js";
 import type { StagePolicy, LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
 import { liveKeyOf } from "../handlers/effect.js";
 import { FIX_PUSH_EFFECT } from "../handlers/fixPush.js";
@@ -35,6 +36,8 @@ export interface StoreGovernorDeps {
   /** Read for the fixer's own pushes: which head answered which reviewed head. */
   readonly effects: Pick<EffectLedger, "get">;
   readonly optIns: Pick<OptInStore, "get">;
+  /** When the thread was parked. That time does not count towards `max_elapsed`. */
+  readonly waitLog: WaitLog;
   readonly grants: Pick<LimitGrantLog, "list" | "use">;
   /** Per head, the findings the fixer claimed to have fixed in answer to the review of that head. */
   fixClaims(threadKey: string): Promise<Readonly<Record<string, readonly FindingFingerprint[]>>>;
@@ -97,6 +100,7 @@ function toExtendGrant(grant: StoredLimitGrant, use: GrantUseRecord, used: numbe
     limit: use.limit as LimitId, // An unknown name matches no limit and so extends nothing.
     amount: use.amount,
     used,
+    grantedAt: grant.grantedAt,
     expiresAt: new Date(grant.grantedAt.getTime() + ttlMs),
     headSha: grant.head,
     grantedBy: grant.grantedBy.id,
@@ -164,16 +168,19 @@ export function storeGovernor(
   return async (question) => {
     const { threadKey, headSha, step } = question;
     const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
-    const [log, reviews, fixes, externals, optIn, grants, claims, size] = await Promise.all([
-      deps.verdicts.history(threadKey),
-      deps.steps.byHead(threadKey, ROUND_STEPS.review),
-      deps.steps.byHead(threadKey, ROUND_STEPS.fix),
-      deps.steps.byHead(threadKey, ROUND_STEPS.external),
-      deps.optIns.get(threadKey),
-      deps.grants.list(threadKey),
-      deps.fixClaims(threadKey),
-      deps.measure(question, limits),
-    ]);
+    const [log, reviews, fixes, externals, optIn, pauses, grants, claims, size] = await Promise.all(
+      [
+        deps.verdicts.history(threadKey),
+        deps.steps.byHead(threadKey, ROUND_STEPS.review),
+        deps.steps.byHead(threadKey, ROUND_STEPS.fix),
+        deps.steps.byHead(threadKey, ROUND_STEPS.external),
+        deps.optIns.get(threadKey),
+        deps.waitLog.pauses(threadKey),
+        deps.grants.list(threadKey),
+        deps.fixClaims(threadKey),
+        deps.measure(question, limits),
+      ],
+    );
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
       review: roundCount(reviews, headSha),
@@ -197,6 +204,7 @@ export function storeGovernor(
       fixedHeads: fixed,
       history: reviewHistory(log, claims, blockingSeverities),
       size,
+      pauses,
       loopStartedAt: new Date(optIn.at),
       now,
     };

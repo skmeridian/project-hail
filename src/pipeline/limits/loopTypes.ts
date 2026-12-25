@@ -1,3 +1,4 @@
+import type { Pause } from "../../core/waitLog.js";
 import { LIMIT_BOUNDS } from "../../util/limitBounds.js";
 import type { LimitBoundKey } from "../../util/limitBounds.js";
 import { DEFAULT_NO_PROGRESS } from "./progress.js";
@@ -97,6 +98,8 @@ export interface ExtendGrant {
   readonly amount: number;
   /** Units already used, as recorded from earlier decisions. */
   readonly used: number;
+  /** A grant of `max_elapsed` counts working time from here. */
+  readonly grantedAt: Date;
   readonly expiresAt: Date;
   /** Required for a per-head limit: the head the grant was given at. It applies to no other head. */
   readonly headSha?: string;
@@ -143,6 +146,8 @@ export interface LoopState {
   readonly history: readonly ReviewRound[];
   /** The measured change, or why it could not be measured. */
   readonly size: SizeReading;
+  /** When the thread was parked, waiting for checks, a queue, a reviewer or a person. That time does not count. */
+  readonly pauses: readonly Pause[];
   /** When the loop started: opt-in, or the last command that restarted it. */
   readonly loopStartedAt: Date;
   readonly now: Date;

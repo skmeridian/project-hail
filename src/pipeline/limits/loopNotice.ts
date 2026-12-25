@@ -80,11 +80,13 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
   }
   if (halt.limit === "max_elapsed") {
     return {
-      what: "The loop has run longer than its time limit.",
+      what: "The loop has worked longer than its time limit.",
       why: Number.isFinite(halt.actual)
-        ? `${Math.floor(halt.actual / 60_000)} minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed).`
+        ? `${Math.floor(halt.actual / 60_000)} working minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed). Time spent waiting is not counted.`
         : "The time the loop started could not be read, which counts as the limit reached (limits.max_elapsed).",
-      first: ["Check what it is waiting for: checks, a reviewer, or repeated rounds."],
+      first: [
+        "Check why so much work was needed: repeated rounds, or jobs that wait long for a worker.",
+      ],
     };
   }
   const perHead = halt.limit.endsWith("per_head");

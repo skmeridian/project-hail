@@ -32,6 +32,7 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   fixedHeads: [],
   history: [],
   size: { pr: lines(10) },
+  pauses: [],
   loopStartedAt: T0,
   now: after(5),
   grants: [],
@@ -53,6 +54,7 @@ const grant = (over: Partial<ExtendGrant>): ExtendGrant => ({
   limit: "fix.max_rounds_per_pr",
   amount: 1,
   used: 0,
+  grantedAt: T0,
   expiresAt: after(60),
   grantedBy: "1001",
   ...over,
@@ -172,6 +174,12 @@ describe("decideLoop", () => {
     assert.equal(late.kind, "park");
     assert.equal(late.limit, "max_elapsed");
     assert.equal(decideLoop(state({ now: after(2 * 24 * 60) }), CONFIG).kind, "continue");
+    // A loop that was parked for most of a month has hardly worked.
+    const parked = {
+      now: after(29 * 24 * 60),
+      pauses: [{ from: after(60), to: after(28.5 * 24 * 60) }],
+    };
+    assert.equal(decideLoop(state(parked), CONFIG).kind, "continue");
     // No extension can cover a time nobody can read, so waiting for one would be waiting for nothing.
     assert.equal(decideLoop(state({ loopStartedAt: new Date(Number.NaN) }), CONFIG).kind, "stop");
   });
@@ -365,9 +373,23 @@ describe("decideLoop", () => {
         decideLoop(state({ size: { pr: lines(2001) }, grants: [size] }), CONFIG).kind,
         "stop",
       );
-      const time = grant({ limit: "max_elapsed", amount: 60, expiresAt: after(10 ** 5) });
-      const late = { now: after(2 * 24 * 60 + 30) };
-      assert.equal(decideLoop(state({ ...late, grants: [time] }), CONFIG).kind, "continue");
+    });
+
+    it("a time extension counts working time from when it was given", () => {
+      const DAY = 24 * 60;
+      const kind = (at: number, over: Partial<LoopState>) =>
+        decideLoop(state({ now: after(at), ...over }), CONFIG).kind;
+      // The loop had worked three days, one more than allowed, when the extension came.
+      const time = { limit: "max_elapsed", amount: 60, grantedAt: after(3 * DAY) } as const;
+      const fresh = [grant({ ...time, expiresAt: after(10 * DAY) })];
+      assert.equal(kind(3 * DAY + 60, { grants: fresh }), "continue");
+      assert.equal(kind(3 * DAY + 61, { grants: fresh }), "park");
+      // Once used it stays in force after its expiry, and a pause does not use it up.
+      const used = [grant({ ...time, used: 60, expiresAt: after(0) })];
+      const pauses = [{ from: after(3 * DAY + 10), to: after(5 * DAY) }];
+      assert.equal(kind(3 * DAY + 60, { grants: used }), "continue");
+      assert.equal(kind(5 * DAY + 50, { grants: used, pauses }), "continue");
+      assert.equal(kind(5 * DAY + 51, { grants: used, pauses }), "park");
     });
 
     it("a no-progress grant allows one more round, and a halt uses no grant", () => {

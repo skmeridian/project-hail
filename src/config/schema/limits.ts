@@ -93,7 +93,7 @@ export const limits = z
       .prefault({}),
     review: z.strictObject(rounds("review")).prefault({}),
     external: z.strictObject(rounds("external")).prefault({}),
-    /** Wall-clock time since the loop started on the pull request. */
+    /** Working time since the loop started on the pull request; time spent parked is not counted. */
     max_elapsed: z
       .strictObject({
         max: boundedDuration("max_elapsed").default("2d"),

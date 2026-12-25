@@ -12,6 +12,7 @@
 | `governor.ts`, `loopNotice.ts`             | `decideLoop`: continue, stop or park, with one notice                                                                |
 | `verdict.ts`                               | The governor's answer in the handler kit's terms, and its notice kinds                                               |
 | `roundSteps.ts`                            | `ROUND_STEPS`: the step names rounds are spent and counted under                                                     |
+| `workingTime.ts`                           | `workingMs`: the time between two moments without the pauses                                                         |
 | `loopFacts.ts`                             | Round counts and review history from stored rows (pure)                                                              |
 | `storeGovernor.ts`                         | `storeGovernor`: reads the stores, decides, records spent extensions. The only IO in here, with `measurePullRequest` |
 
@@ -24,6 +25,7 @@
 | Rounds of every step      | Step ledger (`step_budget`), steps `review-run`, `fix-run` and `external-run` (`ROUND_STEPS`), one row per head, spent by the handler that ran the round |
 | Findings per round        | The `findings[].fingerprint` of the same verdict records; blocking severities only                                                                       |
 | Start of the loop         | The opt-in in force                                                                                                                                      |
+| Time spent waiting        | `wait_log` (ended waits, written by a trigger) and `thread_wait` (open ones), through `WaitLog`                                                          |
 | Extensions, and their use | Limit grants                                                                                                                                             |
 | Claimed fixes             | The `fixClaims` reader. No store holds the fixer's claims yet; without them the "same finding came back" rule cannot fire, the others can                |
 | Size of the change        | `measurePullRequest`, through the port `ChangeSource`. See below                                                                                         |
