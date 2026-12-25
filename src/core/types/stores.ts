@@ -48,6 +48,8 @@ export interface PhaseGuard {
 /** Filter for {@link ThreadStore.list}. */
 export interface ThreadFilter {
   readonly repo?: string;
+  /** Only threads whose recorded head is this commit. */
+  readonly headSha?: string;
   readonly phases?: readonly ThreadPhase[];
   readonly limit?: number;
 }
