@@ -574,7 +574,7 @@ describe("run.merge handler: the merge executor", () => {
           queueChecks: (_repo: unknown, commit: string) => {
             assert.equal(commit, BATCH, "the commit the queue tested, not the head");
             return Promise.resolve({
-              failed: [{ name: "unit", pipelineId: "77", timedOut: false }],
+              failed: [{ name: "unit", pipelineId: "77" }],
               running: false,
             });
           },

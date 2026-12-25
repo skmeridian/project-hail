@@ -10,7 +10,16 @@ import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
 const BATCH = "b".repeat(40);
-const NOISE = "npm error network\nnpm error code ECONNRESET\n";
+/** The end of the log of a job whose installation step lost its connection. */
+const NOISE = [
+  "=== job unit (1) ===",
+  "##[group]Run npm ci",
+  "npm ci",
+  "shell: /usr/bin/bash -e {0}",
+  "##[endgroup]",
+  "npm error code ECONNRESET",
+  "##[error]Process completed with exit code 1.",
+].join("\n");
 
 interface Scene {
   readonly h: StageHarness;
@@ -50,7 +59,7 @@ async function dropped(log = NOISE, maxRounds = 2): Promise<Scene> {
     queueChecks: () =>
       Promise.resolve({
         running: s.checks.running,
-        failed: s.checks.failed ? [{ name: "unit", pipelineId: "77", timedOut: false }] : [],
+        failed: s.checks.failed ? [{ name: "unit", pipelineId: "77" }] : [],
       }),
     checkLog: () => ({ maxBytes: 32_768, locateSecrets: () => [] }),
     queueRerun: () => ({ maxRounds, waitMs: 60 * MINUTE }),
@@ -150,7 +159,7 @@ describe("an eviction whose checks failed outside the code", () => {
   });
 
   it("starts nothing for a failed test", async () => {
-    const s = await dropped(`✖ reconnects (2ms)\n${NOISE}`);
+    const s = await dropped(NOISE.replace("npm error", "✖ reconnects (2ms)\nnpm error"));
     assert.match((await s.look()).notices[0] ?? "", /`reconnects`/u);
     assert.equal(s.sent(), 0);
   });

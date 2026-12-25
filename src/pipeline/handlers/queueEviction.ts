@@ -130,11 +130,11 @@ async function readFailed(
   return {
     running,
     failed: failed.map((check, index) => {
-      const output = withoutHeaders(outputs[index] ?? null);
+      const output = withoutHeaders(outputs[index]?.text ?? null);
       return {
         name: check.name,
         line: output === null ? null : findFailingLine(output),
-        outsideCode: index < MAX_CHECKS_READ && failedOutsideCode(check, output),
+        outsideCode: index < MAX_CHECKS_READ && failedOutsideCode(outputs[index]?.job ?? null),
         ...(check.pipelineId === undefined ? {} : { pipelineId: check.pipelineId }),
       };
     }),

@@ -119,9 +119,7 @@ describe("the checks that failed on the commit of a merge queue", () => {
   it("are the required ones where one of them failed", async () => {
     assert.deepEqual(await at(batch(), batch({ name: "optional" })), {
       running: false,
-      failed: [
-        { name: "unit", pipelineId: "77", url: "https://ci.example.test/77", timedOut: false },
-      ],
+      failed: [{ name: "unit", pipelineId: "77", url: "https://ci.example.test/77" }],
     });
   });
 
@@ -154,10 +152,10 @@ describe("the checks that failed on the commit of a merge queue", () => {
     assert.deepEqual(found, ["e2e", "docs"]);
   });
 
-  it("say whether one ran out of time, and whether one still runs", async () => {
+  it("say whether one still runs, and name one that ran out of time", async () => {
     const running: CheckRun = { name: "e2e", status: "in_progress", headSha: BATCH };
     const seen = await at(batch({ conclusion: "timed_out" }), running);
-    assert.deepEqual([seen.running, seen.failed[0]?.timedOut], [true, true]);
+    assert.deepEqual([seen.running, seen.failed[0]?.name], [true, "unit"]);
   });
 
   it("do not include a cancelled one, required or not", async () => {

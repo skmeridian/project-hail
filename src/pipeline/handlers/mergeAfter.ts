@@ -4,7 +4,8 @@ import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { decideBranchDeletion, forecastBranchDeletion } from "../merge/plan.js";
 import { nextQueueStep } from "../merge/queue.js";
-import { readable } from "../types.js";
+import { buildNotice } from "../notices.js";
+import { readable, unreadable } from "../types.js";
 import type { Readable } from "../types.js";
 
 import { effect, recordShadow } from "./effect.js";
@@ -14,8 +15,9 @@ import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.
 import { QUEUE_POLL_MS, ended, followQueue, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
-import { isGone, readOwner } from "./queueEntry.js";
+import { UNREADABLE_CLOCK, clockOf, isGone, readOwner, stopClock } from "./queueEntry.js";
 import { followEviction } from "./queueRerun.js";
+import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */
@@ -169,6 +171,36 @@ export async function leaveQueue(run: MergeJob, row: EffectRecord | null): Promi
 }
 
 /**
+ * How long a followed entry may stay unreadable before people are told, once. Half an hour is six
+ * looks: longer than most faults of a code host, and nothing merges against anybody's will.
+ */
+const UNREADABLE_LIMIT_MS = 30 * 60_000;
+
+/** Goes on following an entry whose state is not known now, and says so once when that lasts. */
+export async function entryUnknown(run: MergeJob, row: EffectRecord | null): Promise<StageOutcome> {
+  const at = row?.detail?.["enqueuedAt"];
+  const lasted = await clockOf(run, UNREADABLE_CLOCK, typeof at === "string" ? at : "");
+  const next = followQueue(run.deps, run.threadKey, run.head, QUEUE_POLL_MS);
+  const summary = "the queue entry could not be established";
+  if (lasted < UNREADABLE_LIMIT_MS) return ended("merge-queue-unknown", summary, [next]);
+  const notice = buildNotice({
+    kind: "gate-blocked",
+    threadKey: run.threadKey,
+    head: run.head,
+    reason: "queue-entry-unreadable",
+    what: "The pull request may still be in the merge queue.",
+    why: "Hail put the pull request into the merge queue and has not been able to read what became of it for half an hour.",
+    actions: ["Look at the merge queue on the code host. Hail keeps looking too."],
+  });
+  return ended("merge-queue-unknown", summary, [stopJob(notice), next]);
+}
+
+/** Reads one fact of an entry. A failure of any kind is "not known": the entry is looked at again. */
+async function tryLook<T>(read: () => Promise<T>): Promise<Readable<T>> {
+  return attempt(read).catch(() => unreadable("unreadable", "transient"));
+}
+
+/**
  * Looks at a merge-queue entry Hail made and acts on what became of it.
  *
  * Invariants: the decision is `nextQueueStep`; nothing is enqueued from here;
@@ -191,12 +223,12 @@ export async function trackQueue(
   const absentBefore = countIn(row, "absent");
   const dequeue = (): Promise<void> => leaveQueue(run, row);
   const look = () =>
-    attempt(async () => {
+    tryLook(async () => {
       const { state, headSha } = await scope.host.prs.get(scope.pr);
       return { state, headSha };
     });
   const pr = await look();
-  const entry = await attempt(async () => {
+  const entry = await tryLook(async () => {
     const found = (await scope.host.mergeQueue?.entry(scope.pr)) ?? null;
     return found === null ? null : { state: found.state, headSha: found.headSha };
   });
@@ -213,6 +245,7 @@ export async function trackQueue(
     enqueuedAt,
     absent,
   });
+  if (step.kind !== "unknown") await stopClock(run, UNREADABLE_CLOCK);
   switch (step.kind) {
     case "waiting":
       if (absentBefore > 0) await storeMergeState(run, "queue", "requested", seen(0));
@@ -223,9 +256,7 @@ export async function trackQueue(
       if (step.absentObservations !== undefined) {
         await storeMergeState(run, "queue", "requested", seen(step.absentObservations));
       }
-      return ended("merge-queue-unknown", "the queue entry could not be established", [
-        followQueue(deps, threadKey, head, QUEUE_POLL_MS),
-      ]);
+      return entryUnknown(run, row);
     case "merged":
       if (!step.atTrackedHead) return settle();
       await storeMergeState(run, "queue", "merged");

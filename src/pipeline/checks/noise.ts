@@ -3,17 +3,22 @@
  * code, by rule and without a model.
  */
 import { findFailingLine } from "./failingLine.js";
+import { failedSteps } from "./logSteps.js";
 
-/** What a runner, a proxy or a package registry prints when the job did not get to judge the code. */
-const OUTSIDE_THE_CODE: readonly RegExp[] = [
+/** What the runner itself reports when it could not go on. It marks its own errors with `##[error]`. */
+const RUNNER_LOST: readonly RegExp[] = [
+  /^##\[error\]The runner has received a shutdown signal\b/mu,
+  /^##\[error\].{0,120}\blost communication with the server\b/mu,
+  /^##\[error\]No space left on device\b/mu,
+];
+
+/** What a download prints when the network or the server at the other end failed. */
+const NETWORK: readonly RegExp[] = [
   /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/u,
   /\bconnection (?:reset by peer|timed out)\b/iu,
   /\b(?:could not resolve host|temporary failure in name resolution|network is unreachable)\b/iu,
   /\bTLS handshake timeout\b/iu,
   /\b(?:502 Bad Gateway|503 Service (?:Temporarily )?Unavailable|504 Gateway Time-?out)\b/iu,
-  /\brunner has received a shutdown signal\b/iu,
-  /\brunner\b.{0,80}\blost communication with the server\b/iu,
-  /\bno space left on device\b/iu,
 ];
 
 /** A suite that could not be loaded ran no test: an import or a syntax error, which is the code. */
@@ -31,25 +36,28 @@ export function failedToLoad(text: string): boolean {
 }
 
 /**
- * Whether a failed check failed for a reason outside the code. `output` is
- * its cleaned log, or null when it could not be read.
+ * Whether a failed check failed for a reason outside the code. `log` is the
+ * cleaned log of its job, not trimmed, or null when it could not be read.
  *
  * Invariants:
- * - Positive evidence only: the check ran out of time, or its output says so
- *   in words this rule knows. Everything else is taken for real.
- * - A failed test or a suite that did not load outweighs that evidence: a
- *   test may well print a connection error of its own.
- * - Without an output there is nothing to outweigh it with, so only a check
- *   that ran out of time counts then.
+ * - Positive evidence only: the runner says that it was lost, or every step
+ *   that failed only prepared the job and shows a network error. Everything
+ *   else is taken for real, also when in doubt.
+ * - A network error in any other step proves nothing: the code under test can
+ *   print one, and its test runner may be one that no rule here can read.
+ * - Running out of time is no evidence at all: a test that hangs does that.
+ * - A failed test or a suite that did not load outweighs all evidence.
  *
  * The answer may only lead to running the same commit again. It never makes a
  * failure count as passed.
  */
-export function failedOutsideCode(
-  check: { readonly timedOut: boolean },
-  output: string | null,
-): boolean {
-  if (output === null) return check.timedOut;
-  if (findFailingLine(output)?.test !== undefined || failedToLoad(output)) return false;
-  return check.timedOut || OUTSIDE_THE_CODE.some((pattern) => pattern.test(output));
+export function failedOutsideCode(log: string | null): boolean {
+  if (log === null) return false;
+  if (findFailingLine(log)?.test !== undefined || failedToLoad(log)) return false;
+  if (RUNNER_LOST.some((pattern) => pattern.test(log))) return true;
+  const steps = failedSteps(log);
+  return (
+    steps.length > 0 &&
+    steps.every(({ setup, text }) => setup && NETWORK.some((pattern) => pattern.test(text)))
+  );
 }

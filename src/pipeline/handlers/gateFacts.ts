@@ -78,7 +78,7 @@ export interface GateRuleFacts {
 /** The checks at a commit a merge queue built. */
 export interface QueueChecks {
   /** Those that failed or ran out of time. A cancelled one has not failed. */
-  readonly failed: readonly (FailingCheck & { readonly timedOut: boolean })[];
+  readonly failed: readonly FailingCheck[];
   /** Whether any check there has not finished. */
   readonly running: boolean;
 }

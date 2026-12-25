@@ -142,14 +142,10 @@ export async function queueChecksAt(
     ({ state }) => state !== "cancelled",
   );
   if (known && required.length > 0) {
-    const failed = required.map((check) => ({
-      ...toFailing(check),
-      timedOut: check.state === "timed-out",
-    }));
-    return { failed, running };
+    return { failed: required.map(toFailing), running };
   }
   const failed = runs
     .filter(({ conclusion }) => conclusion === "failure" || conclusion === "timed_out")
-    .map((check) => ({ ...toFailing(check), timedOut: check.conclusion === "timed_out" }));
+    .map(toFailing);
   return { failed, running };
 }
