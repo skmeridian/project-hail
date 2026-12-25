@@ -67,6 +67,24 @@ By default only maintainers opt in and command. A pull request author without a 
 
 An override that names an unknown action or role, sets a minimum of `none`, or lowers a guarded action is a configuration error, and Hail refuses to start with it.
 
+### Whose approval counts
+
+On a public repository anybody can approve a pull request, a second account of its author included. So an approving review on the code host meets a rule that asks for a human approval only when all of these hold:
+
+- The account may `approve-merge`, by the table above. Hail reads its role by account id, from the same sources as for a command.
+- It is not the author, not a bot and not Hail itself.
+- The review is for exactly the current commit.
+
+This is one check for `human-approvals`, `dependency-added-needs-approval` and risky changes that need an approval. Roles are read once per account and job, and only when something configured can ask for an approval and somebody approved the current commit. The merge is a job of its own, so it reads them again.
+
+A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
+
+**Not used by `hail worker` yet.** It does not evaluate these rules. While one of them is `required`, or a setting asks for an approval, it blocks every merge with a notice that names the setting.
+
+A person's request for changes is judged apart from this and needs no role.
+
+An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
+
 ## When a comment counts as a command
 
 Commands are plain-text tags such as `bot:fix`. A comment is a command only if all of these hold:
@@ -90,8 +108,8 @@ On a public repository anybody can write a review comment, and some of them will
 - An account with write access can change somebody else's comment. A comment that another account changed last is passed on only when that account counts as well. When the code host does not say who changed it, or whether it was changed, the text is left out. This holds for the findings of an external reviewer too: Hail then posts a notice instead of starting the fixer for them. Only the GitHub adapter names the account; on the other code hosts a changed comment is always left out.
 - Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
 - A thread that a person outside this list opened stays open and blocks the merge until somebody resolves it.
-- A withheld reply does not hold a thread open when its author is a bot, is blocked, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
-- When open threads block the merge, the one notice names the file and line of each (the first five) and says what to do.
+- A withheld reply does not hold a thread open when its author is a bot, is blocked, no longer exists, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
+- When open threads block the merge, the one notice names the file and line of each (the first five) and says who can resolve them: on GitHub, the pull request's author and anyone with write access.
 
 Text that passes is still quoted as data. It is never a command.
 

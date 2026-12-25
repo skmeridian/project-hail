@@ -2,8 +2,13 @@
   "item": "`hail config check`",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-24",
-  "evidence": ["test/cli/run.test.ts", "test/config/check.test.ts", "test/config/stages.test.ts"],
-  "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings. It does not contact a code host, resolve a secret or check that an account id exists.",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/cli/run.test.ts",
+    "test/config/check.test.ts",
+    "test/config/stages.test.ts",
+    "test/config/workerStart.test.ts"
+  ],
+  "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings, and fails for one that `hail worker` refuses. It does not look at the machine, contact a code host, resolve a secret or check that an account id exists.",
   "covers": ["command:config check"]
 }

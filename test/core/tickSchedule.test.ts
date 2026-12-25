@@ -52,6 +52,23 @@ describe("runDueTasks", () => {
     assert.deepEqual([ran, events], [[], ["tick.not-scheduled"]]);
   });
 
+  it("runs what is not due when told to, and counts it as begun", async () => {
+    ran.splice(0);
+    const begun: string[] = [];
+    const schedule: TickSchedule = {
+      take: () => assert.fail("nobody asks whether it is due"),
+      record: (ids) => {
+        begun.push(...ids);
+        return Promise.resolve();
+      },
+    };
+    await runDueTasks([task("a")], schedule, {
+      ...{ capabilities: new Set<never>(), clock: new FakeClock(), log: new MemoryLogger() },
+      ...{ signal: new AbortController().signal, evenIfNotDue: true },
+    });
+    assert.deepEqual([begun, ran], [["a"], ["a"]]);
+  });
+
   it("begins nothing more once it is asked to stop", async () => {
     const stop = new AbortController();
     const first = task("a", () => {
