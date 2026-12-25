@@ -107,6 +107,25 @@ export function externalFindingId(ref: Pick<ExternalRef, "source" | "id">): stri
   return `${ref.source}:${createHash("sha256").update(ref.id).digest("hex").slice(0, 16)}`;
 }
 
+/**
+ * A reviewer's own text as a finding, titled by its first line. Pure. It
+ * states no severity, so it ranks as {@link EXTERNAL_SEVERITY}.
+ */
+export function quotedFinding(ref: Omit<ExternalRef, "body">, text: string): StoredFinding {
+  const title = text.split(/\r?\n/u, 1)[0]?.slice(0, 200).trim() ?? "";
+  const named = title === "" ? `${ref.source}:${ref.id}` : title;
+  const where = {
+    ...(ref.path === undefined ? {} : { file: ref.path }),
+    ...(ref.line === undefined ? {} : { line: ref.line }),
+  };
+  return {
+    ...{ id: externalFindingId(ref), severity: EXTERNAL_SEVERITY, title: named, body: text },
+    ...where,
+    // The same recipe as the external stage's own, so a finding that comes back is recognised.
+    fingerprint: fingerprintFinding({ title: named, ...where }, "external"),
+  };
+}
+
 /** An external finding as the code host shows it now. */
 type Live = { readonly state: "gone" } | { readonly state: "open"; readonly text: string | null };
 
@@ -306,21 +325,7 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
         if (blocks) unreadable += 1;
         continue;
       }
-      const title = now.text.split(/\r?\n/u, 1)[0]?.slice(0, 200).trim() ?? "";
-      const where = {
-        ...(ref.path === undefined ? {} : { file: ref.path }),
-        ...(ref.line === undefined ? {} : { line: ref.line }),
-      };
-      const named = title === "" ? `${ref.source}:${ref.id}` : title;
-      findings.push({
-        id,
-        severity: EXTERNAL_SEVERITY,
-        title: named,
-        body: now.text,
-        ...where,
-        // The same recipe as the external stage's own, so a finding that comes back is recognised.
-        fingerprint: fingerprintFinding({ title: named, ...where }, "external"),
-      });
+      findings.push(quotedFinding(ref, now.text));
       if (blocks) blockingIds.push(id);
     }
   }
