@@ -184,7 +184,10 @@ describe("hail gc against Postgres and real directories", () => {
     await withRoots(async () => {
       const missing = await gc({ root: work, host_root: path.join(base, "missing") }, []);
       assert.equal(missing.code, EXIT_FAILURE);
-      assert.match(missing.err, /gc cannot start: workspace\.host_root: the directory does not exist/u);
+      assert.match(
+        missing.err,
+        /gc cannot start: workspace\.host_root: the directory does not exist/u,
+      );
     });
   });
 
