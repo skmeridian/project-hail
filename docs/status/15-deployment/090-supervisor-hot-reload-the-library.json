@@ -1,0 +1,12 @@
+{
+  "item": "Supervisor hot reload: the library (generations, health probe, drain, triggers)",
+  "level": "integration",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/supervisor/reload.test.ts",
+    "test/supervisor/pgStores.dbtest.ts",
+    "test/supervisor/supervisor.test.ts"
+  ],
+  "limits": "Tested with real worker processes that are test fixtures, not the Hail worker, and with its stores on a real Postgres."
+}
