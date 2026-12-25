@@ -476,7 +476,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       const notices = (output: string) =>
         eventsOf(output).filter((line) => line["event"] === "effect.would").length;
       const after = await useUp();
-      const told = (await jobs()).filter((job) => job["kind"] !== "run.notice");
+      const told = (await jobs()).filter((job) => !JSON.stringify(job).includes("run.notice"));
       assert.deepEqual(told.slice(-2), [usedUp, failed], after);
       assert.equal(notices(after), 0, "it was told already");
       await gateAgain();
