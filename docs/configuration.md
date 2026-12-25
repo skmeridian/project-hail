@@ -352,7 +352,7 @@ How long finished rows are kept in the database. All are durations.
 | `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
 | `jobs`           | `30d`   | Finished jobs, and the generations of supervised workers.                                                     |
 | `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
-| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `effects`        | `90d`   | Records of side effects already performed; running times and conflict attempts, which stay as sums.           |
 | `audit`          | `365d`  | Audit rows.                                                                                                   |
 | `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
 | `usage`          | `400d`  | The usage ledger. A value shorter than the window of a budget (31 days for `per_month`) is refused.           |
@@ -679,7 +679,7 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                       | The same over the life of the pull request.                                                                                                  |
 | `update.max_attempts_per_file`      | `{ max: 2, action: stop }`                        | Attempts of a model at one conflicting file since the last confirmed success on it.                                                          |
 | `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                        | Conflict resolutions by a model over the life of the pull request, plus base-branch updates that led to a new review.                        |
-| `max_elapsed`                       | `{ max: 12h, action: park }`                      | Time in which its jobs were running since the loop started.                                                                                  |
+| `max_elapsed`                       | `{ max: 12h, action: park }`                      | Time in which its jobs were running, over the life of the pull request.                                                                      |
 | `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a fix round, whatever the fixer answered.                                                                |
 | `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings, or with only findings that do not block.                                                             |
 | `no_progress.flip_flop_rounds`      | `3`                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |

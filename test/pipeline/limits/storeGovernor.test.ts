@@ -439,6 +439,14 @@ describe("storeGovernor", () => {
     assert.equal(await t.may("review", "h1"), "continue", "only running jobs count");
   });
 
+  it("does not start the time anew when the opt-in is taken back and given again", async () => {
+    const s = await setup();
+    s.clock.advance(DEFAULT_LOOP_LIMITS.maxElapsedMs.max + 1);
+    await s.optIns.close(THREAD);
+    await s.optIns.open(THREAD, s.clock.now().toISOString());
+    assert.equal(await s.may("review", "h1"), "park limit-max-elapsed");
+  });
+
   it("refuses to answer for a change nobody could measure, and stops one that is too large", async () => {
     const totals = { changedLines: null, files: null };
     const unmeasured = { unmeasured: "checkout-unreadable", totals } as const;

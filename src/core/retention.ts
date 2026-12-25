@@ -90,18 +90,22 @@ const WORK_SUM = "sum";
 /**
  * One stretch as long as all the rows together, from where the first began.
  * The jobs of a pull request run one at a time, so it ends no later than the
- * last did. Rows on two sides of a first opt-in (`loop_start`: one for shadow
- * mode, one for live) are kept apart, because time counts from there.
+ * last did. The limit asks for the time since a first opt-in (`loop_start`)
+ * and up to an extension (`limit_grant`), so rows on two sides of one of
+ * those times are kept apart.
  */
 const SUM_OF_WORK = `, gone AS (
   DELETE FROM work_log WHERE ctid IN (SELECT ctid FROM doomed) RETURNING *
+), parted AS (
+  SELECT g.*, (SELECT count(*) FROM (
+                 SELECT started_at AS at FROM loop_start WHERE thread_key = g.thread_key
+                 UNION ALL SELECT granted_at FROM limit_grant WHERE thread_key = g.thread_key
+               ) AS mark WHERE mark.at <= g.started_at) AS part
+  FROM gone g
 ), kept AS (
   INSERT INTO work_log (thread_key, kind, started_at, ended_at)
   SELECT thread_key, '${WORK_SUM}', min(started_at), min(started_at) + sum(ended_at - started_at)
-  FROM (SELECT g.*, (SELECT count(*) FROM loop_start l
-                     WHERE l.thread_key = g.thread_key AND l.started_at <= g.started_at) AS part
-        FROM gone g) AS parted
-  GROUP BY thread_key, part
+  FROM parted GROUP BY thread_key, part
 ) SELECT 1 FROM gone`;
 
 /** That there was an attempt, and which extension it used; not at which commits and files. */
