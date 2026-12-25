@@ -43,8 +43,8 @@ src/security       secret, vulnerability and risky-change gate (pure)          -
 src/forge          code-host provider interface, shared HTTP layer, adapters   -> core (types), util
 src/authz          roles, permission matrix, command rules, audit              -> core (types), forge (types), util
 src/runners        process host, agent CLI adapters, direct runner, assignment -> core (types and pure helpers), util
-src/reviewers      external reviewer adapters and chains                       -> core (types), forge (types), util
-src/workspace      checkouts, object cache, host-side git                      -> core (types), forge (types), util
+src/reviewers      external reviewer adapters and chains                       -> core (types), forge (types and the write guard), util
+src/workspace      checkouts, object cache, host-side git                      -> core (types), forge (types and the write guard), util
 src/observability  metrics registry, catalogue, exporters, log sinks, tracer   -> core (types and the log sanitiser), util
 src/supervisor     worker generations for reload on long-lived hosts           -> core (types), runners (types), util
 src/policy         policy plugins: extra gate predicates and rules             -> pipeline (types), forge (types), core (types), util

@@ -6,7 +6,7 @@ How Hail shares a code host with another bot, how two Hail instances are kept of
 
 - The configuration keys ([`routing.owned_repos`](configuration.md#routing), a repository's `mode`, a forge's `foreign_bots`) are parsed and validated.
 - The ownership lease exists as a library: the contract, a Postgres store with its migration (`migrations/113_repo_ownership.sql`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
-- The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
+- The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
 
 ## Three layers, each fails closed
 
@@ -47,6 +47,8 @@ Choose the lease length as the longest time you accept a repository going unserv
 ## Shadow mode
 
 `mode: shadow` on a repository means: take events in, run the whole decision process, and log every write Hail would have made as an `effect.would` event (the operation, the target, and the arguments with secrets removed and long text cut), while sending nothing to the forge. Reads still happen.
+
+The guard covers every way out, not only the code-host API. A `git push` runs its checks, then logs `effect.would` with the commit it would have pushed and does not contact the remote. The credential for pushing is itself withheld: outside `live` the guard hands out a stand-in that opens nothing (the forges Hail supports issue one kind of token, so the credential used for cloning could technically push; the push refuses any credential that was not handed out for pushing). A request to an external reviewer is a comment or a review request like any other and is held back the same way. With `mode: off` each of these is refused.
 
 What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is not recorded as an effect that happened, so nothing is skipped as "already done" once the repository goes live.
 

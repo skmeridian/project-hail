@@ -70,7 +70,7 @@ export class WriteRefusedError extends Error implements ClassifiedError {
 }
 
 const shadowedResults = new WeakSet<object>();
-const deciders = new WeakMap<CodeHost, WriteDecider>();
+const guards = new WeakMap<CodeHost, GuardState>();
 
 /**
  * True for an object a guarded write returned without sending anything. A
@@ -87,16 +87,80 @@ export function isShadowed(result: unknown): boolean {
  * by {@link guardWrites} answers `off`, and so does a decider that throws:
  * code that asks before acting therefore refuses to act through an unguarded
  * host. Anything that changes the forge without going through a `CodeHost`
- * method (a `git push` above all) calls this first and proceeds only on `live`.
+ * method (a `git push` above all) sends through {@link sendWhenLive}, which
+ * asks this immediately before sending.
  */
 export function writeModeOf(host: CodeHost, repo: RepoRef): WriteMode {
-  const decide = deciders.get(host);
-  if (decide === undefined) return "off";
+  const state = guards.get(host);
+  if (state === undefined) return "off";
   try {
-    return decide(repo);
+    return state.decide(repo);
   } catch {
     return "off";
   }
+}
+
+/**
+ * True for a host that {@link guardWrites} produced. Code that hands a
+ * host's writes on as plain functions (a reviewer's summon actions) checks
+ * this first, so a closure over an unguarded host is never built.
+ */
+export function isGuarded(host: CodeHost): boolean {
+  return guards.has(host);
+}
+
+/** A write that does not go through a `CodeHost` method, described for the log. */
+export interface OutboundWrite {
+  /** A dotted name outside the forge contract's services, for example `git.push`. */
+  readonly op: string;
+  /** What the write is aimed at, for example `octo-org/widgets@feature/x`. */
+  readonly target: string;
+  readonly detail: Readonly<Record<string, WouldValue>>;
+}
+
+/** What {@link sendWhenLive} did: the value `send` returned, or the statement that nothing was sent. */
+export type SendResult<T> =
+  { readonly sent: true; readonly value: T } | { readonly sent: false; readonly shadowed: true };
+
+/**
+ * The chokepoint for a write that is not a `CodeHost` method: `git push` and
+ * anything like it. The mode is decided here, immediately before `send`, by
+ * the same decider that guards the host's own writes.
+ *
+ * - `live`: `send` runs and its value is returned.
+ * - `shadow`: `send` does not run; `effect.would` is logged (and passed to the
+ *   sink) exactly as for a guarded forge write.
+ * - `off`, an undecidable mode, or a host that was never wrapped by
+ *   {@link guardWrites}: {@link WriteRefusedError}; `send` does not run.
+ */
+export async function sendWhenLive<T>(
+  host: CodeHost,
+  repo: RepoRef,
+  write: OutboundWrite,
+  send: () => Promise<T>,
+): Promise<SendResult<T>> {
+  const mode = assertWritable(host, repo, write.op);
+  if (mode === "live") return { sent: true, value: await send() };
+  const state = guards.get(host);
+  if (state !== undefined) {
+    await holdBack(write.op, { repo, target: write.target, detail: write.detail }, state);
+  }
+  return { sent: false, shadowed: true };
+}
+
+/**
+ * Answers `live` or `shadow` for a write named `op`, and throws
+ * {@link WriteRefusedError} (logged as `effect.refused`) when writes are off,
+ * the mode cannot be decided, or the host was never wrapped by
+ * {@link guardWrites}. For work that is pointless when the write at its end
+ * will be refused; the write itself still goes through {@link sendWhenLive}.
+ */
+export function assertWritable(host: CodeHost, repo: RepoRef, op: string): "live" | "shadow" {
+  const state = guards.get(host);
+  if (state === undefined) {
+    throw new WriteRefusedError(op, repo.slug, "the host is not write-guarded");
+  }
+  return decideOrRefuse(op, repo, state);
 }
 
 /** {@link OnceResult}, or the statement that the effect was held back by shadow mode. */
@@ -137,7 +201,11 @@ function cut(text: string): string {
   return `${safe.slice(0, WOULD_TEXT_LIMIT)}... (+${String(rest)} chars)`;
 }
 
-function describe(op: string, forgeId: string, would: WouldWrite<unknown>): WouldEffect {
+function describe(
+  op: string,
+  forgeId: string,
+  would: Pick<WouldWrite<unknown>, "repo" | "target" | "detail">,
+): WouldEffect {
   const detail: Record<string, JsonValue> = {};
   for (const [name, value] of Object.entries(would.detail)) {
     if (value !== undefined) detail[name] = wouldValue(value);
@@ -157,28 +225,40 @@ interface GuardState {
   readonly context: ShadowContext;
 }
 
+/** `live` or `shadow`; anything else is logged as `effect.refused` and thrown. */
+function decideOrRefuse(op: string, repo: RepoRef, state: GuardState): "live" | "shadow" {
+  let mode: WriteMode;
+  try {
+    mode = state.decide(repo);
+  } catch (cause) {
+    state.deps.log.event("effect.refused", { op, repo: repo.slug, reason: "undecided" });
+    throw new WriteRefusedError(op, repo.slug, "the mode could not be decided", { cause });
+  }
+  if (mode === "live" || mode === "shadow") return mode;
+  state.deps.log.event("effect.refused", { op, repo: repo.slug, reason: "off" });
+  throw new WriteRefusedError(op, repo.slug, "writes are off for this repository");
+}
+
+/** Logs a write that shadow mode did not send, and tells the sink. */
+async function holdBack(
+  op: string,
+  would: Pick<WouldWrite<unknown>, "repo" | "target" | "detail">,
+  state: GuardState,
+): Promise<void> {
+  const effect = describe(op, state.forgeId, would);
+  state.deps.log.event("effect.would", { ...effect });
+  try {
+    await state.deps.effects?.would(effect);
+  } catch {
+    state.deps.log.event("effect.would_unrecorded", { op, repo: effect.repo });
+  }
+}
+
 function guardedWrite(op: string, send: Method, spec: Spec, state: GuardState): Method {
   return async (...args) => {
     const would = spec(...args);
-    let mode: WriteMode;
-    try {
-      mode = state.decide(would.repo);
-    } catch (cause) {
-      state.deps.log.event("effect.refused", { op, repo: would.repo.slug, reason: "undecided" });
-      throw new WriteRefusedError(op, would.repo.slug, "the mode could not be decided", { cause });
-    }
-    if (mode === "live") return send(...args);
-    if (mode !== "shadow") {
-      state.deps.log.event("effect.refused", { op, repo: would.repo.slug, reason: "off" });
-      throw new WriteRefusedError(op, would.repo.slug, "writes are off for this repository");
-    }
-    const effect = describe(op, state.forgeId, would);
-    state.deps.log.event("effect.would", { ...effect });
-    try {
-      await state.deps.effects?.would(effect);
-    } catch {
-      state.deps.log.event("effect.would_unrecorded", { op, repo: effect.repo });
-    }
+    if (decideOrRefuse(op, would.repo, state) === "live") return send(...args);
+    await holdBack(op, would, state);
     const result = would.shadow?.(state.context);
     if (typeof result === "object" && result !== null) shadowedResults.add(result);
     return result;
@@ -240,6 +320,6 @@ export function guardWrites(host: CodeHost, decide: WriteDecider, deps: WriteGua
     capabilities: host.capabilities,
     ...services,
   } as unknown as CodeHost;
-  deciders.set(guarded, decide);
+  guards.set(guarded, state);
   return guarded;
 }
