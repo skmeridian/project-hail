@@ -16,7 +16,7 @@ A helper belongs here only if it has no knowledge of code hosts, agents, the dat
 | `redact.ts`          | Detecting and redacting secret-shaped text                                              |
 | `duration.ts`        | Strict durations (`90s`, `5m`, `2h`)                                                    |
 | `headPlaceholder.ts` | `{head}` and `{head_sha}` in a configured text                                          |
-| `lineAnchor.ts`      | `isLineAnchored`: whether a regular expression can match only from the start of a line  |
+| `lineAnchor.ts`      | `isLineAnchored`: whether an expression matches only lines that begin with set words    |
 | `limitBounds.ts`     | Default and hard ceiling of every size limit and loop bound                             |
 | `testPaths.ts`       | Default globs for test files and for what decides which tests run                       |
 | `reviewStages.ts`    | The one rule for "is a review required?" and "is this merge unreviewed?"                |
