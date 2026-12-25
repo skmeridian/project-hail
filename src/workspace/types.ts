@@ -256,6 +256,10 @@ export interface ConflictedFile {
    * file is not text (binary, a link or a submodule): nobody can combine it.
    */
   readonly text: string | null;
+  /** The file's name where the two sides parted, when git finds that a side renamed it. */
+  readonly renamedFrom?: string;
+  /** The newest commit of the base branch since then that touched the file, under any of its names. */
+  readonly broughtBy?: Sha;
 }
 
 /** A conflicted merge laid out in the working tree for somebody to finish. */

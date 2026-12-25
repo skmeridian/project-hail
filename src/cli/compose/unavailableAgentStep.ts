@@ -43,7 +43,11 @@ export function unavailableAgentStep(
     sync: {
       settingsFor: refuseNow("sync settings"),
       acquire: refuse("checkouts"),
-      tries: { started: refuse("conflict tries"), settled: refuse("conflict tries") },
+      tries: {
+        started: refuse("conflict tries"),
+        settled: refuse("conflict tries"),
+        returned: refuse("conflict tries"),
+      },
     },
     hostName,
     newNonce: refuseNow("nonce"),

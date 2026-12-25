@@ -431,6 +431,7 @@ describe("OpenAI-compatible client: failures", () => {
     assert.deepEqual(classifyDirectError(error, { local: true }), {
       class: "capacity",
       detail: "connection failed: ECONNREFUSED",
+      replyLost: true,
     });
   });
 

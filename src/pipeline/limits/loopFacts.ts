@@ -1,5 +1,5 @@
-import type { VerdictRecord } from "../../core/types.js";
-import type { FindingFingerprint } from "../types.js";
+import type { JsonObject, VerdictRecord } from "../../core/types.js";
+import type { ClaimJudgement, FindingFingerprint } from "../types.js";
 import type { ReviewRound } from "./progress.js";
 
 /** Verdict sources that are not a review: a pass recorded because the fixer's declines were accepted. */
@@ -63,22 +63,101 @@ function blockingOf(row: VerdictRecord, severities: readonly string[]): FindingF
   });
 }
 
+/** What the host judged of the answers of one fix round, for the no-progress detector. */
+export interface FixAnswers {
+  /** Findings the round was an attempt at, whatever came of it. */
+  readonly attempted: readonly FindingFingerprint[];
+  /** Findings whose claimed fix the host could not test. */
+  readonly untested: readonly FindingFingerprint[];
+  /** Findings claimed as fixed that no named test proves. */
+  readonly unproven: readonly FindingFingerprint[];
+  /** Judgements this code does not know: text from an older or newer version. They count for nothing. */
+  readonly unknown: number;
+}
+
+/**
+ * How each judgement of the host counts. A deferral, a refused claim and a
+ * finding left without an answer are attempts: a fixer that defers everything
+ * goes round in the same circle as one whose fixes do not hold.
+ *
+ * Invariant: the type is exhaustive, so a new judgement cannot be added
+ * without deciding here whether it bounds the loop.
+ */
+const COUNTS_AS: Readonly<Record<ClaimJudgement, "attempted" | "unproven" | "untested">> = {
+  verified: "attempted",
+  accepted: "attempted",
+  refuted: "attempted",
+  rejected: "attempted",
+  deferred: "attempted",
+  unanswered: "attempted",
+  unproven: "unproven",
+  "infra-error": "untested",
+};
+
+function isJudgement(value: unknown): value is ClaimJudgement {
+  return typeof value === "string" && Object.hasOwn(COUNTS_AS, value);
+}
+
+/**
+ * Reads the detail of one `fix-claims` effect row.
+ *
+ * Invariant: only the host's own judgement (`judged`) is used. What the agent
+ * claimed is never read, so no choice of words changes what is counted. A
+ * judgement this code does not know counts for nothing and is reported in
+ * `unknown`.
+ */
+export function fixAnswers(detail: JsonObject | null): FixAnswers {
+  const raw: unknown = detail?.["claims"];
+  const claims: readonly unknown[] = Array.isArray(raw) ? raw : [];
+  const read = {
+    attempted: [] as FindingFingerprint[],
+    unproven: [] as FindingFingerprint[],
+    untested: [] as FindingFingerprint[],
+  };
+  let unknown = 0;
+  for (const claim of claims) {
+    if (typeof claim !== "object" || claim === null) continue;
+    const { judged, fingerprint } = claim as Record<string, unknown>;
+    if (!isJudgement(judged)) {
+      unknown += 1;
+      continue;
+    }
+    const print = fingerprintOf(fingerprint);
+    if (print !== null) read[COUNTS_AS[judged]].push(print);
+  }
+  return { ...read, unknown };
+}
+
 /**
  * The review history the no-progress detector reads, from the verdict log in
  * `seq` order.
  *
- * Invariant: nothing is inferred. A claim counts only when the caller read
+ * `checksConfigured`: the repository has commands with which the host can test
+ * a claim. With them an unproven fix is an attempt (the fixer named no test
+ * that proves it), and an untested one is a fault of the run, which counts for
+ * nothing. Without them no claim can ever be tested, which is a finding of its
+ * own for both (`claims-untestable`).
+ *
+ * Invariant: nothing is inferred. An answer counts only when the caller read
  * it from a store, and a malformed finding is dropped, never guessed.
  */
 export function reviewHistory(
   log: readonly VerdictRecord[],
-  claims: Readonly<Record<string, readonly FindingFingerprint[]>>,
+  answers: Readonly<Record<string, FixAnswers>>,
   blockingSeverities: readonly string[],
+  checksConfigured: boolean,
 ): ReviewRound[] {
-  return log.filter(isReview).map((row) => ({
-    headSha: row.headSha,
-    source: row.source,
-    findings: blockingOf(row, blockingSeverities),
-    claimedFixed: Object.hasOwn(claims, row.headSha) ? (claims[row.headSha] ?? []) : [],
-  }));
+  return log.filter(isReview).map((row) => {
+    const findings = blockingOf(row, blockingSeverities);
+    const answer = Object.hasOwn(answers, row.headSha) ? answers[row.headSha] : undefined;
+    const { attempted = [], unproven = [], untested = [] } = answer ?? {};
+    return {
+      headSha: row.headSha,
+      source: row.source,
+      findings,
+      attempted: checksConfigured ? [...attempted, ...unproven] : attempted,
+      untestable: checksConfigured ? [] : [...untested, ...unproven],
+      ...(row.verdict === "changes" && findings.length === 0 ? { minorOnly: true as const } : {}),
+    };
+  });
 }

@@ -55,6 +55,7 @@ export function toLoopLimits(repo: RepoConfig): LoopLimitsConfig {
         perPr: limits.external.max_rounds_per_pr,
       },
       update: {
+        perFile: limits.update.max_attempts_per_file,
         perPr: limits.update.max_rounds_per_pr,
       },
     },

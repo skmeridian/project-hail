@@ -11,7 +11,7 @@ import { buildNotice, fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import { parseResult } from "../protocol/parse.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ParsedResult } from "../types.js";
+import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
@@ -400,11 +400,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
-    const claims = findings.flatMap(({ id, fingerprint }) => {
+    const claims = findings.map(({ id, fingerprint }) => {
       const claim = judged.find((item) => item.finding === id);
-      return claim === undefined
-        ? []
-        : [{ fingerprint: { ...fingerprint }, claimed: claim.claimed, judged: claim.judgement }];
+      const judgement: ClaimJudgement = claim?.judgement ?? "unanswered";
+      return {
+        fingerprint: { ...fingerprint },
+        claimed: claim?.claimed ?? null,
+        judged: judgement,
+      };
     });
     await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
     const again = await readConsentOrRetry(kit, pr);

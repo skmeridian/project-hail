@@ -3,9 +3,10 @@
  * sync settings of a repository, and a checkout only the host works in.
  */
 import type { RepoRef } from "../../forge/types.js";
+import type { ConflictTries } from "../limits/conflictTries.js";
 import type { SyncPolicy } from "../merge/types.js";
 import type { FixPushOutcome } from "./fixPorts.js";
-import type { ConflictFile, ConflictTry } from "./deps.js";
+
 import type { CheckoutRequest, RoleSettings } from "./ports.js";
 
 /** The sync settings of a repository (`sync` in the configuration). */
@@ -33,7 +34,14 @@ export type BaseMergeOutcome =
 /** A conflicted merge, laid out in the checkout. Paths, texts and messages are untrusted. */
 export interface LaidOutConflict {
   /** `text` holds both sides between git's markers; null when it is not text. */
-  readonly files: readonly { readonly path: string; readonly text: string | null }[];
+  readonly files: readonly {
+    readonly path: string;
+    readonly text: string | null;
+    /** The file's name before, when git finds that one of the sides renamed it. */
+    readonly renamedFrom?: string;
+    /** The newest commit of the base branch that touched the file since the two sides parted. */
+    readonly broughtBy?: string;
+  }[];
   /** Conflicted files the host regenerates with a command: nobody merges them by hand. */
   readonly lockfiles: readonly string[];
   /** Git's own account of each conflict. */
@@ -80,42 +88,11 @@ export interface HeadElsewhere {
   readonly movedTo: string | null;
 }
 
-/** One try of a model at the conflict of two commits. */
-export interface ConflictAttempt {
-  readonly threadKey: string;
-  /** The head the base branch is merged into. */
-  readonly headSha: string;
-  readonly baseSha: string;
-}
-
-/**
- * The tries a model had at the conflicts of a pull request, per file. The
- * loop governor reads them and is the only one that judges them.
- */
-export interface ConflictTries {
-  /**
-   * Counts one try, for the pull request and for every file. Called before
-   * the model starts, so a crash cannot lose it.
-   *
-   * @throws when another try was counted since the governor answered.
-   */
-  started(
-    attempt: ConflictAttempt & {
-      readonly files: readonly ConflictFile[];
-      readonly conflictTry: ConflictTry;
-    },
-  ): Promise<void>;
-  /**
-   * The code host has `madeHead`, the merge of the two commits, as the head:
-   * the tries of its files are given back. Harmless when called again.
-   */
-  settled(attempt: ConflictAttempt & { readonly madeHead: string }): Promise<void>;
-}
-
 /** The sync members of the agent-step ports. */
 export interface SyncStepPorts {
   /** Null when the repository is not configured (nothing is done). */
   settingsFor(repo: RepoRef): SyncSettings | null;
-  readonly tries: ConflictTries;
+  /** The record of a model's attempts at conflicts. The loop governor reads it. */
+  readonly tries: Pick<ConflictTries, "started" | "settled" | "returned">;
   acquire(request: Omit<CheckoutRequest, "profile">): Promise<SyncCheckout | HeadElsewhere>;
 }

@@ -10,7 +10,12 @@ import type {
   HostRunRequest,
   InterruptedRun,
 } from "../../../src/runners/process/executorTypes.js";
-import type { InProcessRunner, RunResult } from "../../../src/runners/types.js";
+import type {
+  FailureClass,
+  FailureVerdict,
+  InProcessRunner,
+  RunResult,
+} from "../../../src/runners/types.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { FakeProcessHost } from "../../fakes/processHost.js";
@@ -186,6 +191,35 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(written.finalMessage, "answer from the file\n");
     assert.equal(written.resultPath, RESULT_PATH);
     assert.equal(written.headSha, "a".repeat(40));
+  });
+
+  it("says that the model never started only when that is certain", async () => {
+    const refused = (failure: FailureClass, extra: Partial<FailureVerdict> = {}) => ({
+      classify: (): FailureVerdict => ({ class: failure, ...extra }),
+    });
+    const ended = async (
+      runner: ReturnType<typeof refused>,
+      ...lines: string[]
+    ): Promise<true | undefined> => {
+      const { run } = setup();
+      const script = (child: FakeProcess): void => {
+        child.printOut(...lines);
+        child.end({ exitCode: 1 });
+      };
+      const result = await run(script, request(), lineRunner(runner));
+      assert.equal(result.ok, false);
+      return result.neverStarted;
+    };
+    for (const kind of ["usage-exhausted", "capacity", "auth", "outdated"] as const) {
+      // The provider's own message about the limit may arrive as text.
+      assert.equal(await ended(refused(kind), "INIT m", "SAY limit reached", "USAGE 0 0"), true);
+      assert.equal(await ended(refused(kind), "SAY working", "USAGE 900 40"), undefined);
+      assert.equal(await ended(refused(kind), "TOOL edit a.ts", "USAGE 0 0"), undefined);
+      // A CLI that prints no figure may have done more than it said.
+      assert.equal(await ended(refused(kind), "INIT m"), undefined);
+    }
+    assert.equal(await ended(refused("failed"), "USAGE 0 0"), undefined);
+    assert.equal(await ended(refused("capacity", { replyLost: true }), "USAGE 0 0"), undefined);
   });
 
   it("rejects an oversized answer instead of cutting it into validity", async () => {

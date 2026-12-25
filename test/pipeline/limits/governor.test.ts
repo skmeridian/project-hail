@@ -30,6 +30,7 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   roundsForPr: 0,
   checks: { review: 0, external: null },
   unanswered: { atHead: 0, forPr: 0 },
+  conflict: null,
   fixedHeads: [],
   history: [],
   size: { pr: lines(10) },
@@ -70,7 +71,8 @@ const stuck: ReviewRound[] = [1, 2, 3, 4].map((n) => ({
   headSha: `h${n}`,
   source: "internal",
   findings: [A],
-  claimedFixed: [A],
+  attempted: [A],
+  untestable: [],
 }));
 
 describe("decideLoop", () => {
@@ -584,7 +586,8 @@ describe("decideLoop", () => {
       headSha: `h${n}`,
       source: "internal",
       findings: [A],
-      claimedFixed: [A],
+      attempted: [A],
+      untestable: [],
     });
     const history = Array.from({ length: ceiling + 1 }, (_, n) => round(n));
     const grants = [grant({ limit: "no_progress", amount: 99 })];
@@ -594,6 +597,19 @@ describe("decideLoop", () => {
       "continue",
     );
     assert.equal(decideLoop(state({ step, history, grants }), CONFIG).kind, "stop");
+  });
+
+  it("claims nobody can test get a notice about the missing checks, which an extension always answers", () => {
+    const untested = stuck.map((round) => ({ ...round, attempted: [], untestable: [A] }));
+    const decision = decideLoop(state({ history: untested }), CONFIG);
+    assert.equal(decision.kind, "park");
+    assert.equal(decision.notice.reason, "checks-not-configured");
+    assert.match(decision.notice.why, /checks\.commands/u);
+    assert.doesNotMatch(JSON.stringify(decision.notice), /converg/u);
+    assert.match(decision.notice.actions.join(" "), /Configure checks\.commands.*bot:extend/u);
+    const long = Array.from({ length: 6 }, (_, n) => ({ ...untested[0], headSha: `u${n}` }));
+    const later = decideLoop(state({ step: "review", history: long as ReviewRound[] }), CONFIG);
+    assert.equal(later.kind, "park");
   });
 
   it("every reason is one the notice builder accepts", () => {

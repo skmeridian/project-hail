@@ -485,6 +485,29 @@ test("rules decide before the model is called", async (t) => {
   });
 });
 
+test("the record of a round names a finding the fixer left out, and no size finding", async () => {
+  const w = await ready({
+    findings: [
+      { id: "F1", severity: "BLOCKER", title: "Too large", body: "Split it.", category: "size" },
+      { id: "F2", severity: "MAJOR", title: "Off by one", body: "Stops early." },
+      { id: "F3", severity: "MAJOR", title: "Never closed", body: "Leaks." },
+    ],
+  });
+  const before = w.head();
+  w.agents.script(fixed({ dispositions: [{ finding: "F2", kind: "fixed", sha: COMMIT }] }));
+  await run(w);
+  const row = await w.effects.get(THREAD, "fix-claims", before);
+  const claims = row?.detail?.["claims"] as { claimed: unknown; judged: unknown }[];
+  assert.deepEqual(
+    claims.map(({ claimed, judged }) => [claimed, judged]),
+    [
+      // The claim names no test, so nothing proves it.
+      ["fixed", "unproven"],
+      [null, "unanswered"],
+    ],
+  );
+});
+
 test("after a fix the next job is the first enabled stage", async (t) => {
   const cases = [
     { internal: "required", external: "required", next: "run.internal-review" },

@@ -30,10 +30,10 @@ import type {
   TrustedInstructions,
   StepLedger,
 } from "../../../src/pipeline/handlers/ports.js";
+import type { ConflictTries } from "../../../src/pipeline/limits/conflictTries.js";
 import type {
   BaseMergeOutcome,
   ConcludedMerge,
-  ConflictTries,
   HeadElsewhere,
   LaidOutConflict,
   SyncCheckout,
@@ -368,14 +368,19 @@ export class FakeSync implements SyncStepPorts {
   readonly counted: (
     | ({ readonly was: "started" } & Parameters<ConflictTries["started"]>[0])
     | ({ readonly was: "settled" } & Parameters<ConflictTries["settled"]>[0])
+    | ({ readonly was: "returned" } & Parameters<ConflictTries["returned"]>[0])
   )[] = [];
-  readonly tries: { -readonly [K in keyof ConflictTries]: ConflictTries[K] } = {
+  readonly tries: { -readonly [K in keyof SyncStepPorts["tries"]]: ConflictTries[K] } = {
     started: (attempt) => {
       this.counted.push({ was: "started", ...attempt });
       return Promise.resolve();
     },
     settled: (attempt) => {
       this.counted.push({ was: "settled", ...attempt });
+      return Promise.resolve();
+    },
+    returned: (attempt) => {
+      this.counted.push({ was: "returned", ...attempt });
       return Promise.resolve();
     },
   };

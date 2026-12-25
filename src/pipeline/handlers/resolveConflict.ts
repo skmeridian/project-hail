@@ -1,9 +1,10 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { repeatedConflictText } from "../limits/conflictTries.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { parseResult } from "../protocol/parse.js";
 import type { ParsedResult, ResolveResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
-import type { TurnInput } from "./agentTurn.js";
+import type { TurnInput, TurnOutcome } from "./agentTurn.js";
 import { isOutcome } from "./common.js";
 import type { ConflictFile, ConflictTry, HandlerDeps } from "./deps.js";
 import { markDone, standingRow } from "./effect.js";
@@ -20,9 +21,10 @@ import {
   alreadyShadowed,
   headChanged,
   idle,
-  isStacked,
+  pullsText,
   pushMerge,
   stacked,
+  stackOf,
   stop,
   UPDATE_SKIPPED_EVENT,
 } from "./syncPush.js";
@@ -31,7 +33,7 @@ import type { Update } from "./syncPush.js";
 /**
  * The record that a model tried the conflict of a head with one commit of the
  * base branch and did not settle it: key `<head>:<base>`, detail
- * `{ reason, why }`. A trusted retry clears it.
+ * `{ reason, why, about }`. A trusted retry clears it.
  */
 export const RESOLVE_ENDED_EFFECT = "resolve-ended";
 
@@ -57,8 +59,12 @@ const WHY: Readonly<Record<UnresolvedReason, string>> = {
  * - The governor is asked before a model starts, with the commit of the base
  *   branch that is merged and the files a model would resolve, and its answer
  *   is the only limit. A try is counted before the model starts, for the pull
- *   request and for every file, and nothing but a resolved commit that the
- *   host saw arrive gives the tries of a file back.
+ *   request and for every file. Only a resolved commit that the host saw
+ *   arrive clears a file, and only a try whose model certainly never started
+ *   is given back.
+ * - A file that conflicts again stops nothing: the review of the new head says
+ *   so. Every stop names the pull requests that brought in the other side,
+ *   as the code host records them; where it does not, nothing is guessed.
  * - A conflict no agent settled ends in one notice, and is not handed to a
  *   model again until the head or the base moves or a person asks.
  * - A stacked pull request and one from a fork are left to a person.
@@ -111,7 +117,8 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
         "The head of this pull request is in a fork, and the host never pushes to a fork.",
       );
     }
-    if (await isStacked(update)) return stacked(update);
+    const stack = await stackOf(update);
+    if (stack !== null) return stacked(update, stack);
 
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
@@ -146,17 +153,19 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
       const row = await standingRow(kit, target, ended);
       if (row?.state === "confirmed") {
         // The same notice again: a job that died before it was queued must not lose it.
-        const { reason, why } = row.detail ?? {};
+        const { reason, why, about } = row.detail ?? {};
         return stop(
-          update,
+          typeof about === "string" ? { ...update, about } : update,
           typeof reason === "string" ? reason : "no-result",
           typeof why === "string" ? why : "An earlier attempt did not settle the conflict.",
         );
       }
       const conflict = await checkout.openConflict();
+      const conflictFiles = await nameFiles(update, conflict);
+      const others = collisionText(conflictFiles);
+      const known = others === null ? update : { ...update, about: others };
       const impossible = beyondAnAgent(conflict, checkout.regenerates);
-      if (impossible !== null) return stop(update, impossible.reason, impossible.why);
-      const conflictFiles = conflict.files.map((file) => ({ path: file.path }));
+      if (impossible !== null) return stop(known, impossible.reason, impossible.why);
       const asking = { ...question, conflict: true, conflictFiles };
       const governed = await governRound(deps, asking, ctx.log);
       if (governed.stopped !== null) return governed.stopped;
@@ -164,6 +173,10 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
         throw new Error("the governor allowed a conflict resolution without a numbered try");
       }
 
+      // It stops nothing: it is part of what is said about this conflict anyway.
+      const again = repeatedConflictText(governed.repeated);
+      const about = [others, again].filter((text) => text !== null).join(" ");
+      const told = about === "" ? update : { ...update, about };
       const answer = await resolve(deps, update, {
         ...{ checkout, conflict, baseSha, resolver, conflictFiles },
         conflictTry: governed.conflictTry,
@@ -180,16 +193,11 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
                 why: done.reasons.map((reason) => WHY[reason]).join(" "),
               };
         ctx.log.event("resolve.failed", { head: headSha, base: baseSha, reason: failure.reason });
-        await markDone(kit, target, ended, { ...failure });
-        return stop(update, failure.reason, failure.why);
+        await markDone(kit, target, ended, { ...failure, ...(about === "" ? {} : { about }) });
+        return stop(told, failure.reason, failure.why);
       }
-      return await pushMerge(
-        update,
-        settings,
-        checkout,
-        { baseSha, head: done.head },
-        answer.started,
-      );
+      const resolved = { baseSha, head: done.head };
+      return await pushMerge(told, settings, checkout, resolved, answer.started, again);
     } finally {
       await checkout.release();
     }
@@ -202,6 +210,52 @@ interface Failure {
   readonly why: string;
 }
 
+/**
+ * The conflicted files as the governor counts them: with the name before a
+ * rename, and the merged pull request that brought in the base's side.
+ *
+ * Invariant: that number comes from the code host's own record of a commit,
+ * never from a commit message. When it cannot be read, or the code host names
+ * no single one, it is left out, and the job goes on.
+ */
+async function nameFiles(
+  { ctx, target }: Update,
+  { files }: LaidOutConflict,
+): Promise<ConflictFile[]> {
+  const { host, pull, repo } = target;
+  const asked = new Map<string, Promise<number | null>>();
+  const pullOf = (commit: string): Promise<number | null> => {
+    const known = asked.get(commit);
+    if (known !== undefined) return known;
+    if (host.prs.mergedWith === undefined || asked.size >= MAX_COMMITS_ASKED) {
+      return Promise.resolve(null);
+    }
+    const reading = host.prs.mergedWith(repo, commit, pull.baseBranch).catch(() => {
+      ctx.log.event("resolve.other-pull-unknown", { commit });
+      return null;
+    });
+    asked.set(commit, reading);
+    return reading;
+  };
+  const named: ConflictFile[] = [];
+  for (const { path, renamedFrom, broughtBy } of files) {
+    const otherPr = broughtBy === undefined ? null : await pullOf(broughtBy);
+    named.push({
+      path,
+      ...(renamedFrom === undefined ? {} : { renamedFrom }),
+      ...(otherPr === null ? {} : { otherPr }),
+    });
+  }
+  return named;
+}
+
+/** Names the pull requests on the other side of a conflict; null when none is known. */
+function collisionText(files: readonly ConflictFile[]): string | null {
+  const numbers = new Set(files.flatMap(({ otherPr }) => (otherPr === undefined ? [] : [otherPr])));
+  if (numbers.size === 0) return null;
+  return `The other side of the conflict came in with ${pullsText([...numbers])}.`;
+}
+
 /** Why no model can settle this conflict; null when one may try. Asked before anything is spent. */
 function beyondAnAgent(conflict: LaidOutConflict, regenerates: boolean): Failure | null {
   if (conflict.lockfiles.length > 0 && (!regenerates || conflict.files.length === 0)) {
@@ -212,6 +266,9 @@ function beyondAnAgent(conflict: LaidOutConflict, regenerates: boolean): Failure
   }
   return null;
 }
+
+/** Most commits the code host is asked about for one conflict. */
+const MAX_COMMITS_ASKED = 10;
 
 /** What the resolver is run with. */
 interface Attempt {
@@ -255,17 +312,29 @@ async function resolve(
   };
   const ticket = await openTicket(deps, turn);
   if ("kind" in ticket) return { outcome: refusalStop(ticket, at) };
+  const evidence = { mayHaveStarted: false };
   const run = {
-    ...{ prompt: prompt.text, nonce, headSha, signal: ctx.signal },
+    ...{ prompt: prompt.text, nonce, headSha, signal: ctx.signal, evidence },
     ...{ cwd: checkout.cwd, scratchDir: checkout.scratchDir },
     onActivity: () => ctx.activity(),
   };
-  // Before the model starts: neither a crash nor a failed provider gives a try back.
-  await deps.sync.tries.started({
-    ...{ threadKey, headSha, baseSha },
-    ...{ files: attempt.conflictFiles, conflictTry: attempt.conflictTry },
-  });
-  const first = await runTurn(deps, turn, run, ticket);
+  const { tries } = deps.sync;
+  const merge = { threadKey, headSha, baseSha };
+  const { conflictTry } = attempt;
+  try {
+    // Before the model starts, so that a crash leaves the try counted.
+    await tries.started({ ...merge, files: attempt.conflictFiles, conflictTry });
+  } catch (error) {
+    await deps.budget.release(ticket.reservationId);
+    await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
+    throw error;
+  }
+  let first: TurnOutcome;
+  try {
+    first = await runTurn(deps, turn, run, ticket);
+  } finally {
+    if (!evidence.mayHaveStarted) await tries.returned({ ...merge, conflictTry });
+  }
   if (first.kind !== "ran") return { outcome: refusalStop(first, at) };
   const started = [...first.started];
   const read = (result: { readonly ok: boolean; readonly finalMessage: string }) =>

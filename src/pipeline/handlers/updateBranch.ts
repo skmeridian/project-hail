@@ -11,7 +11,7 @@ import {
   alreadyShadowed,
   headChanged,
   idle,
-  isStacked,
+  stackOf,
   pushMerge,
   stacked,
   stop,
@@ -92,7 +92,8 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
         "The head of this pull request is in a fork, and the host never pushes to a fork.",
       );
     }
-    if (await isStacked(update)) return stacked(update);
+    const stack = await stackOf(update);
+    if (stack !== null) return stacked(update, stack);
 
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
@@ -107,7 +108,7 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
       const question = { threadKey, headSha, step: "update", baseSha: merged.baseSha } as const;
       const governed = await governRound(
         deps,
-        { ...question, conflict, planning: conflict },
+        { ...question, conflict, ...(conflict ? { planning: true } : {}) },
         ctx.log,
       );
       if (governed.stopped !== null) return governed.stopped;

@@ -933,6 +933,15 @@
           "covers": ["job:run.external-review"]
         },
         {
+          "item": "Measuring before an external review",
+          "level": "unit",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": ["test/pipeline/handlers/measure.test.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor.",
+          "covers": ["job:run.measure"]
+        },
+        {
           "item": "Merge gate and merge handler",
           "level": "unit",
           "wired": "no",
@@ -954,7 +963,7 @@
             "test/pipeline/handlers/resolveConflict.test.ts",
             "test/cli/compose/checkouts.test.ts"
           ],
-          "limits": "Tested with a scripted agent and in-memory fakes, and the checkout with real git against a local repository; no real agent has resolved a conflict. The loop governor refuses every resolution until a limit on repeated attempts exists, and nothing stores the tries the handler reports. No command that regenerates a lockfile is composed, so a conflicted lockfile needs a person. The worker composes neither the merge gate nor the push policy.",
+          "limits": "Tested with a scripted agent and in-memory fakes, and the checkout with real git against a local repository; no real agent has resolved a conflict. No command that regenerates a lockfile is composed, so a conflicted lockfile needs a person. The worker composes neither the merge gate nor the push policy.",
           "covers": ["job:run.resolve-conflict"]
         },
         {
@@ -1111,9 +1120,10 @@
             "test/pipeline/limits/progress.test.ts",
             "test/pipeline/limits/governor.test.ts",
             "test/pipeline/limits/storeGovernor.test.ts",
+            "test/cli/compose/governor.dbtest.ts",
             "test/core/workLog.dbtest.ts"
           ],
-          "limits": "Tested on invented figures and in-memory stores. `storeGovernor` builds the governor's state from the stores, but the worker still runs with `unavailableGovernor`, which starts no round. `measurePullRequest` was tested with real `git` against a local repository and a fake code host; no pull request on a real code host has been measured or stopped. Nothing feeds the two fixer limits (`fix.max_changed_lines_per_round`, `fix.max_growth`), so they cannot trip. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
+          "limits": "Tested on invented figures and in-memory stores, and as composed (`composeLoopGovernor`) over Postgres and real `git` with a fake code host. The worker still runs with `unavailableGovernor`, which starts no round. `measurePullRequest` was tested with real `git` against a local repository and a fake code host; no pull request on a real code host has been measured or stopped. Nothing feeds the two fixer limits (`fix.max_changed_lines_per_round`, `fix.max_growth`), so they cannot trip. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
         }
       ]
     },

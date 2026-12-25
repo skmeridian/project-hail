@@ -11,9 +11,11 @@ import {
   RESOLVE_ENDED_EFFECT,
 } from "../../../src/pipeline/handlers/resolveConflict.js";
 import { conflictExcerpt } from "../../../src/pipeline/handlers/resolvePrompt.js";
+import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { UPDATE_PUSH_EFFECT } from "../../../src/pipeline/handlers/syncPush.js";
 import { CLEAN_UPDATE_STEP } from "../../../src/pipeline/limits/roundSteps.js";
 import { answer, fails, fakeRunner } from "./agentFakes.js";
+import type { ScriptedStep } from "./agentFakes.js";
 import { followUpKinds, notices, THREAD, world } from "./support.js";
 import type { World, WorldOptions } from "./support.js";
 
@@ -21,7 +23,7 @@ const BASE = "b".repeat(40);
 const CLEAN = "e".repeat(40);
 const RESOLVED = "f".repeat(40);
 const FILE = { path: "src/widgets/a.ts" };
-const TRY = { ordinal: 1, extra: false };
+const TRY = { ordinal: 1, extension: null };
 const settled = answer(() => ({ resolved: true, summary: "kept both", files: [] }));
 
 /** A world whose pull request conflicts with its base. */
@@ -279,7 +281,7 @@ test("one repair turn is allowed for an answer that cannot be read", async () =>
   assert.deepEqual(counted(w), ["started", "settled"]);
 });
 
-test("a try is counted before the model starts, and nothing gives it back", async (t) => {
+test("a try is counted before the model starts, and only a model that never started gives it back", async (t) => {
   await t.test("seen from inside the run", async () => {
     const w = conflicting();
     w.agents.script((runner, request) => {
@@ -289,12 +291,61 @@ test("a try is counted before the model starts, and nothing gives it back", asyn
     await run(w);
     assert.equal(w.agents.calls.length, 1);
   });
-  await t.test("the provider is overloaded", async () => {
+  /** A failure of which the runner says that the model never started. */
+  const refused =
+    (kind: "capacity" | "usage-exhausted"): ScriptedStep =>
+    async (runner, request) => ({
+      ...(await fails(kind)(runner, request)),
+      neverStarted: true,
+    });
+  await t.test("the provider refused before any output", async () => {
+    const w = conflicting();
+    const from = w.head();
+    w.agents.script(refused("capacity"));
+    await assert.rejects(run(w), TransientError);
+    assert.deepEqual(w.sync.counted.slice(1), [
+      {
+        ...{ was: "returned", threadKey: THREAD, headSha: from, baseSha: BASE },
+        conflictTry: TRY,
+      },
+    ]);
+    assert.equal(w.sync.released, 1);
+  });
+  await t.test("the provider is overloaded, and the model may have started", async () => {
     const w = conflicting();
     w.agents.script(fails("capacity"));
     await assert.rejects(run(w), TransientError);
     assert.deepEqual(counted(w), ["started"]);
-    assert.equal(w.sync.released, 1);
+  });
+  await t.test("the run itself broke off", async () => {
+    const w = conflicting();
+    w.agents.script(() => {
+      throw new Error("the worker lost the process");
+    });
+    await assert.rejects(run(w), /lost the process/u);
+    assert.deepEqual(counted(w), ["started"]);
+  });
+  const two = {
+    ...{ runners: [fakeRunner("alpha"), fakeRunner("beta")] },
+    ...{ roleRunners: ["alpha"], failover: ["beta"] },
+  };
+  await t.test("one of two agents may have started", async () => {
+    for (const steps of [
+      [refused("usage-exhausted"), fails("capacity")],
+      [fails("usage-exhausted"), refused("capacity")],
+    ]) {
+      const w = conflicting(two);
+      w.agents.script(...steps);
+      await assert.rejects(run(w), TransientError);
+      assert.equal(w.agents.calls.length, 2);
+      assert.deepEqual(counted(w), ["started"]);
+    }
+  });
+  await t.test("neither of two agents started", async () => {
+    const w = conflicting(two);
+    w.agents.script(refused("usage-exhausted"), refused("capacity"));
+    await assert.rejects(run(w), TransientError);
+    assert.deepEqual(counted(w), ["started", "returned"]);
   });
   await t.test("no try can be counted: no model starts", async () => {
     const w = conflicting();
@@ -302,7 +353,88 @@ test("a try is counted before the model starts, and nothing gives it back", asyn
     await assert.rejects(run(w), /not there/u);
     assert.equal(w.agents.calls.length, 0);
     assert.deepEqual(pushes(w), []);
+    // The run that was made ready holds no budget.
+    assert.equal(w.budget.released.length, 1);
   });
+});
+
+test("the files are counted under both names, with the pull request the code host names", async () => {
+  const w = conflicting();
+  const other = w.host.addPr({ state: "merged" });
+  const [known = "", unknown] = [other.mergeCommit, "7".repeat(40)];
+  const file = (path: string, more = {}) => ({ path, text: "ours or theirs\n", ...more });
+  w.sync.conflict = {
+    ...w.sync.conflict,
+    files: [
+      file("src/new.ts", { renamedFrom: "src/old.ts", broughtBy: known }),
+      file("src/b.ts", { broughtBy: known }),
+      file("src/c.ts", { broughtBy: unknown }),
+      file("src/d.ts"),
+    ],
+  };
+  w.agents.script(answer(() => ({ resolved: false, summary: "no", reason: "no", files: [] })));
+  const outcome = await run(w);
+  const otherPr = other.ref.number;
+  assert.deepEqual(w.governor.questions[0]?.conflictFiles, [
+    { path: "src/new.ts", renamedFrom: "src/old.ts", otherPr },
+    { path: "src/b.ts", otherPr },
+    { path: "src/c.ts" },
+    { path: "src/d.ts" },
+  ]);
+  const named = new RegExp(`came in with pull request ${String(otherPr)}\\.`, "u");
+  assert.match(noticeText(outcome), named);
+  // A duplicate names it too.
+  assert.match(noticeText(await run(w)), named);
+});
+
+test("a code host that cannot name the pull request holds nothing up", async (t) => {
+  const conflict = (w: World): void => {
+    const file = { path: "src/a.ts", text: "ours or theirs\n", broughtBy: "7".repeat(40) };
+    w.sync.conflict = { ...w.sync.conflict, files: [file] };
+    w.agents.script(settled);
+  };
+  await t.test("the read fails", async () => {
+    const w = conflicting();
+    conflict(w);
+    w.host.fail("prs.mergedWith", "transient");
+    assert.equal((await run(w)).reason, "branch-updated");
+    assert.deepEqual(w.governor.questions[0]?.conflictFiles, [{ path: "src/a.ts" }]);
+  });
+  await t.test("it has no such read", async () => {
+    const w = conflicting();
+    conflict(w);
+    Object.assign(w.host.prs, { mergedWith: undefined });
+    assert.equal((await run(w)).reason, "branch-updated");
+    assert.deepEqual(w.governor.questions[0]?.conflictFiles, [{ path: "src/a.ts" }]);
+  });
+});
+
+test("a second conflict in a file is said with the next review, and stops nothing", async () => {
+  // The agent that resolved the conflict does not review it.
+  const runners = [fakeRunner("alpha"), fakeRunner("beta")];
+  const w = conflicting({ runners, failover: ["beta"] });
+  const repeated = [{ path: "src/a.ts", otherPr: 12 }];
+  w.governor.next = { action: "continue", conflictTry: TRY, repeated };
+  w.agents.script(settled);
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "branch-updated");
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"]);
+  assert.equal(w.host.peekComments({ kind: "pr", ...w.pr }).length, 0);
+
+  w.governor.next = { action: "continue" };
+  w.agents.script(
+    answer(() => ({ verdict: "pass", head: RESOLVED, summary: "Fine.", findings: [] })),
+  );
+  const reviewed = await createReviewHandler(w.deps)(
+    w.context("run.internal-review", { headSha: RESOLVED }),
+  );
+  assert.equal(reviewed.reason, "review-pass");
+  const [comment, ...more] = w.host.peekComments({ kind: "pr", ...w.pr });
+  assert.deepEqual(more, []);
+  assert.match(
+    comment?.body ?? "",
+    /Conflicted before in this pull request: "src\/a\.ts" \(with pull request 12\)/u,
+  );
 });
 
 test("a stacked pull request is left to a person before anything is spent", async () => {

@@ -8,11 +8,12 @@ import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
 import { baseTipOf, ignore, isOutcome } from "./common.js";
+import type { StagePolicy } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { postOnce } from "./post.js";
-import { loopStepOf, stepJob, updateFacts } from "./stages.js";
+import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
@@ -195,7 +196,7 @@ interface ActOn {
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
   readonly canMerge: boolean;
   readonly retryTag: string;
-  readonly stages: { readonly internal: string; readonly external: string };
+  readonly stages: StagePolicy;
   /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
 }
@@ -287,9 +288,11 @@ async function act(
           }),
         );
       }
+      let unmeasured: boolean | undefined;
       if (step !== null) {
         const base = step === "update" ? { baseSha: await on.baseTip(), ...updateFacts(to) } : {};
-        const loop = await deps.loopGovernor({ threadKey, headSha: head, step, ...base });
+        const planned = { threadKey, headSha: head, step, planning: true } as const;
+        const loop = await deps.loopGovernor({ ...planned, ...base });
         if (loop.action === "park" && loop.until > deps.clock.now()) {
           await park(loop.reason, loop.until);
           return done(`parked by the loop governor: ${loop.reason}`);
@@ -299,9 +302,11 @@ async function act(
             roundBrakeNotice(on, loop.reason, loop.detail, limitNoticeKind(loop.action)),
           );
         }
+        unmeasured = loop.unmeasured;
       }
-      const next = stepJob(to, threadKey, head);
-      return done(`routed to ${to}: ${blocker.reason}`, [
+      const kind = skipMeasured(entryOf(to, on.stages), unmeasured);
+      const next = stepJob(kind, threadKey, head);
+      return done(`routed to ${kind}: ${blocker.reason}`, [
         { ...next, payload: { ...next.payload, reason: blocker.reason } },
       ]);
     }
