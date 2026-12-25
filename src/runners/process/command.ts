@@ -1,12 +1,15 @@
 import path from "node:path";
 
-/** The file-system reads command resolution needs. Injected so the Windows rules are testable anywhere. */
-export interface CommandFs {
-  /** True when the path is an existing regular file. */
-  isFile(file: string): boolean;
-  /** The file's text, or null when it cannot be read. */
-  readText(file: string): string | null;
-}
+import {
+  envValue,
+  findOnPosixPath,
+  findOnWindowsPath,
+  isFullDirectory,
+} from "../../util/programPath.js";
+import type { CommandFs } from "../../util/programPath.js";
+
+export { findOnPosixPath, findOnWindowsPath, isFullDirectory };
+export type { CommandFs };
 
 /** How a command will actually be started. */
 export type CommandResolution =
@@ -32,7 +35,6 @@ export interface CommandInput {
 }
 
 const win = path.win32;
-const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 const BATCH_EXTENSIONS = new Set([".cmd", ".bat"]);
 const POWERSHELL_ARGS = [
   "-NoLogo",
@@ -46,84 +48,9 @@ const POWERSHELL_ARGS = [
 /** Characters `cmd.exe` gives a meaning to; each is neutralised with a caret. */
 const CMD_META = /([()\][%!^"`<>&|;, *?])/gu;
 
-/** Reads an environment variable the way Windows does: names are case-insensitive. */
-function envValue(env: Readonly<Record<string, string>>, name: string): string | undefined {
-  const wanted = name.toLowerCase();
-  for (const [key, value] of Object.entries(env)) {
-    if (key.toLowerCase() === wanted) return value;
-  }
-  return undefined;
-}
-
-/**
- * True for a path that means the same place whatever the working directory
- * and the current drive are. On Windows that needs a drive letter or a UNC
- * root: `\dir` counts as absolute for the path library but is still relative
- * to the current drive, which a child can choose.
- */
-export function isFullDirectory(dir: string, windows: boolean): boolean {
-  if (!windows) return path.posix.isAbsolute(dir);
-  return /^[A-Za-z]:[\\/]/u.test(dir) || /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+/u.test(dir);
-}
-
 /** A command that could not be found, worded like the operating system's own error. */
 function notFound(command: string): CommandResolution {
   return { ok: false, error: `spawn ${command} ENOENT` };
-}
-
-/**
- * Finds the file a bare command name refers to on a POSIX system, using the
- * child's PATH. Only absolute PATH entries are searched: an empty or relative
- * entry would mean "the working directory", which is the workspace.
- */
-export function findOnPosixPath(
-  command: string,
-  env: Readonly<Record<string, string>>,
-  fs: CommandFs,
-): string | null {
-  for (const directory of (env["PATH"] ?? "").split(":")) {
-    if (!isFullDirectory(directory, false)) continue;
-    const candidate = path.posix.join(directory, command);
-    if (fs.isFile(candidate)) return candidate;
-  }
-  return null;
-}
-
-/**
- * Finds the file a command name refers to on Windows, using the child's PATH
- * and PATHEXT. The working directory is deliberately not searched for a bare
- * name, and PATH entries that are not absolute are skipped (they would be
- * read relative to the working directory), so a file planted in a workspace
- * can never shadow a real tool.
- */
-export function findOnWindowsPath(
-  command: string,
-  cwd: string,
-  env: Readonly<Record<string, string>>,
-  fs: CommandFs,
-): string | null {
-  const extensions = (envValue(env, "PATHEXT") ?? DEFAULT_PATHEXT)
-    .split(";")
-    .map((ext) => ext.trim().toLowerCase())
-    .filter((ext) => ext.startsWith("."));
-  if (!extensions.includes(".ps1")) extensions.push(".ps1");
-
-  const hasDirectory = /[\\/]/u.test(command) || win.isAbsolute(command);
-  const directories = hasDirectory
-    ? [""]
-    : (envValue(env, "PATH") ?? "")
-        .split(";")
-        .map((dir) => dir.trim().replace(/^"(.*)"$/u, "$1"))
-        .filter((dir) => isFullDirectory(dir, true));
-
-  for (const directory of directories) {
-    const base = hasDirectory ? win.resolve(cwd, command) : win.join(directory, command);
-    if (extensions.includes(win.extname(base).toLowerCase()) && fs.isFile(base)) return base;
-    for (const ext of extensions) {
-      if (fs.isFile(base + ext)) return base + ext;
-    }
-  }
-  return null;
 }
 
 /** A file under the child's `SystemRoot\\System32`, or null when it is not there. */
