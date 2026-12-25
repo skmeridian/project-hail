@@ -1,0 +1,13 @@
+{
+  "item": "Runner registry, role assignment and runner breakers",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/runners/adapters/registry.test.ts",
+    "test/runners/assignment/assignment.test.ts",
+    "test/runners/assignment/breakers.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "`hail worker --capabilities agent` builds the registry from the configuration."
+}

@@ -1,0 +1,9 @@
+{
+  "item": "`vault` (HashiCorp Vault, KV version 2)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/secrets.md", "test/secrets/providers/vault.test.ts"],
+  "limits": "Experimental. A stubbed `fetch`; never read from a real Vault.",
+  "covers": ["secrets:vault.ts", "secrets:http.ts"]
+}

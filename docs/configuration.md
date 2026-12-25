@@ -369,6 +369,10 @@ How long finished rows are kept in the database. All are durations.
 | `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                                 |
 | `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                        |
 
+**A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read.
+
+**A worker that keeps renewing its claim while its work hangs** is not replaced by this. What a job waits for ends by itself: an agent by its `idle_timeout` and `timeout`, a configured command by its `timeout`, git after 5 minutes (20 for a fetch or push), a request to the code host when it gets no answer for 5 minutes. For a hang anywhere else, restart the worker; the job is then taken back after `lease`. Hail does not take back a job only because it is quiet: a long command that prints nothing would run twice.
+
 ## `reconcile`
 
 | Key        | Default | Meaning                                                                    |
@@ -440,11 +444,11 @@ An event for a repository that is not listed under `repos`, or is listed but not
 
 A map from a repository's path on its forge (`owner/name`, a nested `group/sub/project`, `org/project/repo`) to its entry. At least one is required. **Hail acts only on repositories listed here.**
 
-| Key       | Default         | Meaning                                                                                                                                                                       |
-| --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                  |
-| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                            |
-| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge. `off`: ignore the repository without deleting the entry. |
+| Key       | Default         | Meaning                                                                                                                                                                                                                                                                                                                                 |
+| --------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                                                                                                                                                                            |
+| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                                                                                                                                                                                      |
+| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge, except to take its own entry out of a merge queue. `off`: ignore the repository without deleting the entry. In `queue` mode set `shadow` first and `off` later, see [the merge queue](merging.md#the-merge-queue). |
 
 Every section listed under `defaults` below may also appear in a repository entry, where it overrides the default for that repository:
 
@@ -756,6 +760,15 @@ rules:
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
+
+**Checking a fix before the push.** With `fix.verify_checks` on, Hail runs `setup` and then `commands`, in order, on the commit it is about to push. The first one that fails ends the run.
+
+- **A failed command:** nothing is pushed. The fixer gets the command's name and the end of its output (at most `failure_log_limit`) and corrects its commits. That is one more fix round, so the limits of the fix loop decide how often it happens (`limits.fix.max_rounds_per_head`, by default 2 rounds at one commit, so one correction). At the limit Hail stops with one notice.
+- **A command that cannot start or runs into its `timeout`, or a failed `setup` command,** says nothing about the fix. Hail does not push, keeps the work and posts one notice.
+- In shadow mode the same checks run on a fix that is stored in place of a push. One that fails is corrected in the same way and is not stored.
+- **No `commands`:** nothing runs before the push. The worker prints a warning when it starts, and `hail config check` prints a note. Set `fix.verify_checks` to `false` to accept this without the warning.
+- The commands run in a clean copy of the commit (files only, without a `.git` directory), from its top directory, with the environment allowlist of the agents and no credentials. A command that needs the git history cannot be used here. The code they run is the pull request's, with the account of the worker and without a sandbox.
+- A check that already failed before the fix fails here too, and the fixer is asked to repair it. Configure commands that pass on the base branch.
 
 **Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven`.
 

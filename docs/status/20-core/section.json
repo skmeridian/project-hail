@@ -1,0 +1,4 @@
+{
+  "title": "Core engine",
+  "intro": "The durable parts. The Postgres stores listed as Integration-tested run against a real Postgres 17 in CI on Linux. A row marked wired is composed into `hail worker`, which runs in shadow mode only."
+}
