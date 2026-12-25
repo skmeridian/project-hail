@@ -66,6 +66,21 @@ Never commit real names, logins, e-mail addresses, tokens, private repository na
 
 `main` accepts changes only through pull requests with a green `ci` check.
 
+## Raising a verification level
+
+[docs/status.md](docs/status.md) says what is confirmed to work and on what evidence. It is generated from `docs/status.data.json`: edit the data, run `pnpm status:write`, and commit both files. `pnpm status:check` and `pnpm test` fail when they disagree, when a row links to a missing file, or when something new in the tree (a code-host adapter, a bundled runner adapter, a command, a job kind, a secrets provider, an exporter, an audit format, a deployment directory) has no row.
+
+A row's level is raised only in the pull request that adds the evidence, and the row must link to it:
+
+| To claim                   | You need                                                                                                                                                                                                                                                                               |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit-tested                | A test file under `test/` that fails without the code.                                                                                                                                                                                                                                 |
+| Integration-tested         | A test that CI runs against a real Postgres, a real `git` or a real child process, and the row's limits saying which operating systems run it.                                                                                                                                         |
+| Written from documentation | A page that names the documentation read and the date, and lists what was assumed where the documentation is silent.                                                                                                                                                                   |
+| Live-verified              | A dated record in the repository (the adapter's page under `docs/`, or a script plus its recorded result) of a run against the real system: which system and version, what was called, whether anything was written, and what was not exercised. The record follows the hygiene rules. |
+
+A live record contains no real names, logins, repository names, tokens or payloads: describe the run and its result, never paste its output. When in doubt, claim the lower level and say in the row what would raise it. Lower a level in the same way when evidence goes away.
+
 ## Decisions
 
 Architectural decisions are recorded in [docs/decisions/](docs/decisions/README.md). If your change alters one, add a new decision record that supersedes it in the same pull request.

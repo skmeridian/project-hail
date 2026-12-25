@@ -12,6 +12,22 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-24: Verification status page
+
+### Current state
+
+- [`docs/status.md`](../status.md) is now the one place that says what is confirmed to work and on what evidence. It is generated from `docs/status.data.json` (`pnpm status:write`, `pnpm status:check`), and `test/docs/status.test.ts` holds it to the tree: a forge directory, bundled runner adapter, command, job kind, secrets provider, observability source file, audit format or deploy directory without a row fails the test, and so does a row whose evidence file is missing.
+- The README's "What exists today" points there instead of repeating the detail.
+- This corrects the entry below in three places: a Postgres job store (`PgJobStore`) and a migration runner are on `main` and tested against a real Postgres; `hail config check` is a command; three adapters (GitLab, Gitea/Forgejo, Bitbucket Cloud) have a permission lookup and two (GitLab, Gitea/Forgejo) read who applied a label. Still true: no thread, effect, wait, verdict or hold store on Postgres; every job handler is a placeholder; no worker command.
+- No row is Live-verified. The tree holds no record of any run against a real code host, agent CLI, model endpoint, cloud secret store or monitoring backend.
+
+### Next steps
+
+- Update a row in the pull request that changes what it describes; raise a level only with the evidence ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#raising-a-verification-level)).
+- Pages that still contradict the tree and were left alone here: `docs/deployment.md` and the two serverless READMEs say the ingest function is not implemented (it is, as a library); `docs/deployment.md` says polling ingest is not implemented (it is, as a library); `test/README.md` says unit tests start no real process (several do); `src/observability/README.md` and `docs/roadmap.md` predate the job-queue migration.
+
+---
+
 ## 2026-12-24: Shared documents brought back in line with `main`
 
 About 85 pull requests merged in one day from parallel work that kept away from shared files, so the shared documents fell behind the tree. This entry is the current state; it replaces the "Current state" of every entry below.
