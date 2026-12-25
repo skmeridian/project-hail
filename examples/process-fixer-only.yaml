@@ -1,0 +1,68 @@
+# Project Hail: only the fixer runs. No review by an agent, and a person merges.
+#
+# Your checks and the person who merges are the only ones who look at the work,
+# so name the checks that must be green, and read each pull request yourself.
+#
+# All values are invented placeholders. Hail is pre-alpha: this file validates,
+# but the loop is not runnable yet. Every combination of stages is described in
+# docs/stages.md.
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    webhook:
+      secret: ${secret:webhook_secret}
+
+agents:
+  writer:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 8 }
+    - { scope: global, window: per_day, unit: agent_runs, limit: 60 }
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+  roles:
+    # No `review` role: with the internal review off, none is needed.
+    fix: { agents: [writer] }
+  # The four switches: internal review, external review, fixer, merge.
+  review:
+    internal: "off"
+    external: "off"
+  fix:
+    enabled: true
+    # A fix that deletes a test, or touches a protected path, is not pushed.
+    test_paths: ["test/**"]
+    protected_paths: [".github/**"]
+  merge:
+    mode: manual
+    ready_label: ready-to-merge
+  checks:
+    # Name what must be green, and which app must have reported it.
+    required:
+      - { name: build, source: example-ci }
+      - { name: test, source: example-ci }
+  security:
+    # The secret scan is on by default and needs no review stage.
+    risky_changes:
+      - { id: ci-config, paths: [".github/**"], action: require-approval }
+
+repos:
+  octo-org/widgets: {}
