@@ -9,6 +9,7 @@ import type { TickReport } from "../../core/tick.js";
 import type { ProcessedEventStore, TickTask } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import { PgPollCursorStore, createPollTask } from "../../pipeline/poll/index.js";
+import { createStateStores } from "../../pipeline/stores/index.js";
 import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
@@ -36,6 +37,8 @@ export function polledRepos(config: HailConfig): RepoRef[] {
  * hosts polling at once record each delivery once.
  */
 export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): TickTask {
+  // Polling only ingests, which needs no lease; any other write from here is refused.
+  const readOnly = ownershipWriteFence(() => null);
   return createPollTask({
     repos: () => polledRepos(config),
     sourceFor: (forgeId) => {
@@ -56,9 +59,10 @@ export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): Tic
       };
     },
     cursors: new PgPollCursorStore(db),
+    // The handlers write the opt-ins; from here they are only read, by the same rule for shadow mode.
+    optIns: createStateStores(db, forges, readOnly).optIns,
     jobs: new PgJobStore(db, {
-      // Polling only ingests, which needs no lease; any other enqueue from here is refused.
-      fence: ownershipWriteFence(() => null),
+      fence: readOnly,
       onExhausted: exhaustedNotice,
       maxAttempts: config.jobs.max_attempts,
     }),
