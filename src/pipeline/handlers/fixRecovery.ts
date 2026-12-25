@@ -9,6 +9,7 @@
 import { z } from "zod";
 
 import type { HandlerContext, JsonObject } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import type { Scope } from "./common.js";
 import { isDone, markDone } from "./effect.js";
@@ -21,7 +22,11 @@ import {
   postFixSummary,
   renderFixSummary,
 } from "./fixAfter.js";
+import type { HandlerDeps } from "./deps.js";
+import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
+import { readConsentOrRetry } from "./post.js";
+import { stepSettingsOf } from "./shared.js";
 
 /** The record of a round's answer, keyed by the head the round pushes. */
 export const FIX_ANSWER_EFFECT = "fix-answer";
@@ -89,6 +94,45 @@ export function keepAnswer(
   return markDone(deps.kit, scope, { threadKey, kind: FIX_ANSWER_EFFECT, key: head, head }, detail);
 }
 
+/** True when a round of Hail's pushed `head` and its summary, which is written last, is missing. */
+async function isLost(
+  kit: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  head: string,
+): Promise<boolean> {
+  const key = { threadKey, key: head, head };
+  if (!(await isDone(kit, scope, { ...key, kind: FIX_ANSWER_EFFECT }))) return false;
+  return !(await isDone(kit, scope, { ...key, kind: FIX_POST_EFFECT }));
+}
+
+/**
+ * {@link finishLostRound} for a stage that is no agent step (the external
+ * review, the gate) and so has read neither consent nor the agent settings.
+ * Without a fixer's or a reviewer's job at the head, this is the only one
+ * that can post the answer before the merge.
+ *
+ * Invariant: consent is read here, and without it nothing is posted. The
+ * stage itself is not stopped: it makes its own checks.
+ */
+export async function finishLostRoundAtStage(
+  kit: HandlerDeps,
+  ctx: HandlerContext,
+  scope: Scope,
+  pull: PullRequest,
+): Promise<void> {
+  const { threadKey } = ctx.job;
+  const head = pull.headSha;
+  if (!(await isLost(kit, scope, threadKey, head))) return;
+  const deps = agentStepDeps(kit);
+  const settings = stepSettingsOf(deps, scope);
+  if (settings === null || !(await readConsentOrRetry(kit, scope.pr)).granted) return;
+  await finishLostRound(deps, {
+    ...{ ctx, scope, threadKey, head, settings },
+    specLines: async () => (await deps.instructionsFor(pull)).specLines,
+  });
+}
+
 /**
  * Posts what a round that pushed `head` did not get to post: its thread
  * replies and its summary. Does nothing when no round of Hail's pushed this
@@ -116,9 +160,7 @@ export async function finishLostRound(
   },
 ): Promise<void> {
   const { ctx, scope, threadKey, head, settings } = at;
-  const key = { threadKey, key: head, head };
-  if (!(await isDone(deps.kit, scope, { ...key, kind: FIX_ANSWER_EFFECT }))) return;
-  if (await isDone(deps.kit, scope, { ...key, kind: FIX_POST_EFFECT })) return;
+  if (!(await isLost(deps.kit, scope, threadKey, head))) return;
   const fix = deps.fixSettingsFor(scope.repo);
   if (fix === null) return;
   const row = await deps.kit.effects.get(threadKey, FIX_ANSWER_EFFECT, head);

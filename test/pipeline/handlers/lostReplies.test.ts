@@ -4,8 +4,13 @@ import { test } from "node:test";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
+import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
-import { answer, fakeRunner, THREAD, world } from "./support.js";
+import { openStage } from "../../../src/pipeline/handlers/stageKit.js";
+import type { StageDeps } from "../../../src/pipeline/handlers/stageKit.js";
+import { createNativeReviewReviewer } from "../../../src/reviewers/nativeReview.js";
+import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
+import { answer, fakeRunner, followUpKinds, THREAD, world } from "./support.js";
 import type { World } from "./support.js";
 
 const COMMIT = "c".repeat(40);
@@ -104,6 +109,74 @@ test("a reply that arrived before the crash is found by its marker and not repea
   w.effects.seed(THREAD, "thread-reply", `${head}:${first}`, "attempted", head);
   await fix(w);
   assert.deepEqual(replies(w), [1, 1]);
+});
+
+const READER = { login: "second-reader", id: "5150" };
+
+/** External review only: one thread of the reviewer, a fix that answers it, and a crash after the push. */
+async function crashedExternalOnly() {
+  const w = world({ stages: { internal: "off", external: "required" } });
+  const thread = w.host.addThread(w.pr, { author: READER });
+  await w.verdicts.record({
+    ...{ threadKey: THREAD, headSha: w.head(), source: "second-reader", verdict: "changes" },
+    ...{ cycle: 0, detail: { findings: [{ source: "thread", id: thread.id }] } },
+  });
+  w.agents.script(
+    answer((request) => ({
+      ...{ summary: "Fixed.", startHead: request.headSha, commits: [COMMIT], evidence: [] },
+      dispositions: [{ finding: thread.id, kind: "fixed", sha: COMMIT }],
+      threadReplies: [{ threadId: thread.id, body: "Done.", resolves: true }],
+    })),
+  );
+  w.fixCheckouts.onPushed = (head) => {
+    w.host.pushHead(w.pr, head);
+    throw new Error("the worker was killed");
+  };
+  await assert.rejects(fix(w), /killed/u);
+  assert.deepEqual(replies(w), [0]);
+  return w;
+}
+
+test("external review only: the approval finds the lost replies posted, once, before the merge", async () => {
+  const w = await crashedExternalOnly();
+  const reviewer = createNativeReviewReviewer({
+    ...{ kind: "native-review", id: "second-reader", unresolvedThreads: false },
+    users: [{ ...READER, bot: false }],
+    policy: {
+      ...{ maxSummonsPerHead: 1, silenceMinutes: 0, summonIdentity: "bot" },
+      ...{ autoReviewsOnPush: true, allowTimeBoundApproval: false },
+    },
+  });
+  w.host.addReview(w.pr, { author: READER, state: "approved", commit: w.head() });
+  const stage: StageDeps = {
+    ...w.deps,
+    verdicts: w.verdicts,
+    externalReview: () => ({
+      chain: { mode: "all", reviewers: [reviewer.id] },
+      reviewers: createReviewerRegistry([reviewer]),
+      waitMs: 60_000,
+    }),
+  };
+  const approved = await externalReviewHandler(stage)(w.context("run.external-review"));
+  assert.deepEqual(followUpKinds(approved), ["run.merge"]);
+  assert.deepEqual(replies(w), [1]);
+  assert.equal(summaries(w).length, 1);
+
+  await openStage(w.deps, w.context("run.merge"), "gate.skipped");
+  assert.deepEqual(replies(w), [1], "the gate does not repeat them");
+  assert.equal(summaries(w).length, 1);
+});
+
+test("the gate posts them when it is the first job at the head, and only with consent", async () => {
+  const w = await crashedExternalOnly();
+  await openStage(w.deps, w.context("run.merge"), "gate.skipped");
+  assert.deepEqual(replies(w), [1]);
+  assert.equal(summaries(w).length, 1);
+
+  const silent = await crashedExternalOnly();
+  silent.revokeConsent();
+  await openStage(silent.deps, silent.context("run.merge"), "gate.skipped");
+  assert.deepEqual([replies(silent), summaries(silent)], [[0], []]);
 });
 
 test("nothing is posted without consent", async () => {

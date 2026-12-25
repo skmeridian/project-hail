@@ -119,6 +119,19 @@ export interface StepEntry {
   readonly consent: ConsentDecision;
 }
 
+/** The agent settings of the repository joined with its stages, tags and markers; null when it has none. */
+export function stepSettingsOf(deps: AgentStepDeps, scope: Scope): AgentStepSettings | null {
+  const own = deps.settingsFor(scope.repo);
+  if (own === null) return null;
+  return {
+    ...own,
+    stages: { ...deps.kit.stages(scope.repo), advisoryFindings: own.advisoryFindings },
+    markerNamespace: scope.settings.markerNamespace,
+    commandTags: Object.values(scope.settings.tags),
+    retryTag: scope.settings.tags.retry,
+  };
+}
+
 /**
  * The checks every agent step makes before it reads anything else, or the
  * outcome that ends the job.
@@ -144,15 +157,10 @@ export async function enterStep(
   if (writeModeOf(scope.host, scope.repo) === "off") {
     return ignored("writes-off", "writes are off for this repository");
   }
-  const own = deps.settingsFor(scope.repo);
-  if (own === null) return ignored("repo-not-configured", "the repository has no agent settings");
-  const settings: AgentStepSettings = {
-    ...own,
-    stages: { ...deps.kit.stages(scope.repo), advisoryFindings: own.advisoryFindings },
-    markerNamespace: scope.settings.markerNamespace,
-    commandTags: Object.values(scope.settings.tags),
-    retryTag: scope.settings.tags.retry,
-  };
+  const settings = stepSettingsOf(deps, scope);
+  if (settings === null) {
+    return ignored("repo-not-configured", "the repository has no agent settings");
+  }
   return { scope, threadKey: ctx.job.threadKey, settings, consent };
 }
 
