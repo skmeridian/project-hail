@@ -49,12 +49,26 @@ export function forgesInUse(config: HailConfig): string[] {
   return [...used];
 }
 
+/** One credential source per use, each as narrow as the forge lets it be. */
+interface GitHubTokenSet {
+  readonly read: TokenProvider;
+  readonly write: TokenProvider;
+  /**
+   * For `git fetch`. Present only when the credential cannot write, which is
+   * what lets a shadowed repository be cloned; the write guard withholds any
+   * other. For an App that is how the token is minted; a `read_token` is
+   * read-only because the operator made it so.
+   */
+  readonly fetch?: TokenProvider;
+  readonly push: TokenProvider;
+}
+
 async function githubTokens(
   forgeId: string,
   forge: ForgeConfig,
   apiUrl: string,
   deps: ForgeDeps,
-): Promise<{ readonly read: TokenProvider; readonly write: TokenProvider }> {
+): Promise<GitHubTokenSet> {
   const { auth } = forge;
   const operator =
     forge.operator_token === undefined ? undefined : await deps.secrets.read(forge.operator_token);
@@ -70,7 +84,12 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
-    return { read: tokens.forUse("read"), write: tokens.forUse("write") };
+    return {
+      read: tokens.forUse("read"),
+      write: tokens.forUse("write"),
+      fetch: tokens.forUse("git-fetch"),
+      push: tokens.forUse("git-push"),
+    };
   }
   if (auth.type === "token") {
     const bot = await deps.secrets.read(auth.token);
@@ -80,18 +99,18 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
-    if (auth.read_token === undefined) return { read: tokens, write: tokens };
+    if (auth.read_token === undefined) {
+      return { read: tokens, write: tokens, push: tokens };
+    }
     // A separate read-only token: reads and clones never carry the credential that can write.
     const readOnly = await deps.secrets.read(auth.read_token);
-    return {
-      read: new GitHubPatTokens({
-        botToken: () => readOnly,
-        botTokenSetting: `forges.${forgeId}.auth.read_token`,
-        operatorTokenSetting: `forges.${forgeId}.operator_token`,
-        ...operatorToken,
-      }),
-      write: tokens,
-    };
+    const reader = new GitHubPatTokens({
+      botToken: () => readOnly,
+      botTokenSetting: `forges.${forgeId}.auth.read_token`,
+      operatorTokenSetting: `forges.${forgeId}.operator_token`,
+      ...operatorToken,
+    });
+    return { read: reader, write: tokens, fetch: reader, push: tokens };
   }
   throw new ComposeError(`forges.${forgeId}.auth.type must be app or token for a GitHub forge`);
 }
@@ -129,6 +148,8 @@ async function githubHost(
     transport: transport(tokens.write),
     readTransport: transport(tokens.read),
     tokens: tokens.read,
+    ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
+    pushTokens: tokens.push,
     webhookSecrets: [await deps.secrets.read(forge.webhook.secret)],
     selfLogins: forge.bot_login === undefined ? [] : [forge.bot_login],
     botAccount: forge.auth.type === "app" ? "app" : "user",

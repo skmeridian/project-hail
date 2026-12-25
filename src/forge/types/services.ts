@@ -181,6 +181,25 @@ export interface GitCredentials {
   readonly username: string;
   readonly password: string;
   readonly expiresAt?: Date;
+  /**
+   * `read`: the forge issued this credential WITHOUT write access to the
+   * repository; it cannot push. An adapter sets it only when that is a fact
+   * of how the token was minted, never as a promise about how it will be
+   * used. Absent: the credential may be able to push, and the write guard
+   * withholds it outside `live`.
+   */
+  readonly access?: "read";
+}
+
+/**
+ * Credentials the host may hand to `git push`. The `use` field only names the
+ * type; it proves nothing, since any object can carry it. What the push
+ * checks is that the write guard itself issued this very object for this
+ * repository (`isIssuedPushCredential`): a copy, a hand-made object and a
+ * fetch credential with the field added are all refused.
+ */
+export interface PushCredentials extends GitCredentials {
+  readonly use: "push";
 }
 
 /** Who the bot is on this forge, and credentials derived from that identity. */
@@ -190,8 +209,26 @@ export interface Identity {
   isSelf(login: string): boolean;
   /** True for accounts the forge knows to be automation. */
   isBotAccount(actor: Actor): boolean;
-  /** Short-lived where the forge supports it. Used only by the host; agents never receive these. */
-  gitCredentials(repo: RepoRef, as?: ForgeIdentity): Promise<GitCredentials>;
+  /**
+   * Credentials for reading with `git` (clone, fetch, ls-remote), or null
+   * when there are none to give: the remote is then used anonymously.
+   * Short-lived where the forge supports it. Used only by the host; agents
+   * never receive these. Never hand the result to a push: ask
+   * {@link Identity.pushCredentials}.
+   *
+   * Through the write guard, outside `live`, this answers null unless the
+   * credential is marked `access: "read"`: a shadowed or switched-off
+   * repository gets no token that could push, whoever ends up holding it.
+   */
+  gitCredentials(repo: RepoRef, as?: ForgeIdentity): Promise<GitCredentials | null>;
+  /**
+   * Credentials for `git push`. Obtaining them is a WRITE: the write guard
+   * hands out the real ones only while the repository is live, a stand-in in
+   * shadow and nothing when writes are off. An adapter whose forge issues one
+   * kind of token returns the same secret here as from `gitCredentials`; the
+   * guard then withholds both outside `live`.
+   */
+  pushCredentials(repo: RepoRef, as?: ForgeIdentity): Promise<PushCredentials>;
   /** Empty array when the forge reports no budget. */
   rateBudget(repo?: RepoRef): Promise<RateBudget[]>;
 }

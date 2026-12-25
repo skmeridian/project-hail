@@ -1,3 +1,4 @@
+import { assertSummonContext } from "./summonContext.js";
 import { currentChecks } from "../forge/types.js";
 import type { CheckConclusion } from "../forge/types.js";
 import { assertPolicy, ReviewerSpecError, timeOf, windowElapsed } from "./shared.js";
@@ -87,12 +88,10 @@ export function createStatusCheckReviewer(spec: StatusCheckSpec): ExternalReview
     id,
     policy,
     isMine: () => false,
-    summon(context) {
-      return Promise.resolve({
-        head: context.head,
-        attempt: context.attempt,
-        at: context.now.toISOString(),
-      });
+    // eslint-disable-next-line @typescript-eslint/require-await -- async so a refused context rejects
+    async summon(context) {
+      assertSummonContext(context);
+      return { head: context.head, attempt: context.attempt, at: context.now.toISOString() };
     },
     verdictAt,
     isSilent(activity, receipt, now) {

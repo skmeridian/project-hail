@@ -1,5 +1,18 @@
-import type { Actor, Comment, ForgeIdentity, Review, ReviewThread } from "../../src/forge/types.js";
+import type {
+  Actor,
+  CodeHost,
+  Comment,
+  ForgeIdentity,
+  PrRef,
+  Review,
+  ReviewThread,
+  Target,
+} from "../../src/forge/types.js";
+import { guardWrites } from "../../src/forge/writeGuard.js";
+import type { WriteMode } from "../../src/forge/writeGuard.js";
+import { createSummonContext } from "../../src/reviewers/summonContext.js";
 import type { ReviewerAccount } from "../../src/reviewers/shared.js";
+import { MemoryLogger } from "../fakes/logger.js";
 import type {
   PrActivity,
   ReviewerPolicy,
@@ -185,37 +198,78 @@ export function receipt(minute: number, attempt = 1, head: string = HEAD): Summo
   return { head, attempt, at: at(minute) };
 }
 
-/** A summon context that records what the reviewer asked the host to do. */
+/** What {@link recordingContext} varies besides the attempt and the own comments. */
+export interface RecordingOptions {
+  readonly head?: string;
+  /** The injected time of the summon. Defaults to minute 0. */
+  readonly now?: Date;
+  /** The stored record, to summon again over the same one. Defaults to a new one. */
+  readonly record?: MemorySummonRecord;
+  /** The id the forge answers a posted comment with; a function of the call number. */
+  readonly postedId?: (call: number) => string;
+  /** Replaces the read of Hail's own comments, to model a read that fails. */
+  readonly listOwnComments?: () => Promise<readonly Comment[]>;
+  /** The write mode of the guarded host behind the context. Defaults to `live`. */
+  readonly mode?: WriteMode;
+}
+
+/**
+ * A summon context that records what the reviewer asked the host to do. It
+ * is built the only way a reviewer accepts: by `createSummonContext` over a
+ * write-guarded host. The host here is a stub with just the two writes a
+ * summon can make.
+ */
 export function recordingContext(
   attempt = 1,
   own: readonly Comment[] = [],
+  options: RecordingOptions = {},
 ): {
   context: SummonContext;
   calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[];
   record: MemorySummonRecord;
+  log: MemoryLogger;
 } {
-  const record = new MemorySummonRecord();
+  const record = options.record ?? new MemorySummonRecord();
   const calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[] = [];
-  const context: SummonContext = {
+  const postedId = options.postedId ?? ((call: number): string => `posted-${String(call)}`);
+  const stub = {
+    kind: "fake",
+    forgeId: "main",
+    instance: "https://forge.example",
+    capabilities: {},
+    comments: {
+      post(_target: Target, body: string, as?: { as?: ForgeIdentity }): Promise<Comment> {
+        calls.push({
+          kind: "comment",
+          value: body,
+          ...(as?.as === undefined ? {} : { as: as.as }),
+        });
+        return Promise.resolve({
+          id: postedId(calls.length),
+          author: { login: "hail-bot[bot]" },
+          body,
+          createdAt: at(0),
+        });
+      },
+    },
+    reviews: {
+      requestReview(_pr: PrRef, logins: readonly string[]): Promise<void> {
+        calls.push({ kind: "request", value: logins.join(",") });
+        return Promise.resolve();
+      },
+    },
+  } as unknown as CodeHost;
+  const log = new MemoryLogger();
+  const host = guardWrites(stub, () => options.mode ?? "live", { log });
+  const context = createSummonContext(host, {
     pr: { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 },
-    head: HEAD,
+    head: options.head ?? HEAD,
     attempt,
-    now: new Date(at(0)),
+    now: options.now ?? new Date(at(0)),
     markerNamespace: "hail",
-    listOwnComments: () => Promise.resolve(own),
+    listOwnComments: options.listOwnComments ?? (() => Promise.resolve(own)),
     summonRecord: record,
-    postComment(body, options) {
-      calls.push({
-        kind: "comment",
-        value: body,
-        ...(options?.as === undefined ? {} : { as: options.as }),
-      });
-      return Promise.resolve({ id: `posted-${String(calls.length)}` });
-    },
-    requestReview(logins) {
-      calls.push({ kind: "request", value: logins.join(",") });
-      return Promise.resolve();
-    },
-  };
-  return { context, calls, record };
+    outbound: (body) => body,
+  });
+  return { context, calls, record, log };
 }
