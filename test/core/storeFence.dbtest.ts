@@ -26,6 +26,7 @@ import type { Queryable as UsageQueryable, TransactionalDb } from "../../src/cor
 import { createUsageLedger, exclusiveLedger } from "../../src/core/usageStore.js";
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
+import { PgShadowCommitStore } from "../../src/core/shadowCommits.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
@@ -57,6 +58,7 @@ const TABLES = [
   "command_consent",
   "verdict",
   "step_budget",
+  "shadow_commit",
   "conflict_try",
   "scan_result",
   "usage_ledger",
@@ -108,6 +110,7 @@ function stores(fence: WriteFence) {
     holds: new PgHoldStore(strict, { fence }),
     jobs: new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }),
     budget: new PgRetryBudgetStore(strict, { fence }),
+    shadowCommits: new PgShadowCommitStore(strict, { ...state, isShadow: () => true }),
     artifacts: createArtifactStore(rowsOf(strict), { fence }),
     usage: createBudgetLedger({
       rules: [],
@@ -269,6 +272,17 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "steps.spend": {
     write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
+  },
+  "shadowCommits.save": {
+    write: (s) =>
+      s.shadowCommits.save(
+        KEY,
+        {
+          ...{ headSha: "a".repeat(40), parentSha: "b".repeat(40), remoteSha: "b".repeat(40) },
+          bundle: new Uint8Array([1]),
+        },
+        PAST,
+      ),
   },
   "conflicts.started": { write: tried },
   "conflicts.settled": {

@@ -3,15 +3,22 @@ import { reviewStagesOf } from "../../config/reviewStages.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import { killSwitchOn } from "../../core/killSwitch.js";
-import type { Clock, RuntimeConfigStore } from "../../core/types.js";
+import type { Clock, Logger, RuntimeConfigStore } from "../../core/types.js";
 import { createUsageLedger } from "../../core/usageStore.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
-import type { CheckRun, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
+import type {
+  CheckRun,
+  ForgeRegistry,
+  PullRequest,
+  RepoRef,
+  RequiredChecks,
+} from "../../forge/types.js";
 import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
 import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
 import { DEFAULT_GATE_CONFIG } from "../../pipeline/gate/inputs.js";
 import type { ChecksInput } from "../../pipeline/gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
+import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
@@ -36,6 +43,9 @@ export interface GateStepInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   readonly clock: Clock;
+  readonly log: Logger;
+  /** Both scans of a pull request's head (`composeScans`). */
+  readonly scans: Pick<GateFactSources, "scans" | "runScans">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
 }
@@ -82,9 +92,46 @@ export function checksInputOf(
   repo: RepoConfig,
   pull: PullRequest,
   runs: Readable<readonly CheckRun[]>,
+  host: Readable<RequiredChecks> | null = null,
 ): ChecksInput {
-  const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs);
-  return { head, verdict, reason, ...(transient === true ? { transient } : {}) };
+  const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs, host);
+  const unread = host?.ok === true ? host.value.unread : null;
+  return {
+    ...{ head, verdict, reason },
+    ...(transient === true ? { transient } : {}),
+    ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
+  };
+}
+
+/**
+ * Reads what the code host requires for the base branch of a pull request,
+ * now. Null when the configuration says not to ask or the host cannot tell.
+ *
+ * Rules that could not be read are logged once per process, branch and set
+ * of rules (`checks.required_unread`). Forgetting that it was said only
+ * repeats the line.
+ */
+function hostRequirements(forges: ForgeRegistry, log: Logger) {
+  const said = new Set<string>();
+  return async (repo: RepoConfig, pull: PullRequest): Promise<Readable<RequiredChecks> | null> => {
+    const { checks } = forges.get(pull.ref.repo.forgeId);
+    if (!repo.checks.use_branch_protection || checks.requiredFor === undefined) return null;
+    const ask = checks.requiredFor.bind(checks);
+    const answer = await attempt(() => ask(pull.ref.repo, pull.baseBranch));
+    const unread = answer.ok ? answer.value.unread : null;
+    if (unread === null) return answer;
+    const fields = {
+      repo: repo.slug,
+      branch: pull.baseBranch,
+      unread: unread.parts.map((part) => part.rules),
+    };
+    const key = JSON.stringify([fields, unread.mayBypass]);
+    if (!said.has(key)) {
+      said.add(key);
+      log.event("checks.required_unread", { ...fields, mayBypass: unread.mayBypass ?? "unknown" });
+    }
+    return answer;
+  };
 }
 
 /**
@@ -117,13 +164,13 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  * - A fact is read now or reported as unreadable. A configured condition
  *   that is not composed (a policy plugin, a required rule, a risky-change
  *   approval) blocks with a notice that names the setting.
- * - No scanner is composed yet, so both scans are unreadable, never clean.
  * - A configured reviewer chain throws: null would mean "none is configured".
  * - A budget stops a merge only when it is exhausted and its policy ends in
  *   `stop`; one that pauses agents holds back agents only.
  */
 export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const { config, forges, db, clock } = input;
+  const requiredByHost = hostRequirements(forges, input.log);
   const listed = (repo: RepoRef): RepoConfig => {
     const found = configFor(config, repo.slug);
     if (found?.forge !== repo.forgeId) throw new GatePartUnavailableError("an unlisted repository");
@@ -136,11 +183,11 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     policies?.[`budget.${scope}` as keyof typeof policies]?.at(-1)?.do === "stop";
 
   const facts: GateFactSources = {
-    checks: (pull, runs) => Promise.resolve(checksInputOf(listed(pull.ref.repo), pull, runs)),
-    scans: (pull) => {
-      const unread = { head: pull.headSha, outcome: "unreadable" } as const;
-      return Promise.resolve({ secrets: unread, vulnerabilities: unread });
+    checks: async (pull, runs) => {
+      const repo = listed(pull.ref.repo);
+      return checksInputOf(repo, pull, runs, await requiredByHost(repo, pull));
     },
+    ...input.scans,
     budget: async (threadKey) => {
       const ref = prRefFromThreadKey(threadKey, forges.defaultForgeId);
       if (ref === null) throw new GatePartUnavailableError("budgets of an unreadable thread key");
