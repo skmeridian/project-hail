@@ -87,10 +87,12 @@ describe("composeCheckouts", () => {
   };
 
   /** A pull request on a branch of its own, and the request for a checkout of its head. */
-  const requestFor = async (): Promise<CheckoutRequest & { readonly branch: string }> => {
+  const requestFor = async (
+    more: Record<string, string> = {},
+  ): Promise<CheckoutRequest & { readonly branch: string }> => {
     const branch = `topic-${String((branchNo += 1))}`;
     await origin.branch(branch, "main");
-    const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n` }, "work");
+    const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n`, ...more }, "work");
     const pull: PullRequest = host.addPr({
       slug: "octo-org/widgets",
       headBranch: branch,
@@ -248,7 +250,8 @@ describe("composeCheckouts", () => {
 
   it("names a refused test helper and the test that imports it", async () => {
     const ports = await compose();
-    await withFix(ports, await requestFor(), async (checkout) => {
+    const request = await requestFor({ "src/route.js": "export const get = 0;\n" });
+    await withFix(ports, request, async (checkout) => {
       const files = {
         "src/route.js": "export const get = 1;\n",
         "test/route.test.js": 'import "../src/route.js";\n',
