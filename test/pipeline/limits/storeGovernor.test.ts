@@ -92,7 +92,7 @@ describe("storeGovernor", () => {
       assert.equal(await s.may(step, "h1"), `stop limit-${step}-max-rounds-per-head`);
       assert.equal(await s.may(step, "h2"), "continue");
       for (let i = perHead.max; i < perPr.max; i += 1) await s.spend(step, `g${String(i)}`);
-      assert.equal(await s.may(step, "h2"), `stop limit-${step}-max-rounds-per-pr`);
+      assert.equal(await s.may(step, "h2"), `park limit-${step}-max-rounds-per-pr`);
     }
   });
 
@@ -124,10 +124,10 @@ describe("storeGovernor", () => {
   });
 
   it("sees a finding come back when the fixer's claims are read", async () => {
-    const claims = { h1: [print("a")], h2: [print("a")] };
+    const claims = { h1: [print("a")], h2: [print("a")], h3: [print("a")] };
     const s = await setup({ fixClaims: () => Promise.resolve(claims) });
-    for (const head of ["h1", "h2", "h3"]) await s.review(head, found("a"));
-    assert.equal(await s.may("fix", "h3"), "park no-progress-repeated-finding");
+    for (const head of ["h1", "h2", "h3", "h4"]) await s.review(head, found("a"));
+    assert.equal(await s.may("fix", "h4"), "park no-progress-repeated-finding");
   });
 
   it("measures time from the recorded opt-in", async () => {
@@ -188,10 +188,10 @@ describe("storeGovernor", () => {
     });
 
     it("a size extension adds the configured limit once more, for every later head", async () => {
-      const s = await setup({ measure: () => Promise.resolve(sized(2900)) });
+      const s = await setup({ measure: () => Promise.resolve(sized(1900)) });
       s.grants.add(THREAD, "c1", "h1", START);
       assert.equal(await s.may("review", "h1"), "continue");
-      assert.equal(s.grants.rows[0]?.use?.amount, 1500);
+      assert.equal(s.grants.rows[0]?.use?.amount, 1000);
       assert.equal(await s.may("review", "h2"), "continue");
     });
 
