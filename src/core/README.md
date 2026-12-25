@@ -81,4 +81,16 @@ One Hail instance acts on a repository at a time, but an instance that lost its 
 - A `confirm` refused after its outward write was sent leaves the effect `attempted`; the new owner settles it by probing and does not send it again blind.
 - `takeExpired` sweeps thread by thread and leaves the waits of repositories another instance holds to that instance.
 
+The job queue is shared by all instances, so its fence is decided method by method:
+
+| Method                                                  | Protected by               | Why                                                                                                                                                                                                                                 |
+| ------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ingest`                                                | the delivery id            | Webhook ingest is stateless: any process may record what the code host said, and it holds no lease. It decides nothing; the job checks consent and ownership when it runs. A process that only ingests passes a fence that refuses. |
+| `claim`, `heartbeat`                                    | the job lease              | A claim is how an instance finds work. What the job then writes for a repository this instance does not hold is refused by the other stores.                                                                                        |
+| `finish`, `fail`, `requeue*`, with their follow-up jobs | the job lease              | They record how this claim ended. Refusing them after a takeover would leave the job claimed until it is reaped, and hold the thread up for the new owner. Each follow-up checks ownership again when it runs.                      |
+| `reap*`                                                 | staleness of the job lease | Shared maintenance. The holder may be an instance that no longer exists, and only a lease that went silent is taken.                                                                                                                |
+| `enqueue`, `enqueueAt`, `supersede`, `supersedeQueued`  | **the ownership fence**    | They act for a repository with no job lease behind them. A stale owner could start work, or end work the new owner queued.                                                                                                          |
+
+Two more stores have writes on each side. `PgRetryBudgetStore` is fenced, but the worker spends after the handler has ended, so its fence is over the leases the instance holds now; a fence that only passes inside a running handler would refuse every spend. In the preserved-work store `save` and `take` are fenced and `prune` is not, since it deletes by age alone.
+
 `test/core/storeFence.dbtest.ts` has one case for each write method. A new write method belongs in that list.
