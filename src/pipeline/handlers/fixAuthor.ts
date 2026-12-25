@@ -19,7 +19,7 @@ export const FIX_AUTHOR_EFFECT = "fix-author";
  */
 export function recordAuthors(
   deps: AgentStepDeps,
-  scope: Scope,
+  scope: Pick<Scope, "host" | "repo">,
   threadKey: string,
   head: string,
   runners: readonly string[],

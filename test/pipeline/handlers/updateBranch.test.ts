@@ -3,7 +3,9 @@ import { test } from "node:test";
 
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
+import { authorsOf, recordAuthors } from "../../../src/pipeline/handlers/fixAuthor.js";
 import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
+import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import { routeHandler } from "../../../src/pipeline/handlers/route.js";
 import {
   createUpdateBranchHandler,
@@ -215,6 +217,20 @@ test("a job that died right after its push is finished by the next attempt, once
       assert.deepEqual(pushes(w), ["push:send"]);
     });
   }
+});
+
+test("the agents that wrote the old head are the authors of the updated one", async () => {
+  const w = behind();
+  const deps = agentStepDeps(w.deps);
+  const scope = { host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo };
+  await recordAuthors(deps, scope, THREAD, w.head(), ["alpha", "beta"]);
+  await run(w);
+  assert.equal(w.head(), MERGED);
+  assert.deepEqual(await authorsOf(deps, THREAD, MERGED), ["alpha", "beta"]);
+
+  const byPerson = behind();
+  await run(byPerson);
+  assert.deepEqual(await authorsOf(agentStepDeps(byPerson.deps), THREAD, MERGED), []);
 });
 
 test("a duplicate job pushes nothing twice and counts nothing twice", async () => {

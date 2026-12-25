@@ -8,6 +8,7 @@ import { CLEAN_UPDATE_STEP } from "../limits/roundSteps.js";
 import { isOutcome, ownership, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, standingRow } from "./effect.js";
+import { authorsOf, recordAuthors } from "./fixAuthor.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { governRound, ownershipLost, stopNotice, stopWith } from "./shared.js";
@@ -47,6 +48,8 @@ const EVENT = "update.skipped";
  * - A verdict is bound to its commit, so the new head goes to the first
  *   enabled stage. The update is spent as clean: it costs a round only when
  *   that head is then reviewed, which the governor finds out by itself.
+ * - The agents that wrote the old head stay on record as authors of the new
+ *   one, so none of them reviews its own change after an update.
  * - A repeated job, and one that died after its push, push nothing twice and
  *   still carry the thread on.
  * - Shadow mode does all of it but the push, and ends the thread at this head.
@@ -249,6 +252,10 @@ async function pushMerge(
   const live = target.mode === "live";
   const detail = { from: headSha, base: merged.baseSha };
   const key = { threadKey, kind: UPDATE_PUSH_EFFECT, key: merged.head, head: merged.head };
+  // The merge adds nothing of its own: whoever wrote the head before it wrote this one, and may not review it.
+  const agent = agentStepDeps(kit);
+  const authors = await authorsOf(agent, threadKey, headSha);
+  if (authors.length > 0) await recordAuthors(agent, target, threadKey, merged.head, authors);
   await markDone(kit, target, key, detail);
   const push = await checkout.push(live ? "send" : "dry-run");
   ctx.log.event("update.push", { outcome: push.kind, ...detail });
