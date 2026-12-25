@@ -743,22 +743,22 @@ rules:
 
 ### `checks`
 
-| Key                     | Default       | Meaning                                                                                                                                      |
-| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
-| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
-| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. See [Checks](checks.md).                                   |
-| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
-| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
-| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
-| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                           |
-| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                 |
-| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check). |
-| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows. **No effect yet.**                                                    |
-| `publish.review`        | `hail/review` | The name of the check that shows the review state. **No effect yet.**                                                                        |
-| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                          |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                     |
-| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                    |
+| Key                     | Default       | Meaning                                                                                                                                                                        |
+| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                                                        |
+| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                                                    |
+| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. Required approvals and other rules about the merge hold either way. See [Checks](checks.md). |
+| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                                                         |
+| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                                                              |
+| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                                                           |
+| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                                                             |
+| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                                                   |
+| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check).                                   |
+| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows. **No effect yet.**                                                                                      |
+| `publish.review`        | `hail/review` | The name of the check that shows the review state. **No effect yet.**                                                                                                          |
+| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                                                            |
+| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                                                       |
+| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                                                      |
 
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 
