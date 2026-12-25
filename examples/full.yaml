@@ -261,7 +261,7 @@ defaults:
     # The forge's merge queue is not used here; `queue` would turn it on.
     mode: direct
     allow_emulated_head_guard: false
-    # Needed only to merge with both review stages off.
+    # Needed only to merge while no review stage is required.
     allow_unreviewed: false
     title_template: "{title} (#{number})"
     delete_branch: true
