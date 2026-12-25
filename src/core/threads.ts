@@ -265,13 +265,16 @@ export class PgThreadStore implements ThreadStoreExt {
   }
 
   async setClosed(threadKey: string, closed: boolean): Promise<void> {
-    await this.write(threadKey, (tx) =>
-      tx.query(
+    await this.write(threadKey, async (tx) => {
+      await tx.query(
         `UPDATE thread SET closed_at = CASE WHEN $2 THEN now() END, updated_at = now()
          WHERE thread_key = $1 AND (closed_at IS NOT NULL) <> $2::boolean`,
         [threadKey, closed],
-      ),
-    );
+      );
+      if (!closed) return;
+      // They hold content of the repository, and no round follows.
+      await tx.query("DELETE FROM shadow_commit WHERE thread_key = $1", [threadKey]);
+    });
   }
 
   /** Compare-and-set on the stored head; a replay after it applied reports true only if the head is still `headSha`. */

@@ -77,6 +77,12 @@ defaults:
       - { id: ci-config, paths: [".github/**"], action: require-approval }
   merge:
     mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # Start with one repository; take the next one out of `off` when this one runs well.
