@@ -114,7 +114,7 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
 
     it("enqueues on an idle thread only while nothing happened there since the caller looked", async () => {
       const { store } = await make();
-      const seen = async () => (await store.list({ threadKey: T1, limit: 1 }))[0]?.id ?? null;
+      const seen = async () => (await store.list({ threadKey: T1 })).map(({ id }) => id);
       const plan = job(T1, "pr.synchronize");
       const run = async (kind: JobKind): Promise<void> => {
         const claimed = await store.claim({ workerId: "host-a:1", includeKinds: [kind] });
@@ -133,7 +133,7 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       await run("pr.synchronize");
 
       const before = await seen();
-      assert.equal(await store.enqueueIfIdle(plan, null), false, "one the caller did not see");
+      assert.equal(await store.enqueueIfIdle(plan, []), false, "one the caller did not see");
       await store.enqueue(job(T1, "comment"));
       await run("comment");
       assert.equal(
@@ -141,6 +141,10 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
         false,
         "one was queued, claimed and finished in between",
       );
+      const [newest] = await seen();
+      assert.ok(newest);
+      // An older id can become visible after a newer one: it counts all the same.
+      assert.equal(await store.enqueueIfIdle(plan, [newest]), false, "an older one was not seen");
       assert.equal((await store.list({ threadKey: T1, states: ["queued"] })).length, 0);
       assert.equal(await store.enqueueIfIdle(plan, await seen()), true);
     });

@@ -64,11 +64,11 @@ const INSERT_JOB = `
 const MOVED_ON = `
   SELECT 1 FROM job
   WHERE thread_key = $1 AND id <> $2::bigint
-    AND (state IN ('queued', 'claimed') OR id > $3::bigint)
+    AND (state IN ('queued', 'claimed') OR id <> ALL($3::bigint[]))
   LIMIT 1`;
 
 /**
- * Inserts a job of a thread on which nothing happened since the job `seen`;
+ * Inserts a job of a thread on which nothing happened but the jobs `seen`;
  * see `JobStore.enqueueIfIdle`. Must run inside a transaction. The insert
  * comes first, because it waits for one with the same key that is under way
  * on another connection; the look at the thread then sees what that one did.
@@ -76,12 +76,12 @@ const MOVED_ON = `
 export async function insertIfIdle(
   tx: Queryable,
   job: NewJob,
-  seen: string | null,
+  seen: readonly string[],
   enqueueId: string,
 ): Promise<EnqueueResult | null> {
   const created = await insertJob(tx, job, undefined, enqueueId);
   if (created === null) return null;
-  const moved = await tx.query(MOVED_ON, [job.threadKey, created.jobId, seen ?? "0"]);
+  const moved = await tx.query(MOVED_ON, [job.threadKey, created.jobId, [...seen]]);
   if (moved.rowCount === 0) return created;
   await tx.query("DELETE FROM job WHERE id = $1::bigint", [created.jobId]);
   return null;

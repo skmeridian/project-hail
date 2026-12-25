@@ -262,10 +262,13 @@ describe("reconcile.repo", () => {
     assert.deepEqual(leftAlone(h), [[key, "handled"]]);
   });
 
-  it("plans nothing when a job came and went while it looked, and does not record a plan", async () => {
-    const { h, pr, key, look } = scene();
+  it("plans nothing when a job came and went while it looked, and does not count it as a plan", async () => {
+    const { h, pr, look, lose } = scene();
     const list = h.waits.list.bind(h.waits);
+    let reads = 0;
     h.waits.list = async (threadKey) => {
+      // The second read is the last one before the job is stored.
+      if ((reads += 1) !== 2) return list(threadKey);
       await h.store.enqueue(h.jobFor("comment", pr.ref));
       const job = await h.store.claim({ workerId: "host-b:1:g1", includeKinds: ["comment"] });
       assert.ok(job);
@@ -274,7 +277,23 @@ describe("reconcile.repo", () => {
     };
     assert.deepEqual((await look()).queued, []);
     assert.deepEqual(h.metrics, []);
-    assert.equal(await h.effects.get(key, RECONCILE_EFFECT, pr.headSha), null);
+    h.clock.advance(HOUR);
+    assert.deepEqual(kinds(await look()), ["pr.synchronize"], "the first plan, not a second loss");
+    await lose();
+    assert.deepEqual(kinds(await look()), ["run.notice"]);
+  });
+
+  it("a fault right after the job was stored leaves the plan on record, so the next loss is the second", async () => {
+    const { h, look, lose } = scene();
+    const store = h.store.enqueueIfIdle.bind(h.store);
+    h.store.enqueueIfIdle = async (job, seen) => {
+      await store(job, seen);
+      throw new Error("the connection went away");
+    };
+    await look();
+    h.store.enqueueIfIdle = store;
+    await lose();
+    assert.deepEqual(kinds(await look()), ["run.notice"]);
   });
 
   it("passes over a pull request it cannot read, and still plans the others", async () => {

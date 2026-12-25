@@ -105,12 +105,12 @@ export class MemoryJobStore implements JobStore {
     return this.settle(() => this.insert(job));
   }
 
-  enqueueIfIdle(job: NewJob, seen: string | null): Promise<boolean> {
+  enqueueIfIdle(job: NewJob, seen: readonly string[]): Promise<boolean> {
     return this.settle(() => {
       const moved = this.rows.some(
         ({ id, state, threadKey }) =>
           threadKey === job.threadKey &&
-          (state === "queued" || state === "claimed" || Number(id) > Number(seen ?? "0")),
+          (state === "queued" || state === "claimed" || !seen.includes(id)),
       );
       if (!moved) this.insert(job);
       return !moved;

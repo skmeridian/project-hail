@@ -10,7 +10,7 @@ import { formatDedupeKey } from "../../util/threadKey.js";
 import { TERMINAL_NOTICE_EFFECT, ignore, noticeJob, ownership, ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, recordFact, standingRow } from "./effect.js";
+import { describeEffect, isDone, recordFact, standingRow } from "./effect.js";
 import { finishedAt } from "./finished.js";
 import { holdsInForce } from "./holds.js";
 import type { HandlerFactory } from "./registry.js";
@@ -87,12 +87,15 @@ function lookAgain(threadKey: string, headSha: string): NewJob {
   };
 }
 
+/** The most jobs of one pull request that are read, which is the most a store returns at once. */
+const JOBS_READ = 1_000;
+
 /** What one read of the database says about a pull request at its head. */
 interface Standing {
   /** Null: nothing carries it, and nothing speaks against planning it. */
   readonly against: LeftAlone | null;
-  /** The newest job of the thread at that moment; what is planned must find no newer one. */
-  readonly newest: string | null;
+  /** All jobs of the thread at that moment; what is planned must find no other one. */
+  readonly seen: readonly string[];
 }
 
 /**
@@ -131,9 +134,11 @@ async function standingOf(
   const threadKey = threadKeyFor(pr.ref, deps.forges.defaultForgeId);
   const head = pr.headSha;
   // The jobs first: a step that ends in between has stored its wait or its notice before its job is gone.
-  const jobs = await deps.jobs.list({ threadKey, limit: 1_000 });
-  const newest = jobs[0]?.id ?? null;
-  const found = (against: LeftAlone | null): Standing => ({ against, newest });
+  const jobs = await deps.jobs.list({ threadKey, limit: JOBS_READ });
+  // What was not read cannot be told from a job that came meanwhile.
+  if (jobs.length >= JOBS_READ) throw new Error("the pull request has too many jobs to read");
+  const seen = jobs.map(({ id }) => id);
+  const found = (against: LeftAlone | null): Standing => ({ against, seen });
   const waits = await deps.waits.list(threadKey);
   const notice = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
   const terminal = await isDone(deps, scope, notice);
@@ -176,7 +181,10 @@ async function standingOf(
  *   stops and holds in the database after that, right before anything is
  *   written. The router reads consent and the stop once more.
  * - The job is stored only while no other one of the pull request is queued,
- *   running or newer than those that were read (`enqueueIfIdle`).
+ *   running or unknown to the read (`enqueueIfIdle`).
+ * - The plan is recorded before the job is stored, and taken back when the
+ *   job was refused. A crash between the two makes a later loss count as the
+ *   second one, never a second one as the first.
  * - A commit is planned once. When it is without work again after that, the
  *   loss is no accident: one notice says so. It informs and stops nothing, so
  *   an event of the pull request goes on as usual. A new commit, or a trusted
@@ -247,15 +255,20 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
     const key = { threadKey, kind: RECONCILE_EFFECT, key: head, head };
     const mine = { at: now.toISOString(), jobId: ctx.job.id };
     const row = await standingRow(deps, scope, key);
-    const { against, newest } = await standingOf(deps, scope, pr, settled);
+    const { against, seen } = await standingOf(deps, scope, pr, settled);
     if (against !== null) return against;
 
-    if (row === null || row.detail?.["jobId"] === ctx.job.id) {
+    const refused = row?.detail?.["refused"] === true;
+    if (row === null || refused || row.detail?.["jobId"] === ctx.job.id) {
       // The router's own first write. It also settles whose key this is after a rename.
       await deps.threads.ensure(threadKey, repo.slug, pr.ref.number, pr.ref.repo.id);
-      // Recorded only when it was stored: a plan that was not made is no first loss.
-      if (!(await deps.jobs.enqueueIfIdle(lookAgain(threadKey, head), newest))) return "carried";
       await recordFact(deps, scope, key, mine);
+      if (refused) await describeEffect(deps, scope, key, mine);
+      if (!(await deps.jobs.enqueueIfIdle(lookAgain(threadKey, head), seen))) {
+        // A plan that was not made is no first loss.
+        await describeEffect(deps, scope, key, { ...mine, refused: true });
+        return "carried";
+      }
       deps.metrics.inc("hail_reconcile_total", { result: "planned" });
       ctx.log.event(PLANNED_EVENT, { thread_key: threadKey, head });
       return "planned";

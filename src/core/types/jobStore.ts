@@ -154,13 +154,19 @@ export interface JobStore {
 
   /**
    * Enqueues a job only while nothing has happened on its thread since the
-   * caller looked: no job of the thread is queued or claimed, and none is
-   * newer than `seen`, the id of the newest one the caller read (null for
-   * none). Both are checked in the transaction that inserts, so a job that
-   * was queued, claimed and finished in between is noticed too.
+   * caller looked: no job of the thread is queued or claimed, and there is
+   * none but those in `seen`, the ids of all jobs of the thread that the
+   * caller read. Both are checked in the transaction that inserts, so a job
+   * that was queued, claimed and finished in between is noticed too. The ids
+   * are compared one by one, because neither an id nor a time of creation
+   * says in which order rows became visible.
+   *
+   * An event that is being stored at the same moment under another key is not
+   * seen. Then both jobs are queued, one after the other is claimed, and the
+   * second finds what the first did.
    * @returns false when it was refused; nothing is stored then.
    */
-  enqueueIfIdle(job: NewJob, seen: string | null): Promise<boolean>;
+  enqueueIfIdle(job: NewJob, seen: readonly string[]): Promise<boolean>;
 
   /** Like {@link enqueue}, claimable no earlier than `availableAt`. */
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult>;

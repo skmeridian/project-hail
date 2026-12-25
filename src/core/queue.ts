@@ -137,8 +137,8 @@ export class PgJobStore implements JobStoreExt {
     return this.upsert(job, undefined);
   }
 
-  async enqueueIfIdle(job: NewJob, seen: string | null): Promise<boolean> {
-    if (seen !== null && !isJobId(seen)) return false;
+  async enqueueIfIdle(job: NewJob, seen: readonly string[]): Promise<boolean> {
+    if (!seen.every(isJobId)) return false;
     const taken = await this.enqueueOnce(job, (tx, enqueueId) =>
       insertIfIdle(tx, job, seen, enqueueId),
     );
