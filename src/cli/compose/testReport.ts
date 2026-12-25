@@ -34,17 +34,25 @@ const attribute = (attributes: string, name: string): string => {
   return decode(found?.[1] ?? found?.[2] ?? "");
 };
 
-/** Comments, character data and processing instructions are matched so that a tag inside one is never read as a tag. */
+/**
+ * Comments, character data and processing instructions are matched so that a
+ * tag inside one is never read as a tag. One without an end goes on to the end
+ * of the text.
+ */
 const TOKEN =
-  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/gu;
+  /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\?[\s\S]*?(?:\?>|$)|<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/gu;
 
 function parseJunit(text: string): ReportedTest[] | null {
   const tests: ReportedTest[] = [];
   const open: { readonly tag: string; readonly name: string }[] = [];
   let sawSuite = false;
   let test: { path: string[]; outcome: ReportedTest["outcome"] } | null = null;
-  for (const [, closing, tag, attributes = "", empty] of text.matchAll(TOKEN)) {
-    if (tag === undefined) continue;
+  for (const [whole, closing, tag, attributes = "", empty] of text.matchAll(TOKEN)) {
+    if (tag === undefined) {
+      // Without its end, the report was cut short there.
+      if (!/(?:--|\]\]|\?)>$/u.test(whole.slice(-3))) return null;
+      continue;
+    }
     if (closing === "/") {
       if (open.pop()?.tag !== tag) return null;
       if (tag === "testcase" && test !== null) {
