@@ -9,7 +9,7 @@ import { answer, fakeRunner, world } from "./support.js";
 import type { World, WorldOptions } from "./support.js";
 
 const account = (whenBusy: AgentAccount["whenBusy"]): AgentAccount => ({
-  ...{ account: "name:team", maxRuns: 1, everyHost: true, whenBusy },
+  ...{ account: "name:team", maxRuns: 1, everyHost: true, leaseMs: 300_000, whenBusy },
 });
 const full = (whenBusy: AgentAccount["whenBusy"], more: WorldOptions = {}): World => {
   const w = world({
