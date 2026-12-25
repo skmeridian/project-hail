@@ -44,12 +44,13 @@ A forge permission or a membership that cannot be read grants nothing. What the 
 
 **On GitHub** (`forge_permission.enabled`, off by default):
 
-- Hail asks for the account's role in the repository, with the app's Metadata permission, which every app has.
+- Hail asks for the account's role in the repository, with the app's Metadata permission, which every app has. GitHub's answer already includes access that comes through a team or the organisation.
 - GitHub is asked by login, so the answer must name the same account id. Another id, or none, counts as "cannot be read".
 - A custom role counts as the permission it is built on: write or read, for example. Its name never gives more.
 - "Not found" is not "no access". GitHub says it for an unknown login and for a repository Hail cannot see, and it counts as "cannot be read".
 - A command whose author's role cannot be read is tried again a few times and then refused with that reason.
-- **Teams are not read.** That needs a permission on the whole organisation that Hail does not ask for, so `roles.<role>.teams` grants nothing on GitHub. List the people of a team by account id, or give the team a role in the repository and turn on `forge_permission.enabled`.
+- **Membership of a named team is not read.** That needs a permission on the whole organisation that Hail does not ask for, so `roles.<role>.teams` grants nothing on GitHub. Give the team a role in the repository and turn on `forge_permission.enabled`: its members then have that role in GitHub's answer. Or list the people by account id.
+- An older GitHub Enterprise Server whose answer has no `role_name` counts as "cannot be read", so nobody gets a role from it.
 
 A role from the forge lets an account command Hail and approve a merge. Whose pull requests Hail acts on, and who may opt one in, still comes only from the listed maintainers.
 
