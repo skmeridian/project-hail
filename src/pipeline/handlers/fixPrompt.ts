@@ -20,12 +20,21 @@ export interface FixPromptInput {
   readonly findings: readonly Finding[];
   /** The unresolved review threads, without the text of accounts that are not trusted. */
   readonly threads: readonly FixThread[];
+  /** The redacted output of the failing checks (`readCheckLogs`); empty when no check is handed on. */
+  readonly checkOutput: string;
   readonly instructions: TrustedInstructions;
   readonly settings: Pick<RoleSettings, "template" | "maxDataChars">;
   readonly nonce: string;
+  /** The lines the fix may change, added plus removed; null when the host has no number. */
+  readonly lineAllowance: number | null;
 }
 
 const MAX_THREADS = 30;
+
+/** The most of a prompt's data that the output of failing checks may take, in characters. */
+export function checkOutputRoom(maxDataChars: number): number {
+  return Math.floor(maxDataChars / 4);
+}
 
 function findingText(finding: Finding): string {
   const where = finding.file === undefined ? "" : ` ${finding.file}:${String(finding.line ?? 0)}`;
@@ -52,12 +61,13 @@ function threadText(thread: FixThread, findings: readonly Finding[]): string {
 /**
  * Renders the fixer's prompt.
  *
- * Invariants: the findings, threads, diff and title are untrusted (findings
- * are model output, threads are people's comments) and appear only as data
+ * Invariants: the findings, check output, threads, diff and title are
+ * untrusted (findings are model output, threads are people's comments, and
+ * whatever runs in a check can print anything) and appear only as data
  * blocks; of a comment by an account that is not trusted there is no text at
  * all (`readableThreads`); the findings come first so a tight budget cuts the diff, which the
  * fixer can read in its checkout, before it cuts what must be answered; the
- * starting commit is a host value; and the result nonce is always present.
+ * starting commit and the line allowance are host values; and the result nonce is always present.
  */
 export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
   const { pull, settings } = input;
@@ -67,6 +77,7 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     { kind: "findings", text: input.findings.map(findingText).join("\n\n") },
     { kind: "pr-title", text: pull.title, maxChars: 300 },
   ];
+  if (input.checkOutput !== "") data.push({ kind: "check-output", text: input.checkOutput });
   if (input.threads.length > 0) {
     data.push({
       kind: "threads",
@@ -83,7 +94,11 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     specLines: identifySpecLines(input.instructions.specLines),
     data,
     maxDataChars: settings.maxDataChars,
-    run: { head: input.headSha, startHead: input.headSha },
+    run: {
+      head: input.headSha,
+      startHead: input.headSha,
+      ...(input.lineAllowance === null ? {} : { maxChangedLines: String(input.lineAllowance) }),
+    },
     nonce: input.nonce,
     ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
   });

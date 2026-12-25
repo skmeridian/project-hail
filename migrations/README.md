@@ -17,6 +17,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `140`-`149` | Ingest: processed object versions, polling cursors           |
 | `150`-`159` | State of the job handlers, by mode                           |
 | `160`-`169` | Security scan results                                        |
+| `170`-`179` | Commits of shadow mode                                       |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
@@ -65,7 +66,10 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `152_command_consent.sql`      | `command_consent`: the newest consent command, and whether a refresh is unfinished                                                                               | `src/pipeline/stores/commandConsent.ts`                 |
 | `153_verdict.sql`              | `verdict`: the append-only log of review verdicts, each bound to a commit                                                                                        | `src/core/verdictsPg.ts`                                |
 | `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
+| `156_work_log.sql`             | `work_log`: when a job of a pull request was running, written by a trigger on `job`                                                                              | `src/core/workLog.ts`                                   |
+| `157_conflict_try.sql`         | `conflict_try`: every attempt of a model to resolve a merge conflict, with its files, and whether the result is confirmed                                        | `src/pipeline/stores/conflictTries.ts`                  |
 | `160_scan_result.sql`          | `scan_result`: the newest conclusive secret and vulnerability scan of a pull request, bound to head, base and settings                                           | `src/core/scanResultsPg.ts`                             |
+| `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
 
 ## Status
 

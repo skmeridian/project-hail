@@ -28,14 +28,15 @@ export const MAX_SCANNED_CHARS = 65_536;
  * spell an app's login like a person's with a suffix; none of that can make
  * one account pass for another here. `login` is for people reading the file.
  * `bot` says what kind of account the id belongs to and is compared too.
+ * Without it the kind is not compared: the id alone names one account.
  */
 export interface ReviewerAccount {
   /** The forge's stable account id. */
   readonly id: string;
   /** Display only. Never compared, never resolved to an id. */
   readonly login?: string;
-  /** True: an app, bot or service account. False: a person. */
-  readonly bot: boolean;
+  /** True: an app, bot or service account. False: a person. Absent: not stated, so not compared. */
+  readonly bot?: boolean;
 }
 
 // Digits, or a UUID with or without braces: the forms forges use for account ids. A login never fits.
@@ -50,7 +51,7 @@ export function isAccountId(value: string): boolean {
  * Builds the membership test for a reviewer's accounts.
  *
  * Invariant: an actor is the reviewer's only when the forge reports the same
- * stable account id AND the same kind of account. An actor without an id
+ * stable account id AND, where the entry states it, the same kind of account. An actor without an id
  * matches nobody. A bot entry matches only an actor the forge marks as a bot,
  * so a person can never answer as a bot reviewer; a person entry never
  * matches an actor the forge marks as a bot. Logins are not consulted.
@@ -65,7 +66,7 @@ export function actorMatcher(
   if (accounts.length === 0) {
     throw new ReviewerSpecError(reviewerId, "needs at least one account");
   }
-  const botById = new Map<string, boolean>();
+  const botById = new Map<string, boolean | undefined>();
   for (const account of accounts) {
     if (!isAccountId(account.id)) {
       throw new ReviewerSpecError(
@@ -73,8 +74,7 @@ export function actorMatcher(
         "an account needs its stable id (digits or a UUID), not a login",
       );
     }
-    const seen = botById.get(account.id);
-    if (seen !== undefined && seen !== account.bot) {
+    if (botById.has(account.id) && botById.get(account.id) !== account.bot) {
       throw new ReviewerSpecError(
         reviewerId,
         "one account id is listed both as a bot and as a person",
@@ -84,8 +84,9 @@ export function actorMatcher(
   }
   return (actor) => {
     if (actor.id === undefined) return false;
+    if (!botById.has(actor.id)) return false;
     const bot = botById.get(actor.id);
-    if (bot === undefined) return false;
+    if (bot === undefined) return true;
     return bot ? actor.isBot === true : actor.isBot !== true;
   };
 }
@@ -113,7 +114,7 @@ export function commitMatchesHead(named: string, head: Sha): boolean {
 /**
  * Compiles a configured pattern (case-insensitive, multi-line, Unicode).
  * Refuses an empty, over-long or invalid source, and, when `captures` is
- * given, one without that many capture groups.
+ * given, one with another number of capture groups.
  */
 export function compilePattern(
   reviewerId: string,
@@ -129,8 +130,11 @@ export function compilePattern(
   }
   try {
     const groups = (new RegExp(`${source}|`, "imu").exec("")?.length ?? 1) - 1;
-    if (groups < captures) {
-      throw new ReviewerSpecError(reviewerId, `${what} needs ${String(captures)} capture group(s)`);
+    if (captures > 0 && groups !== captures) {
+      throw new ReviewerSpecError(
+        reviewerId,
+        `${what} needs exactly ${String(captures)} capture group(s)`,
+      );
     }
     return new RegExp(source, "imu");
   } catch (err) {

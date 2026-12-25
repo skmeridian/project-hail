@@ -71,6 +71,36 @@ describe("notice handler", () => {
     assert.equal(harness.metrics.length, 1);
   });
 
+  it("goes back to the queue when the repository is lost before the post, and its owner posts it once", async () => {
+    // Lost before the handler began, right before the write, and after the write was reserved.
+    for (const lostAt of [1, 2, 3]) {
+      let asked = 0;
+      let owner = false;
+      const { harness, pr, job } = setup({
+        overrides: {
+          mayAct: () => {
+            asked += 1;
+            if (owner) return Promise.resolve({ allowed: true, epoch: 2 });
+            if (asked < lostAt) return Promise.resolve({ allowed: true, epoch: 1 });
+            return Promise.resolve({ allowed: false, notNow: true });
+          },
+        },
+      });
+      const lost = await harness.run(job());
+      assert.equal(lost.result, "requeued", `lost at read ${String(lostAt)}`);
+      assert.deepEqual([lost.job.state, lost.job.attempts], ["queued", 0]);
+      assert.equal(posts(harness, pr.ref).length, 0);
+
+      owner = true;
+      harness.clock.advance(5_000);
+      const posted = await harness.run(job());
+      assert.equal(posted.job.id, lost.job.id, "the same job");
+      assert.equal(posted.job.outcome?.reason, "posted");
+      await harness.run(job({}, ":again"));
+      assert.equal(posts(harness, pr.ref).length, 1);
+    }
+  });
+
   it("settles a post of unknown outcome by reading its marker back from the bot's own comment", async () => {
     const { harness, pr, threadKey, job } = setup();
     await harness.run(job());

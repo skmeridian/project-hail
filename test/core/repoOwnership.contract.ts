@@ -103,7 +103,10 @@ export function repoOwnershipContract(name: string, make: () => Promise<Ownershi
       const again = await store.claim(REPO, "hail-a", LONG);
       assert.ok(first.held && again.held);
       assert.equal(again.taken, true);
-      assert.ok(again.ownership.claimedAt.getTime() > first.ownership.claimedAt.getTime());
+      // The claim time is the new one: an old one, aged by `advance`, would leave twice as long.
+      // Comparing it with the first claim would fail when both fall in one millisecond.
+      const { claimedAt, expiresAt } = again.ownership;
+      assert.equal(expiresAt.getTime() - claimedAt.getTime(), LONG);
     });
 
     it("raises the epoch on every newly taken lease and on nothing else", async () => {

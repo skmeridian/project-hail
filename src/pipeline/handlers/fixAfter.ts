@@ -9,7 +9,7 @@ import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
 import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { FixClaimCheck } from "../types.js";
+import type { ClaimJudgement, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
@@ -35,13 +35,11 @@ export interface JudgedClaim {
   /** The finding id, or the id of the review thread the disposition answers. */
   readonly finding: string;
   readonly claimed: "fixed" | "declined" | "deferred";
-  /** `verified` and `accepted` close the finding; everything else leaves it open. */
-  readonly judgement:
-    | FixClaimCheck["kind"]
-    /** A decline that cites a trusted instruction line, and one that does not. */
-    | "accepted"
-    | "rejected"
-    | "deferred";
+  /**
+   * `verified` and `accepted` (a decline that cites a trusted instruction
+   * line) close the finding; everything else leaves it open.
+   */
+  readonly judgement: Exclude<ClaimJudgement, "unanswered">;
   /** Stable lowercase code for a claim that did not hold. */
   readonly reason?: string;
   /** The claimed commit, on a verified claim only. */
@@ -146,8 +144,8 @@ function resolutionClaim(claim: JudgedClaim | null): FixClaimCheck["kind"] | "ac
   return claim.judgement === "rejected" ? "refuted" : claim.judgement;
 }
 
-const MAX_REPLIES = 20;
-const MAX_REPLY_CHARS = 4_000;
+export const MAX_REPLIES = 20;
+export const MAX_REPLY_CHARS = 4_000;
 
 /** Where the outward writes of one fix go. */
 export interface FixAudience {

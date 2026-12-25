@@ -97,6 +97,9 @@ function visitItems(root: Json, path: string): Item[] {
     const next: Visit[] = [];
     for (const visit of current) {
       if (segment === "*") {
+        if (!seenWildcard && (typeof visit.value !== "object" || visit.value === null)) {
+          throw new Error("audit output has no list where the mapping expects one");
+        }
         for (const child of children(visit.value)) {
           next.push({ value: child, chain: [child, ...visit.chain] });
         }

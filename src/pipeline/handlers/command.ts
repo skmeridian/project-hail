@@ -17,24 +17,35 @@ import type { HandlerContext, NewJob } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
+import { holdMarks } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { accountOf, ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import {
+  accountOf,
+  baseTipOf,
+  ignore,
+  isOutcome,
+  otherLiveJobs,
+  readPr,
+  scopeOf,
+} from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
-import { GATE_WAIT_EFFECT } from "./gate.js";
+import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
+import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
+import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 
 /** A command a human can give in a comment. */
@@ -174,12 +185,15 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_WAIT_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   const stage = firstStage(deps.stages(scope.repo));
-  return planStep(deps, ctx, threadKey, head, stage, act.allowed);
+  return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
 }
 
 /** Runs one authorised command. Returns the jobs that continue the thread. */
@@ -198,11 +212,13 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         return [];
       }
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
-      return planStep(deps, ctx, threadKey, head, stage, a.allowed);
+      return planStep(deps, ctx, threadKey, head, stage, a.allowed, () => baseTipOf(scope, pr));
     }
     case "fix": {
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
-      const planned = await planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed);
+      const planned = await planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed, () =>
+        baseTipOf(scope, pr),
+      );
       // Only the fixer knows whether anything is open; it answers the comment when nothing is.
       return planned.map((job) => (job.kind === "run.fixer" ? askedFor(job, comment.id) : job));
     }
@@ -227,7 +243,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "hold":
       await deps.holds.place(threadKey, `comment:${comment.id}`, "held by command", by);
-      return [];
+      // It may sit in the merge queue already: take it out now, not at the next planned look.
+      return lookAtQueueNow(deps, threadKey, head);
     case "unhold":
       for (const hold of await deps.holds.active(threadKey)) {
         await deps.holds.lift(threadKey, hold.id, by);
@@ -247,8 +264,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "off":
       if ((await deps.readConsent(scope.pr)).granted) return [];
-      await standDown(deps, threadKey, "consent-off");
-      return [];
+      return standDown(deps, threadKey, "consent-off", head);
   }
 }
 
@@ -271,6 +287,19 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  *   jobs stored with this job's ending.
  */
 export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
+  const left: NewJob[] = [];
+  const outcome: OutcomeWithFollowUps = await runComment(deps, ctx, left);
+  if (left.length === 0) return outcome;
+  const jobs = [...(outcome.followUps ?? []), ...left];
+  return { ...outcome, followUps: [...new Map(jobs.map((job) => [job.dedupeKey, job])).values()] };
+};
+
+/** Handles one comment. `left` receives what must run however this ends, once consent is gone. */
+async function runComment(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  left: NewJob[],
+): Promise<OutcomeWithFollowUps> {
   const scope = await scopeOf(deps, ctx, "command.ignored");
   if (isOutcome(scope)) return scope;
   const self = selfEventPreflight(() => deps.self(scope.repo.forgeId), ["comment"])(ctx);
@@ -302,14 +331,21 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     // When consent does not stand after the refresh, the thread is stood down: doing less
     // needs no further authorisation.
     if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
-      await standDown(deps, threadKey, "consent-off");
+      const head = (await deps.threads.get(threadKey))?.headSha ?? null;
+      left.push(...(await standDown(deps, threadKey, "consent-off", head)));
       withdrawn = true;
     }
   }
   const comment = await host.comments.get(scope.repo, commentId, target);
   if (comment === null)
     return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
-  const named = COMMAND_ORDER.filter((name) => mentionsTag(comment.body, settings.tags[name]));
+  // People write the tag of the description in a comment too. Both hold, in every form.
+  const holdTags = [settings.tags.hold, settings.holdMarker];
+  const named = COMMAND_ORDER.filter(
+    (name) =>
+      mentionsTag(comment.body, settings.tags[name]) ||
+      (name === "hold" && holdTags.some((tag) => holdMarks(comment.body, tag).length > 0)),
+  );
   if (named.length === 0) {
     return ignore(ctx, "command.ignored", "not-a-command", "the comment carries no command");
   }
@@ -378,6 +414,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     let decision: Decision = authorizeCommand({
       action,
       tag: settings.tags[name],
+      holdTags,
       comment: {
         id: comment.id,
         author: actor,
@@ -449,7 +486,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;
       // Withdrawn while this job ran: nothing more is done and nothing is enqueued.
-      await standDown(deps, threadKey, "no-consent");
+      left.push(...(await standDown(deps, threadKey, "no-consent", pr.headSha)));
       return ignore(ctx, "command.ignored", "no-consent", "the pull request is not opted in");
     }
     ran.push(name);
@@ -468,4 +505,4 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
       ? { kind: "ignored", summary: `refused: ${named.join(", ")}`, reason: "denied" }
       : { kind: "done", summary: `ran: ${ran.join(", ")}`, followUps: unique };
   return outcome;
-};
+}

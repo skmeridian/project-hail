@@ -17,21 +17,33 @@ export interface ChecksInput {
    */
   readonly verdict: "green" | "pending" | "red" | "missing" | "unreadable";
   /**
-   * The checks module's stable reason code. The gate reads two values:
+   * The checks module's stable reason code. The gate reads three values:
    * `required-unbound` on a `missing` verdict means a required check names
-   * no producer, which no amount of waiting can fix; `checks-not-reported`
-   * on a `pending` one only changes the text.
+   * no producer, and `required-unread` that some rules of the code host could
+   * not be read while the bot account may be able to bypass them; no amount
+   * of waiting can fix either. `checks-not-reported` on a `pending` one only
+   * changes the text.
    */
   readonly reason?: string;
   /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
   readonly transient?: boolean;
+  /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
+  readonly unread?: readonly { readonly rules: string; readonly permission: string }[];
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */
 export interface ScanInput {
   readonly head: string;
-  /** `clean`: within policy. `blocked`: policy forbids merging. `unreadable`: the scan failed or timed out. */
-  readonly outcome: "clean" | "blocked" | "unreadable";
+  /**
+   * `clean`: within policy. `blocked`: policy forbids merging. `unreadable`:
+   * the scan failed or timed out. `not-scanned`: the operator's configuration
+   * asks for no scan, or accepts that it failed; nothing was proven, so it is
+   * never reported as clean. `pending`: there is no result yet; a scan job
+   * makes one.
+   */
+  readonly outcome: "clean" | "blocked" | "unreadable" | "not-scanned" | "pending";
+  /** A scan ran and did not complete: `pending`, it is tried again; `unreadable`, it was given up. */
+  readonly tried?: boolean;
 }
 
 /** The budget module's decision for this thread. */
