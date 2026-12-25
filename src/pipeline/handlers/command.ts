@@ -12,8 +12,8 @@ import { editStateOf } from "../../authz/types.js";
 import type { Account, Action, Decision, DenyReason, EditState } from "../../authz/types.js";
 import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import { selfEventPreflight } from "../../core/selfEvents.js";
-import type { HandlerContext, NewJob } from "../../core/types.js";
+import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfEvents.js";
+import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
@@ -47,6 +47,7 @@ import type { HandlerFactory } from "./registry.js";
 import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
+import { lookAfterComment } from "./wake.js";
 
 /** A command a human can give in a comment. */
 export type CommandName = keyof CommandTagSet;
@@ -305,7 +306,14 @@ async function runComment(
   const self = selfEventPreflight(() => deps.self(scope.repo.forgeId), ["comment"])(ctx);
   if (self !== null) {
     ctx.log.event("command.ignored", { reason: self.reason });
-    return self;
+    // The event does not say whose comment it is, so it runs no command. The code host may
+    // know, and the comment may be the answer that the external review waits for.
+    if (self.reason !== AUTHOR_UNIDENTIFIED_REASON) return self;
+    const id = ctx.job.payload["commentId"];
+    const of = { kind: "pr" as const, ...scope.pr };
+    const read = typeof id === "string" ? await scope.host.comments.get(scope.repo, id, of) : null;
+    if (read === null) return self;
+    return { ...self, followUps: await lookAfterComment(deps, ctx, scope, read) };
   }
   const commentId = ctx.job.payload["commentId"];
   if (typeof commentId !== "string" || commentId === "") {
@@ -346,8 +354,13 @@ async function runComment(
       mentionsTag(comment.body, settings.tags[name]) ||
       (name === "hold" && holdTags.some((tag) => holdMarks(comment.body, tag).length > 0)),
   );
+  // Whatever else it is, the comment may be the answer that an external reviewer was asked for.
+  const look = async (outcome: Outcome): Promise<OutcomeWithFollowUps> => ({
+    ...outcome,
+    followUps: await lookAfterComment(deps, ctx, scope, comment),
+  });
   if (named.length === 0) {
-    return ignore(ctx, "command.ignored", "not-a-command", "the comment carries no command");
+    return look(ignore(ctx, "command.ignored", "not-a-command", "the comment carries no command"));
   }
   if (withdrawn && named.includes("off")) {
     ctx.log.event("command.done", { ran: "off", named: named.join(","), follow_ups: 0 });
@@ -371,7 +384,7 @@ async function runComment(
   if (!(await deps.effects.record(threadKey, COMMAND_EFFECT_KIND, key, mine))) {
     const owner = (await deps.effects.get(threadKey, COMMAND_EFFECT_KIND, key))?.detail?.["jobId"];
     if (owner !== ctx.job.id) {
-      return ignore(ctx, "command.ignored", "duplicate-command", "the comment already ran");
+      return look(ignore(ctx, "command.ignored", "duplicate-command", "the comment already ran"));
     }
   }
 
@@ -500,9 +513,8 @@ async function runComment(
     named: named.join(","),
     follow_ups: unique.length,
   });
-  const outcome: OutcomeWithFollowUps =
-    ran.length === 0
-      ? { kind: "ignored", summary: `refused: ${named.join(", ")}`, reason: "denied" }
-      : { kind: "done", summary: `ran: ${ran.join(", ")}`, followUps: unique };
-  return outcome;
+  if (ran.length === 0) {
+    return look({ kind: "ignored", summary: `refused: ${named.join(", ")}`, reason: "denied" });
+  }
+  return { kind: "done", summary: `ran: ${ran.join(", ")}`, followUps: unique };
 }

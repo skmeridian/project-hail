@@ -243,12 +243,34 @@ describe("verification status page", () => {
     }
   });
 
+  it("calls a job handler reachable exactly when `hail worker` registers a real one", async () => {
+    // The worker registers HANDLER_FACTORIES as they are, so a kind is reachable unless it is the placeholder.
+    for (const kind of Object.keys(HANDLER_FACTORIES) as JobKind[]) {
+      const row = covered.get(`job:${kind}`);
+      assert.ok(row, kind);
+      const expected = (await isPlaceholder(kind)) ? "no" : "yes";
+      assert.equal(row.wired, expected, `"${row.item}" handles "${kind}"`);
+    }
+  });
+
+  it("calls every bundled agent adapter reachable, and no code host but GitHub", () => {
+    for (const [key, row] of covered) {
+      if (key.startsWith("adapter:")) assert.equal(row.wired, "yes", row.item);
+      if (key.startsWith("forge:")) {
+        assert.equal(row.wired, key === "forge:github" ? "yes" : "no", row.item);
+      }
+    }
+  });
+
   it("claims nothing is reachable from the command line beyond what a command reaches", () => {
-    // Outside the section that lists commands, "yes" needs a test that goes through a command or its composition.
+    // Outside the section that lists commands, "yes" needs a test that goes through a command or its
+    // composition. A job handler has the test above.
     const reachable = allRows(data).filter(({ row }) => row.wired === "yes");
     for (const { section, row } of reachable) {
       assert.ok(
-        section.id === "cli" || row.evidence.some((path) => /^test\/(?:cli|e2e)\//u.test(path)),
+        section.id === "cli" ||
+          row.covers.some((key) => key.startsWith("job:")) ||
+          row.evidence.some((path) => /^test\/(?:cli|e2e)\//u.test(path)),
         row.item,
       );
     }
