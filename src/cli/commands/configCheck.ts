@@ -8,9 +8,12 @@ import {
   decodeInline,
 } from "../../config/load.js";
 import type { ConfigOrigin } from "../../config/load.js";
+import { parseConfigText } from "../../config/parse.js";
 import { quoteArg } from "../args.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
+import { onlineFindings } from "../compose/onlineCheck.js";
+import { reportFailure } from "./worker.js";
 
 /**
  * Says where the configuration was read from. It names the source and never
@@ -53,8 +56,13 @@ async function readSource(
  * and prints the effective settings of the installation and of every
  * repository.
  *
+ * With `--online` it also asks the code hosts what only they know: which
+ * checks they require, and whether Hail can read that. Without it no secret
+ * is resolved and nothing is sent.
+ *
  * Exit codes: 0 when the configuration loads (and, with `--strict`, has no
- * warnings), 1 when it does not load or cannot be read.
+ * warnings), 1 when it does not load, cannot be read or, with `--online`, a
+ * code host could not be set up.
  *
  * Invariant: prints no secret-like value. The report comes from
  * `checkConfig`, which hides them; this command adds only the name of the
@@ -70,7 +78,14 @@ export const configCheckCommand: Command = {
       help: "The configuration file. Omitted: HAIL_CONFIG, HAIL_CONFIG_FILE, then hail.config.yaml",
     },
   ],
-  flags: [{ name: "strict", kind: "boolean", help: "Exit 1 when there are warnings" }],
+  flags: [
+    { name: "strict", kind: "boolean", help: "Exit 1 when there are warnings" },
+    {
+      name: "online",
+      kind: "boolean",
+      help: "Also ask the code hosts which checks they require (reads only, with the configured credentials)",
+    },
+  ],
   run: async (context, args) => {
     let source: Awaited<ReturnType<typeof readSource>>;
     try {
@@ -80,7 +95,19 @@ export const configCheckCommand: Command = {
       context.stderr(`hail: ${formatIssues(error.issues)}\n`);
       return EXIT_FAILURE;
     }
-    const check = checkConfig(source.text);
+    let check = checkConfig(source.text);
+    if (check.ok && args.flags["online"] === true) {
+      try {
+        const found = await onlineFindings(parseConfigText(source.text), context);
+        check = {
+          ...check,
+          warnings: [...check.warnings, ...found.warnings],
+          notes: [...check.notes, ...found.notes],
+        };
+      } catch (error) {
+        return reportFailure(context, "config check --online", error);
+      }
+    }
     context.stdout(`checked ${describeOrigin(source.origin)}\n${formatConfigCheck(check)}`);
     if (!check.ok) return EXIT_FAILURE;
     return args.flags["strict"] === true && check.warnings.length > 0 ? EXIT_FAILURE : EXIT_OK;

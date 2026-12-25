@@ -1,0 +1,1 @@
+Added: `hail config check --online` asks the code host of every served repository which checks its default branch requires, and warns once per repository when Hail cannot read them. It sends reads only, with the configured credentials. Without the flag the command stays offline.

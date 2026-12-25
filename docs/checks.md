@@ -44,7 +44,7 @@ The required set for a head is:
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
 - With `checks.scope: all`, every reported check that is not ignored is required too, from the producer that reported it.
 - A read of the code host's list that failed for a passing reason (a rate limit, a timeout) is repeated; until then the whole set is unreadable.
-- **A list Hail may not read is not an empty list.** Without the permission, or after an unusable answer, the log says once what was not read (`checks.required_unread`), and the gate goes on with what it can see: the code host still refuses the merge itself. When the bot account may bypass the host's rules, that protection is gone, so the gate refuses with `required-unread-bypass`. When the host does not say whether it may, the log says `mayBypass: unknown` and the gate goes on. Do not give the bot account administrator rights or a place on a bypass list.
+- **A list Hail may not read is not an empty list.** Without the permission, or after an unusable answer, `hail config check --online` and the log say once what was not read (`checks.required_unread`), and the gate goes on with what it can see: the code host still refuses the merge itself. When the bot account may bypass the host's rules, that protection is gone, so the gate refuses with `required-unread-bypass`. When the host does not say whether it may, the log says `mayBypass: unknown` and the gate goes on. Do not give the bot account administrator rights or a place on a bypass list.
 
 ## The verdict for a head
 

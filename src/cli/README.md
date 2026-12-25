@@ -30,6 +30,8 @@
 
 Not composed yet: the loop governor, the fix role, reviewers, the scans of the security gate, the rules catalogue, policy plugins, the janitor, tick tasks, the supervisor heartbeat, metric exporters and log sinks other than standard output, secret providers that need the network, a live permission lookup, and any forge but GitHub.
 
+**Online check (`compose/onlineCheck.ts`):** what `hail config check --online` asks the code hosts, over the same guarded hosts the worker uses and without a database.
+
 **Shared base (`compose/base.ts`):** the secrets, logger, guarded code hosts and schema-checked database that every composed command stands on. `compose/scheduled.ts` builds scheduled work on it; `hail poll --once` runs the polling pass (it takes no ownership lease, because it decides nothing and records each delivery once).
 
 Status: `hail worker --mode loop|once|drain` and `hail poll --once` exist as described above. `hail --version`, `hail --help`, `hail config check [<file>] [--strict]`, `hail migrate [--schema <name>]`, `hail breaker list`, `hail breaker clear <scope>` and `hail kill-switch status|on|off` exist as commands. `hail migrate` reads the connection string from `HAIL_DATABASE_URL` and prints migration names and counts only; a failure is reported by error class and SQLSTATE, never by the driver's message. The mappers are tested against `examples/full.yaml`; the worker uses some of them. There is no mapper yet for the webhook server, runners, reviewers, the security gate, observability or the supervisor.

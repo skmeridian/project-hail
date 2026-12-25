@@ -1449,10 +1449,11 @@
           "date": "2026-12-24",
           "evidence": [
             "test/cli/run.test.ts",
+            "test/cli/onlineCheck.test.ts",
             "test/config/check.test.ts",
             "test/config/stages.test.ts"
           ],
-          "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings. It does not contact a code host, resolve a secret or check that an account id exists.",
+          "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings. Without `--online` it does not contact a code host or resolve a secret. With it, it reads which checks each default branch requires; that ran over an in-memory network only. It never checks that an account id exists.",
           "covers": ["command:config check"]
         },
         {
