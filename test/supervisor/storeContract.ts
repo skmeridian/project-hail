@@ -12,9 +12,6 @@ export interface ContractStores {
   readonly reloads: ReloadRequestStore;
 }
 
-const FAR_FUTURE = new Date("2999-01-01T00:00:00.000Z");
-const FAR_PAST = new Date("2000-01-01T00:00:00.000Z");
-
 let counter = 0;
 /** A supervisor name no other test uses, so tests sharing a database stay independent. */
 function freshName(): string {
