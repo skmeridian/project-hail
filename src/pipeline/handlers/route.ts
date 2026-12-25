@@ -300,8 +300,8 @@ async function routeConsented(
       baseTipOf(scope, pr),
     );
   }
-  // A hold written while the pull request sits in the merge queue: take it out now, whatever else follows.
-  if (bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
+  // A hold written or a review given while the pull request sits in the merge queue: look now, whatever else follows.
+  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
   const state = await covered(followUps);

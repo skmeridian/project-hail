@@ -58,10 +58,17 @@ export async function readChangeRequests(
   const dismissals = asked.some(({ state }) => state === "dismissed")
     ? ((await host.reviews.dismissals?.(pr)) ?? [])
     : [];
+  const known = new Map<string, Standing>();
+  const roleOf = async (actor: Actor): Promise<Standing> => {
+    const id = actor.id ?? "";
+    const standing = known.get(id) ?? (await standingOf(deps, scope, actor));
+    known.set(id, standing);
+    return standing;
+  };
   const authorised = new Set<ReviewDismissal>();
   for (const dismissal of dismissals) {
     if (dismissal.stale || dismissal.by === null || dismissal.by.isBot === true) continue;
-    if ((await standingOf(deps, scope, dismissal.by)).may("unhold")) authorised.add(dismissal);
+    if ((await roleOf(dismissal.by)).may("unhold")) authorised.add(dismissal);
   }
   const cleared = new Set<string>();
   for (const { id } of asked) {
@@ -69,14 +76,11 @@ export async function readChangeRequests(
       cleared.add(id);
   }
   const standing = standingReviews({ reviews, dismissals, cleared, selfIds, authorised });
-  const known = new Map<string, Standing>();
   const out: ChangeRequest[] = [];
   for (const { id: reviewId, author } of standing) {
     const accountId = author.id ?? null;
-    const who = known.get(accountId ?? "") ?? (await standingOf(deps, scope, author));
-    known.set(accountId ?? "", who);
-    const { noWriteAccess } = who;
-    out.push({ reviewId, accountId, trusted: who.may("command.fix"), noWriteAccess });
+    const { may, noWriteAccess } = await roleOf(author);
+    out.push({ reviewId, accountId, trusted: may("command.fix"), noWriteAccess });
   }
   return out;
 }

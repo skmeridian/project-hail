@@ -9,7 +9,7 @@ import { DEQUEUE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import type { QueueEntryChange } from "../../fakes/fakeCodeHost.js";
-import { MONA } from "./harness.js";
+import { BOB, MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -109,6 +109,61 @@ describe("a hold on a pull request in the merge queue", () => {
       assert.equal(s.sent("mergeQueue.enqueue"), 2);
     });
   }
+
+  describe("a person's request for changes", () => {
+    const review = (s: Scene, state: "changes_requested" | "approved") =>
+      s.h.host.addReview(s.pr.ref, { author: BOB, state });
+    const told = (jobs: readonly Job[]) =>
+      jobs.filter(({ kind }) => kind === "run.notice").map(({ payload }) => payload["reason"]);
+
+    it("also a stranger's: takes the entry out, and the same reviewer's approval lets it in again", async () => {
+      const s = scene();
+      await s.merge();
+      review(s, "changes_requested");
+      const { job } = await s.merge();
+      assert.equal(job.outcome?.reason, "changes-requested");
+      assert.equal(await s.queue(), null);
+      assert.equal(s.sent("mergeQueue.dequeue"), 1);
+      assert.deepEqual(told((await s.merge(false)).queued), ["changes-requested"]);
+      review(s, "approved");
+      assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
+    });
+
+    it("leaves an entry by somebody else's hand and says so", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: BOB });
+      review(s, "changes_requested");
+      assert.deepEqual(told((await s.merge()).queued), ["held-in-queue"]);
+      assert.notEqual(await s.queue(), null);
+    });
+
+    it("reviews that cannot be read are read again before the entry comes out", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.fail("reviews.list", "transient");
+      assert.equal((await s.merge()).job.outcome?.reason, "hold-unreadable");
+      assert.notEqual(await s.queue(), null);
+      s.h.clock.advance(120_000);
+      await s.merge();
+      assert.equal(await s.queue(), null);
+    });
+
+    it("is looked at as soon as the review arrives", async () => {
+      const s = scene();
+      await s.h.run(s.h.jobFor("pr.labeled", s.pr.ref));
+      await s.h.store.supersedeQueued(s.key, "test");
+      await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha, execute: true }));
+      review(s, "changes_requested");
+      await s.h.run(s.h.jobFor("review", s.pr.ref));
+      const now = s.h.clock.now().getTime();
+      const due = (await s.h.store.list({ states: ["queued"] })).filter(
+        (job) => job.kind === "run.merge" && job.availableAt.getTime() <= now,
+      );
+      assert.equal(due.length, 1);
+    });
+  });
 
   it("keeps the merge record and looks again while the entry is still there", async () => {
     const s = scene();
