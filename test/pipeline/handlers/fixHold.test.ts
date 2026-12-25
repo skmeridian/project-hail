@@ -104,7 +104,7 @@ test("a hold marker in the description holds the fixer too", async (t) => {
     const outcome = await run(w);
     assert.equal(w.agents.calls.length, 0);
     const notice = JSON.stringify(notices(outcome)[0]);
-    assert.match(notice, /Remove the `bot:hold-merge` marker from the description/u);
+    assert.match(notice, /holds the merge with `bot:hold-merge` on line 1\. Remove it there/u);
     assert.doesNotMatch(notice, /bob|unhold/u, "the reason is untrusted, and no command lifts it");
   });
   await t.test("written while the fixer runs: nothing is pushed", async () => {
@@ -119,4 +119,20 @@ test("a hold marker in the description holds the fixer too", async (t) => {
     assert.ok(w.fixCheckouts.calls.includes("preserve"));
     assert.equal(notices(outcome)[0]?.["reason"], "hold");
   });
+});
+
+test("the plain configured tag in the description holds the fixer, and its line is named", async () => {
+  for (const [tag, line] of [
+    ["bot:hold-merge", "bot:hold-merge"],
+    ["loop:wait", "- Loop:Wait"],
+  ] as const) {
+    const w = await ready();
+    const { settings } = w.harness;
+    assert.ok(settings !== null);
+    w.harness.settings = { ...settings, holdMarker: tag };
+    w.host.editPr(w.pr, { body: `Adds a widget.\r\n\r\n${line}\r\n` });
+    const outcome = await run(w);
+    assert.equal(w.agents.calls.length, 0);
+    assert.match(JSON.stringify(notices(outcome)[0]), new RegExp(`\`${tag}\` on line 3`, "u"));
+  }
 });

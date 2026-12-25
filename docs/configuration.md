@@ -508,12 +508,29 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
 | `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                     |
 | `review`           | `bot:review`           | Asks for a review.                                                                                        |
-| `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                                         |
+| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                             |
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                         |
 | `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                     |
 | `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md). |
 | `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit.           |
 | `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.            |
+
+**Holding a pull request.** Start a line of the description with the `hold` tag. Whatever follows on that line is the reason. All of these hold it:
+
+```text
+bot:hold-merge
+- Bot:Hold-Merge
+bot:hold-merge waiting for the release
+**bot:hold-merge**: see the last comment
+<!-- bot:hold-merge reason="release freeze" -->
+```
+
+- Case does not matter, nor do spaces, list markers, task boxes, headings, emphasis and backticks before the tag. The hidden form may stand anywhere on a line.
+- **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
+- **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
+- In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.
+- The notice says on which line of the description, or in which comment, the hold stands.
 
 ### `markers`
 
@@ -717,22 +734,22 @@ rules:
 
 ### `checks`
 
-| Key                     | Default       | Meaning                                                                                                    |
-| ----------------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.    |
-| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                |
-| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. See [Checks](checks.md). |
-| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                     |
-| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                          |
-| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                       |
-| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.         |
-| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                               |
-| `failure_log_limit`     | `32KB`        | The most log text of a failing check handed to the fixer.                                                  |
-| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                     |
-| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                         |
-| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                           |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                   |
-| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                  |
+| Key                     | Default       | Meaning                                                                                                                                      |
+| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
+| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
+| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. See [Checks](checks.md).                                   |
+| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
+| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
+| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
+| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                           |
+| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                 |
+| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check). |
+| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                                                       |
+| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                                                           |
+| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                                                             |
+| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                     |
+| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                    |
 
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 

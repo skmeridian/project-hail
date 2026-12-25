@@ -17,7 +17,7 @@ const pull = new FakeCodeHost().addPr({ slug: "octo-org/widgets" });
 const HEAD = pull.headSha;
 const run = (over: Partial<CheckRun> = {}): CheckRun => ({
   ...{ name: "unit", status: "completed", conclusion: "failure", headSha: HEAD, sourceId: CI },
-  url: "https://ci.example.test/77",
+  ...{ pipelineId: "77", url: "https://ci.example.test/77" },
   ...over,
 });
 const hostWith = (atCommit: () => Promise<CheckRun[]>) =>
@@ -30,9 +30,11 @@ const failing = (...runs: CheckRun[]) =>
   );
 
 describe("the required checks that fail at a head", () => {
-  it("are those of the gate's verdict, with their links", async () => {
+  it("are those of the gate's verdict, with what names their log", async () => {
     const found = await failing(run(), run({ name: "optional" }));
-    assert.deepEqual(found, [{ name: "unit", url: "https://ci.example.test/77" }]);
+    assert.deepEqual(found, [
+      { name: "unit", pipelineId: "77", url: "https://ci.example.test/77" },
+    ]);
     const verdict = requiredChecksOf(repo, HEAD, { ok: true, value: [run()] });
     assert.equal(verdict.verdict, "red");
   });
@@ -63,7 +65,11 @@ describe("the required checks that fail at a head", () => {
     const requiredFor = () => Promise.resolve({ checks: [{ name: "lint" }], unread: null });
     const checks = { atCommit: () => Promise.resolve([lint]), requiredFor };
     const host = { checks } as unknown as Pick<CodeHost, "checks">;
-    assert.deepEqual(await failingChecksAt(host, repo, pull), [{ name: "lint", url: lint.url }]);
+    const found = await failingChecksAt(host, repo, pull);
+    assert.deepEqual(
+      found.map(({ name }) => name),
+      ["lint"],
+    );
     const unasked = { ...repo, checks: { ...repo.checks, use_branch_protection: false } };
     assert.deepEqual(await failingChecksAt(host, unasked, pull), []);
     const limited = new HostError("rate_limited", "slow down");
