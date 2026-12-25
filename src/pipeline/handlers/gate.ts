@@ -54,12 +54,18 @@ const WAIT_RETRY_MS = 5 * 60_000;
  */
 export const PARK_LOOK_MS = 60 * 60_000;
 
-/** The job that carries out the merge the gate passed for `head`. */
+/**
+ * The job that carries out the merge the gate passed for `head`.
+ *
+ * Invariant: the dedupe key carries the head, unlike a stage job's. The pass
+ * is for one commit, so a queued job for an older commit never stands in for
+ * it; that one finds the head moved and merges nothing.
+ */
 export function executeJob(threadKey: string, head: string): NewJob {
   return {
     kind: "run.merge",
     threadKey,
-    dedupeKey: `${threadKey}:run.merge:execute`,
+    dedupeKey: `${threadKey}:run.merge:execute:${head}`,
     payload: { headSha: head, execute: true },
   };
 }
@@ -169,9 +175,11 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
- * - In shadow mode every decision that is not just the next step of the loop
- *   is recorded (`recordDecision`), and an evaluation that fails is recorded
- *   as undecided. A pass is recorded by the merge, which decides the rest.
+ * - In shadow mode every decision is recorded (`recordDecision`), however it
+ *   ends, so the row at a head is the newest answer. The next step of the loop
+ *   and a pull request that opted out only replace an older answer. A pass is
+ *   recorded by the merge, which decides the rest, and an evaluation that
+ *   fails is recorded as undecided.
  * - A job that names a commit of shadow mode is decided by `decideUnpushed`
  *   and never reaches the merge.
  */
@@ -189,6 +197,12 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     return orUndecided(at, () => evaluate(at, target, execute !== undefined));
   };
 }
+
+/** What stands against a merge when the gate passed and no merge handler is registered. */
+const NOBODY_MERGES: Blocker = {
+  ...{ predicate: "merge-mode", reason: "no-merge-executor", stop: "park" },
+  message: "Nothing here carries out the merge.",
+};
 
 /** One evaluation of the gate, carried out. */
 async function evaluate(
@@ -224,6 +238,7 @@ async function evaluate(
   }
   if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
   let said: Notice | null = null;
+  const limits: Blocker[] = [];
   const outcome = await act(deps, ctx, decision, {
     threadKey,
     head,
@@ -233,15 +248,33 @@ async function evaluate(
     canMerge,
     scans: facts.scans,
     notice: (notice) => (said = setup.notice?.(notice) ?? notice),
+    atLimit: ({ reason, detail }) =>
+      limits.push({ predicate: "stop", reason, message: detail, stop: "park" }),
     noticeStands: (reason) => {
       const key = noticeKey({ kind: "gate-blocked", reason, head });
       return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
     },
   });
-  if (said !== null || decision.kind === "park" || decision.kind === "wait") {
-    const blockers = decision.kind === "merge" ? [] : decision.blockers;
-    const used = reviewsUsed(facts.snapshot);
-    await recordDecision({ ...at, head }, { ...used, ...judge(blockers, said), notice: said });
+  // A pass that goes on is recorded by the merge, which decides the rest.
+  const goesOn = (outcome.followUps ?? []).length > 0 && said === null;
+  if (decision.kind === "merge" && goesOn) return outcome;
+  if (decision.kind === "refuse") {
+    // Told or told already: the row names the notice a live run stands on.
+    const context = { threadKey, head, retryTag: target.settings.tags.retry };
+    const built = gateBlockedNotice(context, decision.blockers);
+    said ??= setup.notice?.(built) ?? built;
+  }
+  const blockers = decision.kind === "merge" ? [NOBODY_MERGES] : decision.blockers;
+  const judgement = judge([...blockers, ...limits], said);
+  const judged = { ...reviewsUsed(facts.snapshot), ...judgement, notice: said };
+  // The next step of the loop and a pull request that opted out are no answer of their own. The
+  // answer about a stored fix stays while the loop goes on: the loop ends at that commit again.
+  if (decision.kind === "skip") {
+    await recordDecision({ ...at, head }, { ...judged, onlyReplace: "any" });
+  } else if (decision.kind === "route" && goesOn) {
+    await recordDecision({ ...at, head }, { ...judged, onlyReplace: "same-commit" });
+  } else {
+    await recordDecision({ ...at, head }, judged);
   }
   return outcome;
 }
@@ -285,6 +318,8 @@ async function advise(
 interface ActOn {
   /** Applies the repository's notice templates to a stop notice. */
   notice(notice: Notice): Notice;
+  /** Told when the loop waits at one of its limits instead of taking the next step. */
+  atLimit(limit: { readonly reason: string; readonly detail: string }): void;
   /** Whether the gate's notice with this reason was posted for this head. */
   noticeStands(reason: string): Promise<boolean>;
   readonly threadKey: string;
@@ -356,12 +391,11 @@ async function act(
         reason: blocker.reason,
       });
     case "refuse": {
-      const refused = refuse(gateBlockedNotice(on, decision.blockers));
       // That the scans of this head did not finish is one stop, whichever scan it is and however it showed.
       for (const reason of unfinishedScan(blocker)) {
         if (await on.noticeStands(reason)) return done(`stopped: ${blocker.reason}, already told`);
       }
-      return refused;
+      return refuse(gateBlockedNotice(on, decision.blockers));
     }
     case "park":
     case "wait": {
@@ -421,6 +455,7 @@ async function act(
         const loop = await deps.loopGovernor({ ...planned, ...base });
         if (loop.action === "park" && loop.until > deps.clock.now()) {
           await park(loop.reason, loop.until, true);
+          on.atLimit(loop);
           return done(`parked by the loop governor: ${loop.reason}`);
         }
         if (loop.action !== "continue") {

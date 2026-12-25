@@ -66,15 +66,37 @@ export interface StoredShadowDecision extends ShadowDecision {
   readonly decisions: number;
 }
 
+/** Which standing decision a new one may take the place of. */
+export type ReplaceOnly = "any" | "same-commit";
+
+/** True when `decision`, made at `at`, may be written where `known` stands. Pure. */
+export function mayReplace(
+  known: { readonly commitSha: string; readonly decidedAt: Date } | null,
+  decision: Pick<ShadowDecision, "commitSha">,
+  at: Date,
+  onlyReplace: ReplaceOnly | undefined,
+): boolean {
+  if (known === null) return onlyReplace === undefined;
+  if (known.decidedAt > at) return false;
+  return onlyReplace !== "same-commit" || known.commitSha === decision.commitSha;
+}
+
 /** The decisions of shadow mode. Written for people; no rule of the pipeline reads them. */
 export interface ShadowDecisionStore {
   /**
-   * Stores a decision in place of an earlier one at the same head.
+   * Stores a decision in place of an earlier one at the same head. What
+   * stands there is read in the same write.
    *
-   * @returns false when the same decision already stands, or the repository
-   * is not in shadow mode; then nothing was written.
+   * Invariant: a decision never replaces one with a later `at`, so a worker
+   * that lost its job and writes late changes nothing.
+   *
+   * @param at When the job that decided was taken up.
+   * @param onlyReplace Writes only in place of a decision that stands at the
+   * head: `any` one, or one about the `same-commit`.
+   * @returns false when nothing was written: the same or a newer decision
+   * stands, there is nothing to replace, or the repository is not in shadow mode.
    */
-  record(decision: ShadowDecision, at: Date): Promise<boolean>;
+  record(decision: ShadowDecision, at: Date, onlyReplace?: ReplaceOnly): Promise<boolean>;
   /** The decision at a head, or null. */
   read(threadKey: string, headSha: string): Promise<StoredShadowDecision | null>;
 }
@@ -99,7 +121,7 @@ export class PgShadowDecisionStore implements ShadowDecisionStore {
     private readonly options: StateStoreOptions,
   ) {}
 
-  record(decision: ShadowDecision, at: Date): Promise<boolean> {
+  record(decision: ShadowDecision, at: Date, onlyReplace?: ReplaceOnly): Promise<boolean> {
     const { threadKey, headSha, commitSha, outcome, ...detail } = decision;
     // As the database hands it back, so that an equal decision compares equal.
     const stored = JSON.parse(JSON.stringify(detail)) as Detail;
@@ -110,6 +132,10 @@ export class PgShadowDecisionStore implements ShadowDecisionStore {
         [threadKey, headSha],
       );
       const known = rows[0];
+      // `writeState` lets one write per pull request run at a time, so this still holds below.
+      const stands =
+        known === undefined ? null : { commitSha: known.commit_sha, decidedAt: known.decided_at };
+      if (!mayReplace(stands, decision, at, onlyReplace)) return false;
       const same =
         known?.commit_sha === commitSha &&
         known.outcome === outcome &&
