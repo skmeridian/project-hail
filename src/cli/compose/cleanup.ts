@@ -12,8 +12,9 @@ import type { JanitorReport } from "../../core/janitorRun.js";
 import { RootConfigError, ensureManagedRoot, rootState } from "../../core/janitorScan.js";
 import type { ManagedRoot, RootState } from "../../core/janitorScan.js";
 import { PgLeaseReader } from "../../core/leasesPg.js";
+import { endOrphanProcesses } from "../../core/orphanProcesses.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
-import { processRemover } from "../../core/processRemover.js";
+import { processRemover, starterLives } from "../../core/processRemover.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { retentionRules, runRetention } from "../../core/retention.js";
@@ -43,6 +44,7 @@ export function cleanupRoots(layout: WorkRootLayout): ManagedRoot[] {
     { role: "work", path: layout.hostJobs },
     { role: "work", path: layout.hostThreads },
     { role: "work", path: layout.hostRuns },
+    { role: "transcripts", path: layout.transcripts },
     { role: "cache", path: layout.cache },
     { role: "deps", path: layout.deps },
   ];
@@ -199,22 +201,18 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
   const roots = await rootsOf(config);
   const { root, host_root: hostRoot } = config.workspace;
   if (roots === null || root === undefined || hostRoot === undefined) return null;
+  const control = createProcessControl({ killer: createTreeKiller() });
   try {
     return await runJanitor(
       {
         ...{ host, roots, log, now, installation: await readInstallationId(db) },
         store: new PgResourceStore(rows, now),
         leases: new PgLeaseReader(rows),
-        // Only `markLost` is used, which is not fenced; starting a run from here is refused.
-        runs: new PgAgentRunStore(db, {
-          fence: ownershipWriteFence(() => null),
-          isShadow: () => true,
-        }),
+        runs: runsOf(db),
         policy: toJanitorPolicy(config),
         readHostDisk: () => fullerDisk([root, hostRoot]),
-        removers: {
-          process: processRemover(createProcessControl({ killer: createTreeKiller() })),
-        },
+        removers: { process: processRemover(control) },
+        starterLives: (row) => starterLives(control, row, now()),
         // The lock workers hold while they use the object cache (`MirrorCache`): same key, the path.
         lockStore: createTryAdvisoryLock(db),
       },
@@ -224,6 +222,46 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
     if (error instanceof RootConfigError) throw new ComposeError(error.message);
     throw error;
   }
+}
+
+// Only runs are ended with it, which is not fenced; starting a run from here is refused.
+const runsOf = (db: Db): PgAgentRunStore =>
+  new PgAgentRunStore(db, { fence: ownershipWriteFence(() => null), isShadow: () => true });
+
+/** How often a host looks for processes that a dead worker left. A worker asks once a minute what is due. */
+const ORPHANS_EVERY_MS = 60_000;
+
+/**
+ * Ending the agents a dead worker left on this host ({@link endOrphanProcesses}),
+ * as scheduled work of its workers. It is apart from the cleaning of the disk,
+ * because an agent that nobody waits for costs money every minute.
+ */
+export function endOrphansTask(input: {
+  readonly config: HailConfig;
+  readonly db: Db;
+  readonly host: string;
+}): ScheduledTask {
+  const { config, db, host } = input;
+  const { runLostAfterMs, ownerGoneGraceMs: graceMs } = toJanitorPolicy(config);
+  return {
+    everyMs: ORPHANS_EVERY_MS,
+    task: {
+      id: "host.orphans",
+      needs: ["workspace"],
+      async run({ clock, log }) {
+        const now = (): Date => clock.now();
+        const rows = rowsOf(db);
+        const { ended, failed } = await endOrphanProcesses({
+          ...{ host, now, log, runLostAfterMs, graceMs, runs: runsOf(db) },
+          store: new PgResourceStore(rows, now),
+          leases: new PgLeaseReader(rows),
+          control: createProcessControl({ killer: createTreeKiller() }),
+        });
+        const summary = `${String(ended)} left-over processes ended, ${String(failed)} failed`;
+        return { summary, counts: { ended, failed } };
+      },
+    },
+  };
 }
 
 /** How often a host is cleaned while workers run on it. */
