@@ -100,6 +100,25 @@ export class LeaseLostError extends Error implements ClassifiedError {
   }
 }
 
+/**
+ * The job's lease could not be read right before a write, so the write was
+ * not sent: not knowing is not holding. The job runs again.
+ */
+export class LeaseUnreadableError extends TransientError {
+  constructor(options?: ErrorOptions) {
+    super("the job's lease could not be read", options);
+    this.name = "LeaseUnreadableError";
+  }
+}
+
+/**
+ * True for an error of the check before a write: nothing was sent. The
+ * record of the attempt stays, because another worker may hold it by now.
+ */
+export function isLeaseNotHeld(error: unknown): boolean {
+  return error instanceof LeaseLostError || error instanceof LeaseUnreadableError;
+}
+
 const RETRY_CLASSES: readonly string[] = [
   "transient",
   "rate-limited",

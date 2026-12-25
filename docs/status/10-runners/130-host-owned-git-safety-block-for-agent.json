@@ -1,0 +1,11 @@
+{
+  "item": "Host-owned git safety block for agent children",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/runners/process/agentGitSafety.test.ts",
+    "test/cli/compose/agentStep.dbtest.ts"
+  ],
+  "limits": "Real `git` with a planted hook and fsmonitor. Needs git 2.32 or newer. `hail worker --capabilities agent` checks the installed version."
+}

@@ -51,6 +51,7 @@ function gate(answer: RequiredChecks | Error | null, checks: Raw = { allow_no_ch
     clock: new FakeClock(),
     log,
     scans: { scans: unasked, runScans: unasked },
+    registry: { spans: () => [] },
     runtimeConfig: { get: unasked },
   });
   const read = (...runs: CheckRun[]): Promise<ChecksInput> =>

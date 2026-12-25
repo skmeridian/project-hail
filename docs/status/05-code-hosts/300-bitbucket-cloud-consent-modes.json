@@ -1,0 +1,8 @@
+{
+  "item": "Bitbucket Cloud: consent modes",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/bitbucket.md", "test/forge/bitbucket/trustFields.test.ts"],
+  "limits": "Pull requests have no labels, so `label` consent is unavailable; the default is `reviewer`. Not exercised on a workspace."
+}

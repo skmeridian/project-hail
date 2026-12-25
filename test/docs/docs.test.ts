@@ -4,6 +4,8 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { readFacts } from "../../scripts/status/facts.js";
+import { STATUS_PAGE_PATH, renderStatusPage } from "../../scripts/status/render.js";
 import { formatDedupeKey, formatThreadKey } from "../../src/util/threadKey.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -18,8 +20,17 @@ function markdownFiles(dir: string): string[] {
   });
 }
 
+const STATUS_PAGE = join(ROOT, ...STATUS_PAGE_PATH.split("/"));
+
+/**
+ * The text of a page. The status page is read as its facts render today: the
+ * committed one may be older and link to a file that has been renamed since.
+ */
 function read(path: string): string {
-  return readFileSync(path, "utf8");
+  if (path !== STATUS_PAGE) return readFileSync(path, "utf8");
+  const facts = readFacts(ROOT);
+  assert.ok(facts.ok, facts.ok ? "" : facts.problems.join("\n"));
+  return renderStatusPage(facts.data, "2026-01-01");
 }
 
 /** Text with fenced code removed, so example links inside code are not checked. */

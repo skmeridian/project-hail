@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { trustOfBody } from "../../../src/cli/compose/bodyTrust.js";
 import {
   bodyTrustOf,
   checksInputOf,
@@ -42,18 +43,32 @@ function step(config: HailConfig) {
   const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
   const scans = { scans: both, runScans: both };
   const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
+  const registry = { spans: () => [] };
   return composeGateStep({
-    config,
-    forges,
-    db: {} as Db,
-    clock: new FakeClock(),
-    log: new MemoryLogger(),
-    scans,
-    runtimeConfig,
+    ...{ config, forges, db: {} as Db, clock: new FakeClock(), log: new MemoryLogger() },
+    ...{ scans, runtimeConfig, registry },
   });
 }
 
 describe("uncomposedConditions", () => {
+  it("names required approvals by people, which nothing counts yet", () => {
+    const missing = (human_approvals: number) => {
+      const config = configured({ approval: { human_approvals } });
+      return uncomposedConditions(config, repoOf(config));
+    };
+    assert.deepEqual(missing(1), ["approval.human_approvals"]);
+    assert.deepEqual(missing(0), []);
+  });
+
+  it("names an unreadable input that must refuse at once, which Hail waits for instead", () => {
+    const missing = (action: string) => {
+      const config = configured({ gate: { on_unreadable: { "checks-green": action } } });
+      return uncomposedConditions(config, repoOf(config));
+    };
+    assert.deepEqual(missing("refuse"), ["gate.on_unreadable"]);
+    assert.deepEqual(missing("wait"), [], "that is what Hail does");
+  });
+
   it("names every configured condition nobody evaluates, and nothing by default", () => {
     assert.deepEqual(uncomposedConditions(configured(), repoOf(configured())), []);
     const config = configured(
@@ -119,6 +134,23 @@ describe("bodyTrustOf", () => {
     assert.deepEqual(trust({ body, bodyLastEditor: null }).specLines, ["keep it small"]);
     assert.equal(trust({ body, bodyLastEditor: MALLORY }).trusted, false);
     assert.equal(trust({ body }).trusted, false);
+  });
+
+  it("trusts no description with `body_trust: none`, and still counts its holds", () => {
+    const body = 'Spec: keep it small\n<!-- bot-hold "release freeze" -->';
+    const config = configured({ commands: { hold: "bot-hold" }, trust: { body_trust: "none" } });
+    const read = pull({ author: ALICE, body, bodyLastEditor: null });
+    const found = bodyTrustOf(config, repoOf(config), read);
+    assert.deepEqual([found.trusted, found.specLines], [false, []]);
+    assert.deepEqual(found.holds, ["release freeze"]);
+    const before = { trusted: true, specLines: ["old"], holds: ["earlier"] };
+    const hail = { id: "4000", login: "hail-bot[bot]" };
+    for (const editor of [null, hail]) {
+      const edited = pull({ author: ALICE, body: "", bodyLastEditor: editor });
+      const later = trustOfBody(config, repoOf(config), edited, before);
+      assert.deepEqual([later.trusted, later.specLines], [false, []]);
+      assert.deepEqual(later.holds, ["earlier"], "nobody lifts a hold by editing the text");
+    }
   });
 
   it("counts a hold written by anyone", () => {
