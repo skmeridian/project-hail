@@ -358,8 +358,11 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
       return recordedElsewhere(answer, head) ? { to: "other" } : { to: "head", how: "commit" };
     }
     const pushed = timeOf(activity.headPushedAt);
+    // A commit named in or after a quote does not bind the answer, but it is a reason not to guess by time.
+    const unclear = commit !== null && answer.text.search(commit) >= 0;
     if (
       policy.allowTimeBoundApproval &&
+      !unclear &&
       pushed !== null &&
       answer.at !== null &&
       answer.at > pushed
@@ -375,8 +378,8 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     (changes !== null && changes.test(answer.text));
 
   /**
-   * In doubt an answer is no approval. The approving words count only outside quotes, because the
-   * author of the pull request can choose what is quoted. Findings, a refusal or a sign of work in
+   * In doubt an answer is no approval. The approving words count only where {@link unquoted}
+   * leaves them, because the author of the pull request can choose what is quoted. Findings, a refusal or a sign of work in
    * progress take the approval away wherever they stand in the text.
    */
   const isApproval = (answer: Answer): boolean =>

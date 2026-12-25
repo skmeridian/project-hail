@@ -18,6 +18,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `150`-`159` | State of the job handlers, by mode                           |
 | `160`-`169` | Security scan results                                        |
 | `170`-`179` | Commits of shadow mode                                       |
+| `200`-`209` | Decisions of shadow mode                                     |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
@@ -72,6 +73,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `158_thread_closed.sql`        | Adds `thread.closed_at`: since when the pull request has been closed, for retention                                                                              | `src/core/threads.ts`                                   |
 | `160_scan_result.sql`          | `scan_result`: the newest conclusive secret and vulnerability scan of a pull request, bound to head, base and settings                                           | `src/core/scanResultsPg.ts`                             |
 | `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
+| `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
 
 ## Status
 

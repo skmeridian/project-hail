@@ -11,7 +11,11 @@ import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import type { StepHandler } from "../../../src/pipeline/handlers/ports.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { DECLINE_SOURCE, UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
-import { unpushedFixJob, unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
+import {
+  FIX_SHADOWED_EFFECT,
+  unpushedFixJob,
+  unpushedReviewJob,
+} from "../../../src/pipeline/handlers/shadowLoop.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import type { LoopLimitsConfig } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
@@ -24,7 +28,7 @@ import type { ScriptedStep, World } from "./support.js";
 
 const commit = (n: number): string => `c${String(n)}`.repeat(20);
 
-/** A review that finds one new problem each time, in another file, or passes. */
+/** A review that finds one problem, the same each time (a number in a title is not compared), or passes. */
 let found = 0;
 const review = (verdict: "pass" | "changes", category = "correctness"): ScriptedStep =>
   answer((request) => {
@@ -86,6 +90,7 @@ async function loop(w: World, limits?: LoopLimitsConfig) {
               checksConfigured: true,
             }),
             effects: w.effects,
+            isShadow: () => w.harness.mode !== "live",
             ...{ verdicts: w.verdicts, steps: w.steps, optIns: w.harness.optIns, grants },
             conflicts: new MemoryConflictTries(),
             workLog: { spans: () => Promise.resolve([]) },
@@ -174,12 +179,18 @@ test("the loop runs several rounds on stored commits and ends in one recorded li
   assert.equal(w.agents.calls.length, 5);
 });
 
-test("the limit on rounds and the no-progress rule both end the loop, each in one notice", async () => {
-  const { rounds } = DEFAULT_LOOP_LIMITS;
+test("the limit on rounds and the no-progress rules end the loop as they would live, each in one notice", async () => {
+  const { rounds, noProgress } = DEFAULT_LOOP_LIMITS;
   const two = { ...rounds, fix: { ...rounds.fix, perPr: { ...rounds.fix.perPr, max: 2 } } };
   const cases: [LoopLimitsConfig, RegExp, number][] = [
     [{ ...DEFAULT_LOOP_LIMITS, rounds: two }, /^limit-fix-max-rounds-per-pr$/u, 2],
-    [DEFAULT_LOOP_LIMITS, /^no-progress-findings-not-decreasing$/u, 3],
+    // Read from the answers to the finding, which shadow mode records apart from live ones.
+    [DEFAULT_LOOP_LIMITS, /^no-progress-repeated-finding$/u, 3],
+    [
+      { ...DEFAULT_LOOP_LIMITS, noProgress: { ...noProgress, maxRepeatedFindings: 9 } },
+      /^no-progress-findings-not-decreasing$/u,
+      3,
+    ],
   ];
   for (const [limits, reason, fixed] of cases) {
     const w = await shadowWorld();
@@ -374,6 +385,39 @@ test("a review stage that is switched off meanwhile ends the loop in its recorde
   assert.equal(outcome.reason, "shadow-loop-ended");
   assert.deepEqual(outcome.followUps ?? [], []);
   assert.equal(ends(w).length, 1);
+});
+
+test("a worker that dies while it records a round leaves no finished round without a commit", async () => {
+  const w = await shadowWorld();
+  w.agents.script(review("changes"), fixes());
+  const confirm = w.effects.confirm.bind(w.effects);
+  let writes = 0;
+  w.effects.confirm = (...args) => {
+    if (args[1] !== FIX_SHADOWED_EFFECT) return confirm(...args);
+    writes += 1;
+    return Promise.reject(new Error("the worker died"));
+  };
+  await assert.rejects(loop(w), /worker died/u);
+  assert.equal(writes, 1);
+  const row = await w.effects.get(THREAD, FIX_SHADOWED_EFFECT, w.head());
+  assert.notEqual(row?.state, "confirmed", "the round is not marked as finished");
+});
+
+test("a finished round without a commit on record is undecided, with one notice", async () => {
+  const w = await shadowWorld();
+  const head = w.head();
+  w.agents.script(review("changes"), fixes());
+  await createReviewHandler(w.deps)(w.context("run.internal-review", { headSha: head }));
+  await createFixHandler(w.deps)(w.context("run.fixer", { headSha: head }));
+  // What a worker of the version before left behind when it died between its two writes.
+  await w.effects.confirm(THREAD, FIX_SHADOWED_EFFECT, head, { shadow: true });
+  const again = await createFixHandler(w.deps)(w.context("run.fixer", { headSha: head }));
+  assert.equal(notices(again)[0]?.["reason"], "shadow-commit-gone");
+  assert.equal(notices(again).length, 1);
+  const row = await w.harness.shadowDecisions.read(THREAD, head);
+  assert.equal(row?.outcome, "undecided");
+  assert.deepEqual(row.because, [{ condition: "shadow-commit", reason: "commit-not-recorded" }]);
+  assert.equal(w.agents.calls.length, 2, "no fix is repeated");
 });
 
 test("jobs about two commits do not replace each other, and one commit has one job of a kind", () => {
