@@ -29,10 +29,10 @@
   ],
   "summary": [
     "**Hail is pre-alpha. Nothing on this page is usable as a product yet.**",
-    "**No full loop has ever run end to end.** There is no worker command and no end-to-end test in the tree. Every job handler except the ones that route events, run commands, post notices, run the internal review and run the fixer is a placeholder that ends a job as unhandled, so no pull request has ever been reviewed, fixed or merged by Hail.",
+    "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review and run the fixer is a placeholder that ends a job as unhandled, and the worker composes no agent to run a review with, so no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
-    "**The only commands that do anything are `hail config check` and `hail migrate`** (besides `--version` and `--help`). There is no `serve`, `worker`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
+    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
     "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
     "**macOS is not covered by CI at all.**"
@@ -41,12 +41,12 @@
     {
       "id": "code-hosts",
       "title": "Code hosts",
-      "intro": "One group of rows per adapter under `src/forge`. Only the read paths of the GitHub adapter have been run against a real instance, and no adapter is composed into a command. To raise any row here to Live-verified, run the adapter against a real instance and record in the adapter's page under `docs/forges/` which instance and version, the date, the calls made and whether any of them wrote.",
+      "intro": "One group of rows per adapter under `src/forge`. Only the read paths of the GitHub adapter have been run against a real instance, and only the GitHub adapter is composed into a command (`hail worker`, in shadow mode). To raise any row here to Live-verified, run the adapter against a real instance and record in the adapter's page under `docs/forges/` which instance and version, the date, the calls made and whether any of them wrote.",
       "rows": [
         {
           "item": "GitHub: reads (pull requests, comments, labels, reviews, repository facts)",
           "level": "live",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/forges/github.md",
@@ -54,7 +54,8 @@
             "test/forge/github/reads.test.ts",
             "test/forge/github/pulls.test.ts",
             "test/forge/github/history.test.ts",
-            "test/forge/github/conformance.test.ts"
+            "test/forge/github/conformance.test.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
           ],
           "limits": "Read-only run against github.com on 2026-12-24, with a user token, on public repositories; nothing was written. The compare call was not exercised. Never run with an App installation token or against GitHub Enterprise Server. In CI: stub transport and invented fixtures, including the shared conformance suite, whose tests that read back after a write are skipped.",
           "covers": ["forge:github"]
@@ -62,14 +63,15 @@
         {
           "item": "GitHub: writes, review threads, merge, merge queue, the assembled `CodeHost`",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "docs/forges/github.md",
             "test/forge/github/writes.test.ts",
             "test/forge/github/threads.test.ts",
             "test/forge/github/queue.test.ts",
-            "test/forge/github/conformance.test.ts"
+            "test/forge/github/conformance.test.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
           ],
           "limits": "No write was ever sent to GitHub: request shapes were checked against the documentation only. Reading review threads and the merge queue ran live but met only empty answers."
         },
@@ -368,10 +370,10 @@
         {
           "item": "Write guard for shadow mode",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/forge/writeGuard.test.ts"],
-          "limits": "Nothing composes a guarded host, so shadow mode is not enforced anywhere at run time."
+          "evidence": ["test/forge/writeGuard.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
+          "limits": "Composed around the GitHub host in `hail worker`: the end-to-end test checks that a write is logged as `effect.would` and that only reads reach the (in-memory) network. Never run against a real code host."
         },
         {
           "item": "In-memory fake code host and the conformance suite",
@@ -655,27 +657,28 @@
     {
       "id": "core",
       "title": "Core engine",
-      "intro": "The durable parts. The Postgres stores listed as Integration-tested run against a real Postgres 17 in CI on Linux. Nothing here is started by a command.",
+      "intro": "The durable parts. The Postgres stores listed as Integration-tested run against a real Postgres 17 in CI on Linux. A row marked wired is composed into `hail worker`, which runs in shadow mode only.",
       "rows": [
         {
           "item": "Migration runner",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/core/migrate.dbtest.ts"],
-          "limits": "A library: there is no `hail migrate` command."
+          "evidence": ["test/core/migrate.dbtest.ts", "test/cli/migrate.dbtest.ts"],
+          "limits": "Behind `hail migrate`. The worker compares the schema with its own files at start and refuses unless they match."
         },
         {
           "item": "Job queue (`PgJobStore`): ingest, dedupe, claim, one claimed job per pull request, follow-ups in the finishing write",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/core/jobStore.dbtest.ts",
             "test/core/suites/jobStore.suite.ts",
-            "test/core/jobStore.conformance.test.ts"
+            "test/core/jobStore.conformance.test.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Includes concurrent claimers on a real Postgres. Never run under a real worker process or real load."
+          "limits": "Includes concurrent claimers on a real Postgres. Never run under real load."
         },
         {
           "item": "Leases: fencing token, heartbeat, reaping",
@@ -687,17 +690,18 @@
         },
         {
           "item": "Worker engine (claim loop in loop, once and drain modes; job runner; retry decisions; tick runner)",
-          "level": "unit",
-          "wired": "no",
+          "level": "integration",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/core/worker.test.ts",
             "test/core/workerLoop.test.ts",
             "test/core/workerJob.test.ts",
             "test/core/tick.test.ts",
-            "test/core/retry.test.ts"
+            "test/core/retry.test.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Run only against the in-memory job store, never against Postgres. To raise: a test that runs the worker over `PgJobStore`."
+          "limits": "Once mode runs over `PgJobStore` in the end-to-end test; loop and drain modes only against the in-memory job store."
         },
         {
           "item": "Ingest deduplication by object version (processed events)",
@@ -714,34 +718,40 @@
         {
           "item": "Effect ledger (once-only side effects, fenced by the lease)",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/core/stateStores.dbtest.ts", "test/core/suites/effectLedger.suite.ts"],
-          "limits": "The same suite runs against the in-memory fake. Only the notice handler records an effect, and no command runs it."
+          "evidence": [
+            "test/core/stateStores.dbtest.ts",
+            "test/core/suites/effectLedger.suite.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
+          ],
+          "limits": "The same suite runs against the in-memory fake. Only the notice handler records an effect."
         },
         {
           "item": "Thread, wait, hold, runtime-setting and retry-budget stores",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/core/stateStores.dbtest.ts",
             "test/core/suites/stateStores.suite.ts",
             "test/core/suites/waitStore.suite.ts",
-            "test/core/suites/holdStore.suite.ts"
+            "test/core/suites/holdStore.suite.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Never used by a running worker."
+          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it."
         },
         {
           "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/stores/stateStores.dbtest.ts",
-            "test/pipeline/stores/mode.test.ts"
+            "test/pipeline/stores/mode.test.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. No job handler in the tree uses them yet, and no worker supplies the ownership fence they require yet."
+          "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. Composed into `hail worker` behind the ownership fence. Only the opt-in store is written through it in a test; the command handler, which writes the grants and consents, has not been run through it."
         },
         {
           "item": "Agent-run store",
@@ -749,7 +759,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/core/agentRunsPg.dbtest.ts"],
-          "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. The janitor ends the runs of a vanished host. No command composes the store."
+          "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. Nothing marks the runs of a vanished host as lost yet, and no command composes the store."
         },
         {
           "item": "Usage ledger, budget ledger, breaker store, preserved-work store",
@@ -798,10 +808,14 @@
         {
           "item": "Repository ownership lease",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/core/ownership.dbtest.ts", "test/core/ownership.test.ts"],
-          "limits": "The worker does not take or check the lease yet, so nothing stops two instances acting on one repository at run time."
+          "evidence": [
+            "test/core/ownership.dbtest.ts",
+            "test/core/ownership.test.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
+          ],
+          "limits": "The worker takes and renews the lease, checks it before each job and each write, and puts a job back when another instance holds the repository. The lease epoch fences every store the worker composes. Only the GitHub adapter reads the immutable repository id a lease needs."
         },
         {
           "item": "Webhook ingest function and the `node:http` server",
@@ -833,10 +847,10 @@
         {
           "item": "Router (pull request, review and check events)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/route.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. No composition code builds its dependencies and no command runs it. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
+          "evidence": ["test/pipeline/handlers/route.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. Through `hail worker`, in shadow mode, one label event is tested. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
           "covers": [
             "job:review",
             "job:pr.opened",
@@ -856,7 +870,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/pipeline/handlers/command.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host. No command runs it, no composition code builds its stores, and the fixer it can start still has a placeholder handler.",
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` registers it over the Postgres stores, but no test runs it there.",
           "covers": ["job:comment"]
         },
         {
@@ -970,19 +984,19 @@
         {
           "item": "Notice handler",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/notice.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host. No command runs it, and it has never posted on a real code host.",
+          "evidence": ["test/pipeline/handlers/notice.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
+          "limits": "Run by `hail worker` in shadow mode. It has never posted on a real code host.",
           "covers": ["job:run.notice"]
         },
         {
           "item": "Handler kit (dependency bundle, once-only effects, consent re-read before posting, stage order)",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/registry.test.ts"],
-          "limits": "Runs through the real job runner over in-memory stores and the fake code host."
+          "evidence": ["test/pipeline/handlers/registry.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
+          "limits": "Runs through the real job runner over in-memory stores and the fake code host, and through `hail worker` in shadow mode."
         },
         {
           "item": "Consent policies (`label`, `reviewer`, `command`, `branch`)",
@@ -1080,10 +1094,9 @@
             "test/pipeline/limits/measure.test.ts",
             "test/pipeline/limits/size.test.ts",
             "test/pipeline/limits/progress.test.ts",
-            "test/pipeline/limits/governor.test.ts",
-            "test/pipeline/limits/storeGovernor.test.ts"
+            "test/pipeline/limits/governor.test.ts"
           ],
-          "limits": "Tested on invented figures and in-memory stores. `storeGovernor` builds the governor's state from the stores, but nothing composes it and nothing measures a real change, so no real pull request has been measured or stopped. The `limits` configuration section loads and maps onto them."
+          "limits": "Pure functions tested on invented figures. No handler builds the governor's state from the stores, so no real pull request has been measured or stopped. The `limits` configuration section loads and maps onto them."
         }
       ]
     },
@@ -1305,7 +1318,7 @@
     {
       "id": "secrets",
       "title": "Secrets providers",
-      "intro": "Secrets are not resolved at run time yet: no command loads them, and there is no `hail secrets` command. To raise a cloud or vault provider, read a real secret from the real service with the least-privilege identity described in `docs/secrets.md` and record the service, the date and the authentication method used.",
+      "intro": "`hail worker` resolves the secrets its GitHub forge needs from `env`, `file` and `exec` sources; providers that need the network are not composed, and there is no `hail secrets` command. To raise a cloud or vault provider, read a real secret from the real service with the least-privilege identity described in `docs/secrets.md` and record the service, the date and the authentication method used.",
       "rows": [
         {
           "item": "`env`",
@@ -1420,18 +1433,17 @@
             "test/config/schema.test.ts",
             "test/config/load.test.ts",
             "test/config/resolve.test.ts",
-            "test/config/limits.test.ts",
             "test/config/published.test.ts"
           ],
-          "limits": "Reachable through `hail config check` only. Most keys are accepted and validated but consumed by nothing, because the modules they configure are not composed."
+          "limits": "Reachable through `hail config check` and `hail worker`. Many keys are accepted and validated but consumed by nothing, because the modules they configure are not composed."
         },
         {
           "item": "Mappers from configuration to module options",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/cli/compose/mappers.test.ts"],
-          "limits": "Tested against `examples/full.yaml`; nothing calls them. No mapper exists for the webhook server, worker, runners, reviewers, security gate, observability or supervisor."
+          "evidence": ["test/cli/compose/mappers.test.ts", "test/cli/compose/root.test.ts"],
+          "limits": "Tested against `examples/full.yaml`. The worker uses the authorization, consent, review-stage and retry mappers; the others have no caller. No mapper exists for the webhook server, runners, reviewers, security gate, observability or supervisor."
         },
         {
           "item": "`hail serve`",
@@ -1444,12 +1456,16 @@
         },
         {
           "item": "`hail worker`",
-          "level": "not-built",
-          "wired": "no",
+          "level": "integration",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["src/cli/README.md"],
-          "limits": "Would claim and run jobs. The worker engine exists as a library; the fixer, external review, merge and several other handlers are placeholders.",
-          "covers": ["planned-command:worker"]
+          "evidence": [
+            "test/e2e/shadowOnce.dbtest.ts",
+            "test/cli/worker.test.ts",
+            "test/cli/compose/root.test.ts"
+          ],
+          "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; only the router, command, notice, internal-review and fix handlers are real, and neither a loop governor nor an agent is composed (so an event that would start a review ends as a failed job with a notice). Tested against Postgres 17 with an in-memory network; never run against github.com.",
+          "covers": ["command:worker"]
         },
         {
           "item": "`hail tick`",

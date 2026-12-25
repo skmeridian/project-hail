@@ -32,6 +32,11 @@ const forgeAuth = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("token"),
     token: secretRef,
+    /**
+     * A second token of the same bot account that can only read. When set,
+     * every read and every clone uses it, and `token` is used for writes only.
+     */
+    read_token: secretRef.optional(),
     username: text.optional(),
   }),
   z.strictObject({
