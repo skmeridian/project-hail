@@ -31,7 +31,7 @@ export type FakeOp =
   | `reviews.${"list" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
-  | `repo.${"defaultBranch" | "branchHead" | "deleteBranch"}`
+  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
   | `identity.${"whoami" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
@@ -113,6 +113,8 @@ export interface IssueRecord {
 
 /** The fake's record of one repository. */
 export interface RepoRecord {
+  /** The immutable id, invented when the repository is added. */
+  readonly id: string;
   readonly slug: string;
   defaultBranch: string;
   readonly branches: Map<string, Sha>;
@@ -364,6 +366,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
 /** An empty repository record with only its default branch. */
 export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): RepoRecord {
   return {
+    id: `id-of-${slug.toLowerCase()}`,
     slug,
     defaultBranch,
     branches: new Map([[defaultBranch, head]]),
