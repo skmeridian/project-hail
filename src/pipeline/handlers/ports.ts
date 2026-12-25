@@ -16,6 +16,7 @@ import type {
   HandlerContext,
   UsageAmount,
   VerdictLog,
+  JobWriteMode,
 } from "../../core/types.js";
 import type { CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
 import type {
@@ -140,8 +141,11 @@ export interface AgentPort {
 export interface StepLedger {
   /** The current count (0 when never spent). */
   read(key: StepKey): Promise<number>;
-  /** Adds one and returns the new count. */
-  spend(key: StepKey): Promise<number>;
+  /**
+   * Adds one and returns the new count.
+   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
+   */
+  spend(key: StepKey, writes?: JobWriteMode): Promise<number>;
   /** The counts of one step for every head of a thread. */
   byHead(threadKey: string, step: string): Promise<Readonly<Record<string, number>>>;
 }

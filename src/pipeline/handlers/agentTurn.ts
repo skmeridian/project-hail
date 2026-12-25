@@ -3,7 +3,7 @@
  * run, settle. Shared by every handler that calls a model, so no run can be
  * started without a row and a reservation, and none ends without a settle.
  */
-import type { BudgetStatus, Logger } from "../../core/types.js";
+import type { BudgetStatus, JobWriteMode, Logger } from "../../core/types.js";
 import { RunnersPausedError, TransientError } from "../../core/types.js";
 import { assignFromStore, assignmentLogEvent } from "../../runners/assignment.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
@@ -32,6 +32,8 @@ export interface TurnInput {
   readonly exclude?: readonly string[];
   /** When no other runner can run now, one of `exclude` takes the turn after all. */
   readonly excludeIsPreference?: boolean;
+  /** The write mode the job is pinned to; the run is recorded in it. */
+  readonly writes: JobWriteMode;
   readonly now: Date;
   readonly log: Logger;
 }
@@ -112,16 +114,19 @@ export async function openTicket(
     return { kind: "halt", reason: `Runner ${decision.runnerId} is assigned but not configured.` };
   }
   const model = decision.model ?? runner.defaults.model;
-  const row = await deps.runs.start({
-    jobId: input.jobId,
-    threadKey,
-    role,
-    runner: runner.id,
-    model: model ?? null,
-    host: deps.hostName,
-    resultPath: null,
-    transcriptPath: null,
-  });
+  const row = await deps.runs.start(
+    {
+      jobId: input.jobId,
+      threadKey,
+      role,
+      runner: runner.id,
+      model: model ?? null,
+      host: deps.hostName,
+      resultPath: null,
+      transcriptPath: null,
+    },
+    input.writes,
+  );
   const reserved = await deps.budget.reserve(
     { runId: row.id, threadKey, repo, runner: runner.id },
     settings.estimate,

@@ -1,5 +1,6 @@
 import type { Db } from "../../core/db.js";
 import { writeState } from "../../core/stateRows.js";
+import type { JobWriteMode } from "../../core/types.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import type { IsoTime } from "../../forge/types.js";
 import type { OptInStore } from "../handlers/deps.js";
@@ -30,19 +31,31 @@ export class PgOptInStore implements OptInStore {
     return row === undefined ? null : { at: row.opted_in_at.toISOString() };
   }
 
-  open(threadKey: string, at: IsoTime, byId?: string): Promise<{ readonly at: IsoTime }> {
-    return writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
-      const result = await tx.query<{ opted_in_at: Date }>(
-        `INSERT INTO opt_in (thread_key, shadow, opted_in_at, opted_in_by)
+  open(
+    threadKey: string,
+    at: IsoTime,
+    byId?: string,
+    writes?: JobWriteMode,
+  ): Promise<{ readonly at: IsoTime }> {
+    return writeState(
+      this.db,
+      this.options,
+      threadKey,
+      "replay-safe",
+      async (tx, shadow) => {
+        const result = await tx.query<{ opted_in_at: Date }>(
+          `INSERT INTO opt_in (thread_key, shadow, opted_in_at, opted_in_by)
          VALUES ($1, $2, $3::timestamptz, $4)
          ON CONFLICT (thread_key, shadow) DO UPDATE SET opted_in_at = opt_in.opted_in_at
          RETURNING opted_in_at`,
-        [threadKey, shadow, at, byId ?? null],
-      );
-      const row = result.rows[0];
-      if (row === undefined) throw new Error("opt-in: the row was not returned");
-      return { at: row.opted_in_at.toISOString() };
-    });
+          [threadKey, shadow, at, byId ?? null],
+        );
+        const row = result.rows[0];
+        if (row === undefined) throw new Error("opt-in: the row was not returned");
+        return { at: row.opted_in_at.toISOString() };
+      },
+      writes,
+    );
   }
 
   async close(threadKey: string): Promise<void> {

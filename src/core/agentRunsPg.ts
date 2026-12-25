@@ -11,6 +11,7 @@ import type {
   AgentRunState,
   AgentRunStore,
   NewAgentRun,
+  JobWriteMode,
 } from "./types.js";
 
 const COLUMNS = `id, job_id, thread_key, role, runner, model, host, pid, state, started_at,
@@ -77,7 +78,7 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
     private readonly options: StateStoreOptions,
   ) {}
 
-  async start(run: NewAgentRun): Promise<AgentRunRecord> {
+  async start(run: NewAgentRun, writes?: JobWriteMode): Promise<AgentRunRecord> {
     // Made outside the retry, so a start whose answer was lost finds its own row.
     const id = randomUUID();
     const result = await writeState(
@@ -105,6 +106,7 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
             run.transcriptPath,
           ],
         ),
+      writes,
     );
     const row = result.rows[0];
     if (row === undefined) throw new Error("agent_run: the started run was not returned");

@@ -106,7 +106,7 @@ async function runReview(
       // Counted before the answer is judged: a run that cannot be used was paid for all the same.
       const round = { threadKey: scene.threadKey, headSha: pull.headSha, step: ROUND_STEPS.review };
       assertSameMode(scene.scope);
-      await deps.steps.spend(round);
+      await deps.steps.spend(round, scene.scope.writes);
     }
     let used = first.ticket;
     let parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
@@ -279,6 +279,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       excludeIsPreference: settings.distinctFromFixer === "prefer",
       now: clock.now(),
       log,
+      writes: scope.writes,
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
@@ -317,7 +318,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
         };
       }
       assertSameMode(scope);
-      const spent = await deps.steps.spend(retryKey);
+      const spent = await deps.steps.spend(retryKey, scope.writes);
       if (decideRetry(retryKey, spent, settings.maxAutoRetries).kind === "retry") {
         return {
           kind: "done",
@@ -335,20 +336,23 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     );
     const findings = [...decision.blocking, ...decision.minor];
     assertSameMode(scope);
-    await deps.verdicts.record({
-      threadKey,
-      headSha,
-      source: INTERNAL_SOURCE,
-      verdict: decision.verdict,
-      cycle: internal.length + 1,
-      detail: verdictDetail(summary, findings, advisory),
-      runner: ran.ticket.runner.id,
-      promptVersion: rendered.version,
-      specLines: [...instructions.specLines],
-      coverage: coverageSummary(context),
-      ...(ran.result.model === null ? {} : { model: ran.result.model }),
-      ...(ran.ticket.effort === undefined ? {} : { effort: ran.ticket.effort }),
-    });
+    await deps.verdicts.record(
+      {
+        threadKey,
+        headSha,
+        source: INTERNAL_SOURCE,
+        verdict: decision.verdict,
+        cycle: internal.length + 1,
+        detail: verdictDetail(summary, findings, advisory),
+        runner: ran.ticket.runner.id,
+        promptVersion: rendered.version,
+        specLines: [...instructions.specLines],
+        coverage: coverageSummary(context),
+        ...(ran.result.model === null ? {} : { model: ran.result.model }),
+        ...(ran.ticket.effort === undefined ? {} : { effort: ran.ticket.effort }),
+      },
+      scope.writes,
+    );
     log.event("review.verdict", {
       verdict: decision.verdict,
       reason: decision.reason,

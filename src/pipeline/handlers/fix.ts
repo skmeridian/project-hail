@@ -286,6 +286,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       repoConfigTrusted: consent.authorTrusted,
       now: clock.now(),
       log,
+      writes: scope.writes,
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
@@ -351,7 +352,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       if (first.result.ok) {
         // Before anything is judged: an answer that is refused later has cost its tokens all the same.
         assertSameMode(scope);
-        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix }, scope.writes);
       }
       ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
     } finally {
@@ -434,20 +435,23 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       if (recorded !== undefined && ownIds.length > 0 && !ownIds.some(isOpen)) {
         // The gate reads this pass, so it does not send the same head back to the fixer.
         assertSameMode(scope);
-        await deps.verdicts.record({
-          threadKey,
-          headSha,
-          source: DECLINE_SOURCE,
-          verdict: "pass",
-          cycle: recorded.cycle,
-          detail: {
-            declined: accepted
-              .filter((claim) => work.internalIds.includes(claim.finding))
-              .map((claim) => ({ finding: claim.finding, answer: claim.answer ?? "" })),
-            ...(shadow ? { [SHADOW_FLAG]: true } : {}),
+        await deps.verdicts.record(
+          {
+            threadKey,
+            headSha,
+            source: DECLINE_SOURCE,
+            verdict: "pass",
+            cycle: recorded.cycle,
+            detail: {
+              declined: accepted
+                .filter((claim) => work.internalIds.includes(claim.finding))
+                .map((claim) => ({ finding: claim.finding, answer: claim.answer ?? "" })),
+              ...(shadow ? { [SHADOW_FLAG]: true } : {}),
+            },
+            specLines: [...instructions.specLines],
           },
-          specLines: [...instructions.specLines],
-        });
+          scope.writes,
+        );
       }
       if (open > 0) {
         const notice = stopNotice(

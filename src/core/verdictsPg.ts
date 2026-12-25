@@ -4,7 +4,7 @@ import type { Db } from "./db.js";
 import { asJsonObject, isRecord } from "./jobRow.js";
 import { writeState } from "./stateRows.js";
 import type { StateStoreOptions } from "./stateRows.js";
-import type { ReviewCoverage, VerdictLog, VerdictRecord } from "./types.js";
+import type { JobWriteMode, ReviewCoverage, VerdictLog, VerdictRecord } from "./types.js";
 
 const COLUMNS = `thread_key, seq, head_sha, source, verdict, cycle, recorded_at, detail,
   carried_from, anchor_head, runner, model, effort, prompt_version, spec_lines, coverage`;
@@ -87,36 +87,45 @@ export class PgVerdictLog implements VerdictLog {
     private readonly options: StateStoreOptions,
   ) {}
 
-  async record(verdict: Omit<VerdictRecord, "recordedAt" | "seq">): Promise<void> {
+  async record(
+    verdict: Omit<VerdictRecord, "recordedAt" | "seq">,
+    writes?: JobWriteMode,
+  ): Promise<void> {
     const id = randomUUID();
-    await writeState(this.db, this.options, verdict.threadKey, "replay-safe", (tx, shadow) =>
-      tx.query(
-        `INSERT INTO verdict (id, thread_key, shadow, seq, head_sha, source, verdict, cycle, detail,
+    await writeState(
+      this.db,
+      this.options,
+      verdict.threadKey,
+      "replay-safe",
+      (tx, shadow) =>
+        tx.query(
+          `INSERT INTO verdict (id, thread_key, shadow, seq, head_sha, source, verdict, cycle, detail,
                               carried_from, anchor_head, runner, model, effort, prompt_version,
                               spec_lines, coverage)
          SELECT $1::uuid, $2::text, $3::boolean, COALESCE(max(seq), 0) + 1, $4, $5, $6, $7::int,
                 $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::jsonb
          FROM verdict WHERE thread_key = $2::text AND shadow = $3::boolean
          ON CONFLICT (id) DO NOTHING`,
-        [
-          id,
-          verdict.threadKey,
-          shadow,
-          verdict.headSha,
-          verdict.source,
-          verdict.verdict,
-          verdict.cycle,
-          storableJson(verdict.detail),
-          verdict.carriedFrom ?? null,
-          verdict.anchorHead ?? null,
-          verdict.runner ?? null,
-          verdict.model ?? null,
-          verdict.effort ?? null,
-          verdict.promptVersion ?? null,
-          verdict.specLines?.map(storable) ?? null,
-          verdict.coverage === undefined ? null : storableJson(verdict.coverage),
-        ],
-      ),
+          [
+            id,
+            verdict.threadKey,
+            shadow,
+            verdict.headSha,
+            verdict.source,
+            verdict.verdict,
+            verdict.cycle,
+            storableJson(verdict.detail),
+            verdict.carriedFrom ?? null,
+            verdict.anchorHead ?? null,
+            verdict.runner ?? null,
+            verdict.model ?? null,
+            verdict.effort ?? null,
+            verdict.promptVersion ?? null,
+            verdict.specLines?.map(storable) ?? null,
+            verdict.coverage === undefined ? null : storableJson(verdict.coverage),
+          ],
+        ),
+      writes,
     );
   }
 

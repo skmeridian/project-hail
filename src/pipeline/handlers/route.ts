@@ -212,7 +212,7 @@ async function routeConsented(
     const { at, byId } = await optInFacts(deps, scope, threadKey);
     await allowed();
     assertSameMode(scope);
-    await deps.optIns.open(threadKey, at, byId);
+    await deps.optIns.open(threadKey, at, byId, scope.writes);
   }
   const moved = thread.headSha !== head;
   if (moved) {

@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { PgAgentRunStore } from "../../../src/core/agentRunsPg.js";
+import type { Db } from "../../../src/core/db.js";
+import { unfenced } from "../../../src/core/ownershipFence.js";
+import type { JobWriteMode } from "../../../src/core/types.js";
+import { PgVerdictLog } from "../../../src/core/verdictsPg.js";
 import type { CodeHost, ForgeRegistry } from "../../../src/forge/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
-import { shadowStateOf } from "../../../src/pipeline/stores/index.js";
+import {
+  PgLimitGrantStore,
+  PgOptInStore,
+  PgStepLedger,
+  shadowStateOf,
+} from "../../../src/pipeline/stores/index.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 
@@ -44,5 +54,76 @@ describe("shadowStateOf", () => {
     const isShadow = shadowStateOf(registry(live));
     assert.equal(isShadow("octo-org/widgets#7@elsewhere"), true);
     assert.equal(isShadow("not a thread key"), true);
+  });
+});
+
+describe("a write of a job whose mode no longer holds", () => {
+  const threadKey = "octo-org/widgets#7";
+  const headSha = "a".repeat(40);
+  const unused = (): never => {
+    throw new Error("the database was used");
+  };
+  const db: Db = { query: unused, transaction: unused, retry: unused, close: unused };
+
+  /** Every write that flags its row by the mode, made by a job pinned to `writes`. */
+  function writesOf(
+    nowLive: boolean,
+    writes: JobWriteMode,
+  ): Record<string, () => Promise<unknown>> {
+    const options = { isShadow: () => !nowLive, fence: unfenced("no database here") };
+    return {
+      verdict: () =>
+        new PgVerdictLog(db, options).record(
+          { threadKey, headSha, source: "internal", verdict: "pass", cycle: 1, detail: {} },
+          writes,
+        ),
+      step: () => new PgStepLedger(db, options).spend({ threadKey, headSha, step: "fix" }, writes),
+      optIn: () =>
+        new PgOptInStore(db, options).open(threadKey, "2026-03-01T00:00:00Z", undefined, writes),
+      grant: async () =>
+        new PgLimitGrantStore(db, options).grant(
+          { threadKey, head: headSha, grantedBy: { id: "101", login: "alice" }, commentId: "1" },
+          writes,
+        ),
+      run: () =>
+        new PgAgentRunStore(db, options).start(
+          {
+            jobId: "job-1",
+            threadKey,
+            role: "review",
+            runner: "helper",
+            model: null,
+            host: "host-1",
+            resultPath: null,
+            transcriptPath: null,
+          },
+          writes,
+        ),
+    };
+  }
+
+  for (const [writes, nowLive] of [
+    ["shadow", true],
+    ["off", true],
+    ["live", false],
+  ] as const) {
+    it(`pinned to ${writes}, the repository now ${nowLive ? "live" : "not live"}: nothing is recorded`, async () => {
+      for (const [name, write] of Object.entries(writesOf(nowLive, writes))) {
+        const refused = { name: "StateModeChangedError", retryClass: "transient" };
+        await assert.rejects(write, refused, name);
+      }
+    });
+  }
+
+  it("reaches the database when the mode still holds", async () => {
+    for (const [writes, nowLive] of [
+      ["live", true],
+      ["shadow", false],
+      ["off", false],
+    ] as const) {
+      for (const [name, write] of Object.entries(writesOf(nowLive, writes))) {
+        await assert.rejects(async () => write(), /the database was used/u, name);
+      }
+    }
   });
 });
