@@ -5,16 +5,16 @@ import { DEFAULT_PERMISSION_MATRIX } from "../../src/authz/matrix.js";
 import { decidePrTreatment } from "../../src/authz/outsidePr.js";
 import type { OutsidePrFacts, PrTreatment } from "../../src/authz/outsidePr.js";
 import { resolveRole } from "../../src/authz/roles.js";
-import type { OutsidePrPolicy, Readable, RoleResolution } from "../../src/authz/types.js";
+import type { Account, OutsidePrPolicy, Readable, RoleResolution } from "../../src/authz/types.js";
 
 import { NO_FACTS, SOURCES, UNREADABLE, alice, bob, mallory, ok } from "./support.js";
 
-const role = (actor: { login: string }): RoleResolution => resolveRole(actor, SOURCES, NO_FACTS);
+const role = (actor: Account): RoleResolution => resolveRole(actor, SOURCES, NO_FACTS);
 const REVIEW: OutsidePrPolicy = "review-only-after-maintainer-opt-in";
 
 function treat(
   fork: Readable<boolean>,
-  author: { login: string },
+  author: Account,
   sponsor: Readable<RoleResolution | null>,
   policy: OutsidePrPolicy,
 ): PrTreatment {
@@ -41,7 +41,7 @@ describe("decidePrTreatment", () => {
     const maintainer = ok(role(alice));
     const cases: [
       Readable<boolean>,
-      { login: string },
+      Account,
       Readable<RoleResolution | null>,
       OutsidePrPolicy,
       PrTreatment["mode"],
