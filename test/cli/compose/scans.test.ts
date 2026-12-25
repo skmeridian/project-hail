@@ -189,6 +189,20 @@ describe("composeScans", () => {
     await nothingLeft();
   });
 
+  it("never runs a program that the pull request brings along", async () => {
+    const ran = path.join(root.dir, "planted-ran.txt");
+    const planted = `#!/bin/sh\necho x > "${ran}"\necho '{"findings":{}}'\n`;
+    const names = ["widget-audit", "widget-audit.exe", "widget-audit.cmd", "node.exe"];
+    const pull = await pullWith(Object.fromEntries(names.map((name) => [name, planted])));
+    for (const PATH of [`.${path.delimiter}`, "", roots.workRoot]) {
+      const scans = await compose(audited("60s", ["widget-audit"]), { env: { PATH } });
+      assert.equal((await scans(pull, job())).vulnerabilities.outcome, "unreadable");
+    }
+    assert.ok(log.events.some((entry) => entry.name === "scan.program-missing"));
+    await assert.rejects(readFile(ran), "the planted program did not run");
+    await nothingLeft();
+  });
+
   it("names the new head when the head moved before the scan", async () => {
     const scans = await compose({});
     const pull = await pullWith({ "src/a.ts": "four\n" });
