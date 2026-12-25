@@ -1,4 +1,5 @@
-import type { ClassifiedError, Clock, EffectStore, Logger } from "../core/types.js";
+import { EffectNotSentError, TransientError } from "../core/types.js";
+import type { ClassifiedError, Clock, EffectLedger, EffectStore, Logger } from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
 import type { CodeHost, RepoRef } from "./types.js";
@@ -166,25 +167,109 @@ export function assertWritable(host: CodeHost, repo: RepoRef, op: string): "live
 /** {@link OnceResult}, or the statement that the effect was held back by shadow mode. */
 export type GuardedOnceResult<T> = OnceResult<T> | { readonly ran: false; readonly shadowed: true };
 
+/** The field on an effect row that was recorded in shadow mode: no write was sent for it. */
+export const SHADOW_EFFECT_FLAG = "shadow";
+
+/** Appended to an effect key when the plain key holds a shadow row, so the live effect runs once for real. */
+export const LIVE_KEY_SUFFIX = ":live";
+
+type LedgerSteps = Pick<EffectLedger, "get" | "reserve" | "confirm" | "release">;
+
+/** The effect store, with the step-by-step ledger methods when the implementation has them. */
+type Effects = EffectStore & Partial<LedgerSteps>;
+
+/** The ledger methods the shadow rule needs, or null for a store that offers only `once`/`has`/`record`. */
+function ledgerOf(effects: Effects): LedgerSteps | null {
+  const { get, reserve, confirm, release } = effects;
+  if (get === undefined || reserve === undefined) return null;
+  if (confirm === undefined || release === undefined) return null;
+  return {
+    get: (...args) => get.apply(effects, args),
+    reserve: (...args) => reserve.apply(effects, args),
+    confirm: (...args) => confirm.apply(effects, args),
+    release: (...args) => release.apply(effects, args),
+  };
+}
+
 /**
- * `EffectStore.once` for a write through a guarded host. In `live` it is
- * exactly `effects.once`. In `shadow` it runs `fn` (whose forge writes the
- * guard holds back and logs) and records NOTHING, so an effect that was never
- * sent is not `confirmed` and happens for real once the repository goes live.
- * In `off` it throws {@link WriteRefusedError} without running `fn`.
+ * `EffectStore.once` for a write through a guarded host, and the ONE rule
+ * for what shadow mode does to the effect ledger: shadow makes the same
+ * state transition as live and withholds only the outward write.
+ *
+ * - `live`: `effects.once`. When the key holds a row that was recorded in
+ *   shadow, the effect runs under `<key>:live` instead, so a shadow row never
+ *   stands for a real write and the write happens exactly once after the
+ *   repository goes live.
+ * - `shadow`: `effects.once` too (the guard holds the forge writes of `fn`
+ *   back and logs them), but the effect is recorded as confirmed with
+ *   `{ shadow: true }` and the caller's `head`, and nothing else: no forge id,
+ *   no result. A repeat in shadow answers `confirmed`, as it would live.
+ * - `off`: {@link WriteRefusedError}; `fn` does not run.
+ *
+ * The mode may change at any moment. A shadow row is written only when it is
+ * known that nothing was sent: a marked stand-in came back, or the mode was
+ * `shadow` both before and after `fn`. When the mode changed while `fn` ran
+ * and the result carries no mark, the outcome is unknown: the effect stays
+ * `attempted` and a {@link TransientError} asks for a retry. An `attempted`
+ * effect is settled in either mode by `options.probe` (a read of the forge)
+ * and, without a probe, is answered as `attempted` and left alone. So a flip
+ * in the middle of a write neither loses it nor sends it twice.
+ *
+ * Telling a shadow row from a real one needs the ledger's `get`. With a
+ * store that has only `once`/`has`/`record`, shadow records NOTHING: a row
+ * that could not be recognised later would suppress the real write.
  */
 export async function onceWhenLive<T>(
-  target: { readonly host: CodeHost; readonly repo: RepoRef; readonly effects: EffectStore },
+  target: { readonly host: CodeHost; readonly repo: RepoRef; readonly effects: Effects },
   effect: { readonly threadKey: string; readonly kind: string; readonly key: string },
   fn: () => Promise<T>,
   options?: OnceOptions<T>,
 ): Promise<GuardedOnceResult<T>> {
   const { threadKey, kind, key } = effect;
-  const mode = writeModeOf(target.host, target.repo);
+  const modeNow = (): WriteMode => writeModeOf(target.host, target.repo);
+  const mode = modeNow();
   if (mode === "off") throw new WriteRefusedError(kind, target.repo.slug, "writes are off");
-  if (mode === "live") return target.effects.once(threadKey, kind, key, fn, options);
-  if (await target.effects.has(threadKey, kind, key)) return { ran: false, state: "confirmed" };
-  await fn();
+  const ledger = ledgerOf(target.effects);
+  const row = mode === "live" && ledger !== null ? await ledger.get(threadKey, kind, key) : null;
+  const shadowRow = row?.detail?.[SHADOW_EFFECT_FLAG] === true;
+  const usedKey = shadowRow ? `${key}${LIVE_KEY_SUFFIX}` : key;
+
+  let heldBack = false;
+  const send = async (): Promise<T> => {
+    const before = modeNow();
+    const inShadow = (): boolean => before === "shadow" && modeNow() === "shadow";
+    let value: T;
+    try {
+      value = await fn();
+    } catch (error) {
+      // Nothing can have been sent, so the failed attempt does not have to be settled.
+      if (inShadow()) await ledger?.release(threadKey, kind, usedKey, true);
+      throw error;
+    }
+    if (isShadowed(value) || inShadow()) {
+      heldBack = true;
+      throw new EffectNotSentError("the write was held back by shadow mode");
+    }
+    if (before !== "live" || modeNow() !== "live") {
+      throw new TransientError(`the write mode changed during ${kind}; settling later`);
+    }
+    return value;
+  };
+  try {
+    return await target.effects.once(threadKey, kind, usedKey, send, options);
+  } catch (error) {
+    if (!heldBack || !(error instanceof EffectNotSentError)) throw error;
+  }
+  if (ledger !== null) {
+    const taken = await ledger.reserve(threadKey, kind, key, options?.head);
+    // Another worker attempted it for real in the meantime: not ours to overwrite.
+    if (!taken.reserved && taken.existing.state === "attempted") {
+      return { ran: false, state: "attempted" };
+    }
+    if (taken.reserved || taken.existing.state !== "confirmed") {
+      await ledger.confirm(threadKey, kind, key, { [SHADOW_EFFECT_FLAG]: true });
+    }
+  }
   return { ran: false, shadowed: true };
 }
 
