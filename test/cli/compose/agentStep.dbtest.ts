@@ -21,6 +21,7 @@ import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { SecretValueRegistry } from "../../../src/secrets/index.js";
 import { minimal } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
@@ -172,6 +173,7 @@ describe("composeAgentStep", () => {
         WIDGET_SETTING: PLANTED,
       },
       protect: () => undefined,
+      registry: new SecretValueRegistry(),
     });
   };
 
