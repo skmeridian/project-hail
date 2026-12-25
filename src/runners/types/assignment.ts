@@ -33,8 +33,8 @@ export interface AssignmentInput {
   readonly breakers: readonly Breaker[];
   /** Enforcement each configured runner offers for the role's profile; a missing entry means "not offered". */
   readonly enforcement: Readonly<Record<string, Enforcement | undefined>>;
-  /** A runner that must not be chosen (for example the one that wrote the change under review). */
-  readonly exclude?: string;
+  /** Runners that must not be chosen, failover included: those that wrote the change under review. */
+  readonly exclude?: readonly string[];
   /**
    * Runners that, with the auth mode they are configured with, read
    * configuration from the repository checkout (see

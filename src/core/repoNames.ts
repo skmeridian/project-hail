@@ -1,12 +1,14 @@
 /**
- * Which repository has a name now, and what a change of names does to the
- * pauses of repositories.
+ * Which repository has a name now, and what a change of names does to what
+ * is listed under one: the pauses of repositories and their poll cursors.
  *
  * Invariant: a pause belongs to one repository, known by the code host's
  * immutable id. `breaker.scope_id` is only where it is listed: the
  * repository's name of today, or its id while it has none. A pause is never
  * left where the next repository with the name would find it. It is dropped
  * only for a longer one of the same repository.
+ *
+ * Invariant: a poll cursor is never left under a name its repository lost.
  */
 import type { Queryable } from "./db.js";
 
@@ -50,6 +52,7 @@ export async function seeRepoName(
   if (loser !== undefined) {
     const owner = { forge, repoId: loser.repo_id };
     await movePause(tx, owner, repo, idScope(owner));
+    await tx.query(`DELETE FROM poll_cursor WHERE repo_key = $1`, [repoKey(forge, repo)]);
     await tx.query(`UPDATE repo_name SET held = false WHERE forge = $1 AND repo_id = $2`, [
       forge,
       loser.repo_id,
@@ -58,12 +61,42 @@ export async function seeRepoName(
   if (own !== undefined) {
     const owner = { forge, repoId };
     await movePause(tx, owner, own.held ? own.repo : idScope(owner), repo);
+    // A name that was lost took its cursor with it.
+    if (own.held) await moveCursor(tx, repoKey(forge, own.repo), repoKey(forge, repo));
   }
   await tx.query(
     `INSERT INTO repo_name (forge, repo_id, repo, held) VALUES ($1, $2, $3, true)
      ON CONFLICT (forge, repo_id) DO UPDATE SET repo = EXCLUDED.repo, held = true`,
     [forge, repoId, repo],
   );
+}
+
+/** The key of a repository's poll cursor: its name, forge-qualified as in its thread keys. */
+function repoKey(forge: string, repo: string): string {
+  return forge === "" ? repo : `${repo}@${forge}`;
+}
+
+/**
+ * Moves a poll cursor to the new name of its repository. If the new name has
+ * one already, both are dropped: neither is known to hold everything the
+ * other saw. The next poll is then a first pass, which repeats nothing,
+ * because every delivery is recorded once.
+ */
+async function moveCursor(tx: Queryable, from: string, to: string): Promise<void> {
+  if (from === to) return;
+  const old = await tx.query<{ cursor: unknown; revision: string }>(
+    `DELETE FROM poll_cursor WHERE repo_key = $1 RETURNING cursor, revision::text AS revision`,
+    [from],
+  );
+  const row = old.rows[0];
+  if (row === undefined) return;
+  // An insert, not an update of the key: it waits for a poll that is storing the new name right now.
+  const moved = await tx.query(
+    `INSERT INTO poll_cursor (repo_key, cursor, revision) VALUES ($1, $2::jsonb, $3)
+     ON CONFLICT (repo_key) DO NOTHING`,
+    [to, JSON.stringify(row.cursor), row.revision],
+  );
+  if (moved.rowCount === 0) await tx.query(`DELETE FROM poll_cursor WHERE repo_key = $1`, [to]);
 }
 
 /** Lists the pause of `owner` under `to` instead of `from`. */
