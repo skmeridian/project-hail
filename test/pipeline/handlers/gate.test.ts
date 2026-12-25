@@ -170,6 +170,7 @@ describe("run.merge handler: the gate", () => {
     const { queued } = await s.run();
     assert.deepEqual(kinds(queued), ["run.notice"]);
     assert.equal(queued[0]?.payload["reason"], "max-review-rounds");
+    assert.equal(queued[0]?.payload["notice"], "limit-reached");
   });
 
   it("route: a required stage that is switched off is a notice, never a loop", async () => {

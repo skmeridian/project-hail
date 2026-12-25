@@ -7,7 +7,7 @@ import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import type { HandlerContext, Job, JobKind, Lease } from "../../../src/core/types.js";
 import { LeaseLostError } from "../../../src/core/types.js";
 import type { Actor, PrRef, PullRequest } from "../../../src/forge/types.js";
-import type { LoopState, LoopVerdict, StageMode } from "../../../src/pipeline/handlers/deps.js";
+import type { LoopQuestion, LoopVerdict, StageMode } from "../../../src/pipeline/handlers/deps.js";
 import type { AgentFakeOptions } from "./agentFakes.js";
 import { ALICE, BOT, MONA, createHarness } from "./harness.js";
 
@@ -54,13 +54,13 @@ export function world(options: WorldOptions = {}) {
   const pr: PrRef = pull.ref;
   if (harness.threadKey(pr) !== THREAD) throw new Error("the fake's pull request is not thread 7");
 
-  /** The loop governor: every state it was asked about, and what it answers next. */
-  const governor: { readonly states: LoopState[]; next: LoopVerdict } = {
-    states: [],
+  /** The loop governor: every question it was asked, and what it answers next. */
+  const governor: { readonly questions: LoopQuestion[]; next: LoopVerdict } = {
+    questions: [],
     next: { action: "continue" },
   };
-  harness.governor = (state) => {
-    governor.states.push(state);
+  harness.governor = (question) => {
+    governor.questions.push(question);
     return governor.next;
   };
   agent.fixCheckouts.onPushed = (head) => {

@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
+
 import type { Handler, JsonObject, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import type { FindingRef } from "../../reviewers/types.js";
+import { limitNoticeKind } from "../limits/verdict.js";
 import { buildNotice, roundBrakeNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
@@ -67,9 +70,11 @@ async function recordVerdicts(
         ? { evidenceId: verdict.evidenceId, binding: verdict.binding }
         : { findings: verdict.findings.map(findingDetail) };
     // The same answer is recorded once; a second "changes" with other findings is a new row.
-    const same = JSON.stringify(detail);
+    // Compared by value: a stored record does not keep the order of its keys.
+    const same: unknown = JSON.parse(JSON.stringify(detail));
     const repeat = known.some(
-      (row) => row.source === id && row.verdict === outcome && JSON.stringify(row.detail) === same,
+      (row) =>
+        row.source === id && row.verdict === outcome && isDeepStrictEqual({ ...row.detail }, same),
     );
     if (repeat) continue;
     await deps.verdicts.record({
@@ -176,7 +181,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         return done(`approved by ${verdict.by.join(", ")}`, toGate);
       case "changes": {
         if (mode === "advisory") return done("findings recorded (advisory)", toGate);
-        const loop = await deps.loopGovernor({ threadKey, head, step: "fix", cycle: thread.cycle });
+        const loop = await deps.loopGovernor({ threadKey, headSha: head, step: "fix" });
         const now = deps.clock.now();
         if (loop.action === "park" && loop.until.getTime() > now.getTime()) {
           await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
@@ -187,7 +192,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         }
         if (loop.action !== "continue") {
           return stop(
-            roundBrakeNotice(context, loop.reason, loop.detail),
+            roundBrakeNotice(context, loop.reason, loop.detail, limitNoticeKind(loop.action)),
             "the loop limit was reached",
           );
         }
