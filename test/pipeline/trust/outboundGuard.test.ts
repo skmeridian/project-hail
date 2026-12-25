@@ -13,6 +13,14 @@ const host = { origin: "host", maxChars: 30_000, commandTags } as const;
 const fakeToken = ["gh", "p_", "A1b2C3d4E5".repeat(4)].join("");
 
 describe("guardOutbound: secrets", () => {
+  it("breaks a mention in the syntax of every code host", () => {
+    const id = "0f0f0f0f-1111-4222-8333-444444444444";
+    const text = `@alice @octo-org/leads @{712020:${id}} @<${id}> <a data-vss-mention="version:2.0,${id}">x</a>`;
+    const guarded = guardOutbound(text, { origin: "untrusted", maxChars: 1_000, commandTags: [] });
+    assert.doesNotMatch(guarded.text, /@[A-Za-z0-9_{<-]|data-vss-mention/u);
+    assert.equal(guarded.text.replaceAll("\u200B", ""), text, "the words stay readable");
+  });
+
   it("redacts secrets from any origin and reports kinds, not values", () => {
     for (const options of [untrusted, host]) {
       const guarded = guardOutbound(`token is ${fakeToken} ok`, options);
