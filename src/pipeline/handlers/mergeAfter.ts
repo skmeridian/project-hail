@@ -148,8 +148,7 @@ export async function leaveQueue(run: MergeJob, row: EffectRecord | null): Promi
   const { deps, ctx, scope, threadKey, head } = run;
   const queue = scope.host.mergeQueue;
   if (queue === undefined || !(await readConsentOrRetry(deps, scope.pr)).granted) return;
-  const detail = row?.detail ?? null;
-  const at = detail?.["enqueuedAt"];
+  const at = row?.detail?.["enqueuedAt"];
   try {
     await effect(
       deps,
@@ -157,12 +156,12 @@ export async function leaveQueue(run: MergeJob, row: EffectRecord | null): Promi
       scope,
       dequeueKey(threadKey, head, typeof at === "string" ? at : ""),
       async () => {
-        if ((await readOwner(deps, scope, detail)) !== "hail") {
+        if ((await readOwner(deps, scope, row)) !== "hail") {
           throw new EffectNotSentError("the merge queue holds no entry of Hail's");
         }
         await queue.dequeue(scope.pr);
       },
-      async () => ({ happened: isGone(await readOwner(deps, scope, detail)) }),
+      async () => ({ happened: isGone(await readOwner(deps, scope, row)) }),
     );
   } catch (error) {
     if (!(error instanceof EffectNotSentError)) throw error;
