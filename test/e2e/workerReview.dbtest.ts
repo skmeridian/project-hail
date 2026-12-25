@@ -428,7 +428,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
       const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
       assert.deepEqual(held.rows, [{ kind: "cache" }], "the shared object cache, which expires");
-      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
       assertNothingWritten(first);
 
       // A worker without a workspace judges the same head by the stored result.
