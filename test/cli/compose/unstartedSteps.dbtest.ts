@@ -30,7 +30,8 @@ beforeEach(async () => {
   await createRepoOwnershipStore(scratch.db).claim(`${LEASE}101`, "instance-a", 24 * HOUR);
 });
 
-const store = () => new PgJobStore(scratch.db, { fence: unfenced("sets the scene") });
+const store = () =>
+  new PgJobStore(scratch.db, { fence: unfenced("sets the scene"), onExhausted: () => [] });
 const queue = (kind: JobKind, threadKey = WIDGET) =>
   store().enqueue({
     ...{ kind, threadKey, dedupeKey: `${threadKey}:${kind}`, payload: { headSha: "a1b2c3d" } },
@@ -50,7 +51,7 @@ function sweep(): Promise<number> {
   return unstartedStepsSweep({
     ...{ decisions, repos, leaseKeyOf, db: scratch.db, instanceId: "instance-a" },
     defaultForgeId: "main",
-    jobs: new PgJobStore(scratch.db, { fence: decisions.check }),
+    jobs: new PgJobStore(scratch.db, { fence: decisions.check, onExhausted: () => [] }),
     now: () => new Date(),
     decide: async (repo) => {
       const held = await createRepoOwnershipStore(scratch.db).owner(leaseKeyOf(repo));
