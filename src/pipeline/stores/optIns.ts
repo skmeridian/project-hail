@@ -20,7 +20,7 @@ export class PgOptInStore implements OptInStore {
   ) {}
 
   async get(threadKey: string): Promise<{ readonly at: IsoTime } | null> {
-    const shadow = this.options.isShadow(threadKey);
+    const shadow = await this.options.isShadow(threadKey);
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<{ opted_in_at: Date }>(
         `SELECT opted_in_at FROM opt_in WHERE thread_key = $1 AND shadow = $2`,

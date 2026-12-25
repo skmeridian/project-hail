@@ -86,6 +86,8 @@ export interface Harness {
   readonly host: FakeCodeHost;
   /** What the write guard does with writes: `live` (default), `shadow` or `off`. */
   mode: WriteMode;
+  /** The mode the newest process of the instance recorded; an older process may still hold another. */
+  recorded: WriteMode;
   /** The ownership epoch `deps.mayAct` reports; raise it to model a takeover by another instance. */
   epoch: number;
   readonly clock: FakeClock;
@@ -141,10 +143,15 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     selfAccountIds: [BOT_ID],
     mayOptIn: (actor: { readonly id: string }) => actor.id === MONA.id,
   };
-  const guarded = guardWrites(host, () => harness.mode, { log, clock });
+  const guarded = guardWrites(host, () => harness.mode, {
+    log,
+    clock,
+    recorded: () => Promise.resolve(harness.recorded),
+  });
   const harness: Harness = {
     host,
     mode: "live",
+    recorded: "live",
     epoch: 1,
     clock,
     log,

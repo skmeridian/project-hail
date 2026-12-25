@@ -160,6 +160,34 @@ function modeNowOf(host: CodeHost, repo: RepoRef): WriteMode {
   }
 }
 
+const STRICTNESS: Readonly<Record<WriteMode, number>> = { live: 0, shadow: 1, off: 2 };
+
+/** The stricter of two modes. Pure. */
+export function stricterMode(a: WriteMode, b: WriteMode): WriteMode {
+  return STRICTNESS[a] >= STRICTNESS[b] ? a : b;
+}
+
+/**
+ * The mode that holds for `repo` across this instance: the stricter of the
+ * host's own mode, loaded when the process started, and the one the newest
+ * process recorded ({@link WriteGuardDeps.recorded}). The record is read only
+ * when the host itself is live; nothing is sent otherwise.
+ *
+ * @throws {WriteModeChangedError} transient, when the record cannot be read: neither mode may be assumed.
+ */
+export async function writeModeNow(host: CodeHost, repo: RepoRef): Promise<WriteMode> {
+  const own = modeNowOf(host, repo);
+  const recorded = guards.get(host)?.deps.recorded;
+  if (own !== "live" || recorded === undefined) return own;
+  try {
+    const newest = await recorded(repo);
+    return stricterMode(modeNowOf(host, repo), newest);
+  } catch (cause) {
+    const what = `the recorded write mode of ${repo.slug} could not be read`;
+    throw new WriteModeChangedError(repo.slug, what, { cause });
+  }
+}
+
 /** A host with the write mode of one repository fixed for the length of a job. */
 export interface PinnedWrites {
   /**
@@ -174,7 +202,10 @@ export interface PinnedWrites {
 }
 
 /**
- * Reads the mode of `repo` once and pins it.
+ * Reads the mode of `repo` once and pins it, or pins `atLeast` when that is
+ * stricter: a job that starts after the repository became stricter
+ * ({@link writeModeNow}) runs in that mode from its first step, and what it
+ * holds back is logged and recorded as in any shadow run.
  *
  * Invariant: whoever holds the result acts in one mode only. What was
  * decided or recorded as held back can never be followed by a write that is
@@ -182,9 +213,14 @@ export interface PinnedWrites {
  * are other repositories. A host that is not guarded stays unguarded and
  * answers `off`.
  */
-export function pinWriteMode(host: CodeHost, repo: RepoRef): PinnedWrites {
-  const mode = writeModeOf(host, repo);
-  const changed = (): boolean => modeNowOf(host, repo) !== mode;
+export function pinWriteMode(
+  host: CodeHost,
+  repo: RepoRef,
+  atLeast: WriteMode = "live",
+): PinnedWrites {
+  const mode = stricterMode(writeModeOf(host, repo), atLeast);
+  const now = (): WriteMode => stricterMode(modeNowOf(host, repo), atLeast);
+  const changed = (): boolean => now() !== mode;
   const state = guards.get(host);
   if (state === undefined) return { host, mode, changed };
   const pinnedRepo = repoKey(repo);
@@ -193,7 +229,8 @@ export function pinWriteMode(host: CodeHost, repo: RepoRef): PinnedWrites {
     if (changed()) throw new WriteModeChangedError(repo.slug);
     return mode;
   };
-  const unpinned = state.unpinned ?? state.decide;
+  const own = state.unpinned ?? state.decide;
+  const unpinned: WriteDecider = (other) => (repoKey(other) === pinnedRepo ? now() : own(other));
   const pinned = wrap(state.raw, { ...state, decide, unpinned, sent: { count: 0 } });
   return { host: pinned, mode, changed };
 }
@@ -484,23 +521,6 @@ async function assertRecordedLive(op: string, repo: RepoRef, state: GuardState):
   if (newest !== "live") {
     refuse("recorded-mode-stricter", "a newer process recorded a stricter write mode");
   }
-}
-
-/**
- * For live state that Hail keeps itself, beside the code host: throws unless
- * a write to `repo` named `op` could be sent now, by the decider and by the
- * recorded mode. So an older process stores nothing as live once a newer one
- * recorded a stricter mode.
- *
- * @throws {WriteModeChangedError} when the recorded mode is stricter or unreadable.
- * @throws {WriteRefusedError} when the host is not guarded or its own mode is not `live`.
- */
-export async function assertLiveNow(host: CodeHost, repo: RepoRef, op: string): Promise<void> {
-  if (assertWritable(host, repo, op) !== "live") {
-    throw new WriteRefusedError(op, repo.slug, "the repository is not live");
-  }
-  const state = guards.get(host);
-  if (state !== undefined) await assertRecordedLive(op, repo, state);
 }
 
 /** Logs a write that shadow mode did not send, and tells the sink. */

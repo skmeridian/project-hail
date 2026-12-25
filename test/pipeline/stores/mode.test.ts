@@ -11,10 +11,10 @@ import type { CodeHost, ForgeRegistry } from "../../../src/forge/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import {
+  PgCommandConsentStore,
   PgLimitGrantStore,
   PgOptInStore,
   PgStepLedger,
-  createStateStores,
   shadowStateOf,
 } from "../../../src/pipeline/stores/index.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
@@ -32,7 +32,7 @@ function registry(host: CodeHost): ForgeRegistry {
 }
 
 describe("shadowStateOf", () => {
-  it("is live only on the write guard's clear answer for the thread's own repository", () => {
+  it("is live only on the write guard's clear answer for the thread's own repository", async () => {
     let mode: WriteMode = "live";
     const asked: string[] = [];
     const decide = (repo: { readonly slug: string }): WriteMode => {
@@ -41,21 +41,21 @@ describe("shadowStateOf", () => {
     };
     const host = guardWrites(new FakeCodeHost(), decide, { log: new MemoryLogger() });
     const isShadow = shadowStateOf(registry(host));
-    assert.equal(isShadow("octo-org/widgets#7"), false);
+    assert.equal(await isShadow("octo-org/widgets#7"), false);
     assert.deepEqual(asked, ["octo-org/widgets"]);
     for (const other of ["shadow", "off"] as const) {
       mode = other;
-      assert.equal(isShadow("octo-org/widgets#7"), true, other);
+      assert.equal(await isShadow("octo-org/widgets#7"), true, other);
     }
   });
 
-  it("treats every doubt as shadow", () => {
+  it("treats every doubt as shadow", async () => {
     const unguarded = shadowStateOf(registry(new FakeCodeHost()));
-    assert.equal(unguarded("octo-org/widgets#7"), true);
+    assert.equal(await unguarded("octo-org/widgets#7"), true);
     const live = guardWrites(new FakeCodeHost(), () => "live", { log: new MemoryLogger() });
     const isShadow = shadowStateOf(registry(live));
-    assert.equal(isShadow("octo-org/widgets#7@elsewhere"), true);
-    assert.equal(isShadow("not a thread key"), true);
+    assert.equal(await isShadow("octo-org/widgets#7@elsewhere"), true);
+    assert.equal(await isShadow("not a thread key"), true);
   });
 });
 
@@ -147,56 +147,44 @@ describe("a row a job writes", () => {
   }
 });
 
-describe("a live write after a newer process recorded a stricter mode", () => {
-  const threadKey = "octo-org/widgets#7";
-  const used = new Error("the database was used");
-  const fail = (): never => {
-    throw used;
-  };
-  const db: Db = { query: fail, transaction: fail, retry: fail, close: fail };
-  const records: Readonly<Record<string, readonly [() => Promise<WriteMode>, object]>> = {
-    shadow: [() => Promise.resolve("shadow"), { name: "WriteModeChangedError" }],
-    off: [() => Promise.resolve("off"), { name: "WriteModeChangedError" }],
-    unreadable: [() => Promise.reject(new Error("down")), { name: "WriteModeChangedError" }],
-    live: [() => Promise.resolve("live"), used],
-  };
+describe("after a newer process recorded another mode", () => {
+  const fence = unfenced("no database here");
 
-  for (const [name, [recorded, ending]] of Object.entries(records)) {
-    it(`recorded ${name}: ${name === "live" ? "is written" : "is refused before the database"}`, async () => {
-      const log = new MemoryLogger();
-      const host = guardWrites(new FakeCodeHost(), () => "live", { log, recorded });
-      const stores = createStateStores(db, registry(host), unfenced("no database here"));
-      const key = { threadKey, headSha: "a".repeat(40), step: "fix" };
-      for (const writes of [undefined, "live"] as const) {
-        await assert.rejects(async () => stores.steps.spend(key, writes), ending);
-        await assert.rejects(
-          async () => stores.optIns.open(threadKey, "2026-03-01T00:00:00Z", undefined, writes),
-          ending,
-        );
-      }
+  function options(own: WriteMode, recorded: () => Promise<WriteMode>): StateStoreOptions {
+    const log = new MemoryLogger();
+    const host = guardWrites(new FakeCodeHost(), () => own, { log, recorded });
+    return { isShadow: shadowStateOf(registry(host)), fence };
+  }
+
+  for (const recorded of ["live", "shadow", "off"] as const) {
+    it(`own live, recorded ${recorded}: a row is ${recorded === "live" ? "live" : "kept as shadow"}`, async () => {
+      const flags = await flagsOf(
+        options("live", () => Promise.resolve(recorded)),
+        "live",
+      );
+      assert.deepEqual(flags, all(recorded !== "live"));
     });
   }
 
-  it("a withdrawal is made whatever is recorded", async () => {
-    const log = new MemoryLogger();
-    const recorded = (): Promise<WriteMode> => Promise.resolve("off");
-    const host = guardWrites(new FakeCodeHost(), () => "live", { log, recorded });
-    const stores = createStateStores(db, registry(host), unfenced("no database here"));
-    await assert.rejects(async () => stores.optIns.close(threadKey), used);
-    await assert.rejects(async () => stores.commandConsent.markStale(threadKey), used);
+  it("never makes a shadow process store a live row", async () => {
+    const flags = await flagsOf(
+      options("shadow", () => Promise.resolve("live")),
+      "live",
+    );
+    assert.deepEqual(flags, all(true));
   });
 
-  it("does not ask the record for a shadow row", async () => {
-    let asked = 0;
-    const recorded = (): Promise<WriteMode> => {
-      asked += 1;
-      return Promise.resolve("live");
-    };
-    const log = new MemoryLogger();
-    const host = guardWrites(new FakeCodeHost(), () => "shadow", { log, recorded });
-    const stores = createStateStores(db, registry(host), unfenced("no database here"));
-    const key = { threadKey, headSha: "a".repeat(40), step: "fix" };
-    await assert.rejects(async () => stores.steps.spend(key, "shadow"), used);
-    assert.equal(asked, 0);
+  it("stores and answers nothing when the record cannot be read, but still withdraws", async () => {
+    const { db, shadowFlags } = recordingDb();
+    const unreadable = options("live", () => Promise.reject(new Error("down")));
+    const failure = { name: "WriteModeChangedError" };
+    for (const [name, write] of Object.entries(writesOf(db, unreadable, "live"))) {
+      await assert.rejects(write, failure, name);
+    }
+    await assert.rejects(new PgOptInStore(db, unreadable).get(threadKey), failure);
+    assert.deepEqual(shadowFlags, []);
+    await new PgOptInStore(db, unreadable).close(threadKey);
+    await new PgCommandConsentStore(db, unreadable).markStale(threadKey);
+    assert.deepEqual(shadowFlags, [true]);
   });
 });

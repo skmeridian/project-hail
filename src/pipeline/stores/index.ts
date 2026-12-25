@@ -10,7 +10,7 @@ import type { StateStoreOptions } from "../../core/stateRows.js";
 import { PgVerdictLog } from "../../core/verdictsPg.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
-import { assertLiveNow, writeModeOf } from "../../forge/writeGuard.js";
+import { WriteModeChangedError, writeModeNow } from "../../forge/writeGuard.js";
 
 import { PgCommandConsentStore } from "./commandConsent.js";
 import { PgLimitGrantStore } from "./limitGrants.js";
@@ -25,32 +25,24 @@ export { PgStepLedger } from "./stepLedger.js";
 
 /**
  * Whether a thread's state belongs to shadow mode, by the write guard's own
- * answer for its repository. Only a clear `live` is live: a repository that
- * is off, a forge that is not configured, a host that is not guarded and a
- * key that does not parse are all recorded apart from live state.
+ * answer for its repository and the mode the newest process recorded; the
+ * stricter one wins. Only a clear `live` is live: a repository that is off, a
+ * forge that is not configured, a host that is not guarded and a key that
+ * does not parse are all recorded apart from live state.
+ *
+ * @throws {WriteModeChangedError} transient, when the recorded mode cannot be
+ * read: a live job must not go on as if nothing had been stored for it.
  */
-export function shadowStateOf(forges: ForgeRegistry): (threadKey: string) => boolean {
-  return (threadKey) => {
+export function shadowStateOf(forges: ForgeRegistry): (threadKey: string) => Promise<boolean> {
+  return async (threadKey) => {
     const pr = prRefFromThreadKey(threadKey, forges.defaultForgeId);
     if (pr === null) return true;
     try {
-      return writeModeOf(forges.get(pr.repo.forgeId), pr.repo) !== "live";
-    } catch {
+      return (await writeModeNow(forges.get(pr.repo.forgeId), pr.repo)) !== "live";
+    } catch (error) {
+      if (error instanceof WriteModeChangedError) throw error;
       return true;
     }
-  };
-}
-
-/**
- * Rejects unless a live row may be written for the thread now: its host's own
- * mode and the mode recorded by the newest process of this instance must both
- * be `live`, so the stricter one wins.
- */
-export function liveStateGuard(forges: ForgeRegistry): (threadKey: string) => Promise<void> {
-  return async (threadKey) => {
-    const pr = prRefFromThreadKey(threadKey, forges.defaultForgeId);
-    if (pr === null) throw new Error("live state needs a readable thread key");
-    await assertLiveNow(forges.get(pr.repo.forgeId), pr.repo, "state.write");
   };
 }
 
@@ -71,7 +63,6 @@ export interface StateStores {
 export function createStateStores(db: Db, forges: ForgeRegistry, fence: WriteFence): StateStores {
   const options: StateStoreOptions = {
     isShadow: shadowStateOf(forges),
-    assertLive: liveStateGuard(forges),
     fence,
   };
   return {

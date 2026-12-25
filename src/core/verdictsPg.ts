@@ -165,7 +165,7 @@ export class PgVerdictLog implements VerdictLog {
     threadKey: string,
     third: string | null,
   ): Promise<VerdictRecord[]> {
-    const shadow = this.options.isShadow(threadKey);
+    const shadow = await this.options.isShadow(threadKey);
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<VerdictRow>(sql, [threadKey, shadow, third]),
     );

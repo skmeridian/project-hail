@@ -1,7 +1,7 @@
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
-import { WriteModeChangedError, pinWriteMode } from "../../forge/writeGuard.js";
+import { WriteModeChangedError, pinWriteMode, writeModeNow } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import type { NoticeKind } from "../types.js";
 
@@ -83,7 +83,8 @@ export function prOf(deps: HandlerDeps, job: Pick<Job, "threadKey">): PrRef | nu
  * this installation does not own (the ownership lease and the routing, asked
  * through `mayAct`) or that is not configured ends the job before any forge
  * call and before any write to Hail's own state. The seam fails closed: a
- * throw is "not owned". The write mode is read here, once, and pinned.
+ * throw is "not owned". The write mode is read here, once, and pinned:
+ * the stricter of this process's own and the one the newest process recorded.
  *
  * A repository that sends events but is not configured is told apart from
  * one another instance owns, and is never silent: each event is logged as
@@ -109,7 +110,8 @@ export async function scopeOf(
   if (!grant.allowed) {
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
-  const { host, mode, changed } = pinWriteMode(deps.forges.get(repo.forgeId), repo);
+  const forge = deps.forges.get(repo.forgeId);
+  const { host, mode, changed } = pinWriteMode(forge, repo, await writeModeNow(forge, repo));
   return { host, writes: mode, modeChanged: changed, repo, pr, settings, epoch: grant.epoch };
 }
 

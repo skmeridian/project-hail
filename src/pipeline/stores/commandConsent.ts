@@ -42,7 +42,7 @@ export class PgCommandConsentStore implements CommandConsentStore {
   ) {}
 
   async get(threadKey: string): Promise<CommandConsentEntry> {
-    const shadow = this.options.isShadow(threadKey);
+    const shadow = await this.options.isShadow(threadKey);
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<ConsentRow>(
         `SELECT stale, state, by_id, by_login, comment_id, commented_at

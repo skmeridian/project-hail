@@ -96,7 +96,7 @@ export class PgLimitGrantStore implements LimitGrantLog {
   }
 
   async list(threadKey: string): Promise<StoredLimitGrant[]> {
-    const shadow = this.options.isShadow(threadKey);
+    const shadow = await this.options.isShadow(threadKey);
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<GrantRow>(
         `SELECT thread_key, comment_id, head, granted_by_id, granted_by_login, granted_at,

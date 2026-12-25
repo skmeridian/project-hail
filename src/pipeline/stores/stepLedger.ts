@@ -18,7 +18,7 @@ export class PgStepLedger implements StepLedger {
   ) {}
 
   async read(key: StepKey): Promise<number> {
-    const shadow = this.options.isShadow(key.threadKey);
+    const shadow = await this.options.isShadow(key.threadKey);
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<{ used: number }>(
         `SELECT used FROM step_budget
@@ -52,7 +52,7 @@ export class PgStepLedger implements StepLedger {
   }
 
   async byHead(threadKey: string, step: string): Promise<Readonly<Record<string, number>>> {
-    const shadow = this.options.isShadow(threadKey);
+    const shadow = await this.options.isShadow(threadKey);
     const result = await this.db.retry("replay-safe", () =>
       this.db.query<{ head: string; used: number }>(
         `SELECT head, used FROM step_budget WHERE thread_key = $1 AND shadow = $2 AND step = $3`,

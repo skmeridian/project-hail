@@ -16,7 +16,12 @@ import {
   PgLimitGrantStore,
   PgOptInStore,
   PgStepLedger,
+  createStateStores,
 } from "../../../src/pipeline/stores/index.js";
+import { guardWrites } from "../../../src/forge/writeGuard.js";
+import type { WriteMode } from "../../../src/forge/writeGuard.js";
+import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
 
@@ -474,5 +479,30 @@ describe("state stores: a renamed repository", () => {
       ],
     );
     assert.equal(await now.steps.read(step("aaa")), 2);
+  });
+});
+
+describe("the mode recorded by a newer process", () => {
+  it("files the rows of an older live process under shadow until it is live again", async () => {
+    const now: { recorded: WriteMode } = { recorded: "shadow" };
+    const host = guardWrites(new FakeCodeHost(), () => "live", {
+      log: new MemoryLogger(),
+      recorded: () => Promise.resolve(now.recorded),
+    });
+    const forges = { defaultForgeId: "github", get: () => host, ids: () => ["github"] };
+    const old = createStateStores(testDb.db, forges, fence);
+    const headSha = "a".repeat(40);
+    const pass = { headSha, source: "internal", verdict: "pass", cycle: 1, detail: {} } as const;
+    await old.verdicts.record({ threadKey: KEY, ...pass }, "live");
+    await old.steps.spend({ threadKey: KEY, headSha, step: "fix" }, "live");
+    assert.equal((await old.verdicts.history(KEY)).length, 1, "a shadow job builds on it");
+    const rows = await testDb.db.query<{ shadow: boolean }>(
+      "SELECT shadow FROM verdict UNION ALL SELECT shadow FROM step_budget",
+    );
+    assert.deepEqual(rows.rows, [{ shadow: true }, { shadow: true }]);
+
+    now.recorded = "live";
+    assert.deepEqual(await old.verdicts.history(KEY), [], "it never counts as a real verdict");
+    assert.equal(await old.steps.read({ threadKey: KEY, headSha, step: "fix" }), 0);
   });
 });
