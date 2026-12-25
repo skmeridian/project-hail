@@ -17,12 +17,12 @@ export function pullRequestBody(action: string, extra: Record<string, unknown> =
       number: 7,
       draft: false,
       merged: false,
-      user: { login: "alice" },
+      user: { login: "alice", id: 101 },
       head: { ref: "feature/widget", sha: HEAD },
       base: { ref: "main" },
     },
     repository,
-    sender: { login: "bob" },
+    sender: { login: "bob", id: 102 },
     ...extra,
   };
 }
@@ -31,9 +31,9 @@ export function issueCommentBody(action: string, extra: Record<string, unknown> 
   return {
     action,
     issue: { number: 7, pull_request: { url: "https://api.forge.example/pulls/7" } },
-    comment: { id: 9001, user: { login: "alice" }, body: "bot:review\r\nplease" },
+    comment: { id: 9001, user: { login: "alice", id: 101 }, body: "bot:review\r\nplease" },
     repository,
-    sender: { login: "alice" },
+    sender: { login: "alice", id: 101 },
     ...extra,
   };
 }
@@ -41,10 +41,10 @@ export function issueCommentBody(action: string, extra: Record<string, unknown> 
 export function reviewBody(action: string, state: string): unknown {
   return {
     action,
-    review: { id: 4242, state, user: { login: "bob" }, body: null, commit_id: OTHER },
+    review: { id: 4242, state, user: { login: "bob", id: 102 }, body: null, commit_id: OTHER },
     pull_request: { number: 7, head: { ref: "feature/widget", sha: HEAD }, base: { ref: "main" } },
     repository,
-    sender: { login: "bob" },
+    sender: { login: "bob", id: 102 },
   };
 }
 
@@ -58,7 +58,7 @@ export function pushBody(ref: string, after: string): unknown {
     forced: false,
     pusher: { name: "alice" },
     repository,
-    sender: { login: "alice" },
+    sender: { login: "alice", id: 101 },
   };
 }
 
@@ -75,7 +75,7 @@ export function checkSuiteBody(action: string): unknown {
       pull_requests: [],
     },
     repository,
-    sender: { login: "alice" },
+    sender: { login: "alice", id: 101 },
   };
 }
 
@@ -93,6 +93,6 @@ export function workflowRunBody(action: string): unknown {
       head_branch: "feature/widget",
     },
     repository,
-    sender: { login: "alice" },
+    sender: { login: "alice", id: 101 },
   };
 }
