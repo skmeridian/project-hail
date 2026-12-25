@@ -202,7 +202,7 @@ pnpm build            # compile to dist/
 pnpm db:up            # start Postgres 17 on localhost:54329 (dev-only credentials)
 pnpm test:db          # integration tests; skipped unless HAIL_TEST_DATABASE_URL is set
 pnpm cli --help       # run the CLI from source
-pnpm cli config check examples/minimal.yaml   # validate a configuration and print its effective settings
+pnpm cli config check examples/single-developer.yaml   # validate a configuration and print its effective settings
 HAIL_DATABASE_URL=postgres://... pnpm cli migrate   # apply pending database migrations
 HAIL_DATABASE_URL=postgres://... pnpm cli worker --mode once --config hail.config.yaml   # claim and run one job, shadow mode only
 ```
