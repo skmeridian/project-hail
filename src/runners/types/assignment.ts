@@ -65,5 +65,11 @@ export type AssignmentDecision =
       readonly effort?: string;
       readonly failoverFrom?: string;
     }
-  | { readonly kind: "paused"; readonly retryAt?: Date; readonly reason: string }
+  | {
+      readonly kind: "paused";
+      readonly retryAt?: Date;
+      readonly reason: string;
+      /** Set when none of the pauses ends by itself: the breakers a person has to clear. */
+      readonly held?: readonly Breaker[];
+    }
   | { readonly kind: "halt"; readonly reason: string };

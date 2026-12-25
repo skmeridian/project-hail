@@ -22,6 +22,7 @@ import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
+import { announcePause } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -236,6 +237,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       settings: fix.fix,
       round: Object.values(fixRuns).reduce((sum, runs) => sum + runs, 1),
       repoConfigTrusted: consent.authorTrusted,
+      onHeld: (held) => announcePause(kit, ctx, scope, at, held),
       now: clock.now(),
       log,
     };

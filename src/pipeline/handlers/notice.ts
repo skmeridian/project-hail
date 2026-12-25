@@ -1,17 +1,15 @@
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
-import type { Comment } from "../../forge/types.js";
-import { findMarker } from "../../util/markers.js";
-import { INFORMATIONAL_NOTICES, buildNotice, noticeKey, renderNotice } from "../notices.js";
+import { INFORMATIONAL_NOTICES, buildNotice } from "../notices.js";
 import { tagHint } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
-import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
-import { postOnce } from "./post.js";
+import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 
 /** What stopped, per notice kind. Host text; the reason and the detail say why. */
@@ -27,6 +25,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "limit-reached": "The loop stopped at a size limit or a loop bound.",
   "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",
+  "runner-paused": "The agents for the next step are paused.",
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
@@ -149,29 +148,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
   }
 
-  const namespace = scope.settings.markerNamespace;
-  const body = renderNotice(notice, {
-    commandTags: Object.values(scope.settings.tags),
-    markerNamespace: namespace,
-  });
-  const normal = (value: string): string => value.replace(/\r\n/gu, "\n").trim();
-  const isThisPost = (comment: Comment): boolean => {
-    if (namespace === null) return normal(comment.body) === normal(body);
-    const fields = findMarker(comment.body, namespace, "notice")?.fields;
-    return (
-      fields?.["kind"] === notice.kind &&
-      fields["reason"] === notice.reason &&
-      fields["head"] === notice.head
-    );
-  };
-  const result = await postOnce(deps, ctx, scope, {
-    threadKey,
-    effectKind: NOTICE_EFFECT,
-    effectKey: noticeKey(notice),
-    head,
-    body,
-    isThisPost,
-  });
+  const result = await postNotice(deps, ctx, scope, notice);
   if (result === "no-consent" || result === "not-owned") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }

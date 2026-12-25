@@ -154,6 +154,7 @@ describe("assign", () => {
     assert.deepEqual(decision, {
       kind: "paused",
       reason: 'Every runner for role "review" is paused (alpha: manual).',
+      held: [breaker("alpha", { reason: "manual" })],
     });
   });
 

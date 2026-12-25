@@ -162,7 +162,11 @@ export function assign(input: AssignmentInput): AssignmentDecision {
           .map((breaker) => `${breaker.scopeId}: ${breaker.reason}`)
           .join(", ")}).`
       : `Agent work is paused at ${wide.scope} scope (${wide.reason}).`;
-  return { kind: "paused", reason: what, ...(retryAt === undefined ? {} : { retryAt }) };
+  return {
+    kind: "paused",
+    reason: what,
+    ...(retryAt === undefined ? { held: wide === undefined ? blocked : [wide] } : { retryAt }),
+  };
 }
 
 /** Cheaper settings chosen by the exhaustion policy's `downgrade` action. */

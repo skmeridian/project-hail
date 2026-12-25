@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { RunnersPausedError } from "../../../src/core/types.js";
+import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import type { Finding } from "../../../src/pipeline/types.js";
+import { answer, fakeRunner, THREAD, world } from "./support.js";
+import type { World } from "./support.js";
+
+const F1: Finding = {
+  id: "F1",
+  severity: "MAJOR",
+  title: "Off by one",
+  body: "Fix it.",
+  file: "src/widget.ts",
+};
+const BOTH = {
+  ...{
+    runners: [fakeRunner("alpha"), fakeRunner("beta")],
+    roleRunners: ["alpha"],
+    failover: ["beta"],
+  },
+};
+const review = (w: World) => createReviewHandler(w.deps)(w.context("run.internal-review"));
+const waits = (w: World, run = review) => assert.rejects(run(w), RunnersPausedError);
+const pause = (w: World, scopeId: string, until: Date | null = null) =>
+  w.breakers.open({
+    ...{ scope: "runner", scopeId, reason: "auth", until, nextProbeAt: null, detail: {} },
+  });
+const pass = answer((request) => ({
+  ...{ verdict: "pass", head: request.headSha, summary: "Read.", findings: [] },
+}));
+
+test("a wait only a person can end is announced once per head, with the agent, cause and command", async () => {
+  const w = world();
+  await pause(w, "alpha");
+  await waits(w);
+  await waits(w);
+  assert.equal(w.posted().length, 1);
+  const [text = ""] = w.posted();
+  assert.match(text, /runner:alpha is paused since/u);
+  assert.match(text, /signed out or its key was refused/u);
+  assert.match(text, /hail breaker clear runner:alpha/u);
+
+  w.host.pushHead(w.pr, "9".repeat(40));
+  await waits(w);
+  assert.equal(w.posted().length, 2, "a new head is told once too");
+});
+
+test("a review and a fix that wait at one head share the notice, whoever else is paused meanwhile", async () => {
+  const w = world(BOTH);
+  await pause(w, "alpha");
+  await pause(w, "beta");
+  await waits(w);
+  assert.match(w.posted()[0] ?? "", /clear runner:alpha.* or .*clear runner:beta/u);
+  await w.verdicts.record({
+    ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
+    detail: verdictDetail("Problems found.", [F1], false),
+  });
+  await waits(w, (one) => createFixHandler(one.deps)(one.context("run.fixer")));
+  assert.equal(w.posted().length, 1);
+});
+
+test("it is not a stop: once the agent is resumed the same head is reviewed", async () => {
+  const w = world();
+  await pause(w, "alpha");
+  await waits(w);
+  assert.equal(await w.effects.get(THREAD, TERMINAL_NOTICE_EFFECT, w.head()), null);
+  await w.breakers.close("runner", "alpha", "mona");
+  w.agents.script(pass);
+  assert.equal((await review(w)).reason, "review-pass");
+});
+
+test("nothing is said while a pause ends by itself or another agent can work", async () => {
+  const w = world(BOTH);
+  await pause(w, "alpha");
+  await pause(w, "beta", new Date(w.clock.now().getTime() + 60_000));
+  await waits(w);
+  assert.deepEqual(w.posted(), []);
+
+  const other = world(BOTH);
+  await pause(other, "alpha");
+  other.agents.script(pass);
+  await review(other);
+  assert.ok(!other.posted().some((text) => text.includes("breaker clear")));
+});
+
+test("shadow mode posts nothing, and a post that fails leaves the job waiting", async () => {
+  const shadow = world();
+  shadow.harness.mode = "shadow";
+  await pause(shadow, "alpha");
+  await waits(shadow);
+  assert.deepEqual(shadow.posted(), []);
+
+  const w = world();
+  await pause(w, "alpha");
+  w.host.fail("comments.post", "transient", { times: 1 });
+  await waits(w);
+  assert.ok(w.log.names().includes("notice.waiting-failed"));
+  await waits(w);
+  assert.equal(w.posted().length, 1, "tried again at the next look");
+});

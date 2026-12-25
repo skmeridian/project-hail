@@ -3,7 +3,7 @@
  * run, settle. Shared by every handler that calls a model, so no run can be
  * started without a row and a reservation, and none ends without a settle.
  */
-import type { BudgetStatus, Logger } from "../../core/types.js";
+import type { BreakerRecord, BudgetStatus, Logger } from "../../core/types.js";
 import { RunnersPausedError, TransientError } from "../../core/types.js";
 import { assignFromStore, assignmentLogEvent } from "../../runners/assignment.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
@@ -32,6 +32,8 @@ export interface TurnInput {
   readonly exclude?: readonly string[];
   /** When no other runner can run now, one of `exclude` takes the turn after all. */
   readonly excludeIsPreference?: boolean;
+  /** Called before the job goes back to waiting for a pause only a person can end. */
+  readonly onHeld?: (held: readonly BreakerRecord[]) => Promise<void>;
   readonly now: Date;
   readonly log: Logger;
 }
@@ -71,7 +73,8 @@ type TurnDeps = Pick<
  *
  * Invariants:
  * - A paused role is "not now": it throws `RunnersPausedError`, so the job
- *   is re-queued without spending an attempt and without a notice.
+ *   is re-queued without spending an attempt. When no pause ends by itself,
+ *   `onHeld` is called first, so somebody is told.
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
  * - Nothing is reserved when a budget would be exceeded.
@@ -105,7 +108,10 @@ export async function openTicket(
   }
   const logged = assignmentLogEvent(role, decision);
   if (logged !== null) input.log.event(logged.event, logged.fields);
-  if (decision.kind === "paused") throw new RunnersPausedError(decision.reason, decision.retryAt);
+  if (decision.kind === "paused") {
+    if (decision.held !== undefined) await input.onHeld?.(decision.held);
+    throw new RunnersPausedError(decision.reason, decision.retryAt);
+  }
   if (decision.kind === "halt") return { kind: "halt", reason: decision.reason };
   const runner = deps.runners.get(decision.runnerId);
   if (runner === undefined) {

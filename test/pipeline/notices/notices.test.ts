@@ -41,6 +41,7 @@ const ALL_KINDS: NoticeKind[] = [
   "limit-reached",
   "limit-parked",
   "runner-unavailable",
+  "runner-paused",
   "config-invalid",
   "job-failed",
   "wait-expired",
