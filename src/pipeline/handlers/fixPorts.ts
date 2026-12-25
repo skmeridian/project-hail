@@ -88,6 +88,13 @@ export interface FixCheckout extends Checkout {
    * in between, `send` answers `would-push` and nothing left the host.
    */
   push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
+  /**
+   * Keeps the commit a dry run accepted, so that a later step of shadow mode
+   * can look at it. `too-large`: it exceeds what may be stored, and nothing
+   * was. Called only after `push("dry-run")` answered `would-push`; it throws
+   * for a commit no dry run accepted.
+   */
+  keepCommit(): Promise<"kept" | "too-large">;
   /** Saves every unpushed and uncommitted change as a patch tied to the thread and the starting head. */
   preserve(reason: string): Promise<PreserveOutcome>;
   /**
