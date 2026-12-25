@@ -180,10 +180,12 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
     return [];
   }
   if (merge === "evicted") {
-    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT, DEQUEUE_EFFECT]) {
+    for (const kind of [MERGE_EFFECT, DEQUEUE_EFFECT]) {
       await deps.effects.clearHead(threadKey, kind, head);
     }
   }
+  // Also recorded without a merge record: the queue threw the head out just before a stop.
+  await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
   await deps.effects.clearHead(threadKey, FOREIGN_ENTRY, head);
   await deps.effects.clearHead(threadKey, FOREIGN_GONE_CLOCK, head);
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);

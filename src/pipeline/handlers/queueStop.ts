@@ -14,16 +14,15 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { liveKeyOf } from "./effect.js";
 import type { GateDeps } from "./gateFacts.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
+import { MERGE_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue } from "./mergeRun.js";
 import { NOT_LEFT_CLOCK, STOP_UNREAD_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
+import { STOP_DEQUEUE_EFFECT, forgetEntry } from "./queueGone.js";
 import { isFollowed, isGone, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
 import { stepJob } from "./stages.js";
 import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
-/** Effect kind of the one write allowed after a stop: key = the head and when it was enqueued. */
-export const STOP_DEQUEUE_EFFECT = "merge-dequeue-stop";
 /** Reason of the notice that a person must take the pull request out of the merge queue. */
 export const QUEUE_NOT_LEFT = "queue-not-left";
 
@@ -93,6 +92,8 @@ async function stopOf(deps: GateDeps, scope: Scope): Promise<Read<QueueStop | nu
  * - Nothing else is written to the code host here. A removal that failed or
  *   cannot be confirmed is tried again; when that lasts longer than two
  *   minutes a person is told, once, and Hail keeps trying.
+ * - A head that the queue threw out before the stop stays recorded as thrown
+ *   out (`forgetEntry`).
  * - The merge record is dropped only when the entry is gone and, read after
  *   that, the pull request was not merged. A merge that was faster is
  *   recorded as the merge it is.
@@ -169,8 +170,8 @@ export async function leaveQueueWhenStopped(
     deps.metrics.inc("hail_merges_total", { mode: "queue", result: state });
     return ended("merged", "the queue merged the pull request before the stop reached it");
   }
-  await deps.effects.clearHead(threadKey, MERGE_EFFECT, head);
-  await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
+  // Closing it or pushing to it takes it out as well.
+  await forgetEntry(run, row, pull.value.state !== "open" || pull.value.headSha !== head);
   // Where Hail still works on the pull request the gate goes on and says what it waits for.
   const goesOn = stop !== "no-consent" && pull.value.state === "open";
   return ended(

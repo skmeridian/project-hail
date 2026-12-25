@@ -9,10 +9,11 @@ import { SHADOW_FLAG, liveKeyOf, standingRow } from "./effect.js";
 import { executeJob } from "./gate.js";
 import { holdsInForce } from "./holds.js";
 import { dequeueKey, leaveQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
+import { MERGE_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
 import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
+import { forgetEntry } from "./queueGone.js";
 import { isFollowed, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
 import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -124,7 +125,8 @@ function heldByOther(run: MergeJob): StageOutcome {
  * - The merge record is dropped only after the code host said that the queue
  *   holds no entry AND, read after that, that the pull request is still open
  *   at this head. So it proves that nothing was merged, and the head may be
- *   queued again once nothing holds it. Until then the entry is looked at
+ *   queued again once nothing holds it, unless the queue had thrown it out
+ *   (`forgetEntry`). Until then the entry is looked at
  *   again soon, and a removal that was asked for is carried through.
  * - When that lasts longer than two minutes, people are told once how to take
  *   it out, and Hail keeps trying.
@@ -176,7 +178,6 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
     );
   }
   await stopClock(run, NOT_LEFT_CLOCK);
-  await deps.effects.clearHead(threadKey, MERGE_EFFECT, head);
-  await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
+  await forgetEntry(run, row);
   return replan(run, head, reason);
 }
