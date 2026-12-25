@@ -273,7 +273,10 @@ export function fakeReviewThreads(world: World): ReviewThreads {
       if (thread === undefined) return Promise.resolve();
       record.threads[index] = {
         ...thread,
-        replies: [...thread.replies, { author: world.config.bot, body, published: true }],
+        replies: [
+          ...thread.replies,
+          { author: world.config.bot, body, published: true, edited: false },
+        ],
       };
       return Promise.resolve();
     },
