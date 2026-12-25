@@ -40,11 +40,19 @@ export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): Tic
     repos: () => polledRepos(config),
     sourceFor: (forgeId) => {
       const host = forges.get(forgeId);
+      const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
       return {
         listPrs: (repo, filter) => host.prs.list(repo, filter),
         getPr: (pr) => host.prs.get(pr),
         listComments: (target, options) => host.comments.list(target, options),
         listReviews: (pr) => host.reviews.list(pr),
+        listThreads: (pr) => host.threads.list(pr),
+        ...(labelAppliedBy === undefined
+          ? {}
+          : {
+              labelAppliedBy: async (pr, label) =>
+                (await labelAppliedBy({ kind: "pr", ...pr }, label))?.actor ?? null,
+            }),
       };
     },
     cursors: new PgPollCursorStore(db),

@@ -47,19 +47,20 @@ describe("detectNoProgress", () => {
     assert.deepEqual(detect(shrinking), { kind: "progress" });
   });
 
-  it("stops when a finding comes back twice after a claimed fix", () => {
+  it("stops when a finding comes back three times after a claimed fix", () => {
     const history = [
       { ...round(1, [f("a", 10), f("b")]), claimedFixed: [f("a", 10), f("b")] },
       { ...round(2, [f("a", 12)]), claimedFixed: [f("a", 12)] },
-      round(3, [f("a", 14)]),
+      { ...round(3, [f("a", 13)]), claimedFixed: [f("a", 13)] },
+      round(4, [f("a", 14)]),
     ];
-    assert.deepEqual(detect(history.slice(0, 2)), { kind: "progress" });
+    assert.deepEqual(detect(history.slice(0, 3)), { kind: "progress" });
     assert.deepEqual(detect(history), {
       kind: "no-progress",
       reason: "repeated-finding",
       source: "internal",
       finding: f("a", 14),
-      times: 2,
+      times: 3,
     });
   });
 

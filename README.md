@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Nothing is usable yet.**
-> The repository holds the contracts and a growing set of tested building blocks, but little of it is wired together: the only job handlers implemented are the ones that post notices and run the internal review, and the only commands are `hail --version`, `hail --help`, `hail config check`, `hail migrate`, `hail poll --once` and a shadow-mode-only `hail worker` (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). No full loop has ever run, no write has been sent to a real code host, and no agent has been run. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
+> The repository holds the contracts and a growing set of tested building blocks, but little of it is wired together: the only job handlers implemented are the ones that post notices and run the internal review, and the only commands are `hail --version`, `hail --help`, `hail config check`, `hail migrate`, `hail breaker`, `hail poll --once` and a shadow-mode-only `hail worker` (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). No full loop has ever run, no write has been sent to a real code host, and no agent has been run. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
 
 ## Contents
 

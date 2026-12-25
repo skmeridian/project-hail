@@ -17,8 +17,8 @@ const cursor = (since: string): RepoCursor => ({
       labels: ["bot"],
       textDigest: "invented",
       updatedAt: since,
-      comments: { at: since, ids: ["1"] },
-      reviews: { at: null, ids: null },
+      comments: { at: since, recent: { "1": since } },
+      reviews: { at: null, recent: {} },
     },
   },
 });

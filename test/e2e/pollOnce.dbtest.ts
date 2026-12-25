@@ -38,18 +38,43 @@ repos:
 `;
 const CREDENTIAL = "invented-bot-credential-value";
 
+const PAGE = { hasNextPage: false, endCursor: null };
+const LABELED_BY_ALICE = {
+  createdAt: "2026-01-03T00:00:00Z",
+  actor: { __typename: "User", login: "alice", databaseId: 101 },
+  label: { name: "ready" },
+};
+/** The GraphQL reads polling makes: the review threads, the comments, and who added a label. */
+const graphql = (query: string): unknown =>
+  query.includes("reviewThreads")
+    ? { repository: { pullRequest: { reviewThreads: { pageInfo: PAGE, nodes: [] } } } }
+    : {
+        repository: {
+          issueOrPullRequest: {
+            comments: { pageInfo: PAGE, nodes: [] },
+            labels: { pageInfo: PAGE, nodes: [{ name: "ready" }] },
+            timelineItems: { pageInfo: PAGE, nodes: [LABELED_BY_ALICE] },
+          },
+        },
+      };
+
 describe("hail poll --once, end to end", () => {
   let scratch: TestDb;
   let pulls: unknown[] = [];
   let status = 200;
-  const requests: string[] = [];
+  const requests: { line: string; read: boolean }[] = [];
   const fetch: FetchFn = (url, init) => {
-    requests.push(`${init.method} ${new URL(url).pathname}`);
+    const { pathname } = new URL(url);
+    const query = pathname === "/graphql" ? String(init.body) : "";
+    // A GraphQL read is a POST; only a mutation writes.
+    const read = init.method === "GET" || (query !== "" && !query.includes("mutation"));
+    requests.push({ line: `${init.method} ${pathname}`, read });
     const listing = url.includes("/repos/octo-org/widgets/pulls?");
+    const answer = query === "" ? (listing ? pulls : []) : { data: graphql(query) };
     return Promise.resolve({
       status,
       headers: { forEach: (callback) => void callback("application/json", "content-type") },
-      text: () => Promise.resolve(JSON.stringify(listing ? pulls : [])),
+      text: () => Promise.resolve(JSON.stringify(answer)),
     });
   };
 
@@ -86,7 +111,11 @@ describe("hail poll --once, end to end", () => {
       { kind: "pr.opened", thread_key: "octo-org/widgets#7", state: "queued" },
     ]);
     assert.ok(requests.length > 0);
-    assert.ok(requests.every((request) => request.startsWith("GET ")));
+    assert.deepEqual(
+      requests.filter((request) => !request.read),
+      [],
+    );
+    assert.match(result.text, /"deferred":0/u);
     assert.ok(!result.text.includes(CREDENTIAL));
     assert.ok(!result.text.includes(testDatabaseUrl()));
   });
@@ -97,6 +126,26 @@ describe("hail poll --once, end to end", () => {
     await scratch.db.query("DELETE FROM delivery");
     assert.equal((await poll()).code, 0);
     assert.deepEqual(await queued(), []);
+  });
+
+  it("queues a label that was added, with the account that added it", async () => {
+    pulls = [
+      pullJson({
+        user: { login: "alice", id: 101, type: "User" },
+        labels: [{ name: "bot" }, { name: "docs" }, { name: "ready" }],
+        updated_at: "2026-01-03T00:00:00Z",
+      }),
+    ];
+    const result = await poll();
+    assert.equal(result.code, 0);
+    assert.match(result.text, /"deferred":0/u);
+    const { rows } = await scratch.db.query<{ kind: string; payload: Record<string, unknown> }>(
+      "SELECT kind, payload FROM job",
+    );
+    const labeled = rows.filter((row) => row.kind === "pr.labeled");
+    assert.equal(labeled.length, 1, JSON.stringify(rows));
+    assert.match(JSON.stringify(labeled[0]?.payload), /"101"/u);
+    assert.ok(requests.every((request) => request.read));
   });
 
   it("exits 1 when a repository could not be read", async () => {
