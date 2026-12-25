@@ -152,7 +152,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
-  await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
+  await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   const stage = firstStage(deps.stages(scope.repo));
   return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
 }
@@ -172,11 +172,11 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         await refuse(a, STAGE_OFF_EFFECT, name, `The command ${tag} was not run: ${why}.`);
         return [];
       }
-      await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
+      await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
       return planStep(deps, ctx, threadKey, head, stage, a.allowed, () => baseTipOf(scope, pr));
     }
     case "fix": {
-      await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
+      await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
       return planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed, () =>
         baseTipOf(scope, pr),
       );
@@ -295,6 +295,12 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const pr = await readPr(scope);
   if (pr?.state !== "open") {
     return ignore(ctx, "command.ignored", "pr-closed", "the pull request is not open");
+  }
+
+  // The first event after a rename may be a command. The thread takes its new key first, or
+  // what it already did, this comment included, would not be found.
+  if (pr.ref.repo.id !== undefined && (await deps.threads.get(threadKey)) === null) {
+    await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   }
 
   // Recorded BEFORE acting. A second job for the same comment finds the key and stops;

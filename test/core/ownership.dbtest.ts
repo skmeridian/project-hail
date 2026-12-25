@@ -46,6 +46,16 @@ async function empty(): Promise<RepoOwnershipStore> {
   return createRepoOwnershipStore(db());
 }
 
+/** Makes every lease `ms` older in the database, so that a test never waits for one to run out. */
+async function age(ms: number): Promise<void> {
+  await db().query(
+    `UPDATE repo_ownership
+        SET claimed_at = claimed_at - $1::double precision * interval '1 millisecond',
+            expires_at = expires_at - $1::double precision * interval '1 millisecond'`,
+    [ms],
+  );
+}
+
 before(async () => {
   const connectionString = process.env["HAIL_TEST_DATABASE_URL"];
   assert.ok(connectionString, "HAIL_TEST_DATABASE_URL must be set (scripts/test-db.mjs checks)");
@@ -78,7 +88,7 @@ after(async () => {
 
 repoOwnershipContract("postgres", async () => ({
   store: await empty(),
-  advance: (ms) => sleep(ms).then(() => undefined),
+  advance: age,
 }));
 
 describe("postgres ownership store: two instances racing", () => {
@@ -100,8 +110,8 @@ describe("postgres ownership store: two instances racing", () => {
 
   it("gives an expired lease to exactly one of the instances racing to take it over", async () => {
     const store = await empty();
-    assert.ok((await store.claim(REPO, "hail-old", 100)).held);
-    await sleep(160);
+    assert.ok((await store.claim(REPO, "hail-old", 60_000)).held);
+    await age(60_000);
     const claims = await Promise.all(
       ["hail-a", "hail-b", "hail-c"].map((id) => store.claim(REPO, id, 60_000)),
     );
@@ -171,14 +181,23 @@ describe("ownership fence: Hail's own writes", () => {
     });
   }
   const now = (): Promise<void> => Promise.resolve();
+  /** Whether a claim on this file's table is waiting for another transaction's lock. */
+  async function claimIsBlocked(): Promise<boolean> {
+    const waiting = await db().query(
+      `SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+        WHERE l.relation = 'repo_ownership'::regclass AND a.query LIKE '%INSERT INTO repo_ownership%'
+          AND cardinality(pg_blocking_pids(l.pid)) > 0`,
+    );
+    return waiting.rows.length > 0;
+  }
   const written = async (): Promise<unknown[]> =>
     (await db().query("SELECT writer FROM fenced_write")).rows.map((row) => row["writer"]);
 
   it("commits the holder's write and refuses a stale holder's after a takeover", async () => {
     const { store, hail: on } = await fresh();
-    const old = await take(store, "hail-a", 1_000);
+    const old = await take(store, "hail-a", LONG);
     await write(on, old, now);
-    await sleep(1_100);
+    await age(LONG);
     await assert.rejects(write(on, old, now), OwnershipLostError, "expired, not yet taken over");
     const next = await take(store, "hail-b", LONG);
     await assert.rejects(write(on, old, now), OwnershipLostError);
@@ -205,20 +224,29 @@ describe("ownership fence: Hail's own writes", () => {
 
   it("makes a takeover wait for a write that is already past the fence", async () => {
     const { store, hail: on } = await fresh();
-    const old = await take(store, "hail-a", 1_000);
+    // The open write locks the row, so this lease has to run out by itself. The
+    // write must pass the fence within it; everything after that waits for a fact.
+    const old = await take(store, "hail-a", 3_000);
     const order: string[] = [];
     let entered = (): void => undefined;
+    let leave = (): void => undefined;
     const inside = new Promise<void>((resolve) => (entered = resolve));
+    const released = new Promise<void>((resolve) => (leave = resolve));
     const slow = write(on, old, async () => {
       entered();
-      await sleep(1_600);
+      await released;
       order.push("write");
     });
-    await inside;
-    await sleep(1_100);
+    await Promise.race([inside, slow]);
+    while ((await store.owner(REPO)) !== null) await sleep(50);
     // The lease has expired, but the transaction holding the fence is still open.
-    const next = await store.claim(REPO, "hail-b", LONG);
-    order.push("takeover");
+    const claiming = store.claim(REPO, "hail-b", LONG).then((claim) => {
+      order.push("takeover");
+      return claim;
+    });
+    while (order.length === 0 && !(await claimIsBlocked())) await sleep(20);
+    leave();
+    const next = await claiming;
     await slow;
     assert.ok(next.held && next.ownership.epoch === old.epoch + 1);
     assert.deepEqual(order, ["write", "takeover"]);
@@ -228,12 +256,19 @@ describe("ownership fence: Hail's own writes", () => {
   it("never commits a stale holder's write while two instances race over the repository", async () => {
     const { store, hail: on } = await fresh();
     for (let round = 0; round < 5; round += 1) {
-      const old = await take(store, `hail-old-${String(round)}`, 300);
+      const old = await take(store, `hail-old-${String(round)}`, LONG);
+      await write(on, old, now);
+      // From here the lease runs out by itself, in the middle of the writes below.
+      await db().query(
+        "UPDATE repo_ownership SET expires_at = clock_timestamp() + interval '300 milliseconds'",
+      );
       let taken = false;
       let refused = 0;
       const writer = async (): Promise<void> => {
         // Keeps writing under its old epoch well past the takeover, as a stalled worker would.
-        for (let after = 0; after < 3; after += taken ? 1 : 0) {
+        for (let after = 0; after < 3;) {
+          // Only a write that starts after the takeover is certain to be refused.
+          if (taken) after += 1;
           await write(on, old, () => sleep(2)).catch((error: unknown) => {
             assert.ok(error instanceof OwnershipLostError);
             refused += 1;

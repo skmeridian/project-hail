@@ -51,11 +51,16 @@ An estimate can be wrong, so the host measures the real diff before the push. A 
 1. The agent commits in its workspace and hands back one result block. It never pushes.
 2. The host checks the diff: size, protected paths, deleted tests, the secret scan, and the repository's own check commands.
 3. The host proves the test. It must fail on the base commit and pass on the new one. A builder's word that a test exists is not evidence.
-4. The host pushes a new branch and creates the pull request as a draft. The title and description come from a host template. The agent's summary is included as quoted text through the outbound guard.
-5. The host links the issue in the description only. Commit messages carry no closing keyword.
-6. The host records the pull request against the issue **before** it creates it, so a crash cannot create two.
+4. The host pushes a new branch. It refuses to push to the default branch or to any protected branch, and refuses when it cannot read which branches are protected.
+5. The host creates the pull request, as a draft or ready for review. Which of the two is question 5 below. The title and description come from a host template. The agent's summary is included as quoted text through the outbound guard.
+6. The host links the issue in the description only. Commit messages carry no closing keyword.
+7. The host records the pull request against the issue **before** it creates it, so a crash cannot create two.
 
-The pull request then enters whichever process the repository uses, by the normal route. The host carries the opt-in over from the issue, and records who gave it. The builder gets no exception: with reviews on, a different agent reviews it; with reviews off, a person merges.
+The pull request then enters whichever process the repository uses, by the normal route. The builder gets no exception:
+
+- **Consent is visible.** The host puts the pull request's own opt-in label on it, so that people can see the consent and remove it. Removing the label stops Hail on that pull request, as on any other. A label set by Hail itself is no proof of consent, so the host also records which maintainer opted the issue in. Both must hold.
+- **The builder is the author.** With the internal review on, `review.distinct_from_fixer` decides whether the agent that built the change may also review it, exactly as it does for the fixer: `require` (never), `prefer` (only when no other agent can run) or `off`. Today the setting is only on or off; the three values are proposed in a pull request of their own.
+- **With reviews off,** a person merges, unless the operator has allowed unreviewed merging.
 
 ### The result hand-off
 
@@ -99,7 +104,7 @@ GitHub only, one repository, off by default:
 - opt-in by label from a maintainer;
 - plan, then build, for issues that fit; a larger one gets its plan posted and stops;
 - one build at a time for each repository;
-- a draft pull request that enters the repository's process;
+- a pull request that carries the opt-in label and enters the repository's process, as a draft or not according to question 5;
 - its own budget, two attempts, one notice for each stop.
 
 Not in it: creating the split parts, choosing which issue to work on, several builds at once, following dependencies between issues, and any other code host. Choosing work belongs to the orchestrator (v0.3).
@@ -109,7 +114,7 @@ Not in it: creating the split parts, choosing which issue to work on, several bu
 - The pull request loop needs no new stage. The builder ends where the loop begins, so every combination of stages works after it.
 - New parts are needed: an issue thread key, issue events, an issue source per code host, pull request creation in the code-host interface, a result schema, two prompts and a limit on open work. The bot's account needs permission to read and comment on issues.
 - The plan costs one extra model call for every issue. It is meant to save the much larger cost of building the wrong thing.
-- A repository that runs only a builder and a fixer has no independent check except its tests and the person who merges. The test proof and the draft state are there for that case.
+- A repository that runs only a builder and a fixer has no independent check except its tests and the person who merges. The test proof is there for that case, and so is the draft state if question 5 is answered as recommended.
 - Until this is accepted and built, no configuration key and no command mentions a builder.
 
 ## Questions for the owner

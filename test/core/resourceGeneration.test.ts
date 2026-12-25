@@ -171,6 +171,8 @@ describe("processRemover", () => {
   class FakeProcesses implements ProcessControl {
     readonly live = new Map<number, { generation: string; marker?: string }>();
     readonly killed: number[] = [];
+    /** The operating system refuses to end the process. */
+    unkillable = false;
     inspect(pid: number): Promise<ProcessIdentity | null> {
       const found = this.live.get(pid);
       return Promise.resolve(found === undefined ? null : { pid, generation: found.generation });
@@ -184,7 +186,7 @@ describe("processRemover", () => {
     }
     killTree(pid: number): Promise<void> {
       this.killed.push(pid);
-      this.live.delete(pid);
+      if (!this.unkillable) this.live.delete(pid);
       return Promise.resolve();
     }
   }
@@ -197,6 +199,18 @@ describe("processRemover", () => {
     const outcome = await processRemover(processes)(row({ generation: "started-100" }));
     assert.deepEqual(outcome, { removed: true, note: "killed" });
     assert.deepEqual(processes.killed, [4242]);
+  });
+
+  it("reports a process that survived the kill as not removed, by pid and by marker", async () => {
+    const processes = new FakeProcesses();
+    processes.unkillable = true;
+    processes.live.set(4242, { generation: "started-100", marker: "run-7f3a" });
+    const remove = processRemover(processes);
+    for (const overrides of [{ generation: "started-100" }, { locator: "", marker: "run-7f3a" }]) {
+      const outcome = await remove(row(overrides));
+      assert.equal(outcome.removed, false);
+      assert.match(outcome.removed ? "" : outcome.error, /still running/u);
+    }
   });
 
   it("never kills a different process that reused the pid", async () => {
