@@ -4,6 +4,7 @@ import type { Db } from "../../core/db.js";
 import type { BreakerRecord, BudgetScope } from "../../core/types.js";
 import { scopeKey } from "../../pipeline/budget.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
+import { MENTION_EFFECT } from "../../pipeline/handlers/postNotice.js";
 import type { FlagSpec, ParsedArgs } from "../args.js";
 import { quoteArg } from "../args.js";
 import type { CliContext, Command } from "../commands.js";
@@ -148,6 +149,7 @@ export const breakerClearCommand: Command = {
       const cleared = await clearBreaker(db, target, actor, new Date(), {
         notice: NOTICE_EFFECT,
         terminal: TERMINAL_NOTICE_EFFECT,
+        mention: MENTION_EFFECT,
       });
       if (cleared === null) {
         context.stderr(`hail: nothing is paused at ${quoteArg(text)}; see \`hail breaker list\`\n`);

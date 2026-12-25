@@ -26,6 +26,11 @@ export interface StopEffects {
   readonly terminal: string;
 }
 
+/** The stop's effect kinds and the one that says people were mentioned for it. */
+export interface PauseEffects extends StopEffects {
+  readonly mention: string;
+}
+
 /** What a job waits for when a pause holds it up: the `wait_reason` that `RunnersPausedError` gives. */
 const PAUSED = "'runners-paused'";
 
@@ -79,7 +84,7 @@ interface EndedJob {
  * notice was still waiting to be posted, it is dropped and nobody is told
  * anything. A stop with another cause at the same head is left alone.
  */
-async function revive(tx: Queryable, job: EndedJob, stops: StopEffects): Promise<boolean> {
+async function revive(tx: Queryable, job: EndedJob, stops: PauseEffects): Promise<boolean> {
   const { thread_key: threadKey, head, kind } = job;
   await tx.query(
     `DELETE FROM retry_budget WHERE thread_key = $1 AND head = $2 AND step = $3
@@ -109,6 +114,11 @@ async function revive(tx: Queryable, job: EndedJob, stops: StopEffects): Promise
        AND detail->>'kind' = $4 AND detail->>'reason' = $5`,
     [threadKey, stops.terminal, head, JOB_FAILED_NOTICE, job.reason ?? "failed"],
   );
+  // A person took the pull request up again, so its next stop mentions people again.
+  await tx.query(`DELETE FROM effect WHERE thread_key = $1 AND kind = $2`, [
+    threadKey,
+    stops.mention,
+  ]);
   if (told.rowCount > 0) {
     const resumed = `resumed:pause-cleared:${head}`;
     // Told before at this head? Then the stop came back since, and "failed" would be the last word.
@@ -146,7 +156,7 @@ export function clearBreaker(
   pause: { readonly scope: BudgetScope; readonly scopeId: string },
   actor: string,
   now: Date,
-  stops: StopEffects,
+  stops: PauseEffects,
 ): Promise<ClearedBreaker | null> {
   const { scope, scopeId } = pause;
   return db.transaction(async (tx) => {
