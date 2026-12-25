@@ -2,7 +2,8 @@
 #
 # Two forges, three agents (two CLI agents that rotate, one local model),
 # an external reviewer, budgets, the security gate, checks and merge windows,
-# declared secrets, roles and permissions, observability and a policy plugin.
+# declared secrets, roles and permissions, and a policy plugin. Settings that
+# have no effect yet are left out; docs/configuration.md marks them.
 # All values are invented placeholders, including every model id: replace
 # them with your own. Hail is pre-alpha: this file validates against the
 # schema, but the loop it describes is not runnable yet.
@@ -24,7 +25,6 @@ secrets:
     source: exec:secret-client
     command: [secret-client, read, hail/internal-token]
     timeout: 10s
-  collector_token: env:HAIL_COLLECTOR_TOKEN
 
 # The forge whose thread keys carry no suffix. Required with more than one forge.
 default_forge: main
@@ -125,47 +125,14 @@ workspace:
   # Kept apart from the work root; agents never get a directory under it.
   host_root: /var/lib/hail/host
   mode: ephemeral
-  max_disk: 40GB
-  min_free_disk: 5GB
-  cache: { max_size: 10GB }
-
-cleanup:
-  orphan_grace: 30m
-  transcripts: { max_age: 7d, max_total_size: 2GB }
-  delete_merged_branches: true
-
-retention:
-  deliveries: 7d
-  jobs: 30d
 
 jobs:
   concurrency: 3
-
-observability:
-  logs:
-    level: info
-    sinks:
-      - type: stdout
-      - { type: file, path: logs/hail.jsonl, max_size: 100MB, max_files: 7 }
-  metrics:
-    exporter: otlp
-    endpoint: https://collector.example.test/v1/metrics
-    headers:
-      authorization: ${secret:collector_token}
-    interval: 30s
-  traces:
-    enabled: false
 
 # Rules this deployment adds on top of the built-in ones. Paths are relative to this file.
 policy:
   plugins:
     - ./policy/docs-single-round.mjs
-
-# Hot reload on a long-lived host. Leave off for containers and serverless.
-supervisor:
-  enabled: true
-  version_file: current/VERSION
-  health_timeout: 3m
 
 # This instance serves these repositories; events for any other are dropped.
 routing:
@@ -246,8 +213,6 @@ defaults:
     # for a repository with an external reviewer chain.
     internal: required
     external: required
-    # Documentation-only changes pass by rule; no model is called.
-    skip_paths: ["docs/**", "*.md"]
 
   # Size limits and loop bounds. Every limit has a default and a hard ceiling;
   # see docs/limits.md. These tighten two of the defaults.
@@ -337,7 +302,6 @@ repos:
     merge:
       mode: manual
       delete_branch: false
-      ready_label: ready-to-merge
     checks:
       allow_no_checks: true
 
