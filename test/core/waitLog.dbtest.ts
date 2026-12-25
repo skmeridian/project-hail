@@ -19,6 +19,11 @@ let testDb: TestDb;
 let waits: PgWaitStore;
 let log: PgWaitLog;
 
+/** The janitor's readers take the driver's looser query signature. */
+const driver = {
+  query: (text: string, values?: unknown[]) => testDb.db.query(text, values as SqlParam[]),
+};
+
 before(async () => {
   testDb = await openTestDb();
   waits = new PgWaitStore(testDb.db, { fence });
@@ -79,7 +84,7 @@ describe("PgWaitLog", () => {
     await waits.clear(KEY);
     await testDb.db.query(`UPDATE wait_log SET ended_at = now() - interval '200 days'`);
     const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter((r) => r.table === "wait_log");
-    const [result] = await runRetention(testDb.pool, rules);
+    const [result] = await runRetention(driver, rules);
     assert.deepEqual([result?.status, result?.rows], ["done", 1]);
   });
 });
