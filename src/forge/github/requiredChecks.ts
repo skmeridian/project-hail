@@ -127,9 +127,9 @@ export function createRequiredChecks(
    * True when the account administers the repository: GitHub does not apply
    * branch protection to administrators by default. Null otherwise, never
    * false: a custom role or a ruleset's bypass list can allow it too. A
-   * ruleset read by id would state it (`current_user_can_bypass`), but that
-   * read needs the Rulesets permission and the ids come from the rules that
-   * could not be read.
+   * ruleset read by id states it (`current_user_can_bypass`), but the ids
+   * come with the rules, which are what could not be read, and classic
+   * protection has no such statement.
    */
   async function mayBypass(repo: RepoRef): Promise<true | null> {
     const answer = await readOrNull(async () =>
