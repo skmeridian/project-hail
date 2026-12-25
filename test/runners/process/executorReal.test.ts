@@ -46,6 +46,9 @@ const executor = createAgentExecutor({
     DEPLOY_PASSWORD: "host-secret",
   },
   fs: nodeScratchFs,
+  hostScratchRoot: path.join(work.dir, "host-only"),
+  gitVersion: "git version 2.45.1\n",
+  agentGitIdentity: { name: "hail-bot", email: ["hail-bot", "noreply.hail.invalid"].join("@") },
   preserveWork: () => {
     const attached = ledger.journal.filter((entry) => entry.startsWith("attach:")).at(-1);
     const pid = Number(attached?.split("=")[1]);
