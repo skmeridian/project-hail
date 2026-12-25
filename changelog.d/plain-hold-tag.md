@@ -1,0 +1,1 @@
+Fixed: **Safety:** the hold tag alone on a line of the description (`bot:hold-merge`) now holds the merge and the fixer. Only the hidden `<!-- ... -->` form counted, so such a pull request could merge. Other case, surrounding spaces, a list marker and a `reason="..."` are accepted, in a comment as well. The notice names the line or the comment.

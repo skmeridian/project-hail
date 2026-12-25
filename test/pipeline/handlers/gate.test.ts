@@ -305,6 +305,23 @@ describe("run.merge handler: the gate", () => {
     assert.equal(notices(queued)[0]?.payload["reason"], "hold");
   });
 
+  it("refuse: the plain configured tag on a line of the description never merges", async () => {
+    for (const [tag, body] of [
+      ["bot:hold-merge", "Adds a widget.\n\nbot:hold-merge"],
+      ["loop:wait", "Adds a widget.\r\n\r\n* LOOP:WAIT \r\n"],
+    ] as const) {
+      const s = scene();
+      assert.ok(s.h.settings !== null);
+      s.h.settings = { ...s.h.settings, holdMarker: tag };
+      s.h.host.editPr(s.pr.ref, { body }, { login: "mallory", id: "u-mallory" });
+      const { queued } = await s.run();
+      assert.deepEqual(kinds(queued), ["run.notice"]);
+      const [notice] = notices(queued);
+      assert.equal(notice?.payload["reason"], "hold");
+      assert.match(JSON.stringify(notice?.payload), new RegExp(`\`${tag}\` on line 3`, "u"));
+    }
+  });
+
   it("refuse: a hold in the hold store is exactly one notice, and an unreadable store is not a pass", async () => {
     const s = scene();
     await s.h.holds.place(s.key, "h1", "release freeze", { id: "u-mona", login: "mona" });

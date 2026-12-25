@@ -508,12 +508,27 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
 | `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                     |
 | `review`           | `bot:review`           | Asks for a review.                                                                                        |
-| `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                                         |
+| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                             |
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                         |
 | `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                     |
 | `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md). |
 | `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit.           |
 | `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.            |
+
+**Holding a pull request.** Write the `hold` tag alone on a line of the description. All of these hold it:
+
+```text
+bot:hold-merge
+- Bot:Hold-Merge
+bot:hold-merge reason="release freeze"
+<!-- bot:hold-merge reason="release freeze" -->
+```
+
+- Case, spaces around the tag and a list marker before it do not matter. The hidden form may stand anywhere on a line.
+- **Not a hold:** the tag inside a fenced code block, in a `>` quote, in backticks, or in the middle of a sentence. An indented line does count, because it may be a nested list item.
+- In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.
+- The notice says on which line of the description, or in which comment, the hold stands.
 
 ### `markers`
 
