@@ -381,7 +381,11 @@ describe("agent executor (CLI runners)", () => {
       },
     });
     await inside.run((child) => child.end(), request(), runner);
-    assert.deepEqual(inside.fs.removed, [RESULT_PATH, path.join(SCRATCH, "settings.json")]);
+    assert.deepEqual(inside.fs.removed, [
+      path.join(SCRATCH, "git-safety"),
+      RESULT_PATH,
+      path.join(SCRATCH, "settings.json"),
+    ]);
 
     const outside = setup();
     const escaping = lineRunner({ plan: { files: [{ path: "../../etc/widget", content: "x" }] } });
