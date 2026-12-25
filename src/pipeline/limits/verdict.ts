@@ -1,13 +1,12 @@
 import { clampToBound } from "../../util/limitBounds.js";
 import type { LoopVerdict } from "../handlers/deps.js";
-import type { NoticeKind } from "../types.js";
 import type { LoopDecision } from "./loopTypes.js";
 
 /**
  * The notice kind of a governor stop or park. Every handler that asks the
  * governor uses it, so a limit is never announced as a failed fix.
  */
-export function limitNoticeKind(action: "stop" | "park"): NoticeKind {
+export function limitNoticeKind(action: "stop" | "park"): "limit-reached" | "limit-parked" {
   return action === "park" ? "limit-parked" : "limit-reached";
 }
 

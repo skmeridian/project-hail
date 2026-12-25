@@ -338,16 +338,17 @@ How long finished rows are kept in the database. All are durations.
 
 ## `jobs`
 
-| Key                 | Default | Meaning                                                                                           |
-| ------------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                             |
-| `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                             |
-| `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back.                                      |
-| `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                |
-| `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                            |
-| `max_deferrals`     | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice. |
-| `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                   |
-| `backoff_max`       | `5m`    | The longest retry delay.                                                                          |
+| Key                 | Default | Meaning                                                                                                                                                     |
+| ------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                       |
+| `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                       |
+| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory). |
+| `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back.                                                                                                |
+| `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                          |
+| `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                      |
+| `max_deferrals`     | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                           |
+| `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                             |
+| `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                    |
 
 ## `reconcile`
 
@@ -585,7 +586,7 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `review.max_rounds_per_pr`          | `{ max: 6, action: stop }`                        | Internal review rounds over the life of the pull request.                                                                                    |
 | `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                        | External review rounds at one commit.                                                                                                        |
 | `external.max_rounds_per_pr`        | `{ max: 6, action: stop }`                        | External review rounds over the life of the pull request.                                                                                    |
-| `max_elapsed`                       | `{ max: 2d, action: park }`                       | Working time since the loop started, waits not counted.                                                                                      |
+| `max_elapsed`                       | `{ max: 2d, action: park }`                       | Time in which its jobs were running since the loop started.                                                                                  |
 | `no_progress.max_repeated_findings` | `2`                                               | Times a finding may come back after a claimed fix.                                                                                           |
 | `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings.                                                                                                      |
 | `no_progress.flip_flop_rounds`      | `3`                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |

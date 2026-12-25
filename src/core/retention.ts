@@ -71,8 +71,8 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       keepDays: days.job,
     },
     { table: "effect", timeColumn: "created_at", keepDays: days.effect },
-    // As long as effects: without its waits, an old pull request would seem to have worked all the time.
-    { table: "wait_log", timeColumn: "ended_at", keepDays: days.effect },
+    // As long as effects: an open pull request must not lose the time it has used.
+    { table: "work_log", timeColumn: "ended_at", keepDays: days.effect },
     { table: "runtime_config_audit", timeColumn: "changed_at", keepDays: days.audit },
     {
       table: "resource",

@@ -138,14 +138,14 @@ function check(
 }
 
 /**
- * Checks the working time of the loop: the time since it started without the
- * pauses. A grant allows its amount of working time from the moment it was
+ * Checks the working time of the loop: the time since it started in which one
+ * of its jobs was running. A grant allows its amount of working time from the moment it was
  * given, however long the loop had run by then. The ceiling is on the whole.
  */
 function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt, "action"> | null {
   const limit = "max_elapsed";
   const { ceiling } = LIMIT_BOUNDS[limit];
-  const workedAt = (at: Date): number => workingMs(state.loopStartedAt, at, state.pauses);
+  const workedAt = (at: Date): number => workingMs(state.loopStartedAt, at, state.work);
   const worked = workedAt(state.now);
   const actual = Number.isFinite(worked) ? worked : Infinity;
   const raised = (grant: ExtendGrant): number =>
