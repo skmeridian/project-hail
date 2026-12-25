@@ -10,6 +10,7 @@ import { ignore, isOutcome, ownership, scopeOf } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
+import { holdsInForce } from "./holds.js";
 import { finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
@@ -18,6 +19,7 @@ import { QUEUE_POLL_MS, RECHECK_MS, ended, later, replan } from "./mergeRun.js";
 import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
+import { leaveQueueWhenHeld } from "./queueHold.js";
 import { stepJob } from "./stages.js";
 import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -66,6 +68,8 @@ export function mergeHandler(deps: GateDeps): Handler {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");
     }
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
+    const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
+    if (outOfQueue !== null) return outOfQueue;
     // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
     const fresh = await readGateFacts(deps, scope, threadKey);
     const setup = deps.gateFor(scope.repo, fresh.rules);
@@ -143,7 +147,9 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
  * The last reads before the write. The pull request's facts are read again
  * and judged by the gate's own predicate list; then that this installation
  * still owns the repository under the epoch the job started with; then, last
- * of all, consent and the holds in force.
+ * of all, consent and the holds in force, by command and in a description
+ * read once more. This covers every mode: a merge, a place in the queue and
+ * the comment that hands the pull request to a person.
  *
  * Invariant: fails closed. What cannot be read is refused or waited for as
  * the gate would, or throws and the job is retried; nothing is sent. The
@@ -159,8 +165,10 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   }
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
+  // The description is read again for this: a hold may have been written since the facts were read.
+  const holds = await holdsInForce(deps, scope, threadKey, await scope.host.prs.get(scope.pr));
   // The gate owns the notice of a hold, so the head goes back to it.
-  if ((await deps.holds.active(threadKey)).length > 0) return replan(run, head, "hold");
+  if (holds.byCommand.length + holds.inBody.length > 0) return replan(run, head, "hold");
   return plan;
 }
 

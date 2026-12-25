@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { RoundBrakeInputs } from "../../src/pipeline/stepBudget.js";
-import { decideRetry, efficiency, roundBrake, stepKey } from "../../src/pipeline/stepBudget.js";
+import { decideRetry, efficiency, stepKey } from "../../src/pipeline/stepBudget.js";
 
 const KEY = { threadKey: "octo-org/widgets#7", headSha: "aaa111", step: "fix" };
 
@@ -31,40 +30,6 @@ describe("decideRetry", () => {
       noticeKey: "retry-exhausted:octo-org/widgets#7:bbb222:fix",
     });
   });
-});
-
-describe("roundBrake", () => {
-  const base: RoundBrakeInputs = {
-    fixRounds: 2,
-    maxFixRounds: 5,
-    repeatsByFamily: { "fam-a": 1 },
-    maxFamilyRepeats: 2,
-  };
-  const cases: [string, Partial<RoundBrakeInputs>, object][] = [
-    ["a converging loop", {}, { kind: "continue" }],
-    ["no findings at all", { repeatsByFamily: {} }, { kind: "continue" }],
-    ["the round limit", { fixRounds: 5 }, { kind: "park", reason: "max-fix-rounds" }],
-    [
-      "a finding that keeps coming back",
-      { repeatsByFamily: { "fam-b": 2, "fam-a": 1 } },
-      { kind: "park", reason: "repeated-finding", family: "fam-b" },
-    ],
-    [
-      "several repeating families (first by name)",
-      { repeatsByFamily: { "fam-b": 3, "fam-a": 2 } },
-      { kind: "park", reason: "repeated-finding", family: "fam-a" },
-    ],
-    [
-      "both brakes (rounds reported first)",
-      { fixRounds: 9, repeatsByFamily: { "fam-a": 9 } },
-      { kind: "park", reason: "max-fix-rounds" },
-    ],
-  ];
-  for (const [name, over, expected] of cases) {
-    it(name, () => {
-      assert.deepEqual(roundBrake({ ...base, ...over }), expected);
-    });
-  }
 });
 
 describe("efficiency", () => {

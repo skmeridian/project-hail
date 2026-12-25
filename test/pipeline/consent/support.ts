@@ -73,6 +73,7 @@ export function capabilities(patch: Partial<ForgeCapabilities> = {}): ForgeCapab
     mergeHeadGuard: "native",
     mergeQueue: true,
     checks: true,
+    requiredChecks: true,
     approvals: "commit-bound",
     webhookAuth: "hmac-sha256",
     editHistory: true,
