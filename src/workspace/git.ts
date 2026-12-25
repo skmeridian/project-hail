@@ -47,6 +47,8 @@ export interface GitRunOptions {
   /** Set on operations that create a commit. */
   readonly identity?: CommitIdentity;
   readonly signal?: AbortSignal;
+  /** Ends the command when it prints more than this. The runner's own limit unless stated. */
+  readonly maxOutputBytes?: number;
 }
 
 /** The outcome of a `git` invocation that ended with an accepted exit code. */
@@ -297,7 +299,7 @@ export class GitRunner {
         (transfer
           ? (this.options.transferTimeoutMs ?? 20 * 60_000)
           : (this.options.defaultTimeoutMs ?? 5 * 60_000)),
-      maxOutputBytes: this.options.maxOutputBytes ?? 64 * 1024 * 1024,
+      maxOutputBytes: options.maxOutputBytes ?? this.options.maxOutputBytes ?? 64 * 1024 * 1024,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });

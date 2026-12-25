@@ -83,7 +83,7 @@ export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
   orphanGraceMs: HOUR,
   releaseRetryMs: 5 * MINUTE,
   hostGoneAfterMs: 7 * DAY,
-  transcripts: { maxAgeMs: 14 * DAY, maxTotalBytes: 2 * 1024 ** 3, maxFileBytes: 256 * 1024 ** 2 },
+  transcripts: { maxAgeMs: 3 * DAY, maxTotalBytes: 2 * 1024 ** 3, maxFileBytes: 256 * 1024 ** 2 },
   logs: { maxAgeMs: 14 * DAY, maxTotalBytes: 1024 ** 3, maxFileBytes: null, keepNewest: 1 },
   cache: { maxIdleMs: 30 * DAY, maxTotalBytes: 20 * 1024 ** 3 },
   depStore: { maxIdleMs: 14 * DAY, maxTotalBytes: 10 * 1024 ** 3 },
