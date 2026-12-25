@@ -322,6 +322,26 @@ describe("run.merge handler: the gate", () => {
       );
     });
 
+    it("a push the code host does not list is waited for, and the wait ends in one notice", async () => {
+      const s = scene((h) => {
+        needs(BOT)(h);
+        const sources = (h.world.hostRules?.sources ?? []).map((source) => ({
+          ...source,
+          mayBypass: null,
+        }));
+        h.world.hostRules = { sources, lastPusher: { ok: true, value: null } };
+      });
+      const author = { login: "bob", id: "u-bob", isBot: false };
+      s.h.host.addReview(s.pr.ref, { author, state: "approved", commit: s.pr.headSha });
+      assert.deepEqual(notices((await s.run()).queued), []);
+      assert.equal((await s.h.waits.list(s.key))[0]?.reason, "last-pusher-unknown");
+      s.h.clock.advance(60 * MINUTE);
+      assert.deepEqual(
+        notices((await s.run()).queued).map((job) => job.payload["reason"]),
+        ["last-pusher-unknown-expired"],
+      );
+    });
+
     it("never starts a review or a fix, and a new head is told again", async () => {
       const s = scene(needs(BOT));
       assert.deepEqual(kinds((await s.run()).queued), ["run.notice"]);

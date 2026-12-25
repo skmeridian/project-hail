@@ -15,12 +15,15 @@ import type {
   UnevaluatedRule,
 } from "../../../src/forge/types.js";
 import type { ChecksInput } from "../../../src/pipeline/gate/inputs.js";
+import { hostRules } from "../../../src/pipeline/gate/hostRules.js";
 import { checksGreen } from "../../../src/pipeline/gate/predicates.js";
+import { readable } from "../../../src/pipeline/types.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
+import { context, passingSnapshot } from "../../pipeline/gate/fixtures.js";
 
 const HEAD = "a".repeat(40);
 const run = (name: string, patch: Partial<CheckRun> = {}): CheckRun => ({
@@ -76,6 +79,13 @@ function decide(checks: ChecksInput): unknown {
   return result === "pass" || !("stop" in result) ? result : [result.reason, result.stop];
 }
 
+/** The same for the condition on the rules about the merge, when nobody has approved. */
+function decideRules(checks: ChecksInput): unknown {
+  const approval = readable({ state: "none" as const, approvers: [] });
+  const result = hostRules.check(passingSnapshot({ approval }), context({ checks }));
+  return result === "pass" || !("stop" in result) ? result : [result.reason, result.stop];
+}
+
 describe("checks the code host requires for the base branch", () => {
   it("waits for one that has not reported and that the configuration does not name", async () => {
     const { read, asked } = gate(requires({ name: "build", sourceId: "app:1" }));
@@ -121,12 +131,11 @@ describe("checks the code host requires for the base branch", () => {
     assert.equal((await unbound.read(run("build"))).reason, "required-unbound");
   });
 
-  it("is not asked when the configuration says so, and not known where the host cannot tell", async () => {
-    const off = gate(requires({ name: "build" }), {
-      ...{ use_branch_protection: false, allow_no_checks: true },
-    });
-    assert.equal((await off.read()).verdict, "green");
-    assert.deepEqual(off.asked, []);
+  it("does not count when the configuration says so, and is not known where the host cannot tell", async () => {
+    const off = { use_branch_protection: false, allow_no_checks: true };
+    const workflow = { kind: "workflow", name: "ci.yml in repository 7" } as const;
+    const answer = { ...requires({ name: "build" }), unevaluated: [workflow] };
+    assert.equal((await gate(answer, off).read()).verdict, "green");
     assert.equal((await gate(null).read()).verdict, "green");
   });
 });
@@ -262,5 +271,43 @@ describe("the code host's rules about the merge itself", () => {
   it("say that nobody is known where the forge cannot tell, and nothing without rules", async () => {
     assert.equal((await gate(ruled({})).read()).hostRules?.lastPusher, null);
     assert.equal((await gate(requires({ name: "build" })).read()).hostRules, undefined);
+  });
+
+  it("are read and hold when the host's checks are switched off", async () => {
+    const off = { use_branch_protection: false, allow_no_checks: true };
+    const lastPusher = () => Promise.resolve(alice);
+    const wanted = ruled({});
+    const [source] = wanted.leftToHost ?? [];
+    assert.ok(source);
+    // Hail's account may bypass every rule below, so only the gate can hold the merge back.
+    for (const mayBypass of [true, null]) {
+      for (const [patch, expected] of [
+        [{}, ["approvals-missing", "park"]],
+        [{ terms: { ...terms, codeOwners: true } }, ["host-rules-bypass", "refuse"]],
+        [{ rules: ["merge_queue"] }, ["host-rules-bypass", "refuse"]],
+        [{ rules: ["required_signatures"] }, ["host-rules-bypass", "refuse"]],
+      ] as const) {
+        const answer = { ...wanted, leftToHost: [{ ...source, mayBypass, ...patch }] };
+        const { read, asked } = gate(answer, off, { lastPusher });
+        const input = await read();
+        assert.deepEqual(asked, ["main"]);
+        assert.equal(input.verdict, "green", "the required check `build` does not count");
+        assert.deepEqual(decideRules(input), expected);
+      }
+    }
+  });
+
+  it("refuse or wait when they cannot be read, also with the host's checks switched off", async () => {
+    const off = { use_branch_protection: false, allow_no_checks: true };
+    assert.deepEqual(decide(await gate(hidden(true), off).read()), ["required-unread", "refuse"]);
+    const unknown = {
+      ...requires(),
+      unevaluated: [{ kind: "unknown", name: "new_rule" } as const],
+    };
+    assert.deepEqual(decide(await gate(unknown, off).read()), ["unknown-rule", "refuse"]);
+    const failed = await gate(new HostError("forbidden", "refused"), off).read();
+    assert.equal(failed.verdict, "unreadable");
+    const later = new HostError("transient", "later");
+    await assert.rejects(gate(later, off).read(), later);
   });
 });

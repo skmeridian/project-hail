@@ -49,6 +49,17 @@ function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): 
 }
 
 /**
+ * What counts of the host's answer when the configuration leaves out the
+ * host's required checks: a workflow the host requires is one of them. Parts
+ * that were not read and rules of an unknown kind stay, because either may be
+ * about the merge itself. Pure.
+ */
+function withoutChecks(host: RequiredChecks): RequiredChecks {
+  const unevaluated = (host.unevaluated ?? []).filter((rule) => rule.kind !== "workflow");
+  return { ...host, checks: [], unevaluated };
+}
+
+/**
  * The verdict on the required checks of a commit, from results read just now. Pure.
  *
  * Invariant: the only evaluation of required checks. Whoever needs to know
@@ -56,8 +67,9 @@ function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): 
  *
  * What is required is the union of what the forge requires for the base
  * branch (`host`), what it marks as required on a result, and what the
- * configuration names. `host` is null where the forge cannot tell or the
- * configuration says not to ask. Rules the forge could not show end in a
+ * configuration names. `host` is null where the forge cannot tell. With
+ * `checks.use_branch_protection: false` the forge's checks do not count, and
+ * everything else it answered does. Rules the forge could not show end in a
  * refusal, whatever the configuration names, because nobody knows what they
  * ask for; only an account the forge says is bound by them may go on, since
  * the forge then refuses the merge itself. A rule Hail read and cannot
@@ -78,7 +90,9 @@ export function requiredChecksOf(
   const marked: readonly RequiredSpec[] = repo.checks.use_branch_protection
     ? reported.filter((run) => run.required === true)
     : [];
-  const stated = host?.ok === true ? host.value : null;
+  const counted = repo.checks.use_branch_protection;
+  const answer = host?.ok === true ? host.value : null;
+  const stated = answer === null || counted ? answer : withoutChecks(answer);
   const listed = (stated?.checks ?? []).map((check) => ({ ...check, byHost: true as const }));
   const forgeRequired =
     host?.ok === false ? host : ({ ok: true, value: [...marked, ...listed] } as const);

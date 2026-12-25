@@ -48,7 +48,7 @@ An input the gate could not read is a wait, never a pass; a read that failed for
 
 ### The rules of the code host
 
-Hail reads what the code host's rules ask of a merge and checks it before it merges, also in shadow mode. GitHub is asked today; for the other adapters nothing is known, and only the code host stops a merge there.
+Hail reads what the code host's rules ask of a merge and checks it before it merges, also in shadow mode. GitHub is asked today; for the other adapters nothing is known, only the code host stops a merge there, and `hail config check` says so. `checks.use_branch_protection: false` does not switch these rules off; it is about checks.
 
 - **When the code host says that the bot account cannot bypass the rules,** its own verdict on the approvals is the proof. Hail waits until it says "approved".
 - **In every other case** Hail needs that verdict and counts the approvals itself. An approval counts when it is the latest word of a person who may approve there and names exactly the current head.
@@ -56,6 +56,8 @@ Hail reads what the code host's rules ask of a merge and checks it before it mer
 - **After Hail pushes a fix, people have to approve again.** Hail then is the last pusher, and the earlier approvals are for another commit. It says so once at that commit (`approvals-missing`) and waits up to 14 days. An approval wakes it; no new review or fix round starts. When the wait ends, no second notice follows; a retry or a new commit starts again.
 - **Avoid "branches must be up to date before merging" together with required approvals.** Every move of the base needs a branch update, the update is a push by Hail, and the push asks for new approvals. On a busy base that has no end. A merge queue does not have this problem.
 - **What Hail cannot check refuses** (`host-rules-bypass`), unless the account is bound: a merge queue, limits on the merge method, linear history, code owner review, signed commits, required deployments, reviews by a named team, and restricted pushes among others. For a head in a fork the last pusher is not visible, so required approvals refuse there.
+- **Hail never works out code owners itself.** It does not read the `CODEOWNERS` file. Where the account is bound, the code host's verdict covers them; everywhere else a rule that asks for them refuses.
+- **When bots open every pull request and no person reviews,** a rule that requires approvals can never be met, and Hail does not get around it. Such a repository should not require approvals on the code host. The setup meant for it is a required status check that Hail publishes at the head after its reviews passed. **Hail does not publish that check yet,** so do not require it now: nothing would report it, and every pull request would wait.
 
 ### The merge's own conditions, in order
 

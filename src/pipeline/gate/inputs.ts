@@ -39,7 +39,7 @@ export interface ChecksInput {
   /** What the code host's rules ask of a merge beyond the checks, for the condition `host-rules`. Absent: nothing known. */
   readonly hostRules?: {
     readonly sources: readonly RulesLeftToHost[];
-    /** Who pushed the head. Null: not asked, or the code host cannot tell. */
+    /** Who pushed the head. Null: no rule needs it, or the code host never tells. A read value of null: nobody is named, perhaps not yet. */
     readonly lastPusher: Readable<Actor | null> | null;
   };
 }

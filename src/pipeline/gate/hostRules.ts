@@ -109,15 +109,23 @@ function approvalBlocker(
     );
   }
   const read = host.lastPusher;
-  if (read !== null && !read.ok) {
-    return unread(ID, read, "Could not read who pushed the current commit.");
-  }
-  const lastPusher = read === null ? null : read.value;
-  if (lastPusher === null) {
+  if (read === null) {
+    // Nothing to wait for: this code host never says it.
     return block(
       ID,
       "last-pusher-unknown",
-      "The code host does not say who pushed the current commit, so Hail cannot tell which approvals count.",
+      "This code host does not tell Hail who pushed last, so it cannot tell which approvals count. A person can merge this pull request.",
+      "refuse",
+    );
+  }
+  if (!read.ok) return unread(ID, read, "Could not read who pushed the current commit.");
+  const lastPusher = read.value;
+  if (lastPusher === null) {
+    // The push may not be listed yet. The wait has the gate's usual limit and then refuses.
+    return block(
+      ID,
+      "last-pusher-unknown",
+      "The code host does not name who pushed the current commit (yet), so Hail cannot tell which approvals count.",
       "wait",
     );
   }

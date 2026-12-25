@@ -1,1 +1,3 @@
 Added: The merge gate checks the approvals that GitHub's rules ask for (`host-rules`), instead of refusing every such branch. Only approvals of the current commit count, and never those of Hail, another bot, the author or whoever pushed last. After its own push Hail says once that people have to approve again, and waits.
+
+Security: `checks.use_branch_protection: false` leaves out only the checks and workflows the code host requires. Required approvals and the other rules about a merge are read and hold either way. **Behaviour change:** the setting no longer lifts the refusal for rules Hail may not read. `hail config check` notes the code hosts whose rules Hail does not read.

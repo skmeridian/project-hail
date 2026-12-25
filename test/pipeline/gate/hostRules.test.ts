@@ -126,7 +126,7 @@ describe("the code host's rules, where Hail may be able to bypass them", () => {
       const found = hostRules.check(base, context({ checks }));
       return found === "pass" ? found : [found.reason, found.stop];
     };
-    assert.deepEqual(at(null), unknown);
+    assert.deepEqual(at(null), ["last-pusher-unknown", "refuse"], "waiting cannot help there");
     assert.deepEqual(at(readable(null)), unknown);
     assert.deepEqual(at(unreadable("unreadable", "refused")), ["unreadable", "wait"]);
     assert.deepEqual(at(rateLimited(new Date(0))), ["rate-limited", "wait"]);

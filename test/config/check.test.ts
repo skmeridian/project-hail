@@ -161,7 +161,7 @@ describe("checkConfig", () => {
     assert.deepEqual(full.warnings, []);
     assert.deepEqual(
       full.notes.map((note) => note.path),
-      ['repos["octo-group/tools/gears"].review.external'],
+      ['repos["octo-group/tools/gears"].review.external', 'repos["octo-group/tools/gears"].forge'],
     );
   });
 });

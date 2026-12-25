@@ -108,7 +108,10 @@ export function checksInputOf(
 
 /**
  * Reads what the code host requires for the base branch of a pull request,
- * now. Null when the configuration says not to ask or the host cannot tell.
+ * now. Null when the host cannot tell.
+ *
+ * Invariant: asked whatever `checks.use_branch_protection` says. That setting
+ * is about the host's checks; the rules about the merge itself hold without it.
  *
  * Rules that could not be read are logged once per process, branch and set
  * of rules (`checks.required_unread`). Forgetting that it was said only
@@ -118,7 +121,7 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
   const said = new Set<string>();
   return async (repo: RepoConfig, pull: PullRequest): Promise<Readable<RequiredChecks> | null> => {
     const { checks } = forges.get(pull.ref.repo.forgeId);
-    if (!repo.checks.use_branch_protection || checks.requiredFor === undefined) return null;
+    if (checks.requiredFor === undefined) return null;
     const ask = checks.requiredFor.bind(checks);
     const answer = await attempt(() => ask(pull.ref.repo, pull.baseBranch));
     const unread = answer.ok ? answer.value.unread : null;
