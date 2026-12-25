@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { leaseKeyOf } from "../../src/cli/compose/handlerDeps.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
 import type { ComposedWorker } from "../../src/cli/compose/root.js";
 import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { connectDb } from "../../src/core/db.js";
+import { repoOwnershipId } from "../../src/core/ownership.js";
 import { readMigrations } from "../../src/core/migrate.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
@@ -27,6 +27,8 @@ import { memoryFetch, testRuntime } from "../cli/support.js";
 
 const THREAD = "octo-org/widgets#7";
 const PULL_URL = "https://api.github.com/repos/octo-org/widgets/pulls/7";
+const REPO_URL = "https://api.github.com/repos/octo-org/widgets";
+const REPO_ID = 11;
 const ENV = {
   HAIL_BOT_CREDENTIAL: "invented-bot-credential-value",
   HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
@@ -61,6 +63,7 @@ interface LogLine {
 describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   let scratch: TestDb;
   const network = memoryFetch({
+    [`GET ${REPO_URL}`]: { id: REPO_ID, full_name: "octo-org/widgets", default_branch: "main" },
     [`GET ${PULL_URL}`]: pullJson({ user: { login: "alice", id: 101, type: "User" } }),
   });
   const lines: string[] = [];
@@ -215,7 +218,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     );
     for (const request of network.seen) {
       assert.equal(request.method, "GET", `a ${request.method} request reached the forge`);
-      assert.equal(request.url, PULL_URL);
+      assert.ok([PULL_URL, REPO_URL].includes(request.url), request.url);
     }
   });
 
@@ -262,7 +265,8 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     try {
       // Another instance takes the lease after this one released it at the end of its last run.
       const ownership = createRepoOwnershipStore(worker.db);
-      const key = leaseKeyOf(worker.forges, { forgeId: "main", slug: "octo-org/widgets" });
+      const key = repoOwnershipId(worker.forges.get("main").instance, { id: String(REPO_ID) });
+      assert.ok(key !== null);
       assert.equal(await ownership.owner(key), null, "a finished run releases its leases");
       assert.ok((await ownership.claim(key, "hail-other", 3_600_000)).held);
       const queued = await worker.jobs.enqueue({

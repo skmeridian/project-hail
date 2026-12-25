@@ -1,6 +1,6 @@
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
-import { mayActOn, readOwnership, repoOwnershipId } from "../../core/ownership.js";
+import { mayActOn, readOwnership } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
 import type { Clock, Logger, RepoOwnershipStore } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
@@ -10,6 +10,7 @@ import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
 import { ownAccountIds, toAuthzOptions } from "./access.js";
 import { toConsentPolicy } from "./loop.js";
+import type { RepoIdentities } from "./repoIdentity.js";
 import { toReviewStages } from "./review.js";
 
 /** The state stores a handler bundle is built on. Which implementation is behind each is the root's decision. */
@@ -34,6 +35,8 @@ export interface HandlerDepsInput {
   readonly forges: ForgeRegistry;
   readonly stores: HandlerStores;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
+  /** Connects a repository's slug to its lease key. */
+  readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
   /** This instance's id in the ownership lease (`routing.instance_id`). */
   readonly instanceId: string;
   readonly clock: Clock;
@@ -43,17 +46,6 @@ export interface HandlerDepsInput {
   readonly loopGovernor: HandlerDeps["loopGovernor"];
   /** What the review and fix handlers run agents with; see `unavailableAgentStep`. */
   readonly agentStep: HandlerDeps["agentStep"];
-}
-
-/**
- * The ownership lease key of a repository for this composition. It is built
- * from the forge's base URL and the slug, and deliberately not from the
- * forge's repository id: handlers address a repository through its thread
- * key, which carries no id, and a claim and the check before a write must
- * use the same key or the check could never pass.
- */
-export function leaseKeyOf(forges: ForgeRegistry, repo: RepoRef): string {
-  return repoOwnershipId(forges.get(repo.forgeId).instance, { slug: repo.slug });
 }
 
 function listed(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
@@ -71,14 +63,14 @@ function listed(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
  * and an unreadable lease are all "not allowed".
  */
 export async function ownershipOf(
-  input: Pick<HandlerDepsInput, "config" | "forges" | "ownership" | "instanceId">,
+  input: Pick<HandlerDepsInput, "config" | "forges" | "ownership" | "identities" | "instanceId">,
   repo: RepoRef,
 ): Promise<OwnershipDecision> {
   const settings = listed(input.config, repo);
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
-  const key = leaseKeyOf(input.forges, repo);
+  const key = input.identities.leaseKeyOf(repo);
   return mayActOn(key, await readOwnership(input.ownership, key), {
     instanceId: input.instanceId,
     repo: { mode: settings.mode, owned: settings.owned },
@@ -101,8 +93,7 @@ export async function ownershipOf(
  *
  * Not composed yet, and therefore closed: there is no live permission lookup
  * (`permissions` answers undefined, so a role comes only from the configured
- * account lists), and the ownership store has no fencing epoch (`epoch` is
- * null).
+ * account lists).
  */
 export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
   const { config, forges, stores, clock, log } = input;
@@ -164,7 +155,10 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
       })(pr);
     },
-    mayAct: async (repo) => ({ allowed: (await ownershipOf(input, repo)).allowed, epoch: null }),
+    mayAct: async (repo) => {
+      const decision = await ownershipOf(input, repo);
+      return decision.allowed ? { allowed: true, epoch: decision.epoch } : { allowed: false };
+    },
     settingsFor,
     stages: (repo) => {
       const stages = toReviewStages(config, repo.slug);

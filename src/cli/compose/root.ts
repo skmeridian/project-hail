@@ -28,11 +28,12 @@ import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeForges } from "./forges.js";
-import { composeHandlerDeps, leaseKeyOf, ownershipOf } from "./handlerDeps.js";
+import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import type { HandlerStores } from "./handlerDeps.js";
 import { toRetryPolicy } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { interimGovernor } from "./interimGovernor.js";
+import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
@@ -239,6 +240,11 @@ export async function composeWorker(
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
+  const identities = repoIdentities(
+    forges,
+    served.map((slug) => ({ forgeId: config.repos[slug]?.forge ?? config.default_forge, slug })),
+    log,
+  );
   const threadStore = new PgThreadStore(db);
   const deps = composeHandlerDeps({
     config,
@@ -258,6 +264,7 @@ export async function composeWorker(
       ...options.stores,
     },
     ownership,
+    identities,
     instanceId,
     clock,
     log,
@@ -274,10 +281,6 @@ export async function composeWorker(
   const registry = registerHandlers(deps, {}, flushingRegistry(flush));
 
   const ttlMs = parseDuration(config.routing.lease_ttl);
-  const leaseKeys = served.map((slug) => {
-    const forgeId = config.repos[slug]?.forge ?? config.default_forge;
-    return leaseKeyOf(forges, { forgeId, slug });
-  });
   const lease = { instanceId, ttlMs };
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
@@ -297,7 +300,8 @@ export async function composeWorker(
       let renewing: Promise<unknown> = Promise.resolve();
       try {
         // An unreadable lease is not "nothing to do": the worker does not start, and says why.
-        const first = await holdOwnership(ownership, leaseKeys, lease, log);
+        await identities.start();
+        const first = await holdOwnership(ownership, identities.leaseKeys(), lease, log);
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
@@ -306,7 +310,9 @@ export async function composeWorker(
           if (released) return;
           renewal = clock.setTimer(() => {
             if (released) return;
-            renewing = holdOwnership(ownership, leaseKeys, lease, log)
+            renewing = identities
+              .resolve()
+              .then(() => holdOwnership(ownership, identities.leaseKeys(), lease, log))
               .catch((error: unknown) => {
                 log.event("ownership.renew-failed", {
                   error: error instanceof Error ? error.name : "unknown",
@@ -328,7 +334,8 @@ export async function composeWorker(
             runtimeConfig: new PgRuntimeConfigStore(db),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
-              decide: (repo) => ownershipOf({ config, forges, ownership, instanceId }, repo),
+              decide: (repo) =>
+                ownershipOf({ config, forges, ownership, identities, instanceId }, repo),
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
@@ -364,7 +371,7 @@ export async function composeWorker(
         released = true;
         renewal?.cancel();
         await renewing;
-        for (const key of leaseKeys) {
+        for (const key of identities.leaseKeys()) {
           await ownership.release(key, instanceId).catch(() => false);
         }
         await flush();
