@@ -341,7 +341,7 @@ describe("agent executor (CLI runners)", () => {
     const cut = setup();
     await cut.run(
       (child) => {
-        child.printOut("TOOL bash npm test");
+        child.printOut("TOOL Bash npm test");
         cut.clock.advance(15_000);
         child.end({ exitCode: null, idleKilled: true });
       },
@@ -349,7 +349,7 @@ describe("agent executor (CLI runners)", () => {
     );
     const [, startedRow, busy, ended] = cut.rows.calls.map((entry) => entry.detail);
     assert.deepEqual(startedRow, { state: "running", pid: 5000, idleLimitMs: 600_000 });
-    assert.equal((busy as AgentRunProgress).tool?.name, "bash");
+    assert.equal((busy as AgentRunProgress).tool?.name, "Bash");
     assert.deepEqual(ended, {
       ...{ state: "killed", exitCode: null, failure: "failed", ended: "silent" },
     });
