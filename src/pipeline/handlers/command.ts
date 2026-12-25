@@ -26,6 +26,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
+import { isDone, markDone } from "./effect.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInTime, planStep, standDown } from "./route.js";
@@ -147,9 +148,9 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
-  const thread = await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
+  await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
   const stage = firstStage(deps.stages(scope.repo));
-  return planStep(deps, ctx, threadKey, head, thread.cycle, stage, act.allowed);
+  return planStep(deps, ctx, threadKey, head, stage, act.allowed);
 }
 
 /** Runs one authorised command. Returns the jobs that continue the thread. */
@@ -167,12 +168,12 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         await refuse(a, STAGE_OFF_EFFECT, name, `The command ${tag} was not run: ${why}.`);
         return [];
       }
-      const thread = await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
-      return planStep(deps, ctx, threadKey, head, thread.cycle, stage, a.allowed);
+      await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
+      return planStep(deps, ctx, threadKey, head, stage, a.allowed);
     }
     case "fix": {
-      const thread = await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
-      return planStep(deps, ctx, threadKey, head, thread.cycle, "run.fixer", a.allowed);
+      await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
+      return planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed);
     }
     case "retry":
       return tryAgain(a);
@@ -203,10 +204,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return tryAgain(a);
     case "approve": {
       const key = `${head}:${actor.id}`;
-      const taken = await deps.effects.reserve(threadKey, APPROVAL_EFFECT, key, head);
-      if (taken.reserved || taken.existing.state !== "confirmed") {
-        await deps.effects.confirm(threadKey, APPROVAL_EFFECT, key, { commentId: comment.id });
-      }
+      const approval = { threadKey, kind: APPROVAL_EFFECT, key, head };
+      await markDone(deps, scope, approval, { commentId: comment.id });
       return tryAgain(a);
     }
     case "on": {
@@ -382,12 +381,9 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
       let alreadyNoticed: Readable<boolean>;
       try {
         const seen =
-          noticeKey !== null &&
-          (await deps.effects.get(threadKey, DENIAL_NOTICE_EFFECT, noticeKey));
-        alreadyNoticed = {
-          ok: true,
-          value: noticeKey === null || (seen !== false && seen !== null),
-        };
+          noticeKey === null ||
+          (await isDone(deps, scope, { threadKey, kind: DENIAL_NOTICE_EFFECT, key: noticeKey }));
+        alreadyNoticed = { ok: true, value: seen };
       } catch {
         alreadyNoticed = { ok: false, why: "unreadable" };
       }

@@ -6,6 +6,7 @@ import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
+import { assertShadowParity } from "./parity.js";
 
 interface Setup {
   readonly harness: Harness;
@@ -277,12 +278,30 @@ describe("command handler", () => {
     assert.deepEqual(report.queued, []);
   });
 
-  it("in shadow mode decides and audits but posts no refusal", async () => {
-    const s = await setup();
-    s.harness.mode = "shadow";
-    assert.equal((await s.say(BOB, "bot:fix")).job.outcome?.reason, "denied");
-    assert.deepEqual(botPosts(s), []);
-    assert.equal((await s.harness.audit.list()).length, 1);
+  it("in shadow mode makes the same state transitions as live and posts no refusal", async () => {
+    const { shadow } = await assertShadowParity(async (harness) => {
+      const pr = harness.addOptedInPr();
+      const target = { kind: "pr" as const, ...pr.ref };
+      await harness.run(harness.jobFor("pr.labeled", pr.ref));
+      // Every comment is written before any job runs, so both runs see the same comment ids.
+      const comments = (
+        [
+          [BOB, "bot:fix"],
+          [BOB, "bot:review"],
+          [MONA, "bot:hold"],
+          [MONA, "bot:approve"],
+          [MONA, "bot:extend"],
+        ] as const
+      ).map(([author, body]) => {
+        harness.clock.advance(60_000);
+        return harness.host.addComment(target, author, body);
+      });
+      for (const comment of comments) {
+        const payload = { commentId: comment.id };
+        await harness.run(harness.jobFor("comment", pr.ref, payload, comment.id));
+      }
+    });
+    assert.equal((await shadow.audit.list()).length, 6);
   });
 
   it("does nothing for a repository the ownership seam denies", async () => {
