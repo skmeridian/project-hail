@@ -120,7 +120,15 @@ export interface ModelClient {
   post(
     path: string,
     body: unknown,
-    options?: { readonly signal?: AbortSignal },
+    options?: {
+      readonly signal?: AbortSignal;
+      /**
+       * Protocol headers of the request, such as the API version, by
+       * lowercase name. Never a credential: the host adds that itself, over
+       * anything given here.
+       */
+      readonly headers?: Readonly<Record<string, string>>;
+    },
   ): Promise<ModelResponse>;
 }
 

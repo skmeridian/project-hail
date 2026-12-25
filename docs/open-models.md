@@ -253,4 +253,4 @@ The runner (`createDirectRunner` and `directRunnerFromSettings` in `src/runners/
 - A request for more than one repair turn is treated as one.
 - Prompt-cache controls are not set by the runner. Extra top-level request fields can be passed through for a provider that needs them.
 - The command tool depends on the process host; without one it is not offered.
-- Through the host's own model client only the request path and body are passed on. Protocol headers (such as the API version) and configured extra headers must be attached by the host, and a streamed reply arrives whole, so it gives no activity signal while it is being generated.
+- The host's own model client is a contract that Hail does not implement yet; `hail worker` uses the direct request path. Through it the request path, the body and the protocol headers (such as the API version) are passed on, and the host adds the key. A streamed reply arrives whole there, so it gives no activity signal while it is being generated.
