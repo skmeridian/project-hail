@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defangTags, mentionsTag } from "../../src/util/tags.js";
+import { defangTags, mentionsTag, scanProse } from "../../src/util/tags.js";
 
 describe("mentionsTag", () => {
   it("matches a tag that opens a line", () => {
     assert.equal(mentionsTag("bot:fix", "bot:fix"), true);
     assert.equal(mentionsTag("bot:fix please", "bot:fix"), true);
-    assert.equal(mentionsTag("  \tbot:fix\tnow", "bot:fix"), true);
+    assert.equal(mentionsTag("   bot:fix\tnow", "bot:fix"), true);
     assert.equal(mentionsTag("hello\n\nbot:review", "bot:review"), true);
     assert.equal(mentionsTag("hello\r\nbot:review\r\nthanks", "bot:review"), true);
     assert.equal(mentionsTag("hello\rbot:review", "bot:review"), true);
@@ -38,6 +38,112 @@ describe("mentionsTag", () => {
   });
 });
 
+describe("mentionsTag on text that does not render as prose", () => {
+  const no = (body: string): void => {
+    assert.equal(mentionsTag(body, "bot:fix"), false, JSON.stringify(body));
+  };
+  const yes = (body: string): void => {
+    assert.equal(mentionsTag(body, "bot:fix"), true, JSON.stringify(body));
+  };
+
+  it("does not let a four-space-indented fence close a code block", () => {
+    no("```\n    ```\nbot:fix\n```");
+    no("```\n\t```\nbot:fix");
+    no("~~~\n    ~~~\nbot:fix\n~~~\n");
+    // Up to three columns is still a closing fence.
+    yes("```\n   ```\nbot:fix");
+  });
+
+  it("requires the closing fence to match the opener", () => {
+    no("````\n```\nbot:fix\n````");
+    no("```\n~~~\nbot:fix\n```");
+    no("~~~\n```\nbot:fix\n~~~");
+    no("```\n``` js\nbot:fix\n```");
+    no("~~~~~\n~~~\nbot:fix\n~~~~\nbot:fix\n~~~~~");
+    yes("```\ncode\n`````\nbot:fix");
+    yes("~~~ text ``` more\ncode\n~~~\nbot:fix");
+  });
+
+  it("treats everything after an unclosed fence as code", () => {
+    no("```\nbot:fix\n\nbot:fix\n> x\nbot:fix");
+    no("intro\n\n~~~\nbot:fix");
+    no("  ```\nbot:fix\n\n\nbot:fix");
+  });
+
+  it("does not open a fence from inline code or from an indented line", () => {
+    yes("```not a fence```\nbot:fix");
+    yes("``` a `b`\nbot:fix");
+    yes("text\n\n    ```\nbot:fix");
+  });
+
+  it("never reads an indented line as a command", () => {
+    no("    bot:fix");
+    no("\tbot:fix");
+    no("  \tbot:fix");
+    no("intro\n\n     bot:fix now");
+    yes("   bot:fix");
+  });
+
+  it("handles fences inside list items", () => {
+    no("- ```\n  bot:fix\n  ```");
+    no("1. step\n\n   ```\n   bot:fix\n   ```");
+    no("- a\n\n    ```\n  bot:fix\n    ```");
+    // A line left of the item's content ends the item and its fence.
+    yes("- ```\n  code\nbot:fix");
+  });
+
+  it("ignores inline code, also when the span began on an earlier line", () => {
+    no("`bot:fix`");
+    no("run `this\nbot:fix now` please");
+    no("``a ` b\nbot:fix ` c``");
+    yes("a lone ` tick\nbot:fix");
+    yes("`one` span\nbot:fix");
+    yes("open ` tick\n\nbot:fix ` closes nothing across a blank line");
+  });
+
+  it("ignores quotes and the lines that continue a quoted paragraph", () => {
+    no("> bot:fix");
+    no("   > bot:fix");
+    no("> > bot:fix");
+    no("> someone said\nbot:fix");
+    no("> ```\n> bot:fix\n> ```");
+    yes("> someone said\n\nbot:fix");
+    yes("> ```\n> code\n> ```\nbot:fix");
+  });
+
+  it("ignores HTML comments", () => {
+    no("<!--\nbot:fix\n-->");
+    no("<!-- bot:fix -->");
+    no("text <!-- note\nbot:fix\nstill hidden --> shown");
+    no("<!--\nbot:fix");
+    yes("<!-- hidden -->\nbot:fix");
+    yes("<!--\nhidden\n-->\nbot:fix");
+    yes("`<!--` is how a comment opens\nbot:fix");
+  });
+
+  it("gives the same answers for CRLF and CR text", () => {
+    const bodies: [string, boolean][] = [
+      ["```\n    ```\nbot:fix\n```", false],
+      ["> quoted\nbot:fix", false],
+      ["<!--\nbot:fix\n-->", false],
+      ["run `this\nbot:fix now` please", false],
+      ["- ```\n  bot:fix\n  ```", false],
+      ["```\ncode\n```\nbot:fix", true],
+      ["<!--\nhidden\n-->\nbot:fix", true],
+    ];
+    for (const [body, expected] of bodies) {
+      for (const eol of ["\r\n", "\r"]) {
+        const text = body.replaceAll("\n", eol);
+        assert.equal(mentionsTag(text, "bot:fix"), expected, JSON.stringify(text));
+      }
+    }
+  });
+
+  it("never matches a tag that holds a backtick", () => {
+    assert.equal(mentionsTag("bot`fix", "bot`fix"), false);
+  });
+});
+
 describe("defangTags", () => {
   const tags = ["bot:fix", "bot:review", "bot"];
 
@@ -56,11 +162,57 @@ describe("defangTags", () => {
       "bot:fix",
       "intro\n\tbot:review  \r\nbot\r\n> bot:fix\n```\nbot:fix\n```\nbot:fix again",
       "bot:fix\rbot:review",
+      "a ` b\nbot:fix\nc ` d\nbot:fix e ` f",
+      "x ` y\nbot:fix\nbot:review ` z\nbot",
+      "```\n    ```\nbot:fix\n```\nbot:fix",
+      "<!-- a -->\nbot:fix\n> q\n\nbot:review",
     ];
     for (const sample of samples) {
       const safe = defangTags(sample, tags);
       for (const tag of tags)
         assert.equal(mentionsTag(safe, tag), false, `${tag} in ${JSON.stringify(safe)}`);
     }
+  });
+});
+
+describe("scanProse", () => {
+  it("names why each line is not prose", () => {
+    const text = [
+      "prose",
+      "> quoted",
+      "",
+      "    indented",
+      "",
+      "```",
+      "fenced",
+      "```",
+      "a `span",
+      "inside` done",
+      "<!-- open",
+      "hidden -->",
+    ].join("\r\n");
+    assert.deepEqual(
+      scanProse(text).map((line) => line.reason),
+      [
+        null,
+        "quote",
+        null,
+        "indent",
+        null,
+        "fence",
+        "fence",
+        "fence",
+        null,
+        "code-span",
+        null,
+        "comment",
+      ],
+    );
+    assert.equal(
+      scanProse(text)
+        .map((line) => line.text + line.eol)
+        .join(""),
+      text,
+    );
   });
 });

@@ -12,6 +12,32 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-24: Contracts, third revision (review 4)
+
+### Current state
+
+- An independent review found contract gaps; this revision closes the ones in `src/core/types`, `src/forge/types`, `src/pipeline/types` and `src/reviewers`. Interfaces and pure helpers only, plus the fakes and the GitLab adapter that had to follow.
+- Breaking, to adopt in any open work: `Reviews.approve(pr, body, { expectedHead })` (mandatory); `ThreadStore.setHead(threadKey, headSha, expectedPrevious)` returns `boolean`; `WaitStore.resume(threadKey, trigger, head)`; `JobStore.reapDeadHolders(hostWorkerIds, liveWorkerIds)` matches ids exactly; `CodeHost.ciReruns.rerun` replaces `CodeHost.ci.rerun`; `HostError("head_moved")` has retry class `replan`, and `decideAfterError` returns the new `replan` disposition for it (exhaustive switches over `RetryClass` and `ErrorDisposition` need the new case).
+- Additive: `HoldStore`; `reap(staleSeconds, idleSeconds?)`; `rateLimited()` and `retryAtOf()` for `Readable`; `checkReviewerChain`; `RepoRef.id`, `Thread.repoId`, `ensure(..., repoId?)`; `foldRepoSlug`, `SLUG_CASE`; `webhookAuthenticatesBody`, `checkWebhookAuth`; `Hint<T>` and `HINT_FIELDS`.
+
+### Next steps
+
+- Store implementations: `HoldStore` (table plus the handler that records a hold from a trusted body marker), the compare-and-set `setHead`, head-bound `resume`, atomic `takeExpired`, activity-based `reap`.
+- Adapters: fold slugs with `foldRepoSlug` and set `RepoRef.id`; startup must call `checkWebhookAuth` and `checkReviewerChain`.
+- The worker must handle the `replan` disposition by finishing the job with a re-plan follow-up in the same transaction.
+
+## 2026-12-24: Contracts, second revision
+
+### Current state
+
+- A design review added nine invariants ("Loop safety", 20 to 28 in `AGENTS.md`) and a set of additive contract changes. Every new member is optional or a new export, so code written against the first contracts still compiles.
+- `src/core/types/stores.ts` was split: effects are in `effects.ts`, verdicts in `verdicts.ts`. Import paths through `src/core/types.js` are unchanged.
+- Deprecated but still working: `EffectStore.once` releasing on any throw (it now releases only on `EffectNotSentError`), a `Lease` without `token`, a wait without expiry, enqueueing a follow-up after `finish` in a separate call, `InProcessContext.fetch` and `secret`, the boolean kill flags on `ProcessExit`, `Blocker` where `StrictBlocker` fits.
+- New union members that an exhaustive `switch` or `Record` over the type must handle: `WaitTrigger` (`command`, `ruling`), `ResourceKind` (`git-lock`, `credential-file`, `pending-review`, `job-home`), `HostErrorKind` (`protected_branch`).
+- Store tasks: the delivery table needs a `forge_id` column with uniqueness over `(forge_id, delivery_guid)`; the job table needs a lease token column; the effect table needs `state` and `head`; the verdict table is append-only with `seq`; the wait table stores the follow-up job; the resource table stores `generation`.
+- Also new: `BudgetLedger` (atomic reserve and settle), `TwoPhaseResourceTracker` (intent before spawn, locator after), `Classification` (a rate limit always has a retry time), `singleHeader` (a duplicated webhook header is refused).
+- [`docs/design-notes/failure-modes.md`](../design-notes/failure-modes.md) records the failure modes behind these rules.
+
 ## 2026-12-24: Contracts
 
 ### Current state
@@ -64,3 +90,11 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - **Legal review.** The commercial license text does not exist yet, and both it and the CLA (`CLA.md`, marked as a draft) need legal review. Pricing is to be announced.
 - **CLA process.** Agreement is a pull request checkbox for now; decide whether to adopt a signing tool.
 - **Deployment matrix.** Which serverless targets can host agent work, given their execution limits, is untested (see ADR 0005).
+
+---
+
+## 2026-12-24: Supply-chain rules and check
+
+- `AGENTS.md` has a "Supply chain" section; [`docs/supply-chain.md`](../supply-chain.md) lists what is enforced mechanically and what is rule only.
+- `pnpm check:supply-chain` (`scripts/check-supply-chain.mjs`, no dependencies) runs as the `supply-chain` CI job, required by the aggregate `ci` job. pnpm controls live in `pnpm-workspace.yaml`.
+- Open: repository settings the maintainer still has to turn on are listed at the end of `docs/supply-chain.md`. The `packageManager` field pins a version but carries no integrity hash yet. No release process exists, so the release rules are untested.

@@ -33,6 +33,14 @@ export interface FailOptions {
   readonly outcome?: Outcome;
 }
 
+/** Preconditions for {@link JobStore.supersede}; every given field must match the row. */
+export interface SupersedeGuard {
+  readonly attempt?: number;
+  /** The lease token of the claim the caller observed. */
+  readonly token?: string;
+  readonly workerId?: string;
+}
+
 /** Options for {@link JobStore.requeueWithoutAttempt}. */
 export interface RequeueOptions {
   /** When the job becomes claimable again. */
@@ -74,8 +82,10 @@ export interface JobFilter {
  *
  * 1. A delivery id is recorded at most once; replaying a delivery enqueues nothing.
  * 2. At most one `queued` row per dedupe key. Enqueueing an existing queued
- *    key updates that row (newest payload wins). A `claimed` job may have one
- *    queued twin.
+ *    key merges into that row with the kind's `PayloadMerge` (default
+ *    `mergePayloadKeepingMissing`): newer fields win and a field the new
+ *    payload lacks is never overwritten or dropped. A `claimed` job may have
+ *    one queued twin.
  * 3. At most one `claimed` row per `threadKey`, enforced by the store itself,
  *    not by caller discipline.
  * 4. Every lease-taking method applies only while the lease still matches and
@@ -103,13 +113,24 @@ export interface JobStore {
 
   /**
    * Extends the lease. Pass `activityAt` when the work itself made progress
-   * (agent output), which is tracked separately from worker liveness.
+   * (agent output), which is tracked separately from worker liveness. The
+   * store does not trust the caller's clock: it clamps `activityAt` to the
+   * range from the claim time to its own current time, so a skewed or buggy
+   * worker cannot make a hung job look alive.
    * @returns false when the lease is lost.
    */
   heartbeat(lease: Lease, activityAt?: Date): Promise<boolean>;
 
-  /** Ends the job in a terminal state with a typed outcome. @returns false when the lease is lost. */
-  finish(lease: Lease, outcome: Outcome): Promise<boolean>;
+  /**
+   * Ends the job in a terminal state with a typed outcome.
+   *
+   * `followUps` are enqueued in the SAME transaction as the finish (an
+   * outbox), so a crash can never leave a finished job whose next step was
+   * lost: either both are stored or neither. When the lease is lost nothing
+   * is enqueued. Enqueueing the next step in a separate call after `finish`
+   * is deprecated. @returns false when the lease is lost.
+   */
+  finish(lease: Lease, outcome: Outcome, followUps?: readonly NewJob[]): Promise<boolean>;
 
   /** Ends the attempt as failed, retrying or not per `options`. @returns false when the lease is lost. */
   fail(lease: Lease, options: FailOptions): Promise<boolean>;
@@ -124,9 +145,12 @@ export interface JobStore {
   /**
    * Marks a claimed job as superseded so its holder loses the lease on the
    * next heartbeat. Supersede comes before kill: the row changes first, then
-   * the holder stops. @returns false when the job was not claimed.
+   * the holder stops. With `expected` the write applies only while the row
+   * still matches, so a decision made on a stale read cannot supersede a
+   * later claim of the same job. @returns false when the job was not claimed
+   * or did not match `expected`.
    */
-  supersede(jobId: string, reason: string): Promise<boolean>;
+  supersede(jobId: string, reason: string, expected?: SupersedeGuard): Promise<boolean>;
 
   /**
    * Ends queued jobs of a thread as superseded (optionally only some kinds).
@@ -135,17 +159,33 @@ export interface JobStore {
   supersedeQueued(threadKey: string, reason: string, kinds?: readonly JobKind[]): Promise<number>;
 
   /**
-   * Recovers claimed jobs whose heartbeat is older than `staleSeconds`.
-   * Idempotent and safe to run concurrently from several hosts.
+   * Recovers claimed jobs that stopped making progress. Two independent tests,
+   * either of which reaps:
+   *
+   * - worker liveness: `heartbeatAt` is older than `staleSeconds`;
+   * - work liveness, when `idleSeconds` is given: `lastActivityAt` (the claim
+   *   time while it is still null) is older than `idleSeconds`. A worker whose
+   *   timer still heartbeats while its handler or agent hangs is caught by
+   *   this test and by nothing else, so the tick passes it for every job kind
+   *   that reports activity.
+   *
+   * Both ages are measured on the store's clock. Idempotent and safe to run
+   * concurrently from several hosts.
    */
-  reap(staleSeconds: number): Promise<ReapResult>;
+  reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult>;
 
   /**
    * Recovers claimed jobs held by workers that no longer exist. Considers only
-   * jobs whose `claimed_by` starts with `workerIdPrefix` (one host's workers)
-   * and is not in `liveWorkerIds`, so one host never reaps another host's work.
+   * jobs whose `claimed_by` EQUALS one of `hostWorkerIds` (the ids this host
+   * has issued, as recorded for its worker generations) and is not in
+   * `liveWorkerIds`. The match is exact, never a prefix: with prefixes, host
+   * `web-1` would also reap the jobs of `web-10`, and one host must never
+   * reap another host's work.
    */
-  reapDeadHolders(workerIdPrefix: string, liveWorkerIds: readonly string[]): Promise<ReapResult>;
+  reapDeadHolders(
+    hostWorkerIds: readonly string[],
+    liveWorkerIds: readonly string[],
+  ): Promise<ReapResult>;
 
   /** Queue counters. */
   stats(): Promise<QueueStats>;

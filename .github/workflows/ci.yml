@@ -20,8 +20,27 @@ env:
   COREPACK_VERSION: "0.37.0"
 
 jobs:
+  # Supply-chain rules (AGENTS.md, docs/supply-chain.md). The checker imports
+  # nothing outside Node, so this job installs no dependencies.
+  supply-chain:
+    name: supply-chain
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node scripts/check-supply-chain.mjs
+
   lint:
     name: lint
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -40,6 +59,8 @@ jobs:
 
   test:
     name: test (node ${{ matrix.node }})
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -48,7 +69,8 @@ jobs:
         node: [22, 24, 26]
     services:
       postgres:
-        image: postgres:17
+        # Pinned by digest; keep in step with docker-compose.yml.
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
         env:
           # CI-only credentials for a throwaway service container.
           POSTGRES_USER: hail
@@ -79,6 +101,8 @@ jobs:
   test-windows:
     # Native Windows is a first-class host for the worker: unit tests must pass there.
     name: test-windows
+    permissions:
+      contents: read
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -98,6 +122,8 @@ jobs:
 
   build:
     name: build
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -114,13 +140,71 @@ jobs:
       - name: Smoke-test the built CLI
         run: node dist/cli/main.js --version
 
+  docker:
+    # Builds the container image and runs the CLI inside it. Deliberately NOT
+    # listed in the "ci" job's needs: the build pulls from public registries
+    # (base image, Debian packages, npm), and an outage there must not block
+    # every merge. Watch this job on changes to the Dockerfile.
+    name: docker
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: docker build --tag hail:ci .
+      - name: Smoke-test the CLI in the image
+        run: docker run --rm --read-only --cap-drop ALL hail:ci --version
+      - name: Require a non-root user
+        run: test "$(docker run --rm --entrypoint id hail:ci -u)" != "0"
+
+  secret-scan:
+    # Dogfoods Hail's own secret scanner. On a pull request the added lines are
+    # scanned against the allow-list of the BASE commit, so a change cannot
+    # exempt itself; the whole tree is scanned on every run. The script is
+    # named without its extension (tsx resolves it) so that the file name is
+    # not mistaken for a reference to the workflow's secrets context.
+    name: secret-scan
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Enable pnpm through corepack
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Scan the lines this pull request adds
+        if: github.event_name == 'pull_request'
+        # The checkout is the merge of the pull request into the base branch,
+        # so its first parent is exactly the base commit it was merged with.
+        # The base SHA in the event payload can be older than that when the
+        # base branch moves quickly, and lines the base branch itself added
+        # would then be reported against this pull request.
+        run: |
+          base="$(git rev-parse --verify 'HEAD^1')"
+          pnpm exec tsx scripts/scan-secrets --base "${base}"
+      - name: Scan every tracked file
+        run: pnpm exec tsx scripts/scan-secrets --all
+
   # The single required status check. Branch rules require only the context
   # "ci", so jobs can be added or renamed above without touching repository
   # settings. It fails unless every job it needs succeeded.
   ci:
     name: ci
+    # Reads job results only; it needs no token scope at all.
+    permissions: {}
     if: always()
-    needs: [lint, test, test-windows, build]
+    needs: [supply-chain, lint, test, test-windows, build, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

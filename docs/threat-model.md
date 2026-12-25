@@ -51,6 +51,8 @@ Titles, descriptions, comments, diffs, file contents, branch names and commit me
 - Untrusted text enters a prompt only inside clearly delimited, quoted blocks, and the prompt says it is data.
 - Only text from trusted authors acts as instruction.
 - The design does not depend on the model resisting injection. An agent that has been fully subverted still cannot merge, approve, label, close, resolve a review thread or edit the pull request description, because it has no credentials and the host performs none of those on an agent's say-so.
+- A fixer's statement that a review thread is answered is a claim. The host resolves the thread only after it re-read the reply as published and verified the fix the reply rests on by running it, and never for a thread opened by an external reviewer unless that reviewer's policy allows it. Otherwise the reply is posted and the thread stays open.
+- How firmly an agent is confined to its workspace depends on the runner's enforcement level: `sandboxed` prevents writes outside the workspace and scratch directory, `tool-policy` only makes the agent's own tools refuse them, and `prompt-only` confines nothing. The host does not rely on confinement: it inspects the resulting commits and applies its checks before any push.
 - A verdict is accepted only as a structured, validated result bound to a commit SHA. Prose that claims a pass is not a pass.
 - The host records a pull request's title and description before an agent runs and restores them if the agent changed them.
 - The fixer's commits are inspected by the host before they are pushed.

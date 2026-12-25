@@ -1,0 +1,69 @@
+/**
+ * Removing a tracked process without ever killing the wrong one.
+ *
+ * A process id is reused by the operating system, so a ledger row that says
+ * "pid 4242" proves nothing on its own. A process is killed only when its
+ * identity is confirmed: its generation (start time) matches the one that
+ * was recorded, or it carries the marker its creator stamped on it.
+ */
+import type { RemoveOutcome, ResourceRemover } from "./resourceTracking.js";
+
+/** A live process as the operating system reports it. */
+export interface ProcessIdentity {
+  readonly pid: number;
+  /** A value that differs between two processes that had the same pid: the start time. */
+  readonly generation: string;
+}
+
+/**
+ * The process operations the remover needs, implemented by the process host
+ * (tree kill differs per operating system and is never a bare `kill`).
+ */
+export interface ProcessControl {
+  /** The identity of a live process, or null when no process has that pid. */
+  inspect(pid: number): Promise<ProcessIdentity | null>;
+  /** Live processes stamped with `marker` (an environment tag, a working directory). */
+  findByMarker(marker: string): Promise<readonly ProcessIdentity[]>;
+  /** Kills the process and everything it started. Resolves once they are gone. */
+  killTree(pid: number): Promise<void>;
+}
+
+/**
+ * Builds the remover for `process` rows.
+ *
+ * - Recorded pid and generation: kill only if the live process has that
+ *   generation. A different generation means the pid was reused; our process
+ *   is gone and the stranger is left alone.
+ * - An intent that never got a pid (its creator died right after the spawn):
+ *   find the child by its marker and kill it.
+ * - A pid with neither generation nor marker cannot be verified and is never
+ *   killed on the ledger's word alone.
+ */
+export function processRemover(control: ProcessControl): ResourceRemover {
+  const killMarked = async (marker: string, note: string): Promise<RemoveOutcome> => {
+    const found = await control.findByMarker(marker);
+    for (const identity of found) await control.killTree(identity.pid);
+    return { removed: true, note: found.length === 0 ? "no such process" : note };
+  };
+  return async (resource) => {
+    if (resource.locator === "") {
+      if (resource.marker === undefined) return { removed: true, note: "nothing to find" };
+      return killMarked(resource.marker, "found by marker and killed");
+    }
+    const pid = Number(resource.locator);
+    if (!Number.isSafeInteger(pid) || pid <= 0) {
+      return { removed: false, error: "process locator is not a process id" };
+    }
+    if (resource.generation === undefined) {
+      if (resource.marker !== undefined) return killMarked(resource.marker, "killed by marker");
+      return { removed: true, note: "left alone: no generation to verify the process by" };
+    }
+    const live = await control.inspect(pid);
+    if (live === null) return { removed: true, note: "no such process" };
+    if (live.generation !== resource.generation) {
+      return { removed: true, note: "left alone: the process id was reused by another process" };
+    }
+    await control.killTree(pid);
+    return { removed: true, note: "killed" };
+  };
+}

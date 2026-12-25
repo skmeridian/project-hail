@@ -6,11 +6,15 @@
  * - `rate-limited`: "not now". Re-queue after `retryAt` without spending an attempt.
  * - `paused`: the needed runner or scope is paused. Re-queue without spending an attempt.
  * - `superseded`: newer work replaced this job. End quietly, no notice.
+ * - `replan`: the plan was made on facts that have since changed (the head
+ *   moved under a guarded write). Nothing is wrong and nothing was written:
+ *   end the job quietly and plan again from a fresh read. Not a failure, no
+ *   notice, no attempt spent.
  * - `lease-lost`: another worker owns the job now. Stop and write nothing more.
  * - `fatal`: fail the job and tell a human once.
  */
 export type RetryClass =
-  "transient" | "rate-limited" | "paused" | "superseded" | "lease-lost" | "fatal";
+  "transient" | "rate-limited" | "paused" | "superseded" | "replan" | "lease-lost" | "fatal";
 
 /**
  * Implemented by any error that knows its own retry class. Errors defined in
@@ -22,6 +26,15 @@ export interface ClassifiedError {
   /** Earliest sensible retry time, when the source stated one. */
   readonly retryAt?: Date;
 }
+
+/**
+ * {@link ClassifiedError} as data, with the contradictory state removed: a
+ * `rate-limited` classification always carries `retryAt`. This is what
+ * {@link classifyError} returns; every value of it is a valid `ClassifiedError`.
+ */
+export type Classification =
+  | { readonly retryClass: "rate-limited"; readonly retryAt: Date }
+  | { readonly retryClass: Exclude<RetryClass, "rate-limited">; readonly retryAt?: Date };
 
 /** A failure that is expected to pass on its own: network trouble, a 5xx, a busy database. */
 export class TransientError extends Error implements ClassifiedError {
@@ -89,6 +102,7 @@ const RETRY_CLASSES: readonly string[] = [
   "rate-limited",
   "paused",
   "superseded",
+  "replan",
   "lease-lost",
   "fatal",
 ];
@@ -97,8 +111,12 @@ const RETRY_CLASSES: readonly string[] = [
  * Classifies any thrown value. An error that declares a valid `retryClass`
  * is believed; everything else is `fatal`. Unknown errors are never assumed
  * to be retryable, so a bug cannot turn into an endless retry loop.
+ *
+ * An error that says `rate-limited` but names no `retryAt` cannot be
+ * re-queued "past the reset" and must not be re-queued for free, so it is
+ * classified `transient`: retried with backoff, spending an attempt.
  */
-export function classifyError(err: unknown): ClassifiedError {
+export function classifyError(err: unknown): Classification {
   if (typeof err !== "object" || err === null) return { retryClass: "fatal" };
   const candidate = err as { retryClass?: unknown; retryAt?: unknown };
   const retryClass = candidate.retryClass;
@@ -106,7 +124,9 @@ export function classifyError(err: unknown): ClassifiedError {
     return { retryClass: "fatal" };
   }
   const retryAt = candidate.retryAt;
-  return retryAt instanceof Date
-    ? { retryClass: retryClass as RetryClass, retryAt }
-    : { retryClass: retryClass as RetryClass };
+  const known = retryClass as RetryClass;
+  if (known === "rate-limited") {
+    return retryAt instanceof Date ? { retryClass: known, retryAt } : { retryClass: "transient" };
+  }
+  return retryAt instanceof Date ? { retryClass: known, retryAt } : { retryClass: known };
 }
