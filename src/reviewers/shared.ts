@@ -152,29 +152,38 @@ export function scannable(body: string): string {
   return body.slice(0, MAX_SCANNED_CHARS).replace(/\r\n?/gu, "\n");
 }
 
+/** List marks in front of a line's own text: `- `, `2. `, `- [ ] `, also nested. */
+const LIST_MARKS = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)*/u;
+
+/** What begins a quote or a block of code: `>` or a fence, and the HTML elements that hold either. */
+const QUOTE_START = /^(?:>|`{3}|~{3})/u;
+const HTML_QUOTE = /<\/?(?:blockquote|pre|details)(?![\w-])/iu;
+const INDENTED_CODE = /^(?: {4}| {0,3}\t)/u;
+
 /**
- * The text without what it quotes: a line that starts with `>` and a fenced
- * code block, each replaced by a lone `>`. Pure. Takes {@link scannable} text.
+ * The words that are surely the writer's own: everything before the first
+ * `>` quote (also behind a list mark), fenced code block, `<blockquote>`,
+ * `<pre>` or `<details>`, without indented lines. Pure. Takes
+ * {@link scannable} text.
  *
- * Invariant: whoever writes the pull request can make a reviewer quote a line
- * of their choice, so a quoted line never speaks for the reviewer. A fence
- * that is never closed runs to the end of the text.
+ * Invariant: whoever writes the pull request can make a reviewer quote text
+ * of their choice, so quoted text never speaks for the reviewer. Where a
+ * quote ends proves nothing: the text inside can hold a closing fence or tag
+ * and open a new one, which leaves every mark in balance, and it can hold a
+ * blank line, which ends a quote with `>` before its first line only. So
+ * nothing after the first quote counts. A lone closing tag is treated the
+ * same way.
  */
 export function unquoted(text: string): string {
-  let fence: string | null = null;
-  const own = text.split("\n").map((line) => {
-    const mark = /^\s*(`{3,}|~{3,})(.*)$/u.exec(line);
-    const run = mark?.[1] ?? "";
-    if (fence !== null) {
-      if (run.startsWith(fence) && mark?.[2]?.trim() === "") fence = null;
-      return ">";
-    }
-    if (run !== "") {
-      fence = run;
-      return ">";
-    }
-    return /^\s*>/u.test(line) ? ">" : line;
-  });
+  const own: string[] = [];
+  for (const line of text.split("\n")) {
+    if (QUOTE_START.test(line.replace(LIST_MARKS, ""))) break;
+    const tag = line.search(HTML_QUOTE);
+    const mine = tag < 0 ? line : line.slice(0, tag);
+    // Not an end: the lines of a nested list are indented as well.
+    own.push(INDENTED_CODE.test(line) ? "" : mine);
+    if (tag >= 0) break;
+  }
   return own.join("\n");
 }
 
