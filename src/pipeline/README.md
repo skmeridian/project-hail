@@ -2,7 +2,7 @@
 
 **Responsibility:** the job handlers that make up the loop: internal review, fixer, external review, merge gate, merge, and conflict resolution. Handlers decide what to do from stored state and fresh code-host facts, then ask adapters to do it.
 
-**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/authz`, `src/util`.
+**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/authz`, `src/util`, and types from `src/security`.
 
 **Rules:**
 
@@ -14,15 +14,24 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 
 ## Handlers
 
-`handlers/` holds the job handlers: thin IO shells the worker's job runner calls with a job. The kit is in place; the handlers themselves arrive one pull request at a time.
+`handlers/` holds the job handlers: thin IO shells the worker's job runner calls with a job. The kit is in place; the handlers themselves arrive one pull request at a time. The shared pieces of the agent steps (ports, entry checks, the accounted agent turn) are in place and tested against in-memory fakes; no handler uses them yet.
 
-| File                   | What it provides                                                                                                                                                                          |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `handlers/deps.ts`     | `HandlerDeps`, the one bundle of interfaces a handler may touch, plus the per-repository `RepoSettings`, the review-stage policy, the loop governor and the two small stores handlers own |
-| `handlers/registry.ts` | `HANDLER_FACTORIES`, exhaustive over the job kinds so a kind without a handler fails the type check; `registerHandlers(deps)`; `notImplemented`, which ends a job `ignored` / `unhandled` |
-| `handlers/stages.ts`   | The stage order (internal review, external review, gate) under the per-repository stage policy, and the step job builder                                                                  |
-| `handlers/common.ts`   | `scopeOf`, the first thing every handler does (ownership, then configuration, before any forge call), the notice job builder and the effect kinds handlers share                          |
-| `handlers/effect.ts`   | `effect()`, the one path for a forge write: ownership re-asked, once per key, fenced by the lease, held back and unrecorded in shadow mode                                                |
-| `handlers/post.ts`     | `postOnce` (consent re-read, then `effect()`, an unknown outcome settled by reading the bot's own comment back) and `readConsentOrRetry`                                                  |
+| File                    | What it provides                                                                                                                                                                          |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handlers/deps.ts`      | `HandlerDeps`, the one bundle of interfaces a handler may touch, plus the per-repository `RepoSettings`, the review-stage policy, the loop governor and the two small stores handlers own |
+| `handlers/registry.ts`  | `HANDLER_FACTORIES`, exhaustive over the job kinds so a kind without a handler fails the type check; `registerHandlers(deps)`; `notImplemented`, which ends a job `ignored` / `unhandled` |
+| `handlers/stages.ts`    | The stage order (internal review, external review, gate) under the per-repository stage policy, and the step job builder                                                                  |
+| `handlers/common.ts`    | `scopeOf`, the first thing every handler does (ownership, then configuration, before any forge call), the notice job builder and the effect kinds handlers share                          |
+| `handlers/effect.ts`    | `effect()`, the one path for a forge write: ownership re-asked, once per key, fenced by the lease, held back and unrecorded in shadow mode                                                |
+| `handlers/post.ts`      | `postOnce` (consent re-read, then `effect()`, an unknown outcome settled by reading the bot's own comment back) and `readConsentOrRetry`                                                  |
+| `handlers/ports.ts`     | `AgentStepPorts`, the agent-step member of the bundle: runners, budgets, the verdict log, step counters, checkouts, and the per-repository agent settings                                 |
+| `handlers/fixPorts.ts`  | What the fix step needs from a checkout the host commits in and pushes from, and the closed set of push outcomes                                                                          |
+| `handlers/shared.ts`    | `enterStep` (ownership, consent, write mode, agent settings, before any model call), one notice job per stop, stage routing, the loop-governor call                                       |
+| `handlers/agentTurn.ts` | One accounted agent run: assignment, run row, budget reserve and settle, failover on provider exhaustion                                                                                  |
 
 Handlers return their follow-up jobs with the outcome, so the next step is stored in the same write as the ending. `test/pipeline/handlers/harness.ts` builds the bundle from the in-memory fakes and runs one job through the real job runner.
+
+Rules the agent steps keep:
+
+- A stop returns the outcome `done` with a reason code and one `run.notice` follow-up. It is not `failed`: the worker adds its own generic notice to a failed job and drops the follow-ups.
+- The handlers hold no loop limit of their own: the loop governor is asked before every review and fix round. A size finding is never handed to the fixer.

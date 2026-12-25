@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { RunnersPausedError } from "../../../src/core/types.js";
+import { openTicket, runTurn } from "../../../src/pipeline/handlers/agentTurn.js";
+import type { TurnInput } from "../../../src/pipeline/handlers/agentTurn.js";
+import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
+import type { ReviewStagePolicy } from "../../../src/pipeline/handlers/ports.js";
+import {
+  isSizeFinding,
+  nextStageKind,
+  stopNotice,
+  stopWith,
+} from "../../../src/pipeline/handlers/shared.js";
+import { fails, fakeRunner, THREAD, world } from "./support.js";
+import type { World } from "./support.js";
+
+function turn(w: World, patch: Partial<TurnInput> = {}): TurnInput {
+  return {
+    jobId: "1",
+    threadKey: THREAD,
+    repo: w.pr.repo.slug,
+    role: "review",
+    profile: "read-only",
+    settings: reviewRole(w),
+    round: 1,
+    repoConfigTrusted: true,
+    now: w.clock.now(),
+    log: w.log,
+    ...patch,
+  };
+}
+
+function reviewRole(w: World) {
+  const settings = w.agent.settings;
+  if (settings === null) throw new Error("the world has no agent settings");
+  return settings.review;
+}
+
+const RUN = {
+  prompt: "prompt",
+  nonce: "nonce-000000000001",
+  cwd: "checkout",
+  scratchDir: "scratch",
+  headSha: "a".repeat(40),
+  signal: new AbortController().signal,
+  onActivity: () => undefined,
+};
+
+test("a ticket records the run before it reserves, and reserves before anything runs", async () => {
+  const w = world();
+  const ticket = await openTicket(agentStepDeps(w.deps), turn(w));
+  assert.ok(!("kind" in ticket));
+  assert.equal(w.runs.started[0]?.runner, "alpha");
+  assert.equal(w.runs.started[0]?.jobId, "1");
+  assert.deepEqual(w.budget.reserved[0], {
+    runId: "run-1",
+    threadKey: THREAD,
+    repo: "octo-org/widgets",
+    runner: "alpha",
+  });
+  assert.equal(w.agents.calls.length, 0);
+});
+
+test("a refused reservation reserves nothing and ends the run row", async () => {
+  const w = world();
+  w.budget.refuse = true;
+  const ticket = await openTicket(agentStepDeps(w.deps), turn(w));
+  assert.ok("kind" in ticket && ticket.kind === "budget");
+  assert.equal(w.budget.reserved.length, 0);
+  assert.equal(w.runs.finished.get("run-1")?.failure, "budget");
+});
+
+test("a paused role is not-now: no run row, no reservation", async () => {
+  const w = world();
+  await w.breakers.open({
+    scope: "global",
+    scopeId: "",
+    reason: "budget",
+    until: null,
+    nextProbeAt: null,
+    detail: {},
+  });
+  await assert.rejects(openTicket(agentStepDeps(w.deps), turn(w)), RunnersPausedError);
+  assert.equal(w.runs.started.length, 0);
+});
+
+test("a role no runner offers halts", async () => {
+  const w = world({ runners: [fakeRunner("alpha", { write: null })] });
+  const ticket = await openTicket(agentStepDeps(w.deps), turn(w, { profile: "workspace-write" }));
+  assert.ok("kind" in ticket && ticket.kind === "halt");
+});
+
+test("the agent gets the nonce, the head and no more than the run needs", async () => {
+  const w = world();
+  w.agents.script(() => ({ finalMessage: "answer" }));
+  const outcome = await runTurn(agentStepDeps(w.deps), turn(w), RUN);
+  assert.equal(outcome.kind, "ran");
+  const request = w.agents.calls[0]?.request;
+  assert.equal(request?.resultNonce, "nonce-000000000001");
+  assert.equal(request?.headSha, RUN.headSha);
+  assert.equal(request?.cwd, "checkout");
+  assert.equal(request?.model, "alpha-model");
+  assert.deepEqual(request?.auth, { mode: "api-key" });
+  assert.equal(w.budget.settled[0]?.id, "res-run-1");
+});
+
+test("a run that throws releases its reservation", async () => {
+  const w = world();
+  w.agents.script(() => Promise.reject(new Error("host failure")));
+  await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), RUN), /host failure/u);
+  assert.deepEqual(w.budget.released, ["res-run-1"]);
+  assert.equal(w.budget.settled.length, 0);
+});
+
+test("failover is bounded: when every runner is exhausted the role pauses", async () => {
+  const w = world({
+    runners: [fakeRunner("alpha"), fakeRunner("beta")],
+    roleRunners: ["alpha"],
+    failover: ["beta"],
+  });
+  w.agents.script(fails("usage-exhausted"), fails("auth"));
+  await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), RUN), RunnersPausedError);
+  assert.deepEqual(w.exhaustions, ["alpha:usage-exhausted", "beta:auth"]);
+  assert.equal(w.budget.settled.length, 2, "every run that started is settled");
+});
+
+test("a local runner's usage report is not exhaustion", async () => {
+  const w = world({ runners: [fakeRunner("alpha", { local: true })] });
+  w.agents.script(fails("usage-exhausted"));
+  const outcome = await runTurn(agentStepDeps(w.deps), turn(w), RUN);
+  assert.equal(outcome.kind, "ran");
+  assert.deepEqual(w.exhaustions, []);
+});
+
+test("the next stage is the first enabled one, in the fixed order", () => {
+  const policy = (internal: string, external: string): ReviewStagePolicy =>
+    ({ internal, external, advisoryFindings: "post-only" }) as ReviewStagePolicy;
+  const cases: readonly [after: "fix" | "internal", internal: string, external: string, string][] =
+    [
+      ["fix", "required", "required", "run.internal-review"],
+      ["fix", "advisory", "off", "run.internal-review"],
+      ["fix", "off", "required", "run.external-review"],
+      ["fix", "off", "advisory", "run.external-review"],
+      ["fix", "off", "off", "run.merge"],
+      ["internal", "required", "required", "run.external-review"],
+      ["internal", "required", "advisory", "run.external-review"],
+      ["internal", "required", "off", "run.merge"],
+      ["internal", "off", "off", "run.merge"],
+    ];
+  for (const [after, internal, external, expected] of cases) {
+    assert.equal(nextStageKind(after, policy(internal, external)), expected);
+  }
+});
+
+test("a stop is one notice job, built by the kit, carrying codes and the host's sentence", () => {
+  const at = { threadKey: THREAD, head: "a".repeat(40) };
+  const notice = stopNotice("fix-failed", at, {
+    reason: "max-rounds",
+    what: "Stopped.",
+    why: "Too many rounds.",
+  });
+  const outcome = stopWith(notice, "stopped");
+  assert.equal(outcome.kind, "done", "not failed: the worker would add a second notice");
+  assert.deepEqual(outcome.followUps, [
+    {
+      kind: "run.notice",
+      threadKey: THREAD,
+      dedupeKey: `${THREAD}:run.notice:fix-failed:max-rounds`,
+      payload: {
+        notice: "fix-failed",
+        reason: "max-rounds",
+        headSha: "a".repeat(40),
+        detail: "Too many rounds.",
+      },
+    },
+  ]);
+});
+
+test("size findings are recognised by category", () => {
+  assert.equal(isSizeFinding({ category: " Size " }), true);
+  assert.equal(isSizeFinding({ category: "correctness" }), false);
+  assert.equal(isSizeFinding({}), false);
+});

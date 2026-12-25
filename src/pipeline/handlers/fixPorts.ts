@@ -1,0 +1,85 @@
+/**
+ * What the fix handler needs beyond the shared agent-step dependencies: a
+ * checkout the host can commit in, inspect and push from, and the settings
+ * that decide what may leave the host.
+ */
+import type { ReviewThread } from "../../forge/types.js";
+import type { SecretScanPolicy } from "../../security/scan.js";
+import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
+import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
+
+/**
+ * What a host push did. The union is closed on purpose: the handler answers
+ * every member, so a new outcome cannot be ignored by accident.
+ *
+ * - `pushed`: the commits left the host and the remote was read back at `head`.
+ * - `would-push`: a dry run passed the diff policy; nothing left the host.
+ * - `nothing-to-push`: the agent made no commit.
+ * - `refused`: the host's diff policy found violations; nothing left the host.
+ * - `head-moved`: someone else pushed first; nothing left the host.
+ * - `unknown`: the push was sent and the remote could not be read afterwards.
+ * - `tampered`: the host's git directory changed during the run; it is not used.
+ */
+export type FixPushOutcome =
+  | { readonly kind: "pushed"; readonly head: string; readonly files: number }
+  | { readonly kind: "would-push"; readonly head: string; readonly files: number }
+  | { readonly kind: "nothing-to-push"; readonly head: string }
+  | {
+      readonly kind: "refused";
+      readonly violations: readonly {
+        readonly rule: string;
+        readonly action: "refuse" | "needs-human";
+      }[];
+    }
+  | { readonly kind: "head-moved"; readonly remoteHead: string | null }
+  | { readonly kind: "unknown" }
+  | { readonly kind: "tampered" };
+
+/** What saving an interrupted run's work did. */
+export type PreserveOutcome =
+  | { readonly kind: "nothing-to-save" }
+  | { readonly kind: "saved"; readonly id: string; readonly bytes: number }
+  | { readonly kind: "too-large"; readonly bytes: number };
+
+/**
+ * A checkout for a write-profile run. The agent only commits locally (or
+ * leaves changes in the tree); every operation here is performed by the
+ * host, in the host's own git directory, with credentials the agent never
+ * sees.
+ */
+export interface FixCheckout extends Checkout {
+  /** Commits changes the agent left uncommitted, as the host. Resolves true when a commit was made. */
+  commitLeftovers(): Promise<boolean>;
+  /** The unified diff between the starting head and the local head; empty when nothing was committed. */
+  pendingDiff(): Promise<string>;
+  /**
+   * Applies the host's diff policy and, with `send`, pushes without force,
+   * guarded by the starting head. With `dry-run` the policy runs and nothing
+   * is sent: the answer is `would-push` in place of `pushed`. A push is not
+   * a code-host method, so the write guard cannot hold it back; the handler
+   * asks for `send` only when the repository's write mode is `live`.
+   */
+  push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
+  /** Saves every unpushed and uncommitted change as a patch tied to the thread and the starting head. */
+  preserve(reason: string): Promise<PreserveOutcome>;
+  /** Measures a `fixed` claim against the pushed branch. The agent's word is not an input. */
+  observeClaim(claim: {
+    readonly sha: string;
+    readonly test?: string;
+  }): Promise<FixClaimObservation>;
+}
+
+/** The only way the fix handler gets a checkout. */
+export interface FixCheckoutPort {
+  acquire(request: CheckoutRequest): Promise<FixCheckout>;
+}
+
+/** The per-repository settings of the fix step. Read from configuration or the base branch only. */
+export interface FixSettings {
+  readonly fix: RoleSettings;
+  /** The secret-scan allow-list, from the base branch: a pull request cannot allow-list itself. */
+  readonly secretPolicy: SecretScanPolicy;
+  readonly claimPolicy: FixClaimPolicy;
+  /** False for a thread the host must not resolve, such as one an external reviewer opened. */
+  mayResolveThread(thread: ReviewThread): boolean;
+}
