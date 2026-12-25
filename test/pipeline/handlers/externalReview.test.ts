@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job, JobKind } from "../../../src/core/types.js";
+import type { Job, JobKind, JsonObject } from "../../../src/core/types.js";
 import type { PullRequest, Target } from "../../../src/forge/types.js";
 import {
   SUMMON_COMMENT_EFFECT,
@@ -199,6 +199,27 @@ describe("run.external-review handler", () => {
     await s.run();
     const after = await s.h.store.list({ states: ["queued"] });
     assert.deepEqual(kinds(after), ["run.notice"], "one notice job per (reason, head)");
+  });
+
+  it("records the same answer once when the log returns its keys in another order", async () => {
+    const s = scene("advisory");
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    const reorder = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(reorder);
+      if (typeof value !== "object" || value === null) return value;
+      return Object.fromEntries(
+        Object.entries(value)
+          .reverse()
+          .map(([key, inner]) => [key, reorder(inner)]),
+      );
+    };
+    const atHead = s.h.verdicts.atHead.bind(s.h.verdicts);
+    // A jsonb column does not keep key order.
+    s.h.verdicts.atHead = async (...at) =>
+      (await atHead(...at)).map((row) => ({ ...row, detail: reorder(row.detail) as JsonObject }));
+    await s.run();
+    await s.run();
+    assert.equal((await s.h.verdicts.history(s.key)).length, 1);
   });
 
   it("records findings but does not block when the stage is advisory", async () => {

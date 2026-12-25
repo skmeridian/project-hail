@@ -102,7 +102,7 @@ async function readSummons(
  * The durable record of one marker-free summon, over the effect ledger.
  * In shadow mode nothing is stored: a comment that was never sent has no id.
  */
-function summonRecord(
+export function summonRecord(
   effects: EffectLedger,
   threadKey: string,
   key: string,

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import type { Handler, JsonObject, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import type { FindingRef } from "../../reviewers/types.js";
@@ -68,9 +70,11 @@ async function recordVerdicts(
         ? { evidenceId: verdict.evidenceId, binding: verdict.binding }
         : { findings: verdict.findings.map(findingDetail) };
     // The same answer is recorded once; a second "changes" with other findings is a new row.
-    const same = JSON.stringify(detail);
+    // Compared by value: a stored record does not keep the order of its keys.
+    const same: unknown = JSON.parse(JSON.stringify(detail));
     const repeat = known.some(
-      (row) => row.source === id && row.verdict === outcome && JSON.stringify(row.detail) === same,
+      (row) =>
+        row.source === id && row.verdict === outcome && isDeepStrictEqual({ ...row.detail }, same),
     );
     if (repeat) continue;
     await deps.verdicts.record({
