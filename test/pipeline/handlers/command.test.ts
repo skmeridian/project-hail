@@ -188,6 +188,28 @@ describe("command handler", () => {
     assert.deepEqual(await s.harness.holds.active(s.threadKey), []);
   });
 
+  it("holds for the tag of the description too, in every form, but not for a stranger or an example", async () => {
+    for (const [author, body, holds] of [
+      [MONA, "bot:hold-merge", true],
+      [MONA, "- Bot:Hold", true],
+      [MONA, '<!-- bot:hold-merge reason="freeze" -->', true],
+      [BOB, "bot:hold-merge", false],
+      [MONA, "> bot:hold-merge", false],
+      [MONA, "```\nbot:hold-merge\n```", false],
+      [MONA, "Use bot:hold-merge to hold.", false],
+    ] as const) {
+      const s = await setup();
+      await s.say(author, body);
+      const held = await s.harness.holds.active(s.threadKey);
+      assert.equal(held.length, holds ? 1 : 0, body);
+    }
+    const s = await setup();
+    assert.ok(s.harness.settings !== null);
+    s.harness.settings = { ...s.harness.settings, holdMarker: "loop:wait" };
+    await s.say(MONA, "Loop:Wait");
+    assert.equal((await s.harness.holds.active(s.threadKey)).length, 1);
+  });
+
   it("retry voids the notice at this head and re-drives the thread", async () => {
     const s = await setup();
     const head = s.pr.headSha;

@@ -5,6 +5,8 @@ export interface StubReply {
   readonly status?: number;
   readonly json?: unknown;
   readonly text?: string;
+  /** The answer of a `tailBytes` request whose beginning was dropped. */
+  readonly truncated?: boolean;
   readonly headers?: Readonly<Record<string, string>>;
 }
 
@@ -89,6 +91,7 @@ export class StubTransport implements HttpTransport {
       json: reply.json,
       text,
       notModified: false,
+      ...(reply.truncated === undefined ? {} : { truncated: reply.truncated }),
     });
   }
 }
