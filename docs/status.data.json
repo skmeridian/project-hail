@@ -902,9 +902,10 @@
           "evidence": [
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts",
-            "test/pipeline/handlers/gate.test.ts"
+            "test/pipeline/handlers/gate.test.ts",
+            "test/pipeline/handlers/merge.test.ts"
           ],
-          "limits": "The default registry still holds the placeholder. The gate half is written and unit-tested against in-memory fakes, the optional rules catalogue included, but no composition registers it. The merge half is not written: a pass is recorded and logged, and no merge job is queued.",
+          "limits": "The default registry still holds the placeholder. The gate and the merge executor are written and unit-tested against in-memory fakes, the optional rules catalogue included, but no composition registers them and no merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
           "covers": ["job:run.merge"]
         },
         {

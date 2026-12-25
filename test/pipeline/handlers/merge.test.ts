@@ -224,8 +224,8 @@ describe("run.merge handler: the merge executor", () => {
     const now = s.h.clock.now().getTime();
     const until = new Date(now + 60 * MINUTE);
     const freeze = {
-      from: new Date(now - MINUTE).toISOString(),
-      to: until.toISOString(),
+      from: new Date(now - MINUTE),
+      to: until,
       label: "holiday",
     };
     s.h.mergeConfig = { ...s.h.mergeConfig, freezes: [freeze] };
