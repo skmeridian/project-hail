@@ -1,7 +1,7 @@
 import type { MetricDefinition, Metrics } from "./types.js";
 
-const JOB_SECONDS = [0.1, 0.5, 1, 5, 15, 60, 300, 900, 1800, 3600] as const;
-const AGENT_SECONDS = [5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600] as const;
+const JOB_SECONDS = [0.1, 0.5, 1, 5, 15, 60, 300, 900, 1800, 3600, 7200] as const;
+const AGENT_SECONDS = [5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200] as const;
 const WAIT_SECONDS = [30, 60, 300, 900, 1800, 3600, 7200, 21600] as const;
 const MERGE_SECONDS = [300, 900, 1800, 3600, 10800, 21600, 43200, 86400, 259200, 604800] as const;
 const ROUNDS = [1, 2, 3, 4, 5, 6, 8, 10, 15] as const;

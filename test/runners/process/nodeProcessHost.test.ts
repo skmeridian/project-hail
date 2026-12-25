@@ -11,6 +11,10 @@ import { createCwdReader } from "../../../src/runners/process/strays.js";
 import { createTreeKiller } from "../../../src/runners/process/tree.js";
 import type { TreeKiller } from "../../../src/runners/process/tree.js";
 import { JOB_LAUNCHER_SCRIPT } from "../../../src/runners/process/windowsJob.js";
+import { parseConfig } from "../../../src/config/parse.js";
+import { parseDuration } from "../../../src/util/duration.js";
+import { minimal } from "../../config/fixtures.js";
+import { FakeClock } from "../../fakes/clock.js";
 import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv, tempDir, watch } from "./support.js";
 
 const windows = process.platform === "win32";
@@ -147,6 +151,42 @@ describe("node process host", () => {
     const chattyExit = await chatty.exited;
     assert.equal(chattyExit.idleKilled, false);
     assert.equal(chattyExit.timedOut, true);
+  });
+
+  it("lets a run that keeps printing go on past 30 minutes, and ends it at the wall clock", async () => {
+    // The configured defaults, on a manual clock, with a real child that never stops printing.
+    const { timeout, idle_timeout } = parseConfig(minimal()).agents["helper"] ?? assert.fail();
+    const clock = new FakeClock();
+    const slow = createNodeProcessHost({ killer, trackIntervalMs: 0, clock });
+    const child = slow.spawn(
+      childSpec("chatty", {
+        limits: { wallClockMs: parseDuration(timeout), idleMs: parseDuration(idle_timeout) },
+      }),
+    );
+    note(child.pid);
+    let printed = 0;
+    child.onStdoutLine(() => (printed += 1));
+    const state = { ended: false };
+    void child.exited.then(() => (state.ended = true));
+    /** Five minutes pass, and the child prints during them. */
+    const step = async (): Promise<void> => {
+      const before = printed;
+      while (printed === before && !state.ended) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      clock.advance(5 * 60_000);
+    };
+    for (let minutes = 0; minutes < 115; minutes += 5) await step();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(state.ended, false, "1 h 55 min in, still printing: not stopped");
+    await step();
+    while (!state.ended) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      clock.advance(1000);
+    }
+    const exit = await child.exited;
+    assert.equal(exit.killReason, "timeout");
+    assert.equal(exit.idleKilled, false);
   });
 
   it("kills a child that is silent after its final answer, and only after markFinal", async () => {
