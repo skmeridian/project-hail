@@ -12,17 +12,24 @@ import { showReviews, standingState } from "./reviewCheck.js";
 /** Log event of a look that had nothing to do. */
 const EVENT = "review-check.ignored";
 
-/** How long such a look waits after a comment or a check, so that one look reads all of them. */
+/**
+ * How long such a look waits after a comment or a check, so that one look
+ * reads all of them, and the least time between two looks at a thread.
+ */
 export const REVIEW_LOOK_MS = 2 * 60_000;
 
 /**
  * The look at the reviews that an event about them causes, for Hail's own
  * check. Empty unless the repository publishes the check and an external
- * review is part of it, and when the same look is queued already.
+ * review is part of it, and when a look is queued already.
  *
  * An answer that arrives after the reviews passed wakes nothing by itself
  * where the gate waits for something else or a person was told a stop: without
  * this look the published pass would stand against it.
+ *
+ * Invariant: anybody may write reviews and comments, so however many arrive,
+ * at most one look is queued, and one starts at most every
+ * {@link REVIEW_LOOK_MS}. A queued look is never put off by a later event.
  *
  * @param delayMs How long to gather more events of the same kind first.
  */
@@ -35,12 +42,13 @@ export async function lookAtReviewCheck(
   if (scope.settings.reviewCheck === undefined) return [];
   if (deps.stages(scope.repo).external !== "required") return [];
   const kind = "run.review-check";
-  const look: NewJob = { kind, threadKey, dedupeKey: `${threadKey}:${kind}`, payload: {} };
-  if (delayMs === 0) return [look];
-  // A second enqueue would put the queued look off again.
-  const queued = await deps.jobs.list({ threadKey, states: ["queued"], kinds: [kind] });
-  const availableAt = new Date(deps.clock.now().getTime() + delayMs);
-  return queued.length > 0 ? [] : [{ ...look, availableAt }];
+  const known = await deps.jobs.list({ threadKey, kinds: [kind], limit: 5 });
+  // One that is queued now reads the reviews later than this event.
+  if (known.some(({ state }) => state === "queued")) return [];
+  const last = Math.max(0, ...known.map(({ finishedAt }) => finishedAt?.getTime() ?? 0));
+  const at = Math.max(deps.clock.now().getTime() + delayMs, last + REVIEW_LOOK_MS);
+  const dedupeKey = `${threadKey}:${kind}`;
+  return [{ kind, threadKey, dedupeKey, payload: {}, availableAt: new Date(at) }];
 }
 
 /**

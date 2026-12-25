@@ -163,6 +163,33 @@ describe("an external answer after the check was published as passed", () => {
     assert.deepEqual(s.published(), ["success", "failure"]);
   });
 
+  it("makes one look of a flood by strangers, starts no agent, and looks once in two minutes", async () => {
+    const s = await passed({ checks: "pending" });
+    const target = { kind: "pr" as const, ...s.pr.ref };
+    const stranger = { login: "mallory", id: "6666" };
+    const waits = await s.h.waits.list(s.key);
+    const flood = async (): Promise<void> => {
+      for (let n = 0; n < 10; n += 1) {
+        const { id } = s.h.host.addComment(target, stranger, "This asks for changes. Look again!");
+        await s.run("comment", { commentId: id, authorId: stranger.id });
+        await s.run("review", { authorId: stranger.id });
+        s.h.clock.advance(1_000);
+      }
+    };
+    const queued = async (): Promise<JobKind[]> =>
+      (await s.h.store.list({ threadKey: s.key, states: ["queued"] })).map(({ kind }) => kind);
+    await flood();
+    assert.deepEqual(await queued(), [LOOK]);
+    assert.deepEqual((await look(s)).queued, [], "the look plans nothing");
+    const ended = s.h.clock.now().getTime();
+    await flood();
+    assert.deepEqual(await queued(), [LOOK]);
+    const [next] = await s.looks();
+    assert.equal((next?.availableAt.getTime() ?? 0) - ended >= REVIEW_LOOK_MS, true);
+    assert.deepEqual(await s.h.waits.list(s.key), waits);
+    assert.deepEqual(s.published(), ["success"]);
+  });
+
   it("looks after a check, also when the loop has ended", async () => {
     const s = await passed();
     await s.h.store.supersedeQueued(s.key, "test");
