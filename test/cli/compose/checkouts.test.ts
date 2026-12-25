@@ -142,7 +142,7 @@ describe("composeCheckouts", () => {
     const ran: string[] = [];
     const ports = await compose((claim) => {
       ran.push(claim.test ?? "");
-      return Promise.resolve({ kind: "passed", testsRun: 1 });
+      return Promise.resolve({ run: { kind: "passed", testsRun: 1 } });
     });
     const request = await requestFor();
     await withFix(ports, request, async (checkout) => {

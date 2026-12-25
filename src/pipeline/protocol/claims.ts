@@ -28,7 +28,11 @@ export interface FixClaimObservation {
     | { readonly kind: "not-found" }
     | { readonly kind: "infra-error"; readonly detail: string }
     | { readonly kind: "not-run" };
-  /** Whether the same test failed on the commit before the fix. Only consulted when policy requires it. */
+  /**
+   * Whether the same test failed before the fix. `false`: it already passed,
+   * so its passing now shows nothing. `null`: it existed and could not be
+   * determined. Absent: there was no such test before.
+   */
   readonly failedBefore?: boolean | null;
 }
 
@@ -59,7 +63,8 @@ type Refuted = Extract<FixClaimCheck, { kind: "refuted" }>;
  *   one, or whose test also passes without the fix, is `test-missing`: no
  *   test that proves the fix exists. `detail` says which.
  * - `unproven`: there is nothing to check it with (the claim names no test,
- *   or nothing is configured to run one). A normal outcome: the finding
+ *   nothing is configured to run one, or the test passed before the fix as
+ *   well). A normal outcome: the finding
  *   stays open for a person and nobody is at fault.
  * - `infra-error`: the host could not tell (a run that says nothing about
  *   the code, a fact it could not determine). Never
@@ -112,13 +117,14 @@ export function judgeFixClaim(
   if (run.kind === "failed") {
     return refuted("test-failed", "The test fails at the claimed commit.");
   }
-  if (policy.requireFailFirst) {
-    if (observed.failedBefore === false) {
-      return refuted("test-missing", "The named test also passes without the fix.");
-    }
-    if (observed.failedBefore !== true) {
-      return unknown("Could not show that the test fails without the fix.");
-    }
+  if (observed.failedBefore === false) {
+    const detail = "The named test also passes without the fix.";
+    return policy.requireFailFirst
+      ? refuted("test-missing", detail)
+      : { kind: "unproven", finding, detail };
+  }
+  if (observed.failedBefore === null || (policy.requireFailFirst && !observed.failedBefore)) {
+    return unknown("Could not show that the test fails without the fix.");
   }
   return {
     kind: "verified",

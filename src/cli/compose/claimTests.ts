@@ -158,6 +158,8 @@ async function readReport(file: string): Promise<string | null> {
  *   pull request's. When the pull request changes any of it, a result other
  *   than a pass says nothing about the claim.
  * - A test that fails on the base too says nothing about the claim either.
+ * - A test that existed before the fix is run there as well: one that passed
+ *   already does not show that anything was fixed.
  * - The command is the operator's. The claim fills placeholders only.
  * - It runs in a clean tree (see `withCleanTree`), with the agents'
  *   environment allowlist and no agent key, under a time limit, and its
@@ -259,7 +261,7 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     const command = tests.find(({ files }) => pathMatcher(files)(claim.test));
     if (command === undefined) {
       log.event("claim.not-run", { reason: "no-command", repo: claim.workspace.repo.slug });
-      return { kind: "not-run" };
+      return { run: { kind: "not-run" } };
     }
     const isHarness = pathMatcher(harnessPaths);
     const at = { ...claim, commit: claim.sha };
@@ -267,23 +269,35 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
       from: claim.base,
       covers: (file: string) => file !== claim.test && isHarness(file),
     };
+    /** Runs the test in the files of `commit`, with the base branch's harness; null without that file. */
+    const runAt = (commit: string): Promise<RunOutcome | null> =>
+      withCleanTree(options, { ...at, commit, overlay }, async (tree) =>
+        (await isFile(path.join(tree.repoDir, ...claim.test.split("/"))))
+          ? runIn(tree, claim, setup, command)
+          : null,
+      );
     let harnessChanged = false;
-    const outcome = await withCleanTree(options, { ...at, overlay }, (tree) => {
+    const run = await withCleanTree(options, { ...at, overlay }, (tree) => {
       harnessChanged = tree.overlaid.length > 0;
       return runIn(tree, claim, setup, command);
     });
-    if (outcome.kind !== "failed" && outcome.kind !== "not-found") return outcome;
-    if (harnessChanged) {
-      return { kind: "infra-error", detail: "the pull request changes what runs its tests" };
+    if (run.kind === "passed") {
+      // The start head first: a test the pull request broke passes on the base and still proves the fix.
+      let failedBefore: boolean | null | undefined;
+      for (const commit of [claim.startHead, claim.base]) {
+        const before = await runAt(commit);
+        if (before?.kind === "passed" || before?.kind === "failed") {
+          return { run, failedBefore: before.kind === "failed" };
+        }
+        if (before?.kind === "infra-error") failedBefore = null;
+      }
+      return failedBefore === undefined ? { run } : { run, failedBefore };
     }
-    if (outcome.kind === "not-found") return outcome;
-    const before = await withCleanTree(options, { ...at, commit: claim.base }, async (tree) =>
-      (await isFile(path.join(tree.repoDir, ...claim.test.split("/"))))
-        ? runIn(tree, claim, setup, command)
-        : null,
-    );
-    return before?.kind === "failed"
-      ? { kind: "infra-error", detail: "the test fails on the base branch too" }
-      : outcome;
+    if (run.kind === "infra-error" || run.kind === "not-run") return { run };
+    const unknown = (detail: string) => ({ run: { kind: "infra-error", detail } }) as const;
+    if (harnessChanged) return unknown("the pull request changes what runs its tests");
+    if (run.kind === "not-found") return { run };
+    const onBase = await runAt(claim.base);
+    return onBase?.kind === "failed" ? unknown("the test fails on the base branch too") : { run };
   };
 }

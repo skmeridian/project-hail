@@ -45,6 +45,8 @@ export interface ClaimedTest {
   readonly sha: string;
   /** The tip of the base branch, read from the remote. */
   readonly base: string;
+  /** The head the fix started from. */
+  readonly startHead: string;
   /** The test's file, a checked repository path. */
   readonly test: string;
   /** The test's name. Untrusted text. */
@@ -59,7 +61,9 @@ export interface ClaimedTest {
  * Runs the test a fix claim names, at the claimed commit, confined like an
  * agent and without credentials.
  */
-export type RunClaimedTest = (claim: ClaimedTest) => Promise<FixClaimObservation["run"]>;
+export type RunClaimedTest = (
+  claim: ClaimedTest,
+) => Promise<Pick<FixClaimObservation, "run" | "failedBefore">>;
 
 /** What {@link createCheckoutPorts} joins. */
 export interface CheckoutPortOptions {
@@ -226,7 +230,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
             ? null
             : await hostGit.hasFile(workspace, sha, test, signal);
         const { runClaimedTest } = options;
-        const run: FixClaimObservation["run"] =
+        const ran: Awaited<ReturnType<RunClaimedTest>> =
           runClaimedTest !== undefined &&
           shaOnBranch &&
           testExists === true &&
@@ -234,10 +238,11 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           testName !== undefined
             ? await runClaimedTest({
                 ...{ workspace, sha, base: tip, test, testName, signal, jobId: request.jobId },
+                startHead: workspace.headSha,
                 ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
               })
-            : { kind: "not-run" };
-        return { shaOnBranch, testExists, run };
+            : { run: { kind: "not-run" } };
+        return { shaOnBranch, testExists, ...ran };
       },
     };
   };

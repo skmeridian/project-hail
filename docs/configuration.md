@@ -729,6 +729,7 @@ checks:
 - The run happens in a clean copy of the claimed commit (files only, without a `.git` directory), after `setup`, from the nearest directory that is a package.
 - Files in `fix.harness_paths` (manifests, runner configuration, task files) are the base branch's version, not the pull request's. When the pull request changes any of them, only a pass counts; anything else is reported as "could not tell".
 - A test that fails is run on the base branch too. When it fails there as well, the result says nothing about the fix.
+- A test that existed before the fix is also run there. When it passed already, the claim is `unproven`: it does not show that anything was fixed. A test the fixer adds is not run against the old code.
 - Each claim is a run of its own, `setup` included, so a slow `setup` is paid once per claim.
 - **This is evidence, not proof.** The test runs the pull request's own code with the account of the worker, without a sandbox, and that code could write a false report. The fixer may also have written the test. What Hail rules out is a claim without a test, a test that was never run, and a fixer that changes how the tests run.
 

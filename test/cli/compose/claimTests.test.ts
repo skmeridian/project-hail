@@ -154,6 +154,20 @@ describe("the claim test runner", () => {
     assert.equal(started.length, 2, "the base was asked as well");
   });
 
+  it("says when the test passed before the fix, and when the pull request had broken it", async () => {
+    const reads = (text: string): string =>
+      suite(`assert.match(readFileSync("src/a.txt", "utf8"), /${text}/u);`);
+    // Any text will do, so it passed at the start head as well.
+    const old = await observe({ "src/b.txt": "x\n" }, { base: { [TEST]: reads("topic") } });
+    assert.deepEqual([old.run.kind, old.failedBefore], ["passed", false]);
+    // Passes on the base, broken by the pull request's own commit, repaired by the fix.
+    const base = { "src/a.txt": "good\n", [TEST]: reads("good") };
+    const repaired = await observe({ "src/a.txt": "good again\n" }, { base });
+    assert.deepEqual([repaired.run.kind, repaired.failedBefore], ["passed", true]);
+    const added = await observe({ "src/a.txt": "new\n", [TEST]: reads("new") });
+    assert.deepEqual([added.run.kind, added.failedBefore], ["passed", undefined]);
+  });
+
   it("does not blame the fixer for a test that fails on the base too", async () => {
     const base = { "src/a.txt": "wrong\n", [TEST]: READS_SOURCE };
     const { run } = await observe({ "src/a.txt": "still wrong\n" }, { base });

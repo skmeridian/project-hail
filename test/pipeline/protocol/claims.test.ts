@@ -120,6 +120,11 @@ describe("judgeFixClaim", () => {
     assert.equal(outcome({}, strict), "verified");
   });
 
+  it("does not take a test that passed before the fix as proof of it", () => {
+    assert.equal(outcome({ failedBefore: false }), "unproven");
+    assert.equal(outcome({ failedBefore: null }), "infra-error");
+  });
+
   it("requires fail-first evidence when policy says so", () => {
     const strict = { requireTest: true, requireFailFirst: true };
     assert.equal(outcome({ failedBefore: true }, strict), "verified");
