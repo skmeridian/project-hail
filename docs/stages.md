@@ -107,4 +107,4 @@ Rounds, budgets, holds and the opt-in limit the fixer in the same way whether or
 - The merge gate and the merge run as library code. The `hail worker` command does not supply what they decide from yet, so a gate step fails with one notice.
 - Hail cannot arm `auto-merge` on any code host yet: people are told that nothing was merged.
 - The fixer gets a failing check's name and link, not its log.
-- A person's review and the text after `bot:fix` do not reach the fixer as work. A person's request for changes blocks the merge with a notice.
+- A person's review and the text after `bot:fix` do not reach the fixer as work. When nothing is open, the command gets an answer that says so. A person's request for changes blocks the merge with a notice.

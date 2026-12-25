@@ -88,6 +88,12 @@ export interface WorkspaceRequest {
    * the forge's pull request ref for a head that lives in a fork.
    */
   readonly headRef?: string | null;
+  /**
+   * When the janitor may remove an ephemeral workspace whatever its owner's
+   * state. Required in effect for an owner without a lease (`thread`,
+   * `host`): nothing else would ever end what a crash left behind.
+   */
+  readonly expiresAt?: Date;
   /** Aborted on shutdown, supersede or lease loss. */
   readonly signal?: AbortSignal;
 }
@@ -276,6 +282,11 @@ export interface PushRequest {
    * was checked out at; set it after `mergeRemoteHead` brought in a newer one.
    */
   readonly expectedRemoteHead?: Sha;
+  /**
+   * Reads the tip of the base branch from the remote. With it, what the run
+   * merged in from the base branch is not judged as the run's own change.
+   */
+  readonly baseTip?: () => Promise<Sha>;
   readonly signal?: AbortSignal;
 }
 
@@ -364,6 +375,17 @@ export interface HostGit {
    * host with a push, also one whose content a later commit removes.
    */
   pendingDiff(workspace: Workspace, signal?: AbortSignal): Promise<string>;
+  /**
+   * The commit a base branch points at, read from the remote now. Its
+   * history is fetched, so it can be compared with; no branch or ref is kept.
+   */
+  baseTip(
+    workspace: Workspace,
+    baseBranch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string>;
+
   /**
    * Whether `sha`, which may be abbreviated and is untrusted, names a commit
    * reachable from `head`. An id that names nothing, or more than one thing, is not.

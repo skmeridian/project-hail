@@ -105,6 +105,8 @@ export interface CheckoutRequest {
   readonly jobId: string;
   readonly profile: CapabilityProfile;
   readonly signal: AbortSignal;
+  /** Called when host work in the checkout, such as a claimed test, shows progress. */
+  readonly onActivity?: () => void;
 }
 
 /**
@@ -143,7 +145,7 @@ export interface StepLedger {
   read(key: StepKey): Promise<number>;
   /**
    * Adds one and returns the new count.
-   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
+   * `writes` is the mode the job is pinned to; the row is live only when that and the mode now are both live.
    */
   spend(key: StepKey, writes?: JobWriteMode): Promise<number>;
   /** The counts of one step for every head of a thread. */

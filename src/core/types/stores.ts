@@ -175,7 +175,7 @@ export type JobWriteMode = "live" | "shadow" | "off";
 export interface AgentRunStore {
   /**
    * Records a run in state `starting`, before anything is spawned.
-   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
+   * `writes` is the mode the job is pinned to; the row is live only when that and the mode now are both live.
    */
   start(run: NewAgentRun, writes?: JobWriteMode): Promise<AgentRunRecord>;
   /** Heartbeats the run and applies progress. @returns false when the run is already finished. */
