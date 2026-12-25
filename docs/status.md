@@ -40,7 +40,7 @@ Rows at each level:
 | Level                      | Rows |
 | -------------------------- | ---- |
 | Live-verified              | 2    |
-| Integration-tested         | 25   |
+| Integration-tested         | 24   |
 | Unit-tested                | 53   |
 | Written from documentation | 44   |
 | Not built / not wired      | 29   |
