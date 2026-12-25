@@ -109,6 +109,12 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
+    {
+      table: "shadow_decision",
+      timeColumn: "decided_at",
+      pullRequest: "must-be-closed",
+      keepDays: days.effect,
+    },
     { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
     {
       table: "conflict_try",

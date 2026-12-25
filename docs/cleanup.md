@@ -128,3 +128,21 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 1. Add the kind to `RESOURCE_KINDS` in `src/core/resources.ts` and to the check constraint in a new migration.
 2. If it is not a path, supply a remover for it (`processRemover` in `src/core/processRemover.ts` is the one for processes, over the process host's inspect, find-by-marker and tree-kill operations). A remover must be idempotent and must verify the thing is really the one that was tracked: a process remover checks the process identity, not only the process id; a branch remover never deletes a branch that an open pull request targets, and declines when it cannot tell.
 3. Create it only through `registerResource` or `withResource`.
+
+## Patches of interrupted runs
+
+When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. Work the host refused is not stored. **Nothing hands a stored patch to a later run.** An operator can look at one:
+
+```bash
+hail patch list                        # newest first; --thread octo-org/widgets#7 for one pull request
+hail patch export <id> --dir ./review  # writes hail-patch-<id>.patch and applies nothing
+```
+
+Both read `HAIL_DATABASE_URL` and change nothing in the database. The export checks the stored digest, names the file after the id and never overwrites a file. It prints the commit the patch was made on; apply it there and nowhere else:
+
+```bash
+git switch --detach <commit>
+git apply --check hail-patch-<id>.patch && git apply hail-patch-<id>.patch
+```
+
+An agent wrote the patch and nobody has reviewed it. The export runs the secret scan of a push over the lines the patch adds and names what it finds, without the value; it writes the file all the same. It reads no configuration, so your allowances and your own `forbidden_files` do not count there, and a scan that finds nothing is no proof. Read it before you apply it, and again before you run anything in that checkout.
