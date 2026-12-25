@@ -7,8 +7,6 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import { decidePush } from "../../security/gate.js";
-import { scanDiff } from "../../security/scan.js";
 import { fixRejectedNotice } from "../notices.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import { decideRetry } from "../stepBudget.js";
@@ -126,7 +124,7 @@ export async function finishInCheckout(
   if (fresh.state !== "open") return replan(null);
   if (fresh.headSha !== headSha) return replan(fresh.headSha);
 
-  const secrets = decidePush(scanDiff(await checkout.pendingDiff(), fix.secretPolicy));
+  const secrets = fix.scanPush(await checkout.pendingDiff());
   if (!secrets.push) {
     keep.work = false; // The commits hold a secret: they are discarded, not stored.
     ctx.log.event("fix.push.refused", { reason: secrets.reason, head: headSha });

@@ -41,6 +41,8 @@ import type {
   RunnerRegistry,
 } from "../../../src/runners/types.js";
 import { EMPTY_ALLOW_LIST } from "../../../src/security/allowList.js";
+import { decidePush } from "../../../src/security/gate.js";
+import { scanDiff } from "../../../src/security/scan.js";
 import { FakeBreakerStore } from "../../fakes/breakerStore.js";
 
 export const REVIEWER_TEMPLATE =
@@ -393,7 +395,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     },
     fixSettings: {
       fix: role("fix", "workspace-write", FIXER_TEMPLATE),
-      secretPolicy: EMPTY_ALLOW_LIST,
+      scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
     },

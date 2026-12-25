@@ -4,7 +4,6 @@
  * that decide what may leave the host.
  */
 import type { ReviewThread } from "../../forge/types.js";
-import type { SecretScanPolicy } from "../../security/scan.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -34,6 +33,21 @@ export type FixPushOutcome =
   | { readonly kind: "head-moved"; readonly remoteHead: string | null }
   | { readonly kind: "unknown" }
   | { readonly kind: "tampered" };
+
+/**
+ * The secret gate's answer. A refusal carries the text of the one notice:
+ * file, line and rule id for each finding, never a value.
+ */
+export type PushScan =
+  | { readonly push: true }
+  | {
+      readonly push: false;
+      /** Stable lowercase code for the notice. */
+      readonly reason: string;
+      readonly what: string;
+      readonly why: string;
+      readonly actions: readonly string[];
+    };
 
 /** What saving an interrupted run's work did. */
 export type PreserveOutcome =
@@ -77,8 +91,14 @@ export interface FixCheckoutPort {
 /** The per-repository settings of the fix step. Read from configuration or the base branch only. */
 export interface FixSettings {
   readonly fix: RoleSettings;
-  /** The secret-scan allow-list, from the base branch: a pull request cannot allow-list itself. */
-  readonly secretPolicy: SecretScanPolicy;
+  /**
+   * The secret gate: scans the diff that is about to be pushed and decides.
+   * Composition builds it from the security module (`scanDiff`, then
+   * `decidePush`) with the allow-list of the BASE branch, so a pull request
+   * cannot allow-list itself. The handler calls it before every push and
+   * pushes only on `push: true`; a throw is a refusal.
+   */
+  scanPush(diff: string): PushScan;
   readonly claimPolicy: FixClaimPolicy;
   /** False for a thread the host must not resolve, such as one an external reviewer opened. */
   mayResolveThread(thread: ReviewThread): boolean;
