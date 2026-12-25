@@ -1,0 +1,1 @@
+Fixed: a job that is running while its repository is renamed or transferred is stopped and queued again under the new name, so nothing it decides or writes is lost or left for another repository; a command that is the first event after a rename finds its pull request.

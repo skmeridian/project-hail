@@ -1,0 +1,1 @@
+Fixed: On Windows a run, or a pass of the janitor, no longer waits for ever when `taskkill` fails, and the janitor no longer reports a process as removed that is still running or that it could not look at: every wait has a limit, and the process keeps its row in the resource ledger until it is known to be gone.

@@ -82,6 +82,7 @@ function toDisposition(
         kind: "fixed",
         sha: item.sha,
         ...(item.test === undefined ? {} : { test: item.test }),
+        ...(item.testName === undefined ? {} : { testName: item.testName }),
       };
     case "declined":
       return {
