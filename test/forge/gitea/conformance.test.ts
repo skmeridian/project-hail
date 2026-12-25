@@ -25,5 +25,6 @@ for (const flavor of ["gitea", "forgejo"] as const) {
     name: `gitea adapter (${flavor})`,
     capabilities: GITEA_CAPABILITIES,
     create: () => subject(flavor),
+    labelProvenance: true,
   });
 }

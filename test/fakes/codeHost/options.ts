@@ -26,6 +26,9 @@ export interface FakeCodeHostOptions {
   readonly capabilities?: Partial<ForgeCapabilities>;
   readonly botLogin?: string;
   readonly operatorLogin?: string;
+  /** Stable account ids of the bot and the operator. Without them the accounts carry none, as before. */
+  readonly botId?: string;
+  readonly operatorId?: string;
   readonly webhookSecret?: string;
   /** Source of timestamps. Without it each stamped event is one second after the previous one. */
   readonly now?: () => Date;

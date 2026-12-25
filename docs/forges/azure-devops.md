@@ -232,7 +232,7 @@ Hail's trust decisions fail closed on these fields, so this section states where
 
 ## Conformance
 
-The shared `CodeHost` conformance suite runs against the adapter over a stub transport (`test/forge/azure-devops/conformance.test.ts`). Two things in the suite do not fit this forge and are adapted in the test, not in the adapter: the suite's two-segment repository slug is translated to a three-segment one, and the suite's request for a unified diff is answered from the file list, standing in for the host-side git diff.
+The shared `CodeHost` conformance suite runs against the adapter over a stub transport (`test/forge/azure-devops/conformance.test.ts`), including its trust-field assertions: an account id on every account, a known edit state on every comment, and the commit and producer of every check result. The suite is told what differs on this forge: the repository slug has three segments, there is no server-side diff (the suite then requires `unsupported`), and nothing says who applied a label (the suite then requires `labelAppliedBy` to be absent).
 
 ## Errors and rate limits
 
