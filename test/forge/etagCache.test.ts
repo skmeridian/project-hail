@@ -35,6 +35,25 @@ describe("MemoryEtagCache", () => {
   });
 });
 
+describe("MemoryEtagCache size", () => {
+  it("keeps a page of 100 pull requests, which is about 2 million characters", () => {
+    const cache = new MemoryEtagCache();
+    cache.set("page", entry("x".repeat(2_400_000)));
+    assert.notEqual(cache.get("page"), undefined);
+  });
+
+  it("drops the oldest entries when the total is over its limit", () => {
+    const cache = new MemoryEtagCache({ maxTotalBytes: 6 });
+    cache.set("a", entry("aaa"));
+    cache.set("a", entry("aaa"));
+    cache.set("b", entry("bbb"));
+    assert.equal(cache.size, 2);
+    cache.set("c", entry("ccc"));
+    assert.equal(cache.get("a"), undefined);
+    assert.equal(cache.size, 2);
+  });
+});
+
 describe("etagCacheKey", () => {
   it("differs whenever identity, credential scope, media type or URL differs", () => {
     const base = {
