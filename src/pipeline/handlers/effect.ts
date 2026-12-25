@@ -63,7 +63,7 @@ export type EffectResult<T> =
 export async function effect<T>(
   deps: HandlerDeps,
   ctx: Pick<HandlerContext, "lease">,
-  target: { readonly host: CodeHost; readonly repo: RepoRef; readonly epoch: number | null },
+  target: { readonly host: CodeHost; readonly repo: RepoRef; readonly epoch: number },
   key: EffectKey,
   fn: () => Promise<T>,
   probe?: () => Promise<EffectProbe<T>>,
