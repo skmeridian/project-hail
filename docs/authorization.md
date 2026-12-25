@@ -85,10 +85,12 @@ An override that names an unknown action or role, sets a minimum of `none`, or l
 On a public repository anybody can approve a pull request, a second account of its author included. So an approving review on the code host meets a rule that asks for a human approval only when all of these hold:
 
 - The account may `approve-merge`, by the table above. Hail reads its role by account id, from the same sources as for a command.
-- It is not the author, not a bot and not Hail itself.
+- It is not the author, not a bot and not Hail itself. Hail's own account (`bot_id`) and the other bots (`foreign_bots`) are known by account id. A matching login leaves an account out too, but another login never makes one count.
 - The review is for exactly the current commit.
 
 This is one check for `human-approvals`, `dependency-added-needs-approval` and risky changes that need an approval. Roles are read once per account and job, and only when something configured can ask for an approval and somebody approved the current commit. The merge is a job of its own, so it reads them again.
+
+Hail cannot recognise an account of its own that you did not list. If it also posts or approves as a second account, a person's for example, put that account's id on `foreign_bots`.
 
 A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
 

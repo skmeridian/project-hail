@@ -19,6 +19,17 @@ export interface RuleCommit {
 }
 
 /**
+ * Hail's own accounts and the other bots the operator listed: none of them is
+ * a person, so none of their approvals counts.
+ */
+export interface BotAccounts {
+  /** Stable account ids, which decide. Without any, Hail cannot tell its own approval from a person's. */
+  readonly ids: readonly string[];
+  /** Logins, as a further reason to leave an account out. Never a reason to count one. */
+  readonly logins: readonly string[];
+}
+
+/**
  * What a rule is evaluated over. Only the facts the rule declares in `needs`
  * are present; reading any other throws, so a rule cannot quietly judge data
  * that was never read. Every text field is untrusted data.
@@ -31,8 +42,8 @@ export interface RuleContext {
   readonly approverRoles: readonly ApproverRole[];
   readonly files: readonly ChangedFile[];
   readonly commits: readonly RuleCommit[];
-  /** Logins of Hail's own accounts, for forges that do not flag bots. Always present. */
-  readonly botLogins: readonly string[];
+  /** Accounts that are not people. Always present. */
+  readonly bots: BotAccounts;
 }
 
 /** One way a pull request does not meet a rule. */

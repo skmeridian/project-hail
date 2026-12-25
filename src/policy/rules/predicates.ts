@@ -12,7 +12,7 @@ import { evaluateRule, RULE_CATALOGUE } from "./catalogue.js";
 import type { RuleFactValues } from "./catalogue.js";
 import { isRuleId, RULE_IDS, RULE_MODES } from "./params.js";
 import type { RuleId, RuleMode } from "./params.js";
-import type { RuleCommit, RuleDefinition, RuleFinding, RuleNeed } from "./types.js";
+import type { BotAccounts, RuleCommit, RuleDefinition, RuleFinding, RuleNeed } from "./types.js";
 import { waiverApplies } from "./waiver.js";
 import type { RuleWaiver } from "./waiver.js";
 
@@ -35,8 +35,8 @@ export interface RuleFacts {
   readonly commits: Readable<readonly RuleCommit[]>;
   /** Waivers in force for this pull request. Unreadable: no rule counts as waived. */
   readonly waivers: Readable<readonly RuleWaiver[]>;
-  /** Logins of Hail's own accounts, for forges that do not flag bots. */
-  readonly botLogins: readonly string[];
+  /** Hail's own accounts and other bots, whose approvals never count. */
+  readonly bots: BotAccounts;
 }
 
 /** Thrown for a `rules:` map that names an unknown rule, mode or parameter. Configuration loading refuses the same things first. */
@@ -124,7 +124,7 @@ function judge(
   }
   const stale = facts.head !== head;
   const values: { -readonly [Key in keyof RuleFactValues]: RuleFactValues[Key] } = {
-    botLogins: facts.botLogins,
+    bots: facts.bots,
   };
   const sources: Readonly<Record<RuleNeed, Readable<unknown>>> = {
     pr,

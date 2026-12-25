@@ -1,6 +1,7 @@
 import { sameAccount } from "../../forge/types.js";
 import type { ApprovalRecord, ApprovalSummary, PullRequest } from "../../forge/types.js";
 import type { ApproverRole } from "../../pipeline/types.js";
+import type { BotAccounts } from "./types.js";
 
 /** Longest pull request text a rule inspects. Beyond it the text is cut, so matching time is bounded. */
 export const MAX_RULE_TEXT = 65_536;
@@ -50,17 +51,21 @@ export interface HeadApprovals {
  *
  * Invariants: anybody can approve on a public repository, so an approval
  * counts only when the host read, by account id, that the account may
- * (`roles`). One by the author, by a bot, by one of `botLogins`, by an account
- * without an id, of another commit, or one the forge ties to no commit counts
- * for nothing. A role that was not read is never a yes: it is `unread`.
+ * (`roles`). One by the author, by an account the forge marks as a bot, by one
+ * of `bots`, by an account without an id, of another commit, or one the forge
+ * ties to no commit counts for nothing. A bot is known by its id; a matching
+ * login is a further reason to leave an account out, and another login never a
+ * reason to count one. A role that was not read is never a yes: it is
+ * `unread`, and so is every approval when no id of Hail's own is known.
  */
 export function humanApprovalsAtHead(
   pr: PullRequest,
   approval: ApprovalSummary,
   roles: readonly ApproverRole[],
-  botLogins: readonly string[],
+  bots: BotAccounts,
 ): HeadApprovals {
-  const bots = new Set(botLogins.map((login) => login.toLowerCase()));
+  const botIds = new Set(bots.ids.filter((id) => id !== ""));
+  const botLogins = new Set(bots.logins.map((login) => login.toLowerCase()));
   // Each person's latest review decides: a later "changes requested" withdraws an approval.
   const latest = new Map<string, ApprovalRecord>();
   for (const record of approval.approvers) {
@@ -73,11 +78,12 @@ export function humanApprovalsAtHead(
   let unread = 0;
   for (const [id, { approver, state, commit }] of latest) {
     if (state !== "approved" || commit !== pr.headSha) continue;
-    if (approver.isBot === true || bots.has(approver.login.toLowerCase())) continue;
+    if (approver.isBot === true || botIds.has(id)) continue;
+    if (botLogins.has(approver.login.toLowerCase())) continue;
     if (sameAccount(approver, pr.author)) continue;
     const may = roles.find(({ accountId }) => accountId === id)?.mayApprove ?? "unread";
-    if (may === "yes") count += 1;
-    else if (may === "unread") unread += 1;
+    if (may === "yes" && botIds.size > 0) count += 1;
+    else if (may !== "no") unread += 1;
   }
   return { count, unread };
 }
