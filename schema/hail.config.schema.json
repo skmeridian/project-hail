@@ -290,7 +290,7 @@
           "type": "object",
           "properties": {
             "max_file_size": { "default": "20MB", "$ref": "#/$defs/__schema33" },
-            "max_age": { "default": "14d", "$ref": "#/$defs/__schema3" },
+            "max_age": { "default": "3d", "$ref": "#/$defs/__schema3" },
             "max_total_size": { "default": "1GB", "$ref": "#/$defs/__schema33" }
           },
           "additionalProperties": false
