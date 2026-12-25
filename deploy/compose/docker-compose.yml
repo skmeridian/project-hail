@@ -78,6 +78,9 @@ services:
   worker-agent:
     <<: *hail
     command: ["worker", "--loop", "--capabilities", "agent"]
+    # Its volume outlives the container, so its name must too (docs/deployment.md, "A host name
+    # that stays"). Do not scale this service: each copy needs a name and a volume of its own.
+    hostname: hail-worker-agent
     tmpfs:
       - /tmp
     volumes:
