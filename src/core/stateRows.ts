@@ -100,7 +100,13 @@ export async function rekeyState(tx: Queryable, from: string, to: string): Promi
     keys,
   );
   for (const table of [
-    ...["opt_in", "command_consent", "limit_grant", "verdict", "agent_run", "shadow_commit"],
+    "opt_in",
+    "command_consent",
+    "limit_grant",
+    "verdict",
+    "agent_run",
+    "conflict_try",
+    "shadow_commit",
   ]) {
     await tx.query(`UPDATE ${table} SET thread_key = $2 WHERE thread_key = $1`, keys);
   }

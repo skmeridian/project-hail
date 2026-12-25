@@ -30,6 +30,7 @@ import { PgShadowCommitStore } from "../../src/core/shadowCommits.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
+  PgConflictTries,
   PgLimitGrantStore,
   PgOptInStore,
   PgStepLedger,
@@ -58,6 +59,7 @@ const TABLES = [
   "verdict",
   "step_budget",
   "shadow_commit",
+  "conflict_try",
   "scan_result",
   "usage_ledger",
 ] as const;
@@ -101,6 +103,7 @@ function stores(fence: WriteFence) {
     limitGrants: new PgLimitGrantStore(strict, state),
     commandConsent: new PgCommandConsentStore(strict, state),
     steps: new PgStepLedger(strict, state),
+    conflicts: new PgConflictTries(strict, state),
     threads: new PgThreadStore(strict, { fence }),
     waits: new PgWaitStore(strict, { fence }),
     effects: new PgEffectLedger(strict, { fence }),
@@ -127,6 +130,13 @@ interface Case {
   readonly write: (s: Stores) => Promise<unknown>;
 }
 
+const MERGED = { threadKey: KEY, headSha: HEAD, baseSha: "b1" } as const;
+const tried = (s: Stores): Promise<unknown> =>
+  s.conflicts.started({
+    ...MERGED,
+    files: [{ path: "a.ts" }],
+    conflictTry: { ordinal: 1, extension: null },
+  });
 const thread = (s: Stores): Promise<unknown> => s.threads.ensure(KEY, "octo-org/widgets", 1);
 const parked = (s: Stores): Promise<unknown> =>
   s.waits.wait(KEY, HEAD, "checks-pending", ["checks"], undefined, RESUME);
@@ -273,6 +283,15 @@ const CASES: Readonly<Record<string, Case>> = {
         },
         PAST,
       ),
+  },
+  "conflicts.started": { write: tried },
+  "conflicts.settled": {
+    seed: tried,
+    write: (s) => s.conflicts.settled({ ...MERGED, madeHead: "m1" }),
+  },
+  "conflicts.returned": {
+    seed: tried,
+    write: (s) => s.conflicts.returned({ ...MERGED, conflictTry: { ordinal: 1, extension: null } }),
   },
   "artifacts.take": { seed: saved, write: (s) => s.artifacts.take("w1", "run-2", new Date()) },
 };
@@ -641,6 +660,7 @@ describe("a repository takes the name of a renamed one", () => {
     await spent(db());
     await db().commandConsent.markStale(KEY);
     await db().steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" });
+    await tried(db());
     await db().verdicts.record({
       ...{ threadKey: KEY, headSha: HEAD, source: "internal", verdict: "pass" },
       ...{ cycle: 1, detail: {} },
@@ -657,7 +677,7 @@ describe("a repository takes the name of a renamed one", () => {
     };
     await ledger(KEY, "octo-org/widgets");
     const all = await parkedUnder(KEY);
-    assert.equal(all.length, 9, all.join(", "));
+    assert.equal(all.length, 10, all.join(", "));
 
     const other = await see(KEY, "202");
     assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);
