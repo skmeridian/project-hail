@@ -153,7 +153,7 @@ A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one c
 | `webhook.secret`       | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                            |
 | `polling.enabled`      | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                             |
 | `polling.interval`     | `2m`    | How often to poll.                                                                                                                                                                                                                                                                     |
-| `polling.lookback`     | `1h`    | How far back each poll looks.                                                                                                                                                                                                                                                          |
+| `polling.lookback`     | `1h`    | Not read: every poll lists every open pull request, whatever its age.                                                                                                                                                                                                                  |
 | `pacing.write_spacing` | `1s`    | Minimum gap between two writes to the forge.                                                                                                                                                                                                                                           |
 | `pacing.min_remaining` | `100`   | Below this many remaining rate-limit calls, optional reads are postponed.                                                                                                                                                                                                              |
 
@@ -338,18 +338,18 @@ How long finished rows are kept in the database. All are durations.
 
 ## `jobs`
 
-| Key                 | Default | Meaning                                                                                                                                                     |
-| ------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                       |
-| `max_agent_jobs`    | `8`     | Agent jobs all workers together run at a time, over all repositories. Adding a worker does not raise it.                                                    |
-| `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                       |
-| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory). |
-| `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back.                                                                                                |
-| `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                          |
-| `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                      |
-| `max_deferrals`     | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                           |
-| `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                             |
-| `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                    |
+| Key                 | Default | Meaning                                                                                                                                                         |
+| ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                           |
+| `max_agent_jobs`    | `8`     | Agent jobs all workers together run at a time, over all repositories. Adding a worker does not raise it.                                                        |
+| `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                           |
+| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).     |
+| `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long. |
+| `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                              |
+| `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                          |
+| `max_deferrals`     | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                               |
+| `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                                 |
+| `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                        |
 
 ## `reconcile`
 

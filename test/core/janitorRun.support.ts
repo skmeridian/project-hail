@@ -2,7 +2,7 @@
 import * as fs from "node:fs/promises";
 import path from "node:path";
 
-import type { JanitorDeps, LeaseReader } from "../../src/core/janitorRun.js";
+import type { JanitorDeps, LeaseReader, LostRunMarker } from "../../src/core/janitorRun.js";
 import { ensureManagedRoot } from "../../src/core/janitorScan.js";
 import type { JanitorPolicy } from "../../src/core/janitorTypes.js";
 import { DEFAULT_JANITOR_POLICY } from "../../src/core/janitorTypes.js";
@@ -38,6 +38,22 @@ export class FakeLeases implements LeaseReader {
   }
 }
 
+/** Runs a test declares abandoned; ending one takes its lease away. */
+export class FakeRuns implements LostRunMarker {
+  readonly abandoned = new Set<string>();
+  failing = false;
+  readonly asked: number[] = [];
+  constructor(private readonly leases: FakeLeases) {}
+  markLost(staleSeconds: number): Promise<readonly string[]> {
+    this.asked.push(staleSeconds);
+    if (this.failing) return Promise.reject(new Error("run table unreachable"));
+    const ended = [...this.abandoned];
+    this.abandoned.clear();
+    for (const id of ended) this.leases.live.delete(ownerKey({ kind: "run", id }));
+    return Promise.resolve(ended);
+  }
+}
+
 /** Everything one executor test needs. */
 export interface World {
   readonly base: string;
@@ -46,6 +62,7 @@ export interface World {
   readonly transcripts: string;
   readonly store: MemoryResourceStore;
   readonly leases: FakeLeases;
+  readonly runs: FakeRuns;
   readonly events: Logged[];
   /** Moves the janitor's and the ledger's clock forward. */
   advance(ms: number): void;
@@ -70,6 +87,7 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
   const now = (): Date => new Date(Date.now() + skew);
   const store = new MemoryResourceStore(now);
   const leases = new FakeLeases();
+  const runs = new FakeRuns(leases);
   const events: Logged[] = [];
   return {
     base,
@@ -78,6 +96,7 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
     transcripts,
     store,
     leases,
+    runs,
     events,
     advance: (ms) => {
       skew += ms;
@@ -85,6 +104,7 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
     deps: (overrides = {}) => ({
       store,
       leases,
+      runs,
       host: HOST,
       roots: [
         { role: "work", path: work },

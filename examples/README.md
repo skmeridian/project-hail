@@ -2,11 +2,17 @@
 
 Example configurations for Project Hail (HAIL: Human AI Loop).
 
-| File                                   | Shows                                                                                                                                                             |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`minimal.yaml`](minimal.yaml)         | The smallest useful configuration: one forge, one agent, one repository, every default.                                                                           |
-| [`full.yaml`](full.yaml)               | Two forges, two rotating CLI agents and a local model, an external reviewer, budgets and the exhaustion policy, the security gate, checks, merge windows.         |
-| [`open-models.yaml`](open-models.yaml) | Review and fix on models called directly over an API, with no agent CLI: two local and two hosted endpoints. See [`docs/open-models.md`](../docs/open-models.md). |
+| File                                               | Shows                                                                                                                                                             |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`minimal.yaml`](minimal.yaml)                     | The smallest useful configuration: one forge, one agent, one repository, every default.                                                                           |
+| [`full.yaml`](full.yaml)                           | Two forges, two rotating CLI agents and a local model, an external reviewer, budgets and the exhaustion policy, the security gate, checks, merge windows.         |
+| [`open-models.yaml`](open-models.yaml)             | Review and fix on models called directly over an API, with no agent CLI: two local and two hosted endpoints. See [`docs/open-models.md`](../docs/open-models.md). |
+| [`single-developer.yaml`](single-developer.yaml)   | One developer, one machine: polling, internal review only, a person merges.                                                                                       |
+| [`small-team.yaml`](small-team.yaml)               | A small team: two agents that stand in for each other, an external reviewer that only advises, a person merges.                                                   |
+| [`busy-repository.yaml`](busy-repository.yaml)     | One repository with many pull requests: merge queue, regenerated lockfiles, both reviews required.                                                                |
+| [`many-repositories.yaml`](many-repositories.yaml) | One installation, many repositories: shared defaults, small overrides, a daily budget for each repository.                                                        |
+
+The last four are starting points for a situation; [`docs/recommendations.md`](../docs/recommendations.md) says which to pick and why.
 
 Other examples:
 
