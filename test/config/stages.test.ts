@@ -31,7 +31,8 @@ function config(internal: Stage, external: Stage, fixer: boolean, mode: string):
     defaults: {
       trust: (base["defaults"] as Raw)["trust"],
       roles: { ...(internal === "off" ? {} : { review: role }), ...(fixer ? { fix: role } : {}) },
-      review: { internal, external },
+      // One agent holds both roles here, which `require`, the default, warns about.
+      review: { internal, external, distinct_from_fixer: "prefer" },
       ...(chained ? { external_review: { reviewers: ["second"] } } : {}),
       fix: { enabled: fixer },
       merge: { mode },
