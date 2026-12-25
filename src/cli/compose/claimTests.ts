@@ -96,8 +96,8 @@ export interface ClaimTestOptions {
   readonly identity: CommitIdentity;
   readonly log: Logger;
   settingsFor(repo: RepoRef): ClaimSettings;
-  /** Default: `process.platform`. */
-  readonly platform?: NodeJS.Platform;
+  /** The platform the commands run on. */
+  readonly platform: NodeJS.Platform;
 }
 
 /** The test's own name, without the groups a runner prints before it. */
@@ -182,8 +182,7 @@ async function readReport(file: string): Promise<string | null> {
  * worker, so a pass is evidence and not proof.
  */
 export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest {
-  const { log } = options;
-  const platform = options.platform ?? process.platform;
+  const { log, platform } = options;
 
   /** Runs one command to its end. True or false: it finished, with that success. Null: it did not. */
   const runOne = (

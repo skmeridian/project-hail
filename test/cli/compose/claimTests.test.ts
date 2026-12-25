@@ -110,7 +110,12 @@ describe("the claim test runner", () => {
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED, WIDGET: PLANTED },
       pushPolicyFor: () => TEST_POLICY,
       maxPatchBytes: 100_000,
-      claimTests: { processHost, tracker, settingsFor: () => options.settings ?? SETTINGS },
+      claimTests: {
+        processHost,
+        tracker,
+        platform: process.platform,
+        settingsFor: () => options.settings ?? SETTINGS,
+      },
     });
     const branch = `topic-${String((branchNo += 1))}`;
     const baseBranch = `${branch}-base`;

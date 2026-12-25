@@ -298,7 +298,7 @@ export interface ComposeCheckoutsInput {
    */
   readonly claimTests?: Pick<
     ClaimTestOptions,
-    "processHost" | "tracker" | "inspect" | "settingsFor"
+    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
   >;
   /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;
