@@ -38,7 +38,7 @@ The router and the gate run on workers without git, so they ask with `planning: 
 
 The job that calls a model asks again without `planning`, before the model starts. It uses the stored size or measures in a checkout, stores the result, and is refused there when the change is too large. "Unmeasured means no model call" holds at that place.
 
-`run.external-review` asks a reviewer without having a checkout. It uses the size that the internal review of the same head stored, also when the base branch has moved since. Without one, on a worker that cannot measure, it throws.
+`run.external-review` asks a reviewer without having a checkout. It uses the size that the internal review of the same head stored, also when the base branch has moved since. Where the internal review is off, `run.measure` (`handlers/externalLimit.ts`) comes first: `firstStage` and the gate plan it, unless the governor's answer says that the size is stored (no `unmeasured`).
 
 ## An unmeasured change
 

@@ -14,6 +14,7 @@ import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
 import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP } from "./roundSteps.js";
+import { NOT_MEASURED_YET } from "./sizeTypes.js";
 import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
@@ -271,6 +272,8 @@ export function storeGovernor(
       const { limit, reached } = decision;
       deps.log.event("limit.reached", { threadKey, step, action: decision.kind, limit, reached });
     }
-    return toLoopVerdict(decision, now, limits.parkTimeoutMs);
+    const verdict = toLoopVerdict(decision, now, limits.parkTimeoutMs);
+    if (verdict.action !== "continue" || size !== NOT_MEASURED_YET) return verdict;
+    return { ...verdict, unmeasured: true };
   };
 }

@@ -73,6 +73,8 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
+      /** To a planning question only: no size is stored for this head and base tip yet. */
+      readonly unmeasured?: true;
     }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {

@@ -103,7 +103,7 @@ Nothing else counts: not the time in the queue, behind a limit on parallel jobs 
 
 Measuring needs a checkout, and planning the next step does not. So the size is measured by the job that runs a review or a fix, before it starts a model, and stored for that commit and that state of the base branch. The jobs that only plan use the stored size. When there is none yet they plan the step, and a change that is too large is refused by the job itself: no model has been called by then.
 
-A request to an external reviewer uses the size stored by the internal review of the same commit. If the internal review is switched off, a worker that has git and a workspace must handle `run.external-review`; elsewhere the request is retried and then ends with a failure notice.
+A request to an external reviewer uses the size stored by the internal review of the same commit. If the internal review is switched off, Hail measures the change in a step of its own first (`run.measure`), unless the size is already stored for this commit and base state. That step runs no model, but it needs `git` and a workspace. **So a repository with only an external review needs one worker with `git`** (`--capabilities agent`); with short workers alone the step waits in the queue and no reviewer is asked.
 
 ## When a change cannot be measured
 

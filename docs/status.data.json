@@ -933,6 +933,15 @@
           "covers": ["job:run.external-review"]
         },
         {
+          "item": "Measuring before an external review",
+          "level": "unit",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": ["test/pipeline/handlers/measure.test.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor.",
+          "covers": ["job:run.measure"]
+        },
+        {
           "item": "Merge gate and merge handler",
           "level": "unit",
           "wired": "no",
