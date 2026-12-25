@@ -217,11 +217,11 @@ Keys for every type:
 
 Hail's own limits. Reaching one never passes silently: what happens next is decided by `exhaustion`.
 
-| Key                        | Default | Meaning                                                                                                                                                    |
-| -------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `soft_ratio`               | `0.8`   | The fraction of a limit at which one warning is issued.                                                                                                    |
-| `limits`                   | `[]`    | The list of limits.                                                                                                                                        |
-| `unpriced_reservation_usd` | `5`     | The cost, in US dollars, reserved for a run that has no price estimate (an unpriced model). Without it such a run would hold nothing against a cost limit. |
+| Key                        | Default | Meaning                                                                                                                                                                                                                                               |
+| -------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `soft_ratio`               | `0.8`   | The fraction of a limit at which one warning is issued.                                                                                                                                                                                               |
+| `limits`                   | `[]`    | The list of limits.                                                                                                                                                                                                                                   |
+| `unpriced_reservation_usd` | `5`     | The cost, in US dollars, reserved for a run that has no price estimate (an unpriced model). Without it such a run would hold nothing against a cost limit. It is also the cost such a run settles at, marked estimated, when its runner reports none. |
 
 Each entry of `limits`:
 

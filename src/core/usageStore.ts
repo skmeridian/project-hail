@@ -4,7 +4,9 @@
  * Invariants protected here: a run is recorded once however often its job is
  * delivered (`reserve` is an insert that does nothing on conflict); a row is
  * settled once, from `reserved` or `expired`; a reservation counts as spend
- * (tokens and cost) until settled, and still counts after it expires.
+ * (tokens and cost) until settled, and still counts after it expires; a run
+ * that reports no cost settles at the cost it held, marked estimated, never
+ * at zero dollars.
  * Every statement is a single idempotent statement, so a replay after a lost
  * connection cannot double-count.
  */
@@ -157,9 +159,11 @@ export function createUsageLedger(db: Queryable): UsageLedger {
                 input_tokens = $2,
                 output_tokens = $3,
                 cached_input_tokens = $4,
-                cost_usd = $5,
+                -- Mirrors settledCost(): reported, else held, else the unpriced ceiling.
+                cost_usd = COALESCE($5::numeric, cost_usd, $10::numeric),
                 duration_ms = $6,
-                estimated = $7,
+                estimated = $7 OR ($5::numeric IS NULL
+                                   AND COALESCE(cost_usd, $10::numeric) IS NOT NULL),
                 model = COALESCE($8, model),
                 settled_at = $9
           WHERE run_id = $1 AND state IN ('reserved', 'expired')`,
@@ -173,6 +177,7 @@ export function createUsageLedger(db: Queryable): UsageLedger {
           s.usage.estimated,
           s.model,
           settledAt,
+          reservedCost(s.unpricedCostUsd),
         ],
       );
       return result.rowCount === 1;
@@ -180,7 +185,7 @@ export function createUsageLedger(db: Queryable): UsageLedger {
 
     async release(runId: string): Promise<boolean> {
       const result = await db.query(
-        `DELETE FROM usage_ledger WHERE run_id = $1 AND state = 'reserved'`,
+        `DELETE FROM usage_ledger WHERE run_id = $1 AND state IN ('reserved', 'expired')`,
         [runId],
       );
       return result.rowCount === 1;
