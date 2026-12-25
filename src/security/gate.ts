@@ -1,3 +1,4 @@
+import { redact } from "../util/redact.js";
 import type { RiskyChange } from "./riskyChanges.js";
 import type { SecretFinding, SecretScanResult } from "./scan.js";
 import { describeFinding } from "./scan.js";
@@ -185,7 +186,8 @@ export function safePath(path: string): string {
 }
 
 function safeLine(finding: Omit<SecretFinding, "origin">): string {
-  return describeFinding({ ...finding, path: safePath(finding.path) });
+  // A name is text from the change, and could itself be shaped like a secret.
+  return describeFinding({ ...finding, path: safePath(redact(finding.path)) });
 }
 
 const MAX_LISTED = 20;
@@ -224,7 +226,7 @@ export function decidePush(scan: SecretScanResult): PushDecision {
       why: "The secret scan could not read all of the change, so nothing shows that it holds no secret.",
       actions: [
         "Nothing was pushed.",
-        "Look for a very large or binary file in the change, and make the fix by hand if it is needed.",
+        "Look for a very large or binary file or a commit message of more than 64 KB in the change, and make the fix by hand if it is needed.",
       ],
     };
   }

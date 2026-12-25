@@ -44,7 +44,7 @@
 | `hostGit.ts`          | `GitHost`: adopting agent commits, base merge, merge prediction, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
 | `treeMerge.ts`        | `mergeTrees`: two commits merged without a working tree; moving the working tree to the result                                                         |
 | `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                                   |
-| `history.ts`          | `readHistory`: what each commit of a range adds, commit by commit, as text                                                                             |
+| `history.ts`          | `readHistory`: each commit object of a range (message, names, headers) and what each commit adds, as text                                              |
 | `scanTrees.ts`        | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                                   |
 | `scanBase.ts`         | `sameScanInput`: whether a scan against a moved base would be given nothing new, so that a clean result can be kept                                    |
 | `inspect.ts`          | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                                    |
