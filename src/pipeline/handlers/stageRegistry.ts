@@ -4,6 +4,7 @@ import { externalReviewHandler } from "./externalReview.js";
 import type { HandlerFactory } from "./registry.js";
 import { gateHandler } from "./gate.js";
 import type { GateDeps } from "./gateFacts.js";
+import { mergeHandler } from "./merge.js";
 
 /**
  * The factories of the stage handlers, for `registerHandlers(deps, factories)`.
@@ -15,6 +16,6 @@ import type { GateDeps } from "./gateFacts.js";
 export function stageFactories(deps: GateDeps): Partial<Record<JobKind, HandlerFactory>> {
   return {
     "run.external-review": () => externalReviewHandler(deps),
-    "run.merge": () => gateHandler(deps),
+    "run.merge": () => gateHandler(deps, mergeHandler(deps)),
   };
 }

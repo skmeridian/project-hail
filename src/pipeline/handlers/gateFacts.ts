@@ -84,6 +84,8 @@ export interface GateFactSources {
   ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
   /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
+  /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
+  titleTrusted?(pr: PullRequest): Promise<boolean>;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
 }
