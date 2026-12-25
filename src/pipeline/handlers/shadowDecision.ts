@@ -25,11 +25,13 @@ export interface DecisionTarget {
   readonly threadKey: string;
   /** The head on the code host. */
   readonly head: string;
+  /** The commit that is judged, when it is not the head: a stored fix built on it. */
+  readonly commit?: string;
 }
 
 /** A decision without what {@link recordDecision} knows by itself. */
 export type Judgement = Pick<ShadowDecision, "outcome"> &
-  Partial<Omit<ShadowDecision, "threadKey" | "headSha" | "outcome" | "notice">> & {
+  Partial<Omit<ShadowDecision, "threadKey" | "headSha" | "commitSha" | "outcome" | "notice">> & {
     readonly notice?: Notice | null;
   };
 
@@ -122,7 +124,7 @@ export async function recordDecision(at: DecisionTarget, judged: Judgement): Pro
   const { deps, ctx, scope, threadKey, head } = at;
   if (writeModeOf(scope.host, scope.repo) !== "shadow") return;
   const decision: ShadowDecision = {
-    ...{ threadKey, headSha: head, commitSha: judged.commitSha ?? head },
+    ...{ threadKey, headSha: head, commitSha: at.commit ?? head },
     outcome: judged.outcome,
     because: judged.because ?? [],
     onlyIf: withReviewers(at, judged.onlyIf ?? []),
@@ -200,7 +202,7 @@ export async function recordStop(at: DecisionTarget, notice: Notice): Promise<vo
   const explained =
     outcome === "undecided" && known?.outcome === "undecided" && known.notice === null;
   await recordDecision(
-    { ...at, head },
+    { ...at, head, ...(known === null ? {} : { commit: known.commitSha }) },
     {
       outcome,
       because: explained ? known.because : [{ condition: notice.step ?? "stop", reason }],

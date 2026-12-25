@@ -26,6 +26,21 @@ These rules make the roles separable:
 | `--mode once`  | Claim one job, run it, exit                          | A container or function started per job            |
 | `--mode drain` | Run until the queue has nothing claimable, then exit | Cron, scheduled container jobs, serverless workers |
 
+### Scheduled work: `hail tick`
+
+`hail tick [--config <file>] [--schema <name>]` runs the scheduled work once and exits. **An installation with a running worker does not need it:** every worker does the work that is due by itself. A worker in loop mode asks the database every minute; one in once or drain mode asks after its last job and spends at most about a minute on it. The database hands each piece of work to one worker (`scheduled_task`), so more workers do not repeat it. A timer is useful where no worker runs for a long time. The work, in this order:
+
+1. **Polling** (`ingest.poll`), only when a forge has `polling.enabled`: the same pass as `hail poll --once`. A worker does it every `polling.interval` (the shortest, when several forges are polled).
+2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. Every running worker does this on its own, more often.
+3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged. A worker does it every hour.
+4. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
+
+It needs `HAIL_DATABASE_URL`, the configuration and the code-host credentials, and it never writes to the code host. It may run late, twice or on several hosts at once: every task is idempotent and the database settles who gets which row. A task that fails does not stop the others.
+
+Exit codes: 0 when every task did its work, 1 when one failed or the command could not start. A worker's own exit code does not depend on this work. `hail tick` does everything whether or not it is due, and tells the workers so. The log says what was done: `tick.done`, `tick.failed` and `tick.skipped` for each task, `retention.table` for each table.
+
+It does not clean the disk. Of the events that were lost while webhooks are in use it finds only closings.
+
 ### Worker capabilities: which jobs run where
 
 ### What the worker can do today
@@ -44,7 +59,7 @@ What it is not yet:
 - **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
 - **Reviews and fixes run in shadow mode only.** A fix job in a repository in another mode stops before any agent runs, with one notice (`fix-live-unsupported`). A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
 - **The object cache is not cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry, but no janitor runs in this build, so neither the expiry nor `workspace.cache.max_size` is enforced. Set `workspace.cache.enabled: false` to keep none.
-- **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick`, `hail gc` and `hail serve` do not exist.
+- **No metrics export and no cleaning of the disk.** Metrics are recorded in memory; `hail gc` and `hail serve` do not exist.
 - A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 
@@ -152,7 +167,7 @@ Things this topology leaves to you: network reachability from the function to Po
 
 ### Installations without inbound webhooks
 
-Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and run `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container); it makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It also puts jobs whose worker went silent for `jobs.lease` back in the queue, as every running worker does. It exits 1 when a repository could not be read. `polling.interval` and `polling.lookback` are not used by it: the timer sets the interval, and the stored cursor says how far back to look. It has not been run against github.com.
+Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and a running worker polls every `polling.interval`. Without one, run `hail tick` or `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container). `hail poll --once` makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It also puts jobs whose worker went silent for `jobs.lease` back in the queue, as every running worker does. It exits 1 when a repository could not be read. `polling.interval` is not used by it, because the timer sets the interval. Nothing uses `polling.lookback`: the stored cursor says how far back to look. It has not been run against github.com.
 
 ## Configuration without a file
 

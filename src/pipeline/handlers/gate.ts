@@ -24,6 +24,7 @@ import {
   UndecidedError,
 } from "./shadowDecision.js";
 import type { DecisionTarget } from "./shadowDecision.js";
+import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
 import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
@@ -39,7 +40,8 @@ const EVENT = "gate.skipped";
 /** How soon a `wait` is looked at again. */
 const WAIT_RETRY_MS = 5 * 60_000;
 /**
- * How soon a parked gate looks again by itself. Events wake it at once; this
+ * How soon a parked gate looks again by itself, and an external review that
+ * waits for an answer polling does not report. Events wake them at once; this
  * look is for events that got lost and for polling, which reports no checks.
  * An hour, because a look costs about 20 to 25 requests on GitHub: 100 parked
  * pull requests then use half of its usual limit of 5,000 an hour.
@@ -164,6 +166,8 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - In shadow mode every decision that is not just the next step of the loop
  *   is recorded (`recordDecision`), and an evaluation that fails is recorded
  *   as undecided. A pass is recorded by the merge, which decides the rest.
+ * - A job that names a commit of shadow mode is decided by `decideUnpushed`
+ *   and never reaches the merge.
  */
 export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
   return async (ctx): Promise<StageOutcome> => {
@@ -175,6 +179,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     const target = await openStage(deps, ctx, EVENT);
     if (isOutcome(target)) return target;
     const at = { deps, ctx, scope: target, threadKey, head: target.pull.headSha };
+    if (ctx.job.payload["unpushedSha"] !== undefined) return decideUnpushed(at);
     return orUndecided(at, () => evaluate(at, target, execute !== undefined));
   };
 }
