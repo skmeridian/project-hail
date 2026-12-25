@@ -21,7 +21,7 @@ import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./port
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { firstStage, stageAfter } from "./stages.js";
-import type { StageKind } from "./stages.js";
+import type { FirstStep } from "./stages.js";
 
 export { INTERNAL_SOURCE };
 
@@ -43,7 +43,7 @@ export function isSizeFinding(finding: { readonly category?: string }): boolean 
  * behind it. A stage that is `off` is never routed to, and the gate is
  * always there.
  */
-export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): StageKind {
+export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): FirstStep {
   if (after === "fix") return firstStage(stages);
   return stageAfter("run.internal-review", stages) ?? "run.merge";
 }
