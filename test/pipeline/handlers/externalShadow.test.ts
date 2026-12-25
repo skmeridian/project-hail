@@ -150,7 +150,8 @@ describe("run.external-review in shadow mode, where no request is sent", () => {
     assert.match(String(notice.payload["detail"]), /would have asked helper about commit/u);
     for (let day = 0; day < 3; day += 1) {
       const [wait] = await s.h.waits.list(s.key);
-      assert.equal(wait?.followUp?.kind, "run.external-review", "it goes on listening");
+      assert.equal(wait?.followUp?.kind, "run.external-review");
+      assert.ok(Number(wait.expiresAt) > s.h.clock.now().getTime(), "it goes on listening");
       s.h.clock.advance(121 * MINUTE);
       assert.deepEqual((await s.run()).queued, [], "one stop is one notice");
     }
