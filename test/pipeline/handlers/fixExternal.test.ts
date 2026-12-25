@@ -28,6 +28,7 @@ const fix = (finding: string): JsonObject => ({
   kind: "fixed",
   sha: COMMIT,
   test: "test/widget.test.ts",
+  testName: "counts",
 });
 const decline = (finding: string): JsonObject => ({
   finding,
