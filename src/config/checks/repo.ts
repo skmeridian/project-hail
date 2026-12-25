@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
+import { reviewStagesOf } from "../reviewStages.js";
 import type { repoSettings, root } from "../schema/root.js";
 
 type Root = z.output<typeof root>;
@@ -19,7 +20,7 @@ function isTimeZone(name: string): boolean {
 
 function checkRoles(settings: Settings, config: Root, report: RepoIssueSink): void {
   const { roles } = settings;
-  if (settings.review.enabled && roles.review === undefined) {
+  if (reviewStagesOf(settings).internal !== "off" && roles.review === undefined) {
     report(["roles", "review"], "is required while review is enabled: name the agents that review");
   }
   if (settings.fix.enabled && roles.fix === undefined) {
@@ -89,6 +90,34 @@ function checkExternalReview(
 }
 
 /**
+ * Which review stages run. Fails closed: a contradiction is an error, an
+ * external stage needs a reviewer, and merging with no review at all needs
+ * an explicit `merge.allow_unreviewed`.
+ */
+function checkReviewStages(settings: Settings, report: RepoIssueSink): void {
+  const { review, merge } = settings;
+  if (!review.enabled && review.internal !== undefined && review.internal !== "off") {
+    report(["review", "enabled"], "contradicts review.internal; set only review.internal");
+  }
+  const stages = reviewStagesOf(settings);
+  if (stages.external !== "off" && settings.external_review.reviewers.length === 0) {
+    report(
+      ["review", "external"],
+      "needs at least one reviewer in external_review.reviewers; name one, or set it to off",
+    );
+  }
+  const hostMerges = merge.mode !== "manual" && merge.mode !== "dry-run";
+  if (stages.internal === "off" && stages.external === "off" && hostMerges) {
+    if (!merge.allow_unreviewed) {
+      report(
+        ["merge", "allow_unreviewed"],
+        "must be true to merge while review.internal and review.external are both off; set it, turn a review on, or use merge.mode manual or dry-run",
+      );
+    }
+  }
+}
+
+/**
  * Rules that span several settings of one repository's resolved view. Pure;
  * it only records problems. They run on the resolved view because an
  * override may break a rule that `defaults` alone satisfies.
@@ -127,6 +156,7 @@ export function checkRepo(
     }
   }
   checkRoles(settings, config, report);
+  checkReviewStages(settings, report);
   checkExternalReview(settings, config, forge, report);
 
   if (

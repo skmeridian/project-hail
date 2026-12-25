@@ -29,13 +29,13 @@ describe("azure devops pull request reads", () => {
       draft: false,
       title: "Add a widget",
       body: "Adds the widget.",
-      author: { login: "alice" },
+      author: { login: "alice", id: ALICE.id },
       headBranch: "feature/widget",
       headSha: HEAD,
       headIsFork: false,
       baseBranch: "main",
       labels: ["bot"],
-      requestedReviewers: [{ login: "bob" }],
+      requestedReviewers: [{ login: "bob", id: BOB.id }],
       updatedAt: "2026-03-01T10:00:00Z",
       url: "https://ado.example/octo-org/widgets-project/_git/widgets/pullrequest/7",
     });
@@ -277,7 +277,7 @@ describe("azure devops conversation reads", () => {
     const reads = new AdoConversationReads(stubContext(transport));
     assert.deepEqual(await reads.comment(REPO, "5-2", target), {
       id: "5-2",
-      author: { login: "bob" },
+      author: { login: "bob", id: BOB.id },
       body: "hi",
       createdAt: "2026-03-01T11:00:00Z",
     });
@@ -361,7 +361,7 @@ describe("azure devops check reads", () => {
     assert.equal(query.get("api-version"), "7.1-preview.1");
     const statusPath = transport.paths()[0] ?? "";
     assert.ok(
-      statusPath.includes("latestOnly=true") &&
+      !statusPath.includes("latestOnly") &&
         statusPath.includes("top=100") &&
         statusPath.includes("skip=0"),
     );

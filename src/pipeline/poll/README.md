@@ -26,7 +26,7 @@
 
 The delivery id is `poll:<dedupeKey>:<pin>`, prefixed with `<forgeId>:` on a non-default forge. The same change observed twice has the same delivery id and is recorded once.
 
-Webhook adapters must use the same dedupe keys for the same changes. While a job with that key is queued, a webhook and a poll that both saw the change collapse into it. If the first job has already run, the second is a repeat that handlers make harmless by re-reading the facts and acting idempotently.
+Webhook adapters must use the same dedupe keys for the same changes. While a job with that key is queued, a webhook and a poll that both saw the change collapse into it. If the first job has already run, a state-shaped repeat (a head change, a label) is made harmless by handlers that re-read the facts and act idempotently. A comment or a review is not enqueued a second time at all; see the next section.
 
 ## Rules
 
@@ -48,6 +48,12 @@ A comment, a review and the opening of a pull request carry the login and, when 
 
 A listing does not say who moved a head, changed a label or edited the description. Polled `pr.synchronize`, `pr.labeled`, `pr.unlabeled`, `pr.edited`, `pr.closed` and `pr.reopened` events therefore carry no author and the self-event guard cannot drop them. Their handlers must be safe to run after the bot's own write: they re-read the pull request and find nothing to do.
 
+## A comment or review is taken in once
+
+A comment seen by a webhook and by a poll has two delivery ids, and the dedupe key only collapses jobs that are still queued. Both ingest paths therefore go through `ingestOnce` (`src/core/processedEvents.ts`), which consults one durable record (`ProcessedEventStore`, table `processed_event`) keyed by forge, repository, object (`comment:<id>` or `review:<id>`) and edit version. The edit version is `payload.editVersion`: the comment's update time (its creation time when it was never edited) or the review's submission time, taken from the same forge field on both paths and normalised to one spelling. The second arrival of the same version is counted under `duplicates` and enqueues nothing; an edit is a new version and is taken in again.
+
+The record is written after the job was enqueued, never before, so a crash in between can enqueue a version twice but cannot lose it. An event without a version (an adapter that does not report one, a deletion) is ingested as before. If the record cannot be read or written the poll fails without advancing its cursor and replays. Rows are pruned by `hail gc` after 30 days (retention rule `processed_event`); a version delivered again after that is taken in again.
+
 ## A command runs once
 
-A comment seen by a webhook and by a poll has two delivery ids, and the dedupe key only collapses jobs that are still queued. Every `comment` job therefore carries `commandKey` (`commandEffectKey` in `src/forge/types`), the same for both paths and for an edit of the comment. The command handler records it in the effect store before acting and does nothing when it is already there.
+The record above is the first line; the second does not depend on it. Every `comment` job therefore carries `commandKey` (`commandEffectKey` in `src/forge/types`), the same for both paths and for an edit of the comment. The command handler records it in the effect store before acting and does nothing when it is already there.
