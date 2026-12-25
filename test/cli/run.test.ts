@@ -197,8 +197,8 @@ describe("hail config check", () => {
   });
 });
 
-/** A database that records statements and remembers which migrations were recorded. */
-function fakeDb(recorded: Set<string>, log: string[], failOn?: string): Db {
+/** A database that records statements and remembers which migrations were recorded, with their checksums. */
+function fakeDb(recorded: Map<string, string>, log: string[], failOn?: string): Db {
   const tx: Queryable = {
     query: (text: string, params: readonly unknown[] = []) => {
       log.push(text);
@@ -207,11 +207,16 @@ function fakeDb(recorded: Set<string>, log: string[], failOn?: string): Db {
           Object.assign(new Error("syntax error near hunter2-value"), { code: "42601" }),
         );
       }
-      const name = String(params[0]);
-      if (text.startsWith("SELECT 1 FROM schema_migration")) {
-        return Promise.resolve({ rows: [], rowCount: recorded.has(name) ? 1 : 0 });
+      if (text.includes("to_regclass('schema_migration')")) {
+        return Promise.resolve({ rows: [{ present: true, checksum: true }], rowCount: 1 });
       }
-      if (text.startsWith("INSERT INTO schema_migration")) recorded.add(name);
+      if (text.startsWith("SELECT name, checksum FROM schema_migration")) {
+        const rows = [...recorded].map(([name, checksum]) => ({ name, checksum }));
+        return Promise.resolve({ rows, rowCount: rows.length });
+      }
+      if (text.startsWith("INSERT INTO schema_migration")) {
+        recorded.set(String(params[0]), String(params[1]));
+      }
       return Promise.resolve({ rows: [], rowCount: 0 });
     },
   } as Queryable;
@@ -234,7 +239,7 @@ describe("hail migrate", () => {
   const env = { HAIL_DATABASE_URL: "postgres://db.invalid/hail?application_name=hunter2-value" };
 
   it("applies pending migrations in order, reports them, and is a no-op the second time", async () => {
-    const recorded = new Set<string>();
+    const recorded = new Map<string, string>();
     const log: string[] = [];
     const seen: ConnectOptions[] = [];
     const connectDb = (options: ConnectOptions): Db => {
@@ -266,11 +271,35 @@ describe("hail migrate", () => {
     const result = await capture(["migrate"], {
       env,
       migrations,
-      connectDb: () => fakeDb(new Set(), log, "CREATE TABLE a ()"),
+      connectDb: () => fakeDb(new Map(), log, "CREATE TABLE a ()"),
     });
     assert.equal(result.code, EXIT_FAILURE);
     assert.equal(result.err, "hail: migrate failed (Error 42601)\n");
     assert.ok(!(result.out + result.err).includes("hunter2"));
     assert.equal(log.at(-1), "close", "the pool is closed after a failure too");
+  });
+
+  it("refuses, with the file names, when an applied migration was edited or the database is ahead", async () => {
+    const recorded = new Map<string, string>();
+    const connectDb = (): Db => fakeDb(recorded, []);
+    await capture(["migrate"], { env, connectDb, migrations });
+
+    const edited = [
+      { name: "001_a.sql", sql: "CREATE TABLE a (id int)" },
+      migrations[0] as Migration,
+    ];
+    const changed = await capture(["migrate"], { env, connectDb, migrations: edited });
+    assert.equal(changed.code, EXIT_FAILURE);
+    assert.match(changed.err, /applied migrations differ from the shipped files: 001_a\.sql/u);
+    assert.match(changed.err, /never edit an applied migration/u);
+
+    const ahead = await capture(["migrate"], {
+      env,
+      connectDb,
+      migrations: [edited[1] as Migration],
+    });
+    assert.equal(ahead.code, EXIT_FAILURE);
+    assert.match(ahead.err, /the database has migrations this build does not know: 001_a\.sql/u);
+    assert.match(ahead.err, /newer build/u);
   });
 });

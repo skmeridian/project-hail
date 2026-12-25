@@ -1,4 +1,4 @@
-import { migrate } from "../../core/migrate.js";
+import { MigrationRefusedError, migrate } from "../../core/migrate.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 
@@ -34,6 +34,10 @@ export function databaseUrl(context: CliContext): string | null {
  *
  * Exit codes: 0 when the schema is current afterwards, 1 otherwise.
  *
+ * It refuses, changing nothing, when an applied migration's content differs
+ * from the shipped file or the database records a migration this build does
+ * not know.
+ *
  * Invariant: prints migration file names and counts only. The connection
  * string is never printed, and a failure is reported without the driver's
  * message.
@@ -58,7 +62,8 @@ export const migrateCommand: Command = {
     try {
       db = context.connectDb({
         connectionString,
-        maxConnections: 1,
+        // One connection holds the run's lock while another applies each file.
+        maxConnections: 2,
         ...(typeof schema === "string" ? { schema } : {}),
       });
     } catch {
@@ -74,6 +79,15 @@ export const migrateCommand: Command = {
       );
       return EXIT_OK;
     } catch (error) {
+      if (error instanceof MigrationRefusedError) {
+        // File names only; safe to print.
+        const advice =
+          error.reason === "ahead"
+            ? "it was migrated by a newer build; run that build, not this one"
+            : "never edit an applied migration; restore the file and add a new one";
+        context.stderr(`hail: migrate refused: ${error.message} (${advice})\n`);
+        return EXIT_FAILURE;
+      }
       context.stderr(`hail: migrate failed (${describeFailure(error)})\n`);
       return EXIT_FAILURE;
     } finally {
