@@ -1,0 +1,278 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { Actor, PullRequest } from "../../../src/forge/types.js";
+import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { BOB, BOT, MONA, createHarness } from "./harness.js";
+import type { Harness, RunReport } from "./harness.js";
+
+interface Setup {
+  readonly harness: Harness;
+  readonly pr: PullRequest;
+  readonly threadKey: string;
+  /** Posts a comment as `author` a minute after the opt-in and runs its `comment` job. */
+  say(author: Actor, body: string): Promise<RunReport>;
+}
+
+async function setup(options: Parameters<typeof createHarness>[0] = {}): Promise<Setup> {
+  const harness = createHarness(options);
+  const pr = harness.addOptedInPr();
+  const threadKey = harness.threadKey(pr.ref);
+  const target = { kind: "pr" as const, ...pr.ref };
+  // The router has seen the opt-in; its queued first step is set aside.
+  await harness.run(harness.jobFor("pr.labeled", pr.ref));
+  await harness.store.supersedeQueued(threadKey, "test");
+  const say = async (author: Actor, body: string): Promise<RunReport> => {
+    harness.clock.advance(60_000);
+    const comment = harness.host.addComment(target, author, body);
+    // The payload's author and body are hints and deliberately wrong.
+    const payload = { commentId: comment.id, body: "bot:fix", author: "mona", authorId: "u-mona" };
+    return harness.run(harness.jobFor("comment", pr.ref, payload, comment.id));
+  };
+  return { harness, pr, threadKey, say };
+}
+
+const kinds = (report: RunReport): string[] => report.queued.map((job) => job.kind);
+const botPosts = (s: Setup): string[] =>
+  s.harness.host
+    .peekComments({ kind: "pr", ...s.pr.ref })
+    .filter((comment) => comment.author.id === BOT.id)
+    .map((comment) => comment.body);
+
+describe("command handler", () => {
+  it("runs a maintainer's command read from the forge, and audits it before acting", async () => {
+    const s = await setup();
+    const report = await s.say(MONA, "bot:fix");
+    assert.equal(report.result, "done");
+    assert.deepEqual(
+      report.queued.map((job) => [job.kind, job.payload["headSha"]]),
+      [["run.fixer", s.pr.headSha]],
+    );
+    const audit = await s.harness.audit.list();
+    assert.deepEqual(
+      audit.map((row) => [row.actorId, row.action, row.outcome]),
+      [["u-mona", "command.fix", "allowed"]],
+    );
+  });
+
+  it("takes the text from the forge, not from the event: a payload that says fix does nothing", async () => {
+    const s = await setup();
+    const report = await s.say(MONA, "Looks good to me.");
+    assert.equal(report.job.outcome?.reason, "not-a-command");
+    assert.deepEqual(report.queued, []);
+    assert.deepEqual(await s.harness.audit.list(), []);
+  });
+
+  it("refuses an outsider: no job, one audited denial, at most one terse answer per account", async () => {
+    const s = await setup();
+    const first = await s.say(BOB, "bot:fix");
+    assert.equal(first.job.outcome?.reason, "denied");
+    assert.deepEqual(first.queued, []);
+    await s.say(BOB, "bot:review");
+    const answers = botPosts(s);
+    assert.equal(answers.length, 1);
+    assert.match(answers[0] ?? "", /`bot:fix` was not run/u);
+    const audit = await s.harness.audit.list();
+    assert.deepEqual(audit.map((row) => [row.outcome, row.reason]).sort(), [
+      ["denied", "role-too-low"],
+      ["denied", "role-too-low"],
+    ]);
+  });
+
+  it("stays silent in silent mode and never answers on a pull request that is not opted in", async () => {
+    const silent = await setup({ settings: { denialNotice: "silent" } });
+    await silent.say(BOB, "bot:fix");
+    assert.deepEqual(botPosts(silent), []);
+    const out = await setup();
+    out.harness.host.editPr(out.pr.ref, { labels: [] });
+    const report = await out.say(MONA, "bot:fix");
+    assert.equal(report.job.outcome?.reason, "denied");
+    assert.deepEqual(report.queued, []);
+    assert.deepEqual(out.harness.host.writes(), []);
+  });
+
+  it("runs one comment once when it arrives by webhook and again by polling", async () => {
+    const s = await setup();
+    const first = await s.say(MONA, "bot:fix");
+    const original = first.job;
+    await s.harness.store.supersedeQueued(s.threadKey, "test");
+    const again = await s.harness.run({
+      kind: "comment",
+      threadKey: s.threadKey,
+      dedupeKey: `${original.dedupeKey}:poll`,
+      payload: original.payload,
+    });
+    assert.equal(again.job.outcome?.reason, "duplicate-command");
+    assert.deepEqual(again.queued, []);
+    assert.equal((await s.harness.audit.list()).length, 1);
+  });
+
+  it("does not treat an edited comment, a quoted tag or the bot's own text as a command", async () => {
+    const s = await setup();
+    const target = { kind: "pr" as const, ...s.pr.ref };
+    s.harness.clock.advance(60_000);
+    const comment = s.harness.host.addComment(target, MONA, "Thinking about it.");
+    s.harness.host.editComment(target, comment.id, { body: "bot:fix", editor: BOB });
+    const edited = await s.harness.run(
+      s.harness.jobFor("comment", s.pr.ref, { commentId: comment.id }, comment.id),
+    );
+    assert.equal(edited.job.outcome?.reason, "denied");
+    assert.equal((await s.say(MONA, "> bot:fix")).job.outcome?.reason, "not-a-command");
+    const own = await s.say(BOT, "bot:fix");
+    assert.equal(own.job.outcome?.reason, "denied");
+    assert.deepEqual(own.queued, []);
+  });
+
+  it("refuses a command written before the opt-in", async () => {
+    const harness = createHarness();
+    const pr = harness.host.addPr({ author: { login: "alice", id: "u-alice" } });
+    const target = { kind: "pr" as const, ...pr.ref };
+    const early = harness.host.addComment(target, MONA, "bot:fix");
+    harness.clock.advance(60_000);
+    harness.host.editPr(pr.ref, { labels: ["bot"] }, MONA);
+    const report = await harness.run(
+      harness.jobFor("comment", pr.ref, { commentId: early.id }, early.id),
+    );
+    assert.equal(report.job.outcome?.reason, "denied");
+    assert.equal((await harness.audit.list())[0]?.reason, "before-opt-in");
+    assert.deepEqual(report.queued, []);
+  });
+
+  it("enforces the rate limit after authorization", async () => {
+    const hour = 3_600_000;
+    const s = await setup({
+      settings: {
+        rateLimits: { perActor: { max: 1, windowMs: hour }, perPr: { max: 5, windowMs: hour } },
+      },
+    });
+    assert.equal((await s.say(MONA, "bot:hold")).result, "done");
+    const second = await s.say(MONA, "bot:fix");
+    assert.equal(second.job.outcome?.reason, "denied");
+    assert.deepEqual(second.queued, []);
+    assert.equal((await s.harness.audit.list())[0]?.reason, "rate-limited");
+  });
+
+  it("writes a hold to the hold store and lifts it on unhold", async () => {
+    const s = await setup();
+    await s.say(MONA, "bot:hold");
+    const held = await s.harness.holds.active(s.threadKey);
+    assert.deepEqual(
+      held.map((hold) => hold.placedBy),
+      [{ id: "u-mona", login: "mona" }],
+    );
+    await s.say(MONA, "bot:unhold");
+    assert.deepEqual(await s.harness.holds.active(s.threadKey), []);
+  });
+
+  it("retry voids the notice at this head and re-drives the thread", async () => {
+    const s = await setup();
+    const head = s.pr.headSha;
+    s.harness.effects.seed(
+      s.threadKey,
+      NOTICE_EFFECT,
+      `fix-failed:max-rounds:${head}`,
+      "confirmed",
+      head,
+    );
+    s.harness.effects.seed(s.threadKey, TERMINAL_NOTICE_EFFECT, head, "confirmed", head);
+    const report = await s.say(MONA, "bot:retry");
+    assert.deepEqual(kinds(report), ["run.internal-review"]);
+    assert.equal(await s.harness.effects.has(s.threadKey, TERMINAL_NOTICE_EFFECT, head), false);
+    assert.equal(
+      await s.harness.effects.has(s.threadKey, NOTICE_EFFECT, `fix-failed:max-rounds:${head}`),
+      false,
+    );
+  });
+
+  it("extend records one audited limit grant for the head and re-drives", async () => {
+    const s = await setup();
+    const report = await s.say(MONA, "bot:extend");
+    assert.deepEqual(kinds(report), ["run.internal-review"]);
+    assert.deepEqual(
+      s.harness.limitGrants.grants.map((grant) => [grant.head, grant.grantedBy.id]),
+      [[s.pr.headSha, "u-mona"]],
+    );
+    const actions = (await s.harness.audit.list()).map((row) => row.action).sort();
+    assert.deepEqual(actions, ["limit.extend", "retry"]);
+    assert.equal((await s.say(BOB, "bot:extend")).job.outcome?.reason, "denied");
+    assert.equal(s.harness.limitGrants.grants.length, 1);
+  });
+
+  it("approve records an approval bound to the current head and sends the thread to its next step", async () => {
+    const s = await setup({ stages: { internal: "off", external: "off" } });
+    const report = await s.say(MONA, "bot:approve");
+    assert.deepEqual(kinds(report), ["run.merge"]);
+    const key = `${s.pr.headSha}:u-mona`;
+    assert.equal(await s.harness.effects.has(s.threadKey, APPROVAL_EFFECT, key), true);
+    assert.equal(
+      (await s.harness.effects.get(s.threadKey, APPROVAL_EFFECT, key))?.head,
+      s.pr.headSha,
+    );
+  });
+
+  it("answers once, and enqueues nothing, when review is commanded but both stages are off", async () => {
+    const s = await setup({ stages: { internal: "off", external: "off" } });
+    const report = await s.say(MONA, "bot:review");
+    assert.deepEqual(report.queued, []);
+    await s.say(MONA, "bot:review");
+    const answers = botPosts(s);
+    assert.equal(answers.length, 1);
+    assert.match(answers[0] ?? "", /turned off for this repository by configuration/u);
+  });
+
+  it("review picks the first review stage that is on", async () => {
+    const s = await setup({ stages: { internal: "off", external: "required" } });
+    assert.deepEqual(kinds(await s.say(MONA, "bot:review")), ["run.external-review"]);
+  });
+
+  it("asks the loop governor before a commanded fix", async () => {
+    const s = await setup();
+    s.harness.governor = (state) =>
+      state.step === "fix"
+        ? { action: "stop", reason: "max-rounds", detail: "Round limit reached." }
+        : { action: "continue" };
+    const report = await s.say(MONA, "bot:fix");
+    assert.deepEqual(
+      report.queued.map((job) => [job.kind, job.payload["reason"]]),
+      [["run.notice", "max-rounds"]],
+    );
+  });
+
+  it("under command consent, on opts in and starts the loop; off stands the thread down", async () => {
+    const harness = createHarness({
+      settings: { consent: { mode: "command", on: "bot:on", off: "bot:off" } },
+    });
+    const pr = harness.host.addPr({ author: { login: "alice", id: "u-alice" } });
+    const threadKey = harness.threadKey(pr.ref);
+    const target = { kind: "pr" as const, ...pr.ref };
+    const say = async (body: string): Promise<RunReport> => {
+      harness.clock.advance(60_000);
+      const comment = harness.host.addComment(target, MONA, body);
+      return harness.run(harness.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id));
+    };
+    const on = await say("bot:on");
+    assert.deepEqual(kinds(on), ["run.internal-review"]);
+    assert.notEqual(await harness.optIns.get(threadKey), null);
+    const off = await say("bot:off\nbot:fix");
+    assert.deepEqual(off.queued, [], "off wins and ends the comment; queued work is stood down");
+    assert.equal(await harness.optIns.get(threadKey), null);
+    assert.equal((await harness.deps.readConsent(pr.ref)).granted, false);
+  });
+
+  it("does nothing for a repository the ownership seam denies", async () => {
+    const s = await setup();
+    const denied = createHarness({
+      overrides: { mayAct: () => Promise.resolve({ allowed: false, epoch: null }) },
+    });
+    const pr = denied.addOptedInPr();
+    const comment = denied.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:fix");
+    denied.host.clearCalls();
+    const report = await denied.run(
+      denied.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id),
+    );
+    assert.equal(report.job.outcome?.reason, "not-owned");
+    assert.deepEqual(denied.host.calls, []);
+    assert.ok(s);
+  });
+});
