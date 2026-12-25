@@ -8,6 +8,7 @@
  * written to the audit table in the same statement.
  */
 import type { ProbingBreakerStore } from "./breakers.js";
+import type { Queryable as DbQueryable } from "./db.js";
 import type { BreakerRecord, BudgetScope, JsonObject } from "./types.js";
 import type { Queryable } from "./usageStore.js";
 
@@ -35,6 +36,22 @@ function toRecord(row: Record<string, unknown>): BreakerRecord {
 
 function values(b: Omit<BreakerRecord, "openedAt">, now: Date): unknown[] {
   return [b.scope, b.scopeId, b.reason, now, b.until, b.nextProbeAt, JSON.stringify(b.detail)];
+}
+
+/**
+ * Moves the pause of one pull request to its new key after a repository
+ * rename, inside the transaction that moved the thread. A pause already open
+ * under the new key is newer and stands. A pause of a whole repository is not
+ * moved: it is known only by name, and another repository may have that name
+ * by now.
+ */
+export async function rekeyBreaker(tx: DbQueryable, from: string, to: string): Promise<void> {
+  await tx.query(
+    `UPDATE breaker SET scope_id = $2 WHERE scope = 'thread' AND scope_id = $1
+       AND NOT EXISTS (SELECT 1 FROM breaker WHERE scope = 'thread' AND scope_id = $2)`,
+    [from, to],
+  );
+  await tx.query(`DELETE FROM breaker WHERE scope = 'thread' AND scope_id = $1`, [from]);
 }
 
 /**

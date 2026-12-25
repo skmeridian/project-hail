@@ -55,6 +55,14 @@ class Grants {
     return 0;
   }
 
+  /** True when a `no_progress` grant was used in the present lap: no review has been recorded since. */
+  coversLap(): boolean {
+    const now = this.state.history.length;
+    return this.matching("no_progress").some(
+      (grant) => whole(grant.used) > 0 && grant.usedAtHistory === now,
+    );
+  }
+
   uses(): GrantUse[] {
     return [...this.spent].map(([grantId, units]) => ({ grantId, units }));
   }
@@ -117,6 +125,7 @@ function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAct
  * - A stop or park carries exactly one notice, about the first limit with
  *   action `stop`, or else the first with `park`, in a fixed order.
  * - A size finding never routes to a fixer: it stops, parks or warns.
+ * - A change that could not be measured never continues.
  * - Grant units are used only by a `continue`; a stop or park uses none.
  * - An unreadable clock or count fails closed: it counts as past the ceiling, so the loop stops.
  * - Pure: same state and configuration, same decision.
@@ -156,9 +165,7 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     },
   );
 
-  if (state.size === null) {
-    warnings.push({ key: "size.unmeasured" });
-  } else {
+  if (state.size !== null) {
     for (const finding of evaluateSizeLimits(state.size, config.size).findings) {
       if (finding.action === "warn") {
         warnings.push({ key: `limit.${finding.limit}`, finding });
@@ -177,13 +184,14 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     // Oscillation has no threshold and so no ceiling; the round limits bound it.
     const worst = detectNoProgress(state.history, { ...config.noProgress, ...NO_PROGRESS_CEILING });
     const atCeiling = worst.kind === "no-progress" && worst.reason !== "oscillation";
-    if (atCeiling || grants.take("no_progress", 1) === 0) {
+    if (atCeiling || (!grants.coversLap() && grants.take("no_progress", 1) === 0)) {
       const halt = { limit: "no_progress", actual: 0, max: 0, atCeiling, progress } as const;
       halts.push({ ...halt, action: actionOf(halt, config.noProgress.action) });
     }
   }
 
   const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];
+  if (decisive === undefined && state.size === null) return { kind: "unmeasured", warnings };
   if (decisive === undefined) return { kind: "continue", warnings, consume: grants.uses() };
   return {
     kind: decisive.action,
