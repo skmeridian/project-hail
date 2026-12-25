@@ -9,6 +9,7 @@ import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdenti
 import { sameFinding } from "../../../src/pipeline/types.js";
 import type { FindingFingerprint } from "../../../src/pipeline/types.js";
 import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
+import { createNativeReviewReviewer } from "../../../src/reviewers/nativeReview.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import type { ExternalReviewer, ReviewerPolicy } from "../../../src/reviewers/types.js";
 import { BOT } from "./harness.js";
@@ -16,6 +17,7 @@ import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
 const HELPER = { login: "review-helper[bot]", id: "9001", isBot: true };
+const CAROL = { login: "carol", id: "7007" };
 const SUMMON_TEXT = "/review-helper review";
 const MINUTE = 60_000;
 
@@ -208,6 +210,60 @@ describe("run.external-review handler", () => {
     s.h.effects.seed(s.key, SUMMON_EFFECT, `helper:${s.pr.headSha}:1`, "attempted", s.pr.headSha);
     await s.run();
     assert.equal(s.summons().length, 1);
+  });
+
+  it("settles an unknown review request by reading the reviewer's activity back", async () => {
+    const people = createNativeReviewReviewer({
+      kind: "native-review",
+      id: "people",
+      users: [{ id: CAROL.id, login: CAROL.login, bot: false }],
+      requestReview: [CAROL.login],
+      policy: {
+        maxSummonsPerHead: 1,
+        silenceMinutes: 0,
+        summonIdentity: "bot",
+        autoReviewsOnPush: false,
+        allowTimeBoundApproval: false,
+      },
+    });
+    const requests = (s: Scene): number =>
+      s.h.host.writes().filter((w) => w.op === "reviews.requestReview").length;
+    const arrived = scene("required", [people]);
+    const head = arrived.pr.headSha;
+    arrived.h.host.addReview(arrived.pr.ref, { author: CAROL, state: "changes_requested" });
+    arrived.h.effects.seed(arrived.key, SUMMON_EFFECT, `people:${head}:1`, "attempted", head);
+    await arrived.run();
+    assert.equal(
+      requests(arrived),
+      0,
+      "the reviewer already answered at this head: the request is not sent again",
+    );
+    const row = await arrived.h.effects.get(arrived.key, SUMMON_EFFECT, `people:${head}:1`);
+    assert.equal(row?.state, "confirmed");
+
+    const lost = scene("required", [people]);
+    const other = lost.pr.headSha;
+    lost.h.effects.seed(lost.key, SUMMON_EFFECT, `people:${other}:1`, "attempted", other);
+    await lost.run();
+    assert.equal(requests(lost), 1, "nothing was found, so the request is sent once");
+  });
+
+  it("records a second set of findings from the same reviewer at the same head", async () => {
+    const s = scene();
+    s.h.host.addThread(s.pr.ref, { author: HELPER, body: "Null check missing", line: 7 });
+    await s.run();
+    await s.run();
+    assert.equal((await s.h.verdicts.history(s.key)).length, 1, "the same answer is recorded once");
+    s.h.host.addThread(s.pr.ref, { author: HELPER, body: "Off by one", line: 9 });
+    await s.run();
+    const rows = await s.h.verdicts.history(s.key);
+    assert.deepEqual(
+      rows.map((r) => [r.source, r.verdict, (r.detail["findings"] as unknown[]).length]),
+      [
+        ["helper", "changes", 1],
+        ["helper", "changes", 2],
+      ],
+    );
   });
 
   it("asks a silent reviewer again within its budget, then stops with exactly one notice", async () => {

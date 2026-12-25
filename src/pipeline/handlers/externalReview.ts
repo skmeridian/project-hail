@@ -62,11 +62,16 @@ async function recordVerdicts(
     if ((verdict.kind !== "approved" && verdict.kind !== "changes") || verdict.at !== head)
       continue;
     const outcome = verdict.kind === "approved" ? "pass" : "changes";
-    if (known.some((row) => row.source === id && row.verdict === outcome)) continue;
     const detail: JsonObject =
       verdict.kind === "approved"
         ? { evidenceId: verdict.evidenceId, binding: verdict.binding }
         : { findings: verdict.findings.map(findingDetail) };
+    // The same answer is recorded once; a second "changes" with other findings is a new row.
+    const same = JSON.stringify(detail);
+    const repeat = known.some(
+      (row) => row.source === id && row.verdict === outcome && JSON.stringify(row.detail) === same,
+    );
+    if (repeat) continue;
     await deps.verdicts.record({
       threadKey,
       headSha: head,

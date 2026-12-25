@@ -420,8 +420,8 @@ describe("comment-summoned reviewer: definition checks", () => {
     const next = recordingContext(2, own);
     await reviewer.summon(next.context);
     assert.equal(next.calls.length, 1);
-    const moved = recordingContext(1, own);
-    await reviewer.summon({ ...moved.context, head: OLD });
+    const moved = recordingContext(1, own, { head: OLD });
+    await reviewer.summon(moved.context);
     assert.equal(moved.calls.length, 1);
     const other = createCommentSummonedReviewer(spec({ id: "other" }));
     const third = recordingContext(1, own);
@@ -499,24 +499,17 @@ describe("comment-summoned reviewer: definition checks", () => {
       await assert.rejects(free().summon(unstarted.context), /begin failed/u);
       assert.deepEqual(unstarted.calls, []);
 
-      const blind = recordingContext(1);
+      const blind = recordingContext(1, [], {
+        listOwnComments: () => Promise.reject(new Error("list failed")),
+      });
       blind.record.state = { state: "attempted", since: at(0), taken: [] };
-      await assert.rejects(
-        free().summon({
-          ...blind.context,
-          listOwnComments: () => Promise.reject(new Error("list failed")),
-        }),
-        /list failed/u,
-      );
+      await assert.rejects(free().summon(blind.context), /list failed/u);
       assert.deepEqual(blind.calls, []);
     });
 
     it("refuses to go on when the host returns no comment id", async () => {
-      const { context, record } = recordingContext(1);
-      await assert.rejects(
-        free().summon({ ...context, postComment: () => Promise.resolve({ id: "" }) }),
-        ReviewerSpecError,
-      );
+      const { context, record } = recordingContext(1, [], { postedId: () => "" });
+      await assert.rejects(free().summon(context), ReviewerSpecError);
       assert.equal(record.state?.state, "attempted");
     });
 
@@ -530,14 +523,10 @@ describe("comment-summoned reviewer: definition checks", () => {
 
   it("posts nothing when the read-back fails", async () => {
     const reviewer = createCommentSummonedReviewer(spec());
-    const { context, calls } = recordingContext(1);
-    await assert.rejects(
-      reviewer.summon({
-        ...context,
-        listOwnComments: () => Promise.reject(new Error("read failed")),
-      }),
-      /read failed/u,
-    );
+    const { context, calls } = recordingContext(1, [], {
+      listOwnComments: () => Promise.reject(new Error("read failed")),
+    });
+    await assert.rejects(reviewer.summon(context), /read failed/u);
     assert.deepEqual(calls, []);
   });
 });
