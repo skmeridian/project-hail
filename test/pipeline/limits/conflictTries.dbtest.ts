@@ -56,6 +56,7 @@ describe("conflict resolutions per file", () => {
     const grants = new PgLimitGrantStore(db, options);
     const optIns = new PgOptInStore(db, options);
     const ask = storeGovernor({
+      isShadow: () => shadow,
       limitsFor: () => ({
         limits: DEFAULT_LOOP_LIMITS,
         blockingSeverities: ["MAJOR"],
