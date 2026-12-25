@@ -1,0 +1,1 @@
+Fixed: old rows of the audit table of runtime settings are deleted when their time is over; the clean-up named a column that does not exist. A clean-up rule the database refuses is now reported as failed, with its error code, and no longer as skipped.
