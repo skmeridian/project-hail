@@ -13,33 +13,34 @@
 
 ## What is here
 
-| File             | What it does                                                                                              |
-| ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `signature.ts`   | HMAC-SHA256 verification of `X-Hub-Signature-256` over the raw bytes, constant-time, with secret rotation |
-| `events.ts`      | Pure mapping from a verified delivery to a `NormalisedEvent` (job kind, thread key, dedupe key, payload)  |
-| `webhook.ts`     | `createGitHubWebhookSource`: the `WebhookSource` built from the two files above                           |
-| `types.ts`       | Additive, optional extensions to the shared forge contracts (to be moved into `src/forge/types`)          |
-| `api.ts`         | `GitHubApi`: REST and GraphQL over `HttpTransport`, headers, complete pagination, GraphQL error mapping   |
-| `map.ts`         | Pure mappers from GitHub JSON to domain types                                                             |
-| `pulls.ts`       | Pull request reads: get, list, mergeability, size, files, diff                                            |
-| `bodyEditor.ts`  | Who last edited a pull request body, read together with that body; absent when not certain                |
-| `comments.ts`    | Comment reads with edit state, last editor and minimized flag; posting a comment                          |
-| `labels.ts`      | Label reads; add, remove and ensure                                                                       |
-| `reviews.ts`     | Review list and the approval summary; approve at a named commit; request reviewers                        |
-| `checks.ts`      | Check runs and commit statuses at a commit, and the required-check view at a pull request head            |
-| `repo.ts`        | Default branch, branch head, clone and web URLs; idempotent branch deletion                               |
-| `identity.ts`    | Who the bot is, self and bot detection, git credentials, rate budget                                      |
-| `json.ts`        | Narrowing helpers for untrusted JSON                                                                      |
-| `pullWrites.ts`  | Create, update, draft flag and the head-guarded merge with refusal classification                         |
-| `threads.ts`     | Review threads: complete list, reply that is confirmed published, resolve                                 |
-| `ci.ts`          | GitHub Actions, read-only: workflow runs, and the end of the logs of failed jobs                          |
-| `mergeQueue.ts`  | Merge queue: enabled, entry, head-guarded enqueue, dequeue                                                |
-| `branchSync.ts`  | Update a pull request branch from its base, with the expected head                                        |
-| `editHistory.ts` | Last editors of body and title; when and by whom a label was last applied                                 |
-| `pacing.ts`      | Serial, spaced writes per identity and back-off after a secondary rate limit                              |
-| `host.ts`        | `createGitHubCodeHost`: the assembled `CodeHost` and its capabilities                                     |
-| `ghCli.ts`       | Optional operator-token source that runs `gh auth token`; a credential source, never the transport        |
-| `verify.ts`      | Live read-only verification of every read path (`scripts/verify-github.mjs`)                              |
+| File                | What it does                                                                                              |
+| ------------------- | --------------------------------------------------------------------------------------------------------- |
+| `signature.ts`      | HMAC-SHA256 verification of `X-Hub-Signature-256` over the raw bytes, constant-time, with secret rotation |
+| `events.ts`         | Pure mapping from a verified delivery to a `NormalisedEvent` (job kind, thread key, dedupe key, payload)  |
+| `webhook.ts`        | `createGitHubWebhookSource`: the `WebhookSource` built from the two files above                           |
+| `types.ts`          | Additive, optional extensions to the shared forge contracts (to be moved into `src/forge/types`)          |
+| `api.ts`            | `GitHubApi`: REST and GraphQL over `HttpTransport`, headers, complete pagination, GraphQL error mapping   |
+| `map.ts`            | Pure mappers from GitHub JSON to domain types                                                             |
+| `pulls.ts`          | Pull request reads: get, list, mergeability, size, files, diff                                            |
+| `bodyEditor.ts`     | Who last edited a pull request body, read together with that body; absent when not certain                |
+| `comments.ts`       | Comment reads with edit state, last editor and minimized flag; posting a comment                          |
+| `labels.ts`         | Label reads; add, remove and ensure                                                                       |
+| `reviews.ts`        | Review list and the approval summary; approve at a named commit; request reviewers                        |
+| `checks.ts`         | Check runs and commit statuses at a commit, and the required-check view at a pull request head            |
+| `requiredChecks.ts` | The checks a base branch requires, from classic branch protection and rulesets                            |
+| `repo.ts`           | Default branch, branch head, clone and web URLs; idempotent branch deletion                               |
+| `identity.ts`       | Who the bot is, self and bot detection, git credentials, rate budget                                      |
+| `json.ts`           | Narrowing helpers for untrusted JSON                                                                      |
+| `pullWrites.ts`     | Create, update, draft flag and the head-guarded merge with refusal classification                         |
+| `threads.ts`        | Review threads: complete list, reply that is confirmed published, resolve                                 |
+| `ci.ts`             | GitHub Actions, read-only: workflow runs, and the end of the logs of failed jobs                          |
+| `mergeQueue.ts`     | Merge queue: enabled, entry, head-guarded enqueue, dequeue                                                |
+| `branchSync.ts`     | Update a pull request branch from its base, with the expected head                                        |
+| `editHistory.ts`    | Last editors of body and title; when and by whom a label was last applied                                 |
+| `pacing.ts`         | Serial, spaced writes per identity and back-off after a secondary rate limit                              |
+| `host.ts`           | `createGitHubCodeHost`: the assembled `CodeHost` and its capabilities                                     |
+| `ghCli.ts`          | Optional operator-token source that runs `gh auth token`; a credential source, never the transport        |
+| `verify.ts`         | Live read-only verification of every read path (`scripts/verify-github.mjs`)                              |
 
 ## Webhook events
 

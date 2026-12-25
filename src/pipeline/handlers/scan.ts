@@ -1,4 +1,4 @@
-import type { Handler, JsonObject, NewJob } from "../../core/types.js";
+import type { Handler, Job, JsonObject, NewJob } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import type { ScanInput } from "../gate/index.js";
 
@@ -82,9 +82,7 @@ export async function readScans(
     return { ...reading, ask: null };
   }
   const ended = (await standingRow(deps, scope, endedKey(threadKey, head, request)))?.detail;
-  const live = (
-    await deps.jobs.list({ threadKey, states: ["queued", "claimed"], kinds: ["run.scan"] })
-  ).find((job) => job.payload["headSha"] === head);
+  const live = await liveScan(deps, threadKey, head);
   const tried = live !== undefined && attemptOf(live.payload) > 1;
   const settled = (scan: ScanInput, recorded: unknown): ScanInput => {
     if (!isPending(scan)) return scan;
@@ -96,6 +94,54 @@ export async function readScans(
   const missing = isPending(secrets) || isPending(vulnerabilities);
   const ask = missing && live === undefined ? scanJob(threadKey, head) : null;
   return { secrets, vulnerabilities, request, ask };
+}
+
+/**
+ * What a scan job that failed for good leaves behind instead of a notice: the
+ * job that has the gate record it (`recordFailedScan`) and post the one
+ * notice. Null for any other job, and for one that names no head.
+ */
+export function failedScanWake(job: Pick<Job, "kind" | "threadKey" | "payload">): NewJob | null {
+  if (job.kind !== "run.scan") return null;
+  const head = job.payload["headSha"];
+  if (typeof head !== "string") return null;
+  const gate = stepJob("run.merge", job.threadKey, head);
+  // A key of its own: merged into a gate job that is queued already, the message could be lost or late.
+  return {
+    ...{ ...gate, dedupeKey: `${job.threadKey}:run.merge:scan-failed:${head}` },
+    payload: { headSha: head, scanFailed: true },
+  };
+}
+
+/**
+ * Records that the scan job of this head failed for good, when `payload` is
+ * that of {@link failedScanWake}. The scans without a result are then
+ * unreadable, and are not asked for again until a trusted retry.
+ *
+ * Invariant: nothing is recorded for a head that is no longer the current
+ * one, or while another scan job for it waits or runs.
+ */
+export async function recordFailedScan(
+  deps: GateDeps,
+  target: Pick<Scope, "host" | "repo"> & { readonly pull: PullRequest },
+  threadKey: string,
+  payload: JsonObject,
+): Promise<void> {
+  const head = target.pull.headSha;
+  if (payload["scanFailed"] !== true || payload["headSha"] !== head) return;
+  const reading = await deps.facts.scans(target.pull);
+  const missing = SCANS.filter((scan) => reading[scan].outcome === "pending");
+  if (reading.request === undefined || missing.length === 0) return;
+  if ((await liveScan(deps, threadKey, head)) !== undefined) return;
+  const detail = Object.fromEntries(missing.map((scan) => [scan, "unreadable"]));
+  await recordFact(deps, target, endedKey(threadKey, head, reading.request), detail);
+}
+
+/** The scan job of this head that waits or runs. */
+async function liveScan(deps: GateDeps, threadKey: string, head: string): Promise<Job | undefined> {
+  const states = ["queued", "claimed"] as const;
+  const jobs = await deps.jobs.list({ threadKey, states, kinds: ["run.scan"] });
+  return jobs.find((job) => job.payload["headSha"] === head);
 }
 
 /** Which try of its head a job is. */
@@ -113,7 +159,8 @@ function attemptOf({ attempt }: JsonObject): number {
  *   asks for its own scan.
  * - No notice comes from here. A scan that does not complete is tried again
  *   after a while, a limited number of times; then that is recorded, and the
- *   gate, which is woken, posts the one notice.
+ *   gate, which is woken, posts the one notice. A job that fails, or is used
+ *   up, wakes it the same way (`failedScanWake`).
  * - The finished scan wakes the gate at once. A result that blocks does so
  *   without waiting for the other scan's next try.
  * - Results are stored behind the ownership fence, by the scan itself; a job

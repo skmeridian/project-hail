@@ -73,6 +73,8 @@ export interface ForgeCapabilities {
   readonly mergeQueue: boolean;
   /** Check results can be read at a commit. */
   readonly checks: boolean;
+  /** The forge names the checks a branch requires (`checks.requiredFor`), also those that have not reported. */
+  readonly requiredChecks: boolean;
   /** `commit-bound`: approvals name the commit. `unbound`: they do not. `none`: no approvals. */
   readonly approvals: "commit-bound" | "unbound" | "none";
   readonly webhookAuth: WebhookAuthKind;
