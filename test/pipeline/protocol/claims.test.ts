@@ -16,7 +16,10 @@ import type {
 import type { FixClaimCheck } from "../../../src/pipeline/types.js";
 
 const sha = "d".repeat(40);
-const withTest = { finding: "F1", kind: "fixed", sha, test: "test/widgets/retry.test.ts" } as const;
+const withTest = {
+  ...{ finding: "F1", kind: "fixed", sha },
+  ...{ test: "test/widgets/retry.test.ts", testName: "retries once" },
+} as const;
 const noTest = { finding: "F1", kind: "fixed", sha } as const;
 const lax: FixClaimPolicy = { requireTest: false, requireFailFirst: false };
 const good: FixClaimObservation = {
@@ -47,7 +50,12 @@ function checkOf(
 describe("judgeFixClaim", () => {
   it("verifies a claim only when everything was observed to hold", () => {
     assert.equal(outcome({}), "verified");
-    assert.equal(outcome({ testExists: null }, lax, noTest), "verified");
+  });
+
+  it("leaves a claim that names no test for a person, whatever else passed", () => {
+    assert.equal(outcome({}, lax, noTest), "unproven");
+    const { testName: _, ...fileOnly } = withTest;
+    assert.equal(judgeFixClaim(fileOnly, good, lax).kind, "unproven");
   });
 
   it("reports the contract's FixClaimCheck, with what was run", () => {
@@ -84,7 +92,8 @@ describe("judgeFixClaim", () => {
     ["an unverifiable commit", { shaOnBranch: null }, "infra-error"],
     ["a named test that does not exist", { testExists: false }, "refuted:test-missing"],
     ["an unreadable test file", { testExists: null }, "infra-error"],
-    ["a claim that was not run", { run: { kind: "not-run" } }, "infra-error"],
+    ["a claim nothing can run", { run: { kind: "not-run" } }, "unproven"],
+    ["a test the runner does not report", { run: { kind: "not-found" } }, "refuted:test-not-found"],
     [
       "an infrastructure error",
       { run: { kind: "infra-error", detail: "suite failed to load" } },

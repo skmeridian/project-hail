@@ -32,7 +32,13 @@ function fixed(seed: FixSeed = {}): ScriptedStep {
     startHead: seed.startHead ?? request.headSha,
     commits: [COMMIT],
     dispositions: seed.dispositions ?? [
-      { finding: "F1", kind: "fixed", sha: COMMIT, test: "test/widget.test.ts" },
+      {
+        finding: "F1",
+        kind: "fixed",
+        sha: COMMIT,
+        test: "test/widget.test.ts",
+        testName: "counts",
+      },
     ],
     evidence: [{ command: "pnpm test", outcome: "passed" }],
     threadReplies: seed.threadReplies ?? [],
@@ -46,6 +52,7 @@ function withThreads(...threadIds: string[]): readonly unknown[] {
     kind: "fixed",
     sha: COMMIT,
     test: "test/widget.test.ts",
+    testName: "counts",
   }));
 }
 
