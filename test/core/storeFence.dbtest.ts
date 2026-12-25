@@ -598,9 +598,9 @@ describe("a repository takes the name of a renamed one", () => {
       }
       return found;
     };
-    const all = await parkedUnder(KEY);
-    assert.equal(all.length, 8, all.join(", "));
     await ledger(KEY, "octo-org/widgets");
+    const all = await parkedUnder(KEY);
+    assert.equal(all.length, 9, all.join(", "));
 
     const other = await see(KEY, "202");
     assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);
