@@ -1178,6 +1178,14 @@
           "limits": "The command runner in tests is a fake; no real audit command is started by Hail."
         },
         {
+          "item": "Remembered scan results (bound to head, base and settings; maximum age)",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": ["test/core/scanResultsPg.dbtest.ts", "test/security/outcome.test.ts"],
+          "limits": "Nothing writes or reads a result yet."
+        },
+        {
           "item": "Forge-backed vulnerability sources (`forge-alerts`, `dependency-review`)",
           "level": "not-built",
           "wired": "no",
