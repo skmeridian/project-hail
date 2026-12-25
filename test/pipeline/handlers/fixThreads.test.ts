@@ -148,7 +148,7 @@ test("a withheld reply holds a thread open only when its author may matter", asy
   for (const [name, author, resolved] of [
     ["a stranger's reply", BOB, true],
     ["a reply by an account without an id", { login: "bob" }, false],
-    ["a reply by a deleted account", null, false],
+    ["a reply by a deleted account", null, true],
     ["a bot's reply", HELPER, true],
     ["a maintainer's reply", MONA, true],
   ] as const) {

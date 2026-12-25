@@ -427,7 +427,7 @@ describe("planJanitor: orphan sweep", () => {
     assert.deepEqual(plan.actions, []);
   });
 
-  it("does not treat another host's row as covering a local path", () => {
+  it("keeps a path another host registered, and says so: both may share the volume", () => {
     const theirs = row({ id: "1", host: "worker-b", locator: path.join(WORK, "ws-x") });
     const plan = planJanitor(
       input({
@@ -436,7 +436,11 @@ describe("planJanitor: orphan sweep", () => {
         roots: [listing("work", [entry(path.join(WORK, "ws-x"))])],
       }),
     );
-    assert.deepEqual(removals(plan), ["ws-x:orphan"]);
+    assert.deepEqual(plan.actions, []);
+    assert.deepEqual(
+      plan.warnings.map((warning) => warning.code),
+      ["tracked-by-other-host"],
+    );
   });
 
   it("refuses to sweep a root without the marker file", () => {
@@ -509,8 +513,16 @@ describe("evaluateDisk", () => {
     assert.deepEqual([verdict.acceptAgentJobs, verdict.reason], [false, "max-disk"]);
   });
 
-  it("does not block on a measurement it does not have, or a limit that is off", () => {
-    assert.equal(evaluateDisk(null, null, limits).acceptAgentJobs, true);
+  it("blocks when free space is unknown, and says over budget first", () => {
+    assert.equal(evaluateDisk(null, null, limits).reason, "disk-unreadable");
+    assert.equal(evaluateDisk(null, 101, limits).reason, "max-disk");
+    assert.equal(evaluateDisk(disk(0), 101, limits).reason, "max-disk");
+  });
+
+  it("does not block on a use it does not know, or a limit that is off", () => {
+    assert.equal(evaluateDisk(disk(50), null, limits).acceptAgentJobs, true);
+    const off = { maxBytes: null, minFreeBytes: null };
+    assert.equal(evaluateDisk(null, null, off).acceptAgentJobs, true);
     assert.equal(
       evaluateDisk(disk(0), 10 ** 12, { maxBytes: null, minFreeBytes: null }).acceptAgentJobs,
       true,

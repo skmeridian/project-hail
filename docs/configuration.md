@@ -324,24 +324,24 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 | `ttl`                   | `24h`       | How long a `per-thread` checkout is kept.                                                                                                                                |
 | `host_root`             | none        | Where Hail keeps what agents must never write (the git object cache, seals, transcripts). It must not be the work root, inside it or around it. Checked at worker start. |
 | `accept_detection_only` | `false`     | `true` accepts running write roles although the start-up check could not show that agents are kept out of the host root: a change there is then detected, not prevented. |
-| `max_disk`              | `20GB`      | The most disk the work root may use. **No effect yet.**                                                                                                                  |
-| `min_free_disk`         | `2GB`       | With less free disk than this, no agent job is started. **No effect yet.**                                                                                               |
+| `max_disk`              | `20GB`      | The most disk Hail's directories may use. Over it, as measured by the last cleaning, no job that needs a checkout is started.                                            |
+| `min_free_disk`         | `2GB`       | With less free disk than this, no job that needs a checkout is started; it waits in the queue.                                                                           |
 | `cache.enabled`         | `true`      | Keep a shared git object cache so fresh checkouts are fast.                                                                                                              |
-| `cache.max_size`        | `5GB`       | The most disk the cache may use. **No effect yet.**                                                                                                                      |
+| `cache.max_size`        | `5GB`       | The most disk the cache may use.                                                                                                                                         |
 
 Local disk is cache and scratch only. All state is in the database, so anything under the work root may be deleted at any time without losing work.
 
 ## `cleanup`
 
-| Key                          | Default | Meaning                                                                                                                                     |
-| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `on_worker_start`            | `true`  | Run the janitor when a worker starts. **No effect yet.**                                                                                    |
-| `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old. **No effect yet.**                                  |
-| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to. **No effect yet.**                                                                                     |
-| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed. **No effect yet.**                                                                                 |
-| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first. **No effect yet.**                                                              |
-| `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.** |
-| `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                         |
+| Key                          | Default | Meaning                                                                                                                                           |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on_worker_start`            | `true`  | A long-running worker cleans its host when it starts. `false`: only when cleaning is due, every 15 minutes ([cleanup.md](cleanup.md#running-it)). |
+| `orphan_grace`               | `1h`    | Anything under the work root that Hail has no record of is removed once it is this old.                                                           |
+| `transcripts.max_file_size`  | `20MB`  | The most one transcript may grow to.                                                                                                              |
+| `transcripts.max_age`        | `14d`   | Transcripts older than this are removed.                                                                                                          |
+| `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first.                                                                                       |
+| `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.**       |
+| `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                               |
 
 ## `retention`
 
@@ -742,22 +742,22 @@ rules:
 
 ### `checks`
 
-| Key                     | Default       | Meaning                                                                                                                                      |
-| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
-| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
-| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. See [Checks](checks.md).                                   |
-| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
-| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
-| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
-| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                           |
-| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                 |
-| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check). |
-| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows. **No effect yet.**                                                    |
-| `publish.review`        | `hail/review` | The name of the check that shows the review state. **No effect yet.**                                                                        |
-| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                          |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                     |
-| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                    |
+| Key                     | Default       | Meaning                                                                                                                                                                        |
+| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                                                        |
+| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                                                    |
+| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. Required approvals and other rules about the merge hold either way. See [Checks](checks.md). |
+| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                                                         |
+| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                                                              |
+| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                                                           |
+| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                                                             |
+| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                                                   |
+| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check).                                   |
+| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows. **No effect yet.**                                                                                      |
+| `publish.review`        | `hail/review` | The name of the check that shows the review state. **No effect yet.**                                                                                                          |
+| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                                                            |
+| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                                                       |
+| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                                                      |
 
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 
