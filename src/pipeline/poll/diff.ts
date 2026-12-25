@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { reviewEditVersion } from "../../forge/reviewVersion.js";
 import type { Actor, Comment, NormalisedEvent, PullRequest, Review } from "../../forge/types.js";
+import type { ReviewThread } from "../../forge/types.js";
 import type { PollEventSpec } from "./events.js";
 import { pollEvent } from "./events.js";
 import type { ActivityMark, DiffOptions, RepoCursor, RepoObservation, SeenPr } from "./types.js";
@@ -41,12 +42,12 @@ function ms(time: string | null): number {
 }
 
 function isNew(mark: ActivityMark, time: string, id: string): boolean {
-  const at = ms(mark.at);
+  const from = ms(mark.at);
   const t = ms(time);
   // An unreadable time is offered again every poll; its delivery id makes the repeat a duplicate.
-  if (Number.isNaN(at) || Number.isNaN(t)) return true;
-  if (t !== at) return t > at;
-  return mark.ids !== null && !mark.ids.includes(id);
+  if (Number.isNaN(from) || Number.isNaN(t)) return true;
+  if (t < from) return false;
+  return !Object.hasOwn(mark.recent, id) || ms(mark.recent[id] ?? null) !== t;
 }
 
 /**
@@ -79,21 +80,72 @@ interface Timed {
   readonly time: string;
 }
 
-function advance(mark: ActivityMark, items: readonly Timed[]): ActivityMark {
-  let at = mark.at;
-  let ids = mark.ids;
-  for (const item of items) {
-    const t = ms(item.time);
-    if (Number.isNaN(t)) continue;
-    const current = ms(at);
-    if (Number.isNaN(current) || t > current) {
-      at = item.time;
-      ids = [item.id];
-    } else if (t === current && ids !== null && !ids.includes(item.id)) {
-      ids = [...ids, item.id];
-    }
+/**
+ * The mark after a read. `items` is everything listed from the old mark on,
+ * so what is timed from the new mark on is known by id. The mark never runs
+ * ahead of `now`, whatever time an item claims.
+ */
+function advance(
+  mark: ActivityMark,
+  items: readonly Timed[],
+  now: number,
+  margin: number,
+): ActivityMark {
+  const newest = Math.max(...items.map(({ time }) => ms(time)).filter((t) => !Number.isNaN(t)));
+  const moved = Math.min(newest, now) - margin;
+  const before = ms(mark.at);
+  const from = Number.isNaN(before) ? moved : Math.max(before, moved);
+  if (!Number.isFinite(from)) return mark;
+  const recent = items.filter(({ time }) => ms(time) >= from).map(({ id, time }) => [id, time]);
+  return {
+    at: new Date(from).toISOString(),
+    recent: Object.fromEntries(recent) as Record<string, string>,
+  };
+}
+
+/** How many published entries a thread has (its first `length` ones when given) and a digest of them. */
+function threadVersion(thread: ReviewThread, length?: number): string {
+  const entries = threadEntries(thread).slice(0, length);
+  const text = JSON.stringify(
+    entries.map(({ author, body }) => [author?.id ?? author?.login ?? null, body]),
+  );
+  const hash = createHash("sha256").update(text).digest("hex").slice(0, 16);
+  return `${String(entries.length)}:${hash}`;
+}
+
+/** The first comment and then the published replies. */
+function threadEntries(thread: ReviewThread): { author: Actor | null; body: string }[] {
+  return [thread, ...thread.replies.filter((reply) => reply.published)];
+}
+
+/**
+ * The review threads whose entries changed since the last read, as one
+ * event, or null when none did. A thread reply has no id and no time in the
+ * forge-neutral model, so the event names no reply: its handler reads the
+ * threads. It names an account only when every change is an added entry and
+ * one identified account wrote them all.
+ */
+function threadChange(
+  known: Readonly<Record<string, string>> | undefined,
+  threads: readonly ReviewThread[],
+): { pin: string; actor: { author?: string; authorId?: string } } | null {
+  const added: (Actor | null)[] = [];
+  const versions: string[] = [];
+  for (const thread of threads) {
+    const version = threadVersion(thread);
+    const before = known !== undefined && Object.hasOwn(known, thread.id) ? known[thread.id] : "0:";
+    if (before === undefined || before === version) continue;
+    versions.push(`${thread.id}=${version}`);
+    const length = Number.parseInt(before, 10);
+    const appended = length === 0 || threadVersion(thread, length) === before;
+    const fresh = appended ? threadEntries(thread).slice(length) : [];
+    added.push(...(fresh.length === 0 ? [null] : fresh.map(({ author }) => author)));
   }
-  return { at, ids };
+  if (versions.length === 0) return null;
+  const pin = createHash("sha256").update(versions.sort().join("\n")).digest("hex").slice(0, 16);
+  const [first] = added;
+  const one = first?.id !== undefined && first.id !== "" && added.every((a) => a?.id === first.id);
+  return { pin, actor: one ? actor(first) : {} };
 }
 
 /**
@@ -163,6 +215,7 @@ export function diffRepo(
   const emitOnFirstSight = options.emitOnFirstSight ?? true;
   const maxBody = options.maxBodyChars ?? 16_000;
   const now = observation.observedAt.getTime();
+  const margin = options.clockSkewMs ?? 5 * 60_000;
   const events: NormalisedEvent[] = [];
   const prs: Record<string, SeenPr> = { ...(cursor?.prs ?? {}) };
   let deferred = 0;
@@ -170,7 +223,7 @@ export function diffRepo(
   let newest = Number.NaN;
   let newestTime: string | null = null;
 
-  for (const { pr, activity } of observation.prs) {
+  for (const { pr, activity, labelActors } of observation.prs) {
     const key = String(pr.ref.number);
     const seen = prs[key];
     const updated = ms(pr.updatedAt);
@@ -219,7 +272,19 @@ export function diffRepo(
       }
       for (const label of pr.labels.filter((name) => !seen.labels.includes(name))) {
         const pin = `${label}:${stamp}`;
-        emit({ kind: "pr.labeled", action: "labeled", pin, payload: { ...head, label } });
+        const by = labelActors?.[label];
+        const known = by?.id === undefined || by.id === "" ? null : actor(by);
+        emit({
+          kind: "pr.labeled",
+          action: "labeled",
+          // With a known actor each label keeps its own job: the bot's own label, which is
+          // dropped, must not replace a queued one that a human added.
+          ...(known === null
+            ? {}
+            : { discriminator: createHash("sha256").update(label).digest("hex").slice(0, 16) }),
+          pin,
+          payload: { ...head, label, ...known },
+        });
       }
       for (const label of seen.labels.filter((name) => !pr.labels.includes(name))) {
         const pin = `${label}:${stamp}`;
@@ -229,11 +294,16 @@ export function diffRepo(
 
     // A pull request first met after the first pass may already have activity. The poll before
     // may have missed it (a listing can skip a row while it is paged), so it counts from there.
-    const from = cursor?.sinceBefore ?? cursor?.since ?? pr.updatedAt;
-    const start: ActivityMark = { at: from, ids: null };
+    // On the first pass what exists is taken as seen, except what is too recent to be sure of.
+    const from = ms(cursor?.sinceBefore ?? cursor?.since ?? null);
+    const start: ActivityMark = {
+      at: new Date((Number.isNaN(from) ? now : from) - margin).toISOString(),
+      recent: {},
+    };
     let comments = seen?.comments ?? start;
     let reviews = seen?.reviews ?? start;
     let reviewVersions = seen?.reviewVersions;
+    let threads = seen?.threads;
     // Read because it changed, or read again although it did not. Never on the first pass.
     const useActivity = activity.ok && (wantActivity || (open && seen?.state === "open"));
     if (useActivity) {
@@ -286,8 +356,20 @@ export function diffRepo(
           },
         });
       }
-      comments = advance(comments, timedComments);
-      reviews = advance(reviews, timedReviews);
+      const threaded = threadChange(threads, activity.value.threads);
+      if (threaded !== null) {
+        emit({
+          kind: "review",
+          action: "thread",
+          // Its own key per change, so the bot's own reply cannot replace a queued one by a human.
+          discriminator: `threads-${threaded.pin}`,
+          pin: threaded.pin,
+          payload: { headSha: pr.headSha, ...threaded.actor },
+        });
+      }
+      threads = Object.fromEntries(activity.value.threads.map((t) => [t.id, threadVersion(t)]));
+      comments = advance(comments, timedComments, now, margin);
+      reviews = advance(reviews, timedReviews, now, margin);
       reviewVersions = Object.fromEntries(timedReviews.map(({ id, version }) => [id, version]));
     }
     prs[key] = {
@@ -299,6 +381,7 @@ export function diffRepo(
       comments,
       reviews,
       ...(reviewVersions === undefined ? {} : { reviewVersions }),
+      ...(threads === undefined ? {} : { threads }),
       ...(useActivity || seen === undefined
         ? { activityAt: observation.observedAt.toISOString() }
         : seen.activityAt === undefined
@@ -338,9 +421,8 @@ export function diffRepo(
   if (deferred > 0) return next(previous, previous === null ? baselineAt : null);
   if (previous === null) {
     // The first pass is complete. Activity counts from when it began, less the clock margin.
-    const skew = options.clockSkewMs ?? 5 * 60_000;
     const started = ms(baselineAt);
-    const bound = (Number.isNaN(started) ? now : started) - skew;
+    const bound = (Number.isNaN(started) ? now : started) - margin;
     return next(
       new Date(Number.isNaN(newest) ? bound : Math.min(newest, bound)).toISOString(),
       null,

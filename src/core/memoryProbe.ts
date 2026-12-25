@@ -18,19 +18,66 @@ export interface MemorySources {
   vmStat(): string | null;
 }
 
-const CGROUP_ROOT = "/sys/fs/cgroup";
-
 /** A non-negative whole number, or null: `max` (no limit) and anything unexpected are null. */
 function wholeNumber(text: string | null | undefined): number | null {
   const trimmed = text?.trim() ?? "";
   return /^[0-9]+$/u.test(trimmed) ? Number(trimmed) : null;
 }
 
+/** Where one version of control groups keeps the memory figures of a group. */
+interface CgroupFiles {
+  readonly root: string;
+  readonly limit: string;
+  readonly used: string;
+  /** Matches the inactive file cache in `memory.stat`. */
+  readonly inactiveFile: RegExp;
+}
+
+const CGROUP_V2: CgroupFiles = {
+  root: "/sys/fs/cgroup",
+  limit: "memory.max",
+  used: "memory.current",
+  inactiveFile: /^inactive_file ([0-9]+)$/mu,
+};
+
+const CGROUP_V1: CgroupFiles = {
+  root: "/sys/fs/cgroup/memory",
+  limit: "memory.limit_in_bytes",
+  used: "memory.usage_in_bytes",
+  // `total_` includes the groups below, as the usage figure does.
+  inactiveFile: /^total_inactive_file ([0-9]+)$/mu,
+};
+
+/** Version 1 has no word for "no limit": it reports a number close to 2^63. */
+const NO_LIMIT = 2 ** 60;
+
+/** The tightest memory left in `path` and every group above it, or null when none has a readable limit. */
+function leftInGroups(
+  files: CgroupFiles,
+  path: string,
+  readText: (path: string) => string | null,
+): number | null {
+  let tightest: number | null = null;
+  for (let group = posix.normalize(path); ; group = posix.dirname(group)) {
+    const dir = posix.join(files.root, group);
+    const limit = wholeNumber(readText(posix.join(dir, files.limit)));
+    const used = wholeNumber(readText(posix.join(dir, files.used)));
+    if (limit !== null && limit < NO_LIMIT && used !== null) {
+      const stat = readText(posix.join(dir, "memory.stat")) ?? "";
+      const cache = wholeNumber(files.inactiveFile.exec(stat)?.[1]) ?? 0;
+      const left = Math.max(0, limit - Math.max(0, used - cache));
+      tightest = tightest === null ? left : Math.min(tightest, left);
+    }
+    if (group === "/" || group === ".") return tightest;
+  }
+}
+
 /**
- * Memory left under the control-group (version 2) limits that apply to this
- * process, or null when there is none that can be read. The process's own
- * group and every group above it are checked, because a limit on a parent
- * binds just as hard; the tightest one wins.
+ * Memory left under the control-group limits that apply to this process, or
+ * null when there is none that can be read. The process's own group and
+ * every group above it are checked, because a limit on a parent binds just
+ * as hard; the tightest one wins. Both versions of control groups are read:
+ * a host may mount version 1 for memory and version 2 beside it.
  *
  * The kernel counts file cache against the limit but gives it back before it
  * runs out, so inactive cache is added back. A checkout or a dependency
@@ -38,23 +85,19 @@ function wholeNumber(text: string | null | undefined): number | null {
  * long as it lives.
  */
 export function cgroupAvailable(readText: (path: string) => string | null): number | null {
-  const line = readText("/proc/self/cgroup")
-    ?.split(/\r?\n/u)
-    .find((entry) => entry.startsWith("0::/"));
-  if (line === undefined) return null;
-  let tightest: number | null = null;
-  for (let group = posix.normalize(line.slice(3)); ; group = posix.dirname(group)) {
-    const dir = posix.join(CGROUP_ROOT, group);
-    const limit = wholeNumber(readText(posix.join(dir, "memory.max")));
-    const used = wholeNumber(readText(posix.join(dir, "memory.current")));
-    if (limit !== null && used !== null) {
-      const stat = readText(posix.join(dir, "memory.stat")) ?? "";
-      const cache = wholeNumber(/^inactive_file ([0-9]+)$/mu.exec(stat)?.[1]) ?? 0;
-      const left = Math.max(0, limit - Math.max(0, used - cache));
-      tightest = tightest === null ? left : Math.min(tightest, left);
-    }
-    if (group === "/") return tightest;
+  const found: number[] = [];
+  for (const entry of readText("/proc/self/cgroup")?.split(/\r?\n/u) ?? []) {
+    // `<hierarchy>:<controllers>:<path>`; version 2 is `0::<path>`.
+    const [, hierarchy, controllers = "", path = ""] =
+      /^([0-9]+):([^:]*):(\/.*)$/u.exec(entry) ?? [];
+    let files: CgroupFiles;
+    if (hierarchy === "0" && controllers === "") files = CGROUP_V2;
+    else if (controllers.split(",").includes("memory")) files = CGROUP_V1;
+    else continue;
+    const left = leftInGroups(files, path, readText);
+    if (left !== null) found.push(left);
   }
+  return found.length === 0 ? null : Math.min(...found);
 }
 
 /**

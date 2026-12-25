@@ -58,7 +58,7 @@ const grant = (over: Partial<ExtendGrant>): ExtendGrant => ({
 const CONFIG = DEFAULT_LOOP_LIMITS;
 const CONTINUE = { kind: "continue", warnings: [], consume: [] };
 const A = { source: "internal", path: "src/a.ts", line: null, titleHash: "hash-a" } as const;
-const stuck: ReviewRound[] = [1, 2, 3].map((n) => ({
+const stuck: ReviewRound[] = [1, 2, 3, 4].map((n) => ({
   headSha: `h${n}`,
   source: "internal",
   findings: [A],
@@ -95,9 +95,24 @@ describe("decideLoop", () => {
     assert.equal(decision.limit, "fix.max_rounds_per_pr");
   });
 
+  it("with the defaults, eight fixes and the review of each fit under ten reviews", () => {
+    const may = (step: "review" | "fix", roundsForPr: number) =>
+      decideLoop(state({ step, headSha: `h${roundsForPr}`, roundsForPr }), CONFIG).kind;
+    let reviews = 0;
+    let fixes = 0;
+    while (may("review", reviews) === "continue") {
+      reviews += 1;
+      if (may("fix", fixes) !== "continue") break;
+      fixes += 1;
+    }
+    assert.deepEqual({ fixes, reviews }, { fixes: 8, reviews: 9 });
+    assert.equal(may("review", reviews), "continue", "the fixes ran out, not the reviews");
+    assert.equal(may("fix", fixes), "park");
+  });
+
   it("uses the limits of the step that is about to run", () => {
     const review = CONFIG.rounds.review.perPr.max;
-    assert.equal(decideLoop(state({ step: "fix", roundsForPr: review - 1 }), CONFIG).kind, "stop");
+    assert.equal(decideLoop(state({ step: "fix", roundsForPr: review - 1 }), CONFIG).kind, "park");
     const decision = decideLoop(state({ step: "external", roundsAtHead: 3 }), CONFIG);
     assert.ok(decision.kind !== "continue");
     assert.equal(decision.limit, "external.max_rounds_per_head");
@@ -138,7 +153,7 @@ describe("decideLoop", () => {
   it("an unmeasured change never continues", () => {
     assert.equal(decide(state({ size: null }), CONFIG).kind, "unmeasured");
     const over = state({ size: null, roundsForPr: CONFIG.rounds.fix.perPr.max });
-    assert.equal(decide(over, CONFIG).kind, "stop");
+    assert.equal(decide(over, CONFIG).kind, "park");
   });
 
   it("parks when the loop is not converging", () => {
@@ -156,8 +171,8 @@ describe("decideLoop", () => {
     );
     assert.equal(decision.kind, "stop");
     assert.deepEqual(decision.reached, [
-      "fix.max_rounds_per_pr",
       "fix.max_rounds_per_head",
+      "fix.max_rounds_per_pr",
       "max_elapsed",
       "no_progress",
     ]);
@@ -188,7 +203,7 @@ describe("decideLoop", () => {
       const spent = { roundsForPr: atLimit.roundsForPr + 2 };
       assert.equal(
         decideLoop(state({ ...spent, grants: [grant({ amount: 2, used: 2 })] }), CONFIG).kind,
-        "stop",
+        "park",
       );
     });
 
@@ -199,9 +214,9 @@ describe("decideLoop", () => {
 
     it("an expired or foreign grant buys nothing", () => {
       const expired = grant({ expiresAt: after(5) });
-      assert.equal(decideLoop(state({ ...atLimit, grants: [expired] }), CONFIG).kind, "stop");
+      assert.equal(decideLoop(state({ ...atLimit, grants: [expired] }), CONFIG).kind, "park");
       const other = grant({ limit: "review.max_rounds_per_pr" });
-      assert.equal(decideLoop(state({ ...atLimit, grants: [other] }), CONFIG).kind, "stop");
+      assert.equal(decideLoop(state({ ...atLimit, grants: [other] }), CONFIG).kind, "park");
     });
 
     it("a per-head grant applies only at the head it names", () => {
@@ -236,10 +251,10 @@ describe("decideLoop", () => {
 
     it("a size grant is used whole, and a time grant is in minutes", () => {
       const size = grant({ limit: "pr.max_changed_lines", amount: 500 });
-      const decision = decideLoop(state({ size: { pr: lines(1600) }, grants: [size] }), CONFIG);
+      const decision = decideLoop(state({ size: { pr: lines(1400) }, grants: [size] }), CONFIG);
       assert.deepEqual(decision, { ...CONTINUE, consume: [{ grantId: "g1", units: 500 }] });
       assert.equal(
-        decideLoop(state({ size: { pr: lines(2001) }, grants: [size] }), CONFIG).kind,
+        decideLoop(state({ size: { pr: lines(1501) }, grants: [size] }), CONFIG).kind,
         "stop",
       );
       const time = grant({ limit: "max_elapsed", amount: 60, expiresAt: after(10 ** 5) });

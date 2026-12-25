@@ -56,7 +56,7 @@ export function review(id: string, submittedAt: string, patch: Partial<Review> =
 }
 
 export function seen(pr: PullRequest, activity: Partial<PrActivityRead> = {}): ObservedPr {
-  return { pr, activity: readable({ comments: [], reviews: [], ...activity }) };
+  return { pr, activity: readable({ comments: [], reviews: [], threads: [], ...activity }) };
 }
 
 export function unread(pr: PullRequest): ObservedPr {
