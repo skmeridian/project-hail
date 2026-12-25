@@ -109,8 +109,11 @@ describe("startWorker", () => {
     await r.store.claim({ workerId: "host-a:99:g1" }); // fresh, dead process on this host
     await r.store.claim({ workerId: "host-b:8:g1" }); // fresh, other host: must be left alone
     const worker = await r.start(
-      { hostPrefix: workerIdPrefix("host-a") },
-      { liveWorkerIds: () => Promise.resolve([]) },
+      {},
+      {
+        liveWorkerIds: () => Promise.resolve([]),
+        hostWorkerIds: () => Promise.resolve(["host-a:99:g1", "host-a:100:g1"]),
+      },
     );
     const summary = await worker.done;
     assert.equal(summary.claimed, 2);

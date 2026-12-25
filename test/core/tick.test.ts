@@ -6,6 +6,11 @@ import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { MemoryJobStore } from "../fakes/memoryJobStore.js";
 import { newJob } from "./support.js";
+import { inventedValue } from "../fakes/secrets.js";
+
+/** Assembled at run time, so no literal in the repository has the shape of a credential. */
+const INVENTED_PASSWORD = inventedValue("redaction", 14);
+const CREDENTIAL_URL = `https://${["hail-bot", INVENTED_PASSWORD].join(":")}@example.com`;
 
 function task(id: string, needs: TickTask["needs"], run: TickTask["run"]): TickTask {
   return { id, needs, run };
@@ -57,16 +62,14 @@ describe("runTick", () => {
     const { log, options: opts } = options();
     const report = await runTick(
       [
-        task("gc.sweep", [], () =>
-          Promise.reject(new Error("fetch https://hail-bot:hunter2secret@example.com failed")),
-        ),
+        task("gc.sweep", [], () => Promise.reject(new Error(`fetch ${CREDENTIAL_URL} failed`))),
         task("queue.reap", [], () => Promise.resolve({ summary: "ok" })),
       ],
       opts,
     );
     assert.equal(report.ok, false);
     assert.equal(report.tasks[0]?.status, "failed");
-    assert.ok(!(report.tasks[0]?.error ?? "").includes("hunter2secret"));
+    assert.ok(!(report.tasks[0]?.error ?? "").includes(INVENTED_PASSWORD));
     assert.equal(report.tasks[1]?.status, "done");
     assert.deepEqual(log.names(), ["tick.failed", "tick.done"]);
   });

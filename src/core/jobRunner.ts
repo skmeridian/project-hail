@@ -37,6 +37,24 @@ export type JobLeaseStore = Pick<
  * or returns null when no notice is due. The worker stores it in the same
  * transaction as the failure.
  */
+/**
+ * Builds the job that plans a thread again after `claimed` found its plan
+ * stale (`replan`), or null for none. Must not throw and must not do IO.
+ */
+export type ReplanJobOf = (claimed: ClaimedJob) => NewJob | null;
+
+/**
+ * The default {@link ReplanJobOf}: the same work again, as a new job on the
+ * same thread, so its handler starts from a fresh read. One per thread and
+ * kind (the dedupe key), however many stale plans there were.
+ */
+export const defaultReplanJob: ReplanJobOf = ({ job }) => ({
+  kind: job.kind,
+  threadKey: job.threadKey,
+  dedupeKey: `${job.threadKey}:${job.kind}:replan`,
+  payload: job.payload,
+});
+
 export type FailureNoticeOf = (claimed: ClaimedJob, outcome: Outcome) => NewJob | null;
 
 /** The reason code a failure-notice job carries in its payload. */
@@ -81,6 +99,8 @@ export interface JobRunnerDeps {
    * transaction, never a call made afterwards.
    */
   readonly failureNotice?: FailureNoticeOf;
+  /** The job that plans the thread again after a stale plan. Default {@link defaultReplanJob}. */
+  readonly replanJob?: ReplanJobOf;
   /**
    * Called once after a job and its notice job were durably recorded as
    * failed. For metrics and logs only: nothing a thread depends on may hang
@@ -390,6 +410,27 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
       const written = await write(() => store.finish(lease, outcome));
       if (written !== "ok") return written;
       log.event("job.superseded", { summary: outcome.summary, duration_ms: elapsed() });
+      return "superseded";
+    }
+
+    case "replan": {
+      // Not a failure and not a notice: the head moved under the plan. One write ends this
+      // job and queues the one that plans again; a crash can never leave only one of them.
+      const outcome = disposition.outcome;
+      let again: NewJob | null = null;
+      try {
+        again = (deps.replanJob ?? defaultReplanJob)(claimed);
+      } catch (err) {
+        log.event("job.replan.build-failed", { error: errorText(err) });
+      }
+      const next = again === null ? [] : [again];
+      const written = await write(() => store.finish(lease, outcome, next));
+      if (written !== "ok") return written;
+      log.event("job.replan", {
+        reason: outcome.reason,
+        follow_ups: next.length,
+        duration_ms: elapsed(),
+      });
       return "superseded";
     }
 

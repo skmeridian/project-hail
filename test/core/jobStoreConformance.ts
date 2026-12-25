@@ -439,5 +439,34 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         assert.deepEqual(await queuedOf(store), []);
         assert.equal(await store.finish(fresh.lease, { kind: "done", summary: "ok" }), true);
       }));
+
+    it("reaps a lease whose worker still heartbeats but whose work went idle", () =>
+      withStore(async (h) => {
+        const { store } = h;
+        await store.enqueue(job("run.fixer"));
+        const hung = await claimOne(store);
+        await h.advance(300_000);
+        assert.equal(await store.heartbeat(hung.lease), true);
+        // Alive by heartbeat: the stale test alone leaves it.
+        assert.deepEqual((await store.reap(120)).requeued, []);
+        assert.deepEqual((await store.reap(120, 600)).requeued, []);
+        assert.deepEqual((await store.reap(120, 240)).requeued, [hung.job.id]);
+      }));
+
+    it("reaps dead holders by exact worker id, never by prefix", () =>
+      withStore(async ({ store }) => {
+        await store.enqueue(job("run.fixer", {}, "octo-org/widgets#1"));
+        await store.enqueue(job("run.fixer", {}, "octo-org/widgets#2"));
+        await store.enqueue(job("run.fixer", {}, "octo-org/widgets#3"));
+        const dead = await claimOne(store, "web-1:5:g1");
+        const neighbour = await claimOne(store, "web-10:5:g1");
+        const alive = await claimOne(store, "web-1:6:g1");
+        // "web-1" is a prefix of every holder and names none of them.
+        assert.deepEqual((await store.reapDeadHolders(["web-1"], [])).requeued, []);
+        const reaped = await store.reapDeadHolders(["web-1:5:g1", "web-1:6:g1"], ["web-1:6:g1"]);
+        assert.deepEqual(reaped.requeued, [dead.job.id]);
+        assert.equal((await read(store, neighbour.job.id)).state, "claimed");
+        assert.equal((await read(store, alive.job.id)).state, "claimed");
+      }));
   });
 }

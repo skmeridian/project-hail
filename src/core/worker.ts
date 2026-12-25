@@ -102,6 +102,15 @@ export interface WorkerDeps {
   readonly preflight?: JobRunnerDeps["preflight"];
   /** Worker ids alive on this host, for start-up reaping of jobs held by dead processes. */
   readonly liveWorkerIds?: () => Promise<readonly string[]>;
+  /**
+   * Every worker id this host has issued, as recorded for its worker
+   * generations. With `liveWorkerIds`: jobs held by one of these ids that is
+   * no longer alive are reaped at start. The match is exact, so one host
+   * never reaps another host's work.
+   */
+  readonly hostWorkerIds?: () => Promise<readonly string[]>;
+  /** See `JobRunnerDeps.replanJob`. */
+  readonly replanJob?: JobRunnerDeps["replanJob"];
 }
 
 /** Settings of one worker process. */
@@ -119,8 +128,6 @@ export interface WorkerOptions {
   /** Reap stale leases before the first claim. Default true. */
   readonly reapOnStart?: boolean;
   readonly staleSeconds?: number;
-  /** With `liveWorkerIds`: reap jobs held by dead workers whose id starts with this prefix. */
-  readonly hostPrefix?: string;
   /** Stop claiming at this time; see `ClaimLoopOptions.claimUntil`. */
   readonly claimUntil?: Date;
   /**
@@ -211,9 +218,9 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
   if (options.reapOnStart !== false) {
     try {
       log.event("worker.reap", { source: "stale", ...reapCounts(await store.reap(staleSeconds)) });
-      if (deps.liveWorkerIds !== undefined && options.hostPrefix !== undefined) {
+      if (deps.liveWorkerIds !== undefined && deps.hostWorkerIds !== undefined) {
         const live = [...(await deps.liveWorkerIds()), options.workerId];
-        const result = await store.reapDeadHolders(options.hostPrefix, live);
+        const result = await store.reapDeadHolders(await deps.hostWorkerIds(), live);
         log.event("worker.reap", { source: "dead-holders", ...reapCounts(result) });
       }
     } catch (err) {

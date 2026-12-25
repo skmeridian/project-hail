@@ -17,6 +17,11 @@ import { MemoryLogger } from "../fakes/logger.js";
 import { MemoryJobStore } from "../fakes/memoryJobStore.js";
 import { MemoryRetryBudget } from "../fakes/memoryRetryBudget.js";
 import { deferred, flush, newJob } from "./support.js";
+import { inventedValue } from "../fakes/secrets.js";
+
+/** Assembled at run time, so no literal in the repository has the shape of a credential. */
+const INVENTED_PASSWORD = inventedValue("redaction", 14);
+const CREDENTIAL_URL = `https://${["hail-bot", INVENTED_PASSWORD].join(":")}@example.com`;
 
 const WORKER = "host-a:1:g1";
 
@@ -169,14 +174,12 @@ describe("runJob outcome mapping", () => {
   });
 
   it("fails an unclassified throw, redacts the stored error and calls the hook", async () => {
-    const r = rig(() =>
-      Promise.reject(new Error("push to https://hail-bot:hunter2secret@example.com/x failed")),
-    );
+    const r = rig(() => Promise.reject(new Error(`push to ${CREDENTIAL_URL}/x failed`)));
     const claimed = await r.claim();
     assert.equal(await runJob(r.deps(), claimed), "failed");
     const job = await row(r, claimed.job.id);
     assert.equal(job.state, "failed");
-    assert.ok(job.error !== null && !job.error.includes("hunter2secret"));
+    assert.ok(job.error !== null && !job.error.includes(INVENTED_PASSWORD));
     assert.equal(r.hookCalls.length, 1);
   });
 
@@ -222,6 +225,38 @@ describe("runJob outcome mapping", () => {
     assert.equal(job.outcome?.kind, "superseded");
     assert.deepEqual(r.hookCalls, []);
     assert.ok(r.log.names().includes("job.superseded"));
+  });
+
+  it("ends a job whose plan went stale and queues the re-plan in the same write", async () => {
+    const stale = Object.assign(new Error("the head moved"), { retryClass: "replan" as const });
+    const r = rig(() => Promise.reject(stale));
+    const claimed = await r.claim();
+    assert.equal(await runJob(r.deps(), claimed), "superseded");
+    const job = await row(r, claimed.job.id);
+    assert.equal(job.outcome?.kind, "superseded");
+    assert.equal(job.outcome.reason, "head-moved");
+    // The same work again on the same thread, exactly once.
+    const queued = await r.store.list({ states: ["queued"] });
+    assert.deepEqual(
+      queued.map((j) => [j.kind, j.threadKey, j.dedupeKey]),
+      [[claimed.job.kind, claimed.job.threadKey, `${claimed.job.threadKey}:comment:replan`]],
+    );
+    assert.deepEqual(queued[0]?.payload, claimed.job.payload);
+    // Not a failure: no notice, no hook.
+    assert.deepEqual(await notices(r), []);
+    assert.deepEqual(r.hookCalls, []);
+    assert.ok(r.log.names().includes("job.replan"));
+  });
+
+  it("queues no re-plan when the stale job's write lost the lease", async () => {
+    const stale = Object.assign(new Error("the head moved"), { retryClass: "replan" as const });
+    const r = rig(async (ctx) => {
+      await r.store.supersede(ctx.job.id, "newer head");
+      throw stale;
+    });
+    const claimed = await r.claim();
+    assert.equal(await runJob(r.deps(), claimed), "lease-lost");
+    assert.deepEqual(await r.store.list({ states: ["queued"] }), []);
   });
 
   it("fails a job whose kind has no handler", async () => {

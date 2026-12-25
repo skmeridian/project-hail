@@ -215,18 +215,28 @@ export class MemoryJobStore implements JobStore {
     return Promise.resolve(ended);
   }
 
-  reap(staleSeconds: number): Promise<ReapResult> {
-    const cutoff = this.clock.now().getTime() - staleSeconds * 1000;
+  reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult> {
+    const now = this.clock.now().getTime();
+    const at = (date: Date | null | undefined): number => (date ?? new Date(0)).getTime();
     return Promise.resolve(
-      this.recover((row) => (row.heartbeatAt ?? row.claimedAt ?? new Date(0)).getTime() < cutoff),
+      this.recover((row) => {
+        if (at(row.heartbeatAt ?? row.claimedAt) < now - staleSeconds * 1000) return true;
+        if (idleSeconds === undefined) return false;
+        // Work liveness: no activity since the claim counts from the claim.
+        return at(row.lastActivityAt ?? row.claimedAt) < now - idleSeconds * 1000;
+      }),
     );
   }
 
-  reapDeadHolders(workerIdPrefix: string, liveWorkerIds: readonly string[]): Promise<ReapResult> {
+  reapDeadHolders(
+    hostWorkerIds: readonly string[],
+    liveWorkerIds: readonly string[],
+  ): Promise<ReapResult> {
     return Promise.resolve(
       this.recover((row) => {
         const holder = row.claimedBy ?? "";
-        return holder.startsWith(workerIdPrefix) && !liveWorkerIds.includes(holder);
+        // Exact ids only: a prefix would let host `web-1` reap the jobs of `web-10`.
+        return hostWorkerIds.includes(holder) && !liveWorkerIds.includes(holder);
       }),
     );
   }
