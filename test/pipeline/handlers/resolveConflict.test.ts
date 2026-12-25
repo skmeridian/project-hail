@@ -358,54 +358,16 @@ test("a try is counted before the model starts, and only a model that never star
   });
 });
 
-test("the files are counted under both names, with the pull request the code host names", async () => {
+test("a renamed file is counted under both names", async () => {
   const w = conflicting();
-  const other = w.host.addPr({ state: "merged" });
-  const [known = "", unknown] = [other.mergeCommit, "7".repeat(40)];
-  const file = (path: string, more = {}) => ({ path, text: "ours or theirs\n", ...more });
-  w.sync.conflict = {
-    ...w.sync.conflict,
-    files: [
-      file("src/new.ts", { renamedFrom: "src/old.ts", broughtBy: known }),
-      file("src/b.ts", { broughtBy: known }),
-      file("src/c.ts", { broughtBy: unknown }),
-      file("src/d.ts"),
-    ],
-  };
-  w.agents.script(answer(() => ({ resolved: false, summary: "no", reason: "no", files: [] })));
-  const outcome = await run(w);
-  const otherPr = other.ref.number;
-  assert.deepEqual(w.governor.questions[0]?.conflictFiles, [
-    { path: "src/new.ts", renamedFrom: "src/old.ts", otherPr },
-    { path: "src/b.ts", otherPr },
-    { path: "src/c.ts" },
-    { path: "src/d.ts" },
-  ]);
-  const named = new RegExp(`came in with pull request ${String(otherPr)}\\.`, "u");
-  assert.match(noticeText(outcome), named);
-  // A duplicate names it too.
-  assert.match(noticeText(await run(w)), named);
-});
-
-test("a code host that cannot name the pull request holds nothing up", async (t) => {
-  const conflict = (w: World): void => {
-    const file = { path: "src/a.ts", text: "ours or theirs\n", broughtBy: "7".repeat(40) };
-    w.sync.conflict = { ...w.sync.conflict, files: [file] };
-    w.agents.script(settled);
-  };
-  await t.test("the read fails", async () => {
-    const w = conflicting();
-    conflict(w);
-    w.host.fail("prs.mergedWith", "transient");
-    assert.equal((await run(w)).reason, "branch-updated");
-    assert.deepEqual(w.governor.questions[0]?.conflictFiles, [{ path: "src/a.ts" }]);
-  });
-  await t.test("it has no such read", async () => {
-    const w = conflicting();
-    conflict(w);
-    Object.assign(w.host.prs, { mergedWith: undefined });
-    assert.equal((await run(w)).reason, "branch-updated");
-    assert.deepEqual(w.governor.questions[0]?.conflictFiles, [{ path: "src/a.ts" }]);
+  const renamed = { path: "src/new.ts", renamedFrom: "src/old.ts" };
+  w.sync.conflict = { ...w.sync.conflict, files: [{ ...renamed, text: "ours or theirs\n" }] };
+  w.agents.script(settled);
+  await run(w);
+  assert.deepEqual(w.governor.questions[0]?.conflictFiles, [renamed]);
+  assert.deepEqual(w.sync.counted[0], {
+    ...{ was: "started", threadKey: THREAD, headSha: w.governor.questions[0]?.headSha },
+    ...{ baseSha: BASE, files: [renamed], conflictTry: TRY },
   });
 });
 

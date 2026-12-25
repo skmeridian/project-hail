@@ -166,15 +166,13 @@ describe("GitHost and a conflicted merge", () => {
     return origin.commit(branch, { [to]: text }, "Merge pull request #999 (not to be believed)");
   };
   /** What the host says about the conflicted files of `head` with `theirs`, without their text. */
-  const origins = async (base: string, topic: string, head: string, theirs: string) => {
+  const renames = async (base: string, topic: string, head: string, theirs: string) => {
     const lease = await rig.checkout(topic, head);
     try {
       const merged = await rig.host.mergeBase(lease.workspace, base, auth);
       assert.equal(merged.kind, "conflict");
       const { files } = await rig.host.openConflict(lease.workspace, theirs);
-      return files.map(({ path: file, renamedFrom, broughtBy }) => ({
-        ...{ file, renamedFrom, broughtBy },
-      }));
+      return files.map(({ path: file, renamedFrom }) => ({ file, renamedFrom }));
     } finally {
       await lease.release();
     }
@@ -187,33 +185,11 @@ describe("GitHost and a conflicted merge", () => {
     // Our side renames one file, their side the other.
     await move("moved-topic", "src/old.txt", "src/new.txt", edited("us"));
     const ours = await origin.commit("moved-topic", { "src/kept.txt": edited("us") }, "ours");
-    const first = await origin.commit("moved-base", { "src/old.txt": edited("them") }, "first");
+    await origin.commit("moved-base", { "src/old.txt": edited("them") }, "first");
     const theirs = await move("moved-base", "src/kept.txt", "src/moved.txt", edited("them"));
-    assert.deepEqual(await origins("moved-base", "moved-topic", ours, theirs), [
-      { file: "src/moved.txt", renamedFrom: "src/kept.txt", broughtBy: theirs },
-      { file: "src/new.txt", renamedFrom: "src/old.txt", broughtBy: first },
-    ]);
-  });
-
-  it("names the newest commit on the base's own line that touched the file", async () => {
-    await origin.branch("two-base", "main");
-    await origin.commit("two-base", { "src/a.txt": BODY }, "seed");
-    await origin.branch("two-topic", "two-base");
-    const ours = await origin.commit("two-topic", { "src/a.txt": edited("us") }, "ours");
-    await origin.commit("two-base", { "src/a.txt": edited("the first") }, "squashed");
-    await origin.branch("two-second", "two-base");
-    await origin.commit("two-second", { "src/a.txt": edited("the second") }, "on its branch");
-    const { seed } = origin;
-    const identity = { name: "hail-bot", email: ["hail-bot", "noreply.hail.invalid"].join("@") };
-    await root.git.run(["checkout", "--quiet", "two-base"], { cwd: seed });
-    await root.git.run(["merge", "--quiet", "--no-ff", "-m", "second", "two-second"], {
-      ...{ cwd: seed, identity },
-    });
-    const second = await root.git.text(["rev-parse", "HEAD"], { cwd: seed });
-    // A later commit that leaves the file alone brought nothing.
-    const theirs = await origin.commit("two-base", { "src/b.txt": "b\n" }, "unrelated");
-    assert.deepEqual(await origins("two-base", "two-topic", ours, theirs), [
-      { file: "src/a.txt", renamedFrom: undefined, broughtBy: second },
+    assert.deepEqual(await renames("moved-base", "moved-topic", ours, theirs), [
+      { file: "src/moved.txt", renamedFrom: "src/kept.txt" },
+      { file: "src/new.txt", renamedFrom: "src/old.txt" },
     ]);
   });
 

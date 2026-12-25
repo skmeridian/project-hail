@@ -96,7 +96,7 @@ A file that conflicts again and again is the sign of two pull requests that chan
 - **A renamed file keeps its count** where git reports the rename. Where git does not, `update.max_rounds_per_pr` is the backstop. That count is never cleared, not by a success either.
 - **Lockfiles are not counted.** They are regenerated without a model. When only lockfiles conflict, no attempt is used.
 
-From the second conflict in the same file on, the normal status text of the pull request says so and names the other pull request. That stops nothing and is no comment of its own: it stands in the comment of the internal review of the commit that resolved the conflict, and in the notice when the resolution stops. Where the internal review is off, only a notice says it. The other pull request is the merged one that the code host records for the newest commit on the base branch that changed the file. It is never read from a commit message, and it is left out when the code host names none or several.
+From the second conflict in the same file on, the normal status text of the pull request says so and names the other pull request. That stops nothing and is no comment of its own: it stands in the comment of the internal review of the commit that resolved the conflict, and in the notice when the resolution stops. Where the internal review is off, only a notice says it. Nothing reads the number of the other pull request yet, so it is left out.
 
 When both limits are reached, one `extend` command allows the one attempt.
 
