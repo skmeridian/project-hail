@@ -16,7 +16,7 @@
  * `src/util`.
  */
 import type { ClassifiedError, ResourceOwner } from "../core/types.js";
-import type { GitCredentials, RepoRef, Sha } from "../forge/types.js";
+import type { CodeHost, GitCredentials, PushCredentials, RepoRef, Sha } from "../forge/types.js";
 
 import type { GitAuth } from "./git.js";
 import type { PushViolation } from "./policy.js";
@@ -253,10 +253,27 @@ export type MergePrediction =
   | { readonly clean: true; readonly tree: string }
   | { readonly clean: false; readonly conflictedPaths: readonly string[] };
 
+/**
+ * The remote to push to and the credential for it. The credential is
+ * required, and it must be the very object `identity.pushCredentials` of
+ * the guarded host returned for this repository while it was live: a fetch
+ * credential, a copy and a hand-made object are refused, and so is a push
+ * with no credential at all. The URL must carry no credentials of its own.
+ */
+export interface PushAuth extends GitAuth {
+  readonly credentials: PushCredentials;
+}
+
 /** What the host needs to push a workspace's commits. */
 export interface PushRequest {
+  /**
+   * The write-guarded host of the workspace's repository. The push is sent
+   * only while that host's mode for the repository is `live`; a host that
+   * was never wrapped by `guardWrites` is refused.
+   */
+  readonly host: CodeHost;
   /** Fresh credentials: a token issued at claim time may have expired by now. */
-  readonly auth: GitAuth;
+  readonly auth: PushAuth;
   /**
    * The remote head the push builds on. Defaults to the commit the workspace
    * was checked out at; set it after `mergeRemoteHead` brought in a newer one.
@@ -269,10 +286,13 @@ export interface PushRequest {
  * What a push did. Only `pushed` means commits left the host, and it is
  * reported only after the remote was read back at the new head. `head-moved`
  * means someone else pushed first: the caller merges the remote head and
- * re-checks, or discards the run.
+ * re-checks, or discards the run. `shadowed` means the repository is in
+ * shadow mode: every check passed, `head` would have been pushed, nothing
+ * was sent and the remote was not contacted. Never record it as a push.
  */
 export type PushOutcome =
   | { readonly kind: "pushed"; readonly head: Sha; readonly files: number }
+  | { readonly kind: "shadowed"; readonly head: Sha; readonly files: number }
   | { readonly kind: "nothing-to-push"; readonly head: Sha }
   | { readonly kind: "refused"; readonly violations: readonly PushViolation[] }
   | { readonly kind: "head-moved"; readonly remoteHead: Sha | null };

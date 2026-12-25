@@ -16,7 +16,7 @@ export type LabelReads = Pick<Labels, "list">;
 /** {@link RepoMeta} without the one write it contains. */
 export type RepoReads = Omit<RepoMeta, "deleteBranch">;
 /** {@link Identity} without credential hand-out. */
-export type IdentityReads = Omit<Identity, "gitCredentials">;
+export type IdentityReads = Omit<Identity, "gitCredentials" | "pushCredentials">;
 
 /**
  * Path of the issue-shaped resource behind a target. Pull requests and issues

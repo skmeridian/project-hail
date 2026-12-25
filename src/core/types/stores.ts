@@ -248,7 +248,10 @@ export interface WaitOptions {
  * timer in memory, so it survives restarts and works with run-once workers.
  */
 export interface WaitStore {
-  /** Parks the thread. Idempotent per `(threadKey, head, reason)`; a repeat refreshes `resumeOn` and may bring the expiry forward, never push it out. */
+  /**
+   * Parks the thread. Idempotent per `(threadKey, head, reason)`; a repeat refreshes `resumeOn` and may bring the expiry forward, never push it out.
+   * Rejects a wait that resumes on expiry (the default) and names no `followUp`: it would end in nothing.
+   */
   wait(
     threadKey: string,
     head: string,

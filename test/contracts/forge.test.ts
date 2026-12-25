@@ -95,6 +95,7 @@ export function minimalCodeHost(): CodeHost {
       isSelf: (login) => login === "hail-bot[bot]",
       isBotAccount: (actor) => actor.isBot === true,
       gitCredentials: never,
+      pushCredentials: never,
       rateBudget: () => Promise.resolve([]),
     },
     webhooks,
