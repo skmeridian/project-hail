@@ -645,6 +645,8 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 | `allow`             | `[]`           | Lift one of these for the fixer: `harness-changes` (what `harness_paths` guards) or `test-changes` (changing an existing test). Deleting or switching off a test always needs a human.                                              |
 | `max_changed_lines` | none           | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                             |
 
+**Files of git-lfs.** Hail runs no filter, so in its checkouts such a file is the small pointer, and what the fixer writes there is committed as it is, not as a pointer. Put the paths of git-lfs files into `protected_paths`: then a fix that touches one is not pushed.
+
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
