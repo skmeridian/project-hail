@@ -16,11 +16,11 @@ import type {
 export class MemorySummonRecord implements SummonRecord {
   state: SummonRecordState | null = null;
   readonly calls: string[] = [];
-  failOn: "read" | "begin" | "confirm" | null = null;
+  failOn: "read" | "begin" | "noteAbsent" | "confirm" | null = null;
 
   constructor(private readonly taken: readonly string[] = []) {}
 
-  private step(name: "read" | "begin" | "confirm"): void {
+  private step(name: "read" | "begin" | "noteAbsent" | "confirm"): void {
     this.calls.push(name);
     if (this.failOn === name) {
       this.failOn = null;
@@ -45,6 +45,25 @@ export class MemorySummonRecord implements SummonRecord {
     }
     if (this.state === null) {
       this.state = { state: "attempted", since: at.toISOString(), taken: this.taken };
+    }
+    return Promise.resolve();
+  }
+
+  noteAbsent(at: Date | null): Promise<void> {
+    try {
+      this.step("noteAbsent");
+    } catch (err) {
+      return Promise.reject(err as Error);
+    }
+    if (this.state?.state === "attempted") {
+      const { since, taken, absentSince } = this.state;
+      const kept = at === null ? undefined : (absentSince ?? at.toISOString());
+      this.state = {
+        state: "attempted",
+        since,
+        taken,
+        ...(kept === undefined ? {} : { absentSince: kept }),
+      };
     }
     return Promise.resolve();
   }

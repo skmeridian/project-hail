@@ -43,6 +43,7 @@ const ALL_KINDS: NoticeKind[] = [
   "runner-unavailable",
   "config-invalid",
   "job-failed",
+  "wait-expired",
   "merged",
 ];
 

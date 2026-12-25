@@ -16,6 +16,7 @@ export type NoticeKind =
   | "runner-unavailable"
   | "config-invalid"
   | "job-failed"
+  | "wait-expired"
   | "merged";
 
 /**
