@@ -1,3 +1,4 @@
+import { LeaseLostError, TransientError } from "../../core/types.js";
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -9,12 +10,15 @@ import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone, recordShadow } from "./effect.js";
-import { readConsentOrRetry } from "./post.js";
+import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
 import { gateDepsOf } from "./gateFacts.js";
+import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { recordStop } from "./shadowDecision.js";
+
+/** How often a stop is tried again only because its row in the list of shadow decisions could not be written. */
+const RECORD_TRIES = 3;
 
 /** What stopped, per notice kind. Host text; the reason and the detail say why. */
 const WHAT: Readonly<Record<NoticeKind, string>> = {
@@ -122,6 +126,8 @@ function invalid(ctx: HandlerContext): Outcome {
  *   expired wait at such a head posts nothing more.
  * - In shadow mode every stop is recorded as what a live run would have done
  *   (`recordStop`), also by a repeated job whose first run did not get to it.
+ *   A row that cannot be written never keeps the stop from standing: the job
+ *   comes back a few times for it and then ends, and the log says it is lost.
  * - While writes are off nothing can be posted: the stop is logged once per
  *   head and recorded as in shadow mode, so it does not count once they are on.
  */
@@ -145,7 +151,11 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   // A wait that runs out after a stop was announced at this head tells nobody anything new: the
   // human already has the next move, and one stop is one notice.
   const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
-  if (notice.kind === "wait-expired" && (await isDone(deps, scope, terminal))) {
+  const announced = await isDone(deps, scope, terminal);
+  const own = announced ? (await standingRow(deps, scope, terminal))?.detail : null;
+  // This very stop may be repeated, to finish what an earlier try did not get to.
+  const same = own?.["kind"] === notice.kind && own["reason"] === notice.reason;
+  if (notice.kind === "wait-expired" && announced && !same) {
     ctx.log.event("notice.duplicate", { notice: notice.kind, reason: notice.reason, head });
     return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
   }
@@ -155,7 +165,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
       return ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in");
     }
-    if (!(await isDone(deps, scope, terminal))) {
+    if (!announced) {
       ctx.log.event("notice.withheld", { notice: notice.kind, reason: notice.reason, head });
       // Flagged whatever the mode is by now: nobody was told.
       await recordShadow(deps, terminal, { kind: notice.kind, reason: notice.reason });
@@ -168,10 +178,20 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
   if (!informational) {
-    await recordStop({ deps: gateDepsOf(deps), ctx, scope, threadKey, head }, notice);
+    let lost = false;
+    try {
+      await recordStop({ deps: gateDepsOf(deps), ctx, scope, threadKey, head }, notice);
+    } catch (error) {
+      if (error instanceof LeaseLostError) throw error;
+      lost = true;
+      ctx.log.event("shadow.decision-lost", { head, reason: notice.reason });
+    }
     // The same transition in shadow and live: a stop was announced at this head, so a human
     // has the next move. In shadow the row is flagged and nothing was posted.
     await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
+    if (lost && ctx.job.attempts < RECORD_TRIES) {
+      throw new TransientError("the stop stands; its row in the list could not be written yet");
+    }
   }
   if (result === "shadowed") {
     ctx.log.event("notice.shadowed", { notice: notice.kind, reason: notice.reason, head });

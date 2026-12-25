@@ -237,6 +237,36 @@ describe("a stop before the gate", () => {
     assert.equal((await s.row())?.outcome, "undecided");
   });
 
+  it("a row that can never be written does not keep the stop from ending", async () => {
+    for (const kind of ["limit-reached", "wait-expired"] as const) {
+      const s = scene();
+      s.h.shadowDecisions.broken = true;
+      const key = s.h.threadKey(s.pr.ref);
+      const results: string[] = [];
+      for (let i = 0; i < 3; i += 1) {
+        const ended = await stop(s, kind, "some-reason");
+        results.push(ended.job.state);
+        assert.ok(await s.h.effects.has(key, "notice.terminal", s.pr.headSha), "it stands at once");
+        s.h.clock.advance(10 * 60_000);
+      }
+      assert.deepEqual(results, ["queued", "queued", "done"], kind);
+      assert.equal(s.h.events().filter((name) => name === "shadow.decision-lost").length, 3);
+      assert.deepEqual(s.h.host.writes(), []);
+    }
+  });
+
+  it("a row that can be written again is there after the next try", async () => {
+    for (const kind of ["limit-reached", "wait-expired"] as const) {
+      const s = scene();
+      s.h.shadowDecisions.broken = true;
+      await stop(s, kind, "some-reason");
+      s.h.shadowDecisions.broken = false;
+      s.h.clock.advance(10 * 60_000);
+      assert.equal((await stop(s, kind, "some-reason")).job.state, "done");
+      assert.equal((await s.row())?.notice?.reason, "some-reason", kind);
+    }
+  });
+
   it("a repeated notice writes the row that the first one did not get to write", async () => {
     const s = scene();
     s.h.shadowDecisions.broken = true;
