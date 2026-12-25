@@ -200,8 +200,10 @@ const CREDENTIAL_NAME =
  * - No code-host credential and no host secret is ever included, not even
  *   when an adapter's plan names or sets one.
  * - An inherited variable whose name or value is credential-shaped is refused
- *   unless it is the runner's own API key variable in `api-key` mode. In
- *   `subscription` mode the API key variables are always removed, so a CLI
+ *   unless it is the runner's own API key variable in `api-key` mode, or the
+ *   one sign-in token variable its adapter declares (`plan.tokenEnv`). Naming
+ *   a token in `inherit` or in the agent's pass-through list is not enough.
+ *   In `subscription` mode the API key variables are always removed, so a CLI
  *   cannot silently bill an API account.
  * - Home, temporary and cache variables point at per-job directories, so a
  *   child cannot fill the host's home or temp directory. An adapter that
@@ -288,7 +290,11 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   put("GIT_TERMINAL_PROMPT", "0");
   put("GCM_INTERACTIVE", "never");
 
-  for (const name of [...plan.inherit, ...(auth.passthroughEnv ?? [])]) inherit(name, false);
+  const token = plan.tokenEnv === undefined ? undefined : fold(plan.tokenEnv);
+  for (const name of [...plan.inherit, ...(auth.passthroughEnv ?? [])]) {
+    if (fold(name) !== token) inherit(name, false);
+  }
+  if (plan.tokenEnv !== undefined) inherit(plan.tokenEnv, true);
   if (auth.configHomeEnv !== undefined) inherit(auth.configHomeEnv, true);
   if (auth.mode === "api-key") for (const name of auth.apiKeyEnv ?? []) inherit(name, false);
 
