@@ -18,7 +18,8 @@ import { fixTrust, readableThreads } from "./fixThreads.js";
 import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
-import { fixTurn, FIX_CLAIMS_EFFECT, runFixRound } from "./fixRound.js";
+import { answeredAt } from "./fixClaims.js";
+import { fixTurn, runFixRound } from "./fixRound.js";
 import { finishLostRound } from "./fixRecovery.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
@@ -171,7 +172,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ scope, pull, history, shadow },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
-      answeredBefore: await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }),
+      answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
       failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });
