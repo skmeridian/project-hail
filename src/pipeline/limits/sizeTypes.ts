@@ -122,6 +122,8 @@ export const DEFAULT_SIZE_LIMITS: SizeLimitsConfig = {
 export interface DiffStatFile {
   /** Repository path after the change. Untrusted text: compared and reported, never interpreted. */
   readonly path: string;
+  /** Where a renamed file was before, when the source pairs renames. */
+  readonly oldPath?: string;
   /** Lines added and removed; null for binary content. */
   readonly addedLines: number | null;
   readonly deletedLines: number | null;
