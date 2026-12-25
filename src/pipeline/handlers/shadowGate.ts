@@ -1,0 +1,257 @@
+/**
+ * The merge gate at a commit of shadow mode: what a live run would have
+ * decided had the stored fix been pushed. It asks the repository's one gate,
+ * and says which facts cannot exist for a commit the code host never saw.
+ */
+import type { NewJob } from "../../core/types.js";
+import { RateLimitedError } from "../../core/types.js";
+import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import type { GateInputs } from "../gate/inputs.js";
+import { UNIVERSAL_PREDICATES } from "../gate/predicates.js";
+import { gateBlockedNotice } from "../notices.js";
+import { retryAtOf } from "../types/snapshot.js";
+import { readable, unreadable } from "../types.js";
+import type { Blocker, Notice, PrSnapshot, Readable } from "../types.js";
+import { readGateFacts } from "./gateFacts.js";
+import type { GateFacts } from "./gateFacts.js";
+import { DECLINE_SOURCE } from "./reviewAtHead.js";
+import { leftBehind, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
+import {
+  judge,
+  orUndecided,
+  recordDecision,
+  reviewsUsed,
+  UndecidedError,
+} from "./shadowDecision.js";
+import type { DecisionTarget } from "./shadowDecision.js";
+import {
+  acceptedAt,
+  COMMIT_GONE,
+  firstShadowCommit,
+  newestUnpushedAt,
+  shadowStop,
+  unpushedReviewJob,
+  unpushedScan,
+  wouldResolve,
+} from "./shadowLoop.js";
+import { gateMissing } from "./stageKit.js";
+import type { StageOutcome, StageTarget } from "./stageKit.js";
+
+/** The commit is not on the code host, so nothing there can say anything about it. */
+export const NOT_AVAILABLE = "not-available-for-an-unpushed-commit";
+/** Hail could find out on this host and does not do it yet. */
+export const NOT_RUN = "not-run-for-an-unpushed-commit-yet";
+
+const UNIVERSAL: ReadonlySet<string> = new Set(UNIVERSAL_PREDICATES.map(({ id }) => id));
+/** Verdicts that rest on the configuration alone and so hold for every commit. */
+const CHECKS_BY_CONFIG: readonly string[] = [
+  "no-checks-allowed",
+  "no-checks-configured",
+  "required-unbound",
+];
+
+/** What the gate is asked about a commit of shadow mode. */
+interface UnpushedFacts {
+  readonly snapshot: PrSnapshot;
+  readonly inputs: GateInputs;
+  /** Conditions without a fact, by predicate id, with the reason. */
+  readonly missing: ReadonlyMap<string, string>;
+  readonly resolvedByFix: number;
+}
+
+/**
+ * Every fact that is read now from the pull request, or the error that brings
+ * the job back.
+ *
+ * Invariant: a read that failed for the moment is no decision. It is never
+ * put among the facts that cannot exist.
+ */
+function requireFacts({ snapshot, inputs }: GateFacts): void {
+  const { pr, consent, bodyTrust, approval, mergeability, threads, budgets } = snapshot;
+  const { pendingInstruction } = inputs;
+  const reads: Readonly<Record<string, Readable<unknown>>> = {
+    ...{ pr, consent, hold: bodyTrust, "human-review": approval, mergeable: mergeability },
+    ...{ "threads-resolved": threads, budget: budgets, "pending-instruction": pendingInstruction },
+  };
+  const failed = Object.entries(reads).find(([, read]) => !read.ok);
+  if (failed === undefined) return;
+  const retryAt = retryAtOf(Object.values(reads));
+  if (retryAt !== null) throw new RateLimitedError("shadow gate: rate-limited", retryAt);
+  const [condition] = failed;
+  throw new UndecidedError(`shadow gate: ${condition} is unreadable`, {
+    ...{ condition, reason: "unreadable" },
+  });
+}
+
+/** The facts read at the pull request, with everything about its head replaced by what is known of `commit`. */
+async function factsAt(
+  at: DecisionTarget,
+  commit: string,
+  read: GateFacts,
+): Promise<UnpushedFacts> {
+  const { deps, scope, threadKey } = at;
+  const { snapshot, inputs } = read;
+  const missing = new Map([["external-review", NOT_AVAILABLE]]);
+
+  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
+  const accepted = review !== null && (await acceptedAt(deps, scope, threadKey, commit));
+  const internal = accepted
+    ? { ...review, source: DECLINE_SOURCE, verdict: "pass" as const }
+    : review;
+
+  const first = await firstShadowCommit(deps, scope, threadKey, at.head);
+  const threads = snapshot.threads.ok ? snapshot.threads.value : [];
+  const open: (typeof threads)[number][] = [];
+  for (const thread of threads) {
+    const earned =
+      !thread.resolved &&
+      first !== null &&
+      (await wouldResolve(deps, scope, threadKey, first, thread.id));
+    if (!earned) open.push(thread);
+  }
+
+  const checksHold = CHECKS_BY_CONFIG.includes(inputs.checks.reason ?? "");
+  if (!checksHold) missing.set("checks-green", NOT_AVAILABLE);
+  const vulnsOff = inputs.vulnerabilities.outcome === "not-scanned";
+  if (!vulnsOff) missing.set("vulns-within-policy", NOT_RUN);
+  // A secret in a commit that is pushed already stays there, whatever the fix does.
+  const pushed = inputs.secrets.outcome;
+  const known = pushed === "blocked" || pushed === "not-scanned";
+  const secrets = known ? pushed : await unpushedScan(deps, scope, threadKey, commit);
+  if (secrets === null) missing.set("secrets-clean", NOT_RUN);
+
+  return {
+    snapshot: {
+      ...snapshot,
+      pr: snapshot.pr.ok ? readable({ ...snapshot.pr.value, headSha: commit }) : snapshot.pr,
+      checks: unreadable(),
+      threads: snapshot.threads.ok ? readable(open) : snapshot.threads,
+      internalVerdict: readable(internal),
+      // A verdict for the pushed head says nothing about this commit, and nobody can be asked.
+      externalVerdict: unreadable(),
+    },
+    inputs: {
+      ...inputs,
+      checks: checksHold
+        ? { ...inputs.checks, head: commit }
+        : { head: commit, verdict: "unreadable" },
+      secrets: { head: commit, outcome: secrets ?? "unreadable" },
+      vulnerabilities: { head: commit, outcome: vulnsOff ? "not-scanned" : "unreadable" },
+      headSince: null,
+    },
+    missing,
+    resolvedByFix: threads.length - open.length,
+  };
+}
+
+/**
+ * One blocker as it counts for an unpushed commit. Pure.
+ *
+ * Invariants: a condition without a fact is an open condition and never a
+ * pass; a wait or a retry on a fact that does exist is no decision, so the
+ * job comes back; whatever refuses still refuses.
+ */
+export function standing(blocker: Blocker, missing: ReadonlyMap<string, string>): Blocker {
+  const { predicate, reason, stop } = blocker;
+  const open = (code: string): Blocker => ({
+    ...{ predicate, reason: code, message: blocker.message, stop: "park" },
+  });
+  const why = missing.get(predicate);
+  if (why !== undefined) return open(why);
+  if (stop === "route" && blocker.routeTo === "run.update-branch") return open(reason);
+  if (stop !== "wait" && stop !== "retry") return blocker;
+  // The optional rules read the files and commits of the head, which nobody can list for this one.
+  if (!UNIVERSAL.has(predicate)) return open(NOT_AVAILABLE);
+  throw new UndecidedError(`shadow gate: ${reason}`, { condition: predicate, reason });
+}
+
+/** What the merge step alone would add: the operator's stop, and a mode in which Hail does not merge. */
+function mergeBlockers(stopped: boolean, mode: string): Blocker[] {
+  const own = (predicate: string, reason: string, message: string, stop: "refuse" | "park") => ({
+    ...{ predicate, reason, message, stop },
+  });
+  const byHand = mode === "manual" || mode === "dry-run";
+  return [
+    ...(stopped
+      ? [own(KILL_SWITCH_REASON, KILL_SWITCH_REASON, "An operator stopped all merging.", "refuse")]
+      : []),
+    ...(byHand ? [own("merge-mode", mode, "Hail does not merge in this mode.", "park")] : []),
+  ];
+}
+
+/**
+ * Decides on the commit of shadow mode that the job names, and records it as
+ * the pull request's row.
+ *
+ * Invariants:
+ * - The decision is the last step of the chain: no job, no scan, no review
+ *   and no merge follows it, and nothing is written to the code host.
+ * - The commit counts only while the repository is in shadow mode and the
+ *   pull request's head is the one the chain started from, read again after
+ *   the facts. Otherwise the pull request itself is planned again.
+ * - It is never `would-merge`: at least one fact about the commit is missing
+ *   wherever the configuration asks for it, and the record names it.
+ */
+export async function decideUnpushed(
+  target: DecisionTarget & { readonly scope: StageTarget },
+): Promise<StageOutcome> {
+  const { deps, ctx, scope, threadKey } = target;
+  const { pull } = scope;
+  const scene = { ctx, scope, threadKey, settings: { stages: deps.stages(scope.repo) } };
+  const commit = unpushedCommitOf(scene, pull);
+  if (commit !== null && typeof commit !== "string") return commit;
+  if (commit === null || commit === "") return shadowStop(scene, pull, COMMIT_GONE);
+  const at = { ...target, commit };
+  return orUndecided(at, async () => {
+    const read = await readGateFacts(deps, scope, threadKey);
+    requireFacts(read);
+    const fresh = read.snapshot.pr;
+    if (fresh.ok && !stillUnpushed(scene, fresh.value, pull.headSha)) {
+      return leftBehind(scene, fresh.value);
+    }
+    const facts = await factsAt(at, commit, read);
+    const { internalVerdict } = facts.snapshot;
+    if (scene.settings.stages.internal === "required" && internalVerdict.ok) {
+      if (internalVerdict.value === null) {
+        return next("no-verdict-at-head", unpushedReviewJob(threadKey, pull.headSha, commit));
+      }
+    }
+    const rules = {
+      ...{ head: commit, files: unreadable(), commits: unreadable(), waivers: unreadable() },
+    };
+    const setup = deps.gateFor(scope.repo, rules);
+    if (setup === null) return gateMissing(ctx, "gate.skipped", threadKey, pull.headSha);
+    const result = setup.gate.evaluate(facts.snapshot, facts.inputs);
+    const found = result.kind === "blocked" ? result.blockers : [];
+    const skip = found.find(({ stop }) => stop === "skip");
+    if (skip !== undefined) {
+      return { kind: "ignored", reason: skip.reason, summary: skip.message };
+    }
+    const stopped = await deps.facts.killSwitch();
+    const blockers = [
+      ...found.map((blocker) => standing(blocker, facts.missing)),
+      ...mergeBlockers(stopped, setup.merge.mode),
+    ];
+    const refusals = blockers.filter(({ stop }) => stop === "refuse");
+    let notice: Notice | null = null;
+    if (refusals.length > 0) {
+      const context = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
+      const built = gateBlockedNotice(context, refusals);
+      notice = setup.notice?.(built) ?? built;
+    }
+    const decision = judge(blockers, notice);
+    await recordDecision(at, {
+      ...{ ...decision, ...reviewsUsed(facts.snapshot), notice },
+      resolvedByFix: facts.resolvedByFix,
+    });
+    return {
+      kind: "done",
+      reason: "shadow-decided",
+      summary: `shadow mode: a live run ${decision.outcome.replaceAll("-", " ")}; nothing was sent`,
+    };
+  });
+}
+
+function next(reason: string, job: NewJob): StageOutcome {
+  return { kind: "ignored", reason, summary: "the commit has no review yet", followUps: [job] };
+}

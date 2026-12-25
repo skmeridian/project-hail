@@ -23,6 +23,7 @@ import {
   UndecidedError,
 } from "./shadowDecision.js";
 import type { DecisionTarget } from "./shadowDecision.js";
+import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
@@ -129,6 +130,8 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - In shadow mode every decision that is not just the next step of the loop
  *   is recorded (`recordDecision`), and an evaluation that fails is recorded
  *   as undecided. A pass is recorded by the merge, which decides the rest.
+ * - A job that names a commit of shadow mode is decided by `decideUnpushed`
+ *   and never reaches the merge.
  */
 export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
   return async (ctx): Promise<StageOutcome> => {
@@ -140,6 +143,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     const target = await openStage(deps, ctx, EVENT);
     if (isOutcome(target)) return target;
     const at = { deps, ctx, scope: target, threadKey, head: target.pull.headSha };
+    if (ctx.job.payload["unpushedSha"] !== undefined) return decideUnpushed(at);
     return orUndecided(at, () => evaluate(at, target, execute !== undefined));
   };
 }

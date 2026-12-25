@@ -121,9 +121,11 @@ async function loop(w: World, limits?: LoopLimitsConfig) {
   return { reasons, last };
 }
 
-const ends = (w: World) => w.log.events.filter((event) => event.name === "shadow.loop-ended");
+/** The commits that were handed to the gate, from the jobs of the last step. */
+const toGate = (last: OutcomeWithFollowUps) =>
+  (last.followUps ?? []).filter(({ kind }) => kind === "run.merge").map(({ payload }) => payload);
 
-test("the loop runs several rounds on stored commits and ends in one recorded line, never a pass", async () => {
+test("the loop runs several rounds on stored commits and ends at the gate", async () => {
   const w = await shadowWorld();
   const remote = w.head();
   w.agents.script(review("changes"), fixes(), review("changes"), fixes(), review("pass"));
@@ -134,13 +136,10 @@ test("the loop runs several rounds on stored commits and ends in one recorded li
     "fix-shadowed",
     "shadow-review-changes",
     "fix-shadowed",
-    "shadow-loop-ended",
+    "shadow-to-gate",
   ]);
-  assert.deepEqual(last.followUps ?? [], [], "no check, external review or gate is asked");
-  assert.deepEqual(
-    ends(w).map((event) => event.fields),
-    [{ commit: commit(2), head: remote, next: "run.external-review" }],
-  );
+  assert.equal(last.followUps?.length, 1, "no external review is asked");
+  assert.deepEqual(toGate(last), [{ headSha: remote, unpushedSha: commit(2) }]);
   const second = w.agents.calls[3]?.request;
   assert.equal(second?.headSha, commit(1), "the second fix starts from the first one");
   assert.match(second.prompt, /\+round 1/u);
@@ -170,8 +169,8 @@ test("the loop runs several rounds on stored commits and ends in one recorded li
   }
   const { payload } = unpushedReviewJob(THREAD, remote, commit(2));
   const end = await createReviewHandler(w.deps)(w.context("run.internal-review", payload));
-  assert.equal(end.reason, "shadow-loop-ended");
-  assert.equal(ends(w).length, 1);
+  assert.equal(end.reason, "shadow-to-gate");
+  assert.deepEqual(end.followUps, last.followUps);
   assert.equal(w.agents.calls.length, 5);
 });
 
@@ -193,7 +192,7 @@ test("the limit on rounds and the no-progress rule both end the loop, each in on
       w.agents.calls.filter(({ request }) => request.profile === "workspace-write").length,
       fixed,
     );
-    assert.deepEqual(ends(w), []);
+    assert.deepEqual(toGate(last), []);
   }
 });
 
@@ -218,10 +217,12 @@ test("findings that need no commit end the loop without a pass", async () => {
       return fixes(kind)(runner, request);
     });
     const { last } = await loop(w);
-    assert.equal(last.reason, kind === "declined" ? "shadow-loop-ended" : "findings-open");
+    assert.equal(last.reason, kind === "declined" ? "shadow-to-gate" : "findings-open");
     assert.equal(notices(last).length, kind === "declined" ? 0 : 1);
     const passes = w.verdicts.rows.filter((row) => row.verdict === "pass");
     assert.deepEqual(passes, []);
+    const accepted = await w.effects.has(THREAD, "shadow-accepted", commit(1));
+    assert.equal(accepted, kind === "declined", "only a declined finding is settled");
     assert.ok(!w.verdicts.rows.some((row) => row.source === DECLINE_SOURCE));
   }
 });
@@ -272,18 +273,17 @@ test("a fix with no usable answer is asked for once more, about the same commit"
   w.agents.script(review("changes"), fixes(), review("changes"), silent, silent, fixes());
   w.agents.script(review("pass"));
   const { reasons } = await loop(w);
-  assert.deepEqual(reasons.slice(3), ["fix-unusable-retry", "fix-shadowed", "shadow-loop-ended"]);
+  assert.deepEqual(reasons.slice(3), ["fix-unusable-retry", "fix-shadowed", "shadow-to-gate"]);
   assert.equal(w.agents.calls[5]?.request.headSha, commit(1));
 });
 
-test("a review stage that is switched off meanwhile ends the loop in its recorded line", async () => {
+test("a review stage that is switched off meanwhile goes to the gate", async () => {
   const w = await shadowWorld();
   const { payload } = unpushedReviewJob(THREAD, w.head(), commit(1));
   w.harness.stages = { ...w.harness.stages, internal: "off" };
   const outcome = await createReviewHandler(w.deps)(w.context("run.internal-review", payload));
-  assert.equal(outcome.reason, "shadow-loop-ended");
-  assert.deepEqual(outcome.followUps ?? [], []);
-  assert.equal(ends(w).length, 1);
+  assert.equal(outcome.reason, "shadow-to-gate");
+  assert.deepEqual(toGate(outcome), [payload]);
 });
 
 test("a worker that dies while it records a round leaves no finished round without a commit", async () => {
