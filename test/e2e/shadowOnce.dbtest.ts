@@ -324,6 +324,28 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     }
   });
 
+  it("tells the operator when a notice job fails, because the pull request will not say it", async () => {
+    await scratch.db.query("DELETE FROM job");
+    const setup = await compose();
+    try {
+      await queueOf(setup).enqueue({
+        kind: "run.notice",
+        threadKey: THREAD,
+        dedupeKey: `${THREAD}:run.notice:unknown`,
+        payload: { notice: "no-such-notice", reason: "invented", headSha: HEAD },
+      });
+    } finally {
+      await setup.close();
+    }
+    lines.length = 0;
+    assert.deepEqual(await once(), { claimed: 1, failed: 1 });
+    const [lost, ...more] = events().filter((line) => line.event === "notice.failed");
+    assert.deepEqual(more, []);
+    assert.equal(lost?.["thread_key"], THREAD);
+    assert.equal(lost["notice"], "no-such-notice");
+    assert.equal((await jobs()).length, 1, "and it still gets no notice of its own");
+  });
+
   /**
    * A loop-mode worker that gets `requests` stop requests while a job for a
    * new pull request is inside the loop governor, which then answers or, as
