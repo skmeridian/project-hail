@@ -291,6 +291,18 @@ describe("readers of agent_run", () => {
     ]);
   });
 
+  it("the janitor sees a job as alive while a run it started has not ended", async () => {
+    // The checkout is the job's, the process that writes in it the run's.
+    const runs = store();
+    const { id } = await runs.start({ ...run(), jobId: "900001" });
+    const job = { kind: "job", id: "900001", lease: "1" } as const;
+    const other = { kind: "job", id: "900002" } as const;
+    const leases = new PgLeaseReader(driver);
+    assert.deepEqual(await leases.liveOwners([job, other]), [job]);
+    await runs.finish(id, LOST);
+    assert.deepEqual(await leases.liveOwners([job, other]), []);
+  });
+
   it("retention deletes only runs that ended before the limit", async () => {
     const runs = store();
     const active = await runs.start(run());
