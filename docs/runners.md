@@ -116,22 +116,27 @@ A runner switches it with `options: { strict: false }`. Use an option for a flag
 
 Whatever the adapter, every agent child gets a fixed block of git settings through its environment, so each `git` the agent starts behaves the same way:
 
-| Setting                          | Effect                                                                                                                                         |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `core.fsmonitor=false`           | `git status` and `git diff` do not start the program a `core.fsmonitor` line in `.git/config` names.                                           |
-| `core.hooksPath=<empty dir>`     | Hooks are looked for in an empty directory the host creates for the run (`git-safety/hooks` in the scratch directory), so no hook runs.        |
-| `protocol.ext.allow=never`       | The `ext::` transport, which runs a command as a "remote", is refused.                                                                         |
-| `GIT_CONFIG_NOSYSTEM=1`          | The system-wide configuration file is not read.                                                                                                |
-| `GIT_CONFIG_GLOBAL=<empty file>` | The user-level configuration is an empty file the host creates for the run, also when an adapter passes the operator's real home directory on. |
+| Setting                          | Effect                                                                                                                                   |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `core.fsmonitor=false`           | `git status` and `git diff` do not start the program a `core.fsmonitor` line in `.git/config` names.                                     |
+| `core.hooksPath=<empty dir>`     | Hooks are looked for in an empty directory the host creates for the run, outside everything the agent can write, so no hook runs.        |
+| `protocol.ext.allow=never`       | The `ext::` transport, which runs a command as a "remote", is refused.                                                                   |
+| `GIT_CONFIG_NOSYSTEM=1`          | The system-wide configuration file is not read.                                                                                          |
+| `GIT_CONFIG_GLOBAL=<empty file>` | The user-level configuration is an empty file next to that directory, also when an adapter passes the operator's real home directory on. |
+| `user.name`, `user.email`        | Agent commits are made as the bot identity the installation configures, whatever the checkout's own configuration says.                  |
 
-The first three are passed as `GIT_CONFIG_COUNT` with numbered `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`. Settings given this way outrank the repository's `.git/config`, so a line planted there does not win. All of these variable names, and `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG` and `GIT_CONFIG_SYSTEM`, are forbidden to everyone else: a value inherited from the host, set by an adapter's plan or added by the caller is refused, and a `strip` rule cannot remove the block. `core.sshCommand` is not set by the block; it has no source left except the repository's own configuration, because `GIT_SSH_COMMAND` and `GIT_SSH` are forbidden and the user and system files are not read.
+Every row except the two `GIT_CONFIG_…` variables is a git setting, passed as `GIT_CONFIG_COUNT` with numbered `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`. Settings given this way outrank the repository's `.git/config`, so a line planted there does not win. All of these variable names, and `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG` and `GIT_CONFIG_SYSTEM`, are forbidden to everyone else: a value inherited from the host, set by an adapter's plan or added by the caller is refused, and a `strip` rule cannot remove the block. `core.sshCommand` is not set by the block; it has no source left except the repository's own configuration, because `GIT_SSH_COMMAND` and `GIT_SSH` are forbidden and the user and system files are not read.
 
-What to know before relying on it:
+The executor refuses a CLI run, with a `launch` failure and before anything is created or started, unless all three of these hold:
 
-- **It needs git 2.32 or later.** An older git ignores these variables without a word. Hail does not check the version of git on the host.
-- **Commits need an identity in the checkout.** With no user or system configuration, `user.name` and `user.email` must be set in the repository the agent works in.
-- **The hooks directory is inside the scratch directory**, which the agent may write to. The host empties and recreates it before every run, after the adapter's own files are written, and takes write permission off it (on Windows a directory has no such permission, so there it is only emptied). An agent that can run arbitrary programs can undo that, but such an agent does not need a hook to run code. The block is aimed at an agent that has file tools and a few allowed `git` commands and nothing else.
+- **A host-only directory** (`ExecutorDeps.hostScratchRoot`). Each run's empty hooks directory and empty configuration file are made in a directory of their own under it (`git-safety-<run id>`), registered in the resource ledger before they exist, made read-only, and removed when the run ends. The root must be an absolute path that is not inside the run's scratch directory, its checkout or the workspace's agent directory (`agentWritableDirs` on the request), and none of those may be inside the run's directory. An agent's file tools therefore cannot plant a hook where git looks for one; recreating the directory for every run and taking write permission off it are a second line behind that.
+- **A git that honours the block** (`ExecutorDeps.gitVersion`). The block needs git 2.32 or later, and an older git ignores it without a word. The caller probes `git --version` once and passes the output in; `checkGitVersion` decides, and missing or unreadable output counts as too old. The executor never starts the probe itself.
+- **A bot identity** (`ExecutorDeps.agentGitIdentity`: a name and an address, one plain line each). It comes from configuration and should be an obviously non-personal no-reply form. Because the block outranks `.git/config`, a `user.name` written into the checkout cannot make an agent's commit look like a person's.
+
+What else to know:
+
 - **It covers git started by the agent's process tree only.** Git that the host itself runs in a workspace is configured by the workspace code.
+- **Nothing in the tree passes these three values yet.** There is no worker composition that builds the executor, and the configuration file has no keys for them.
 
 #### `agent_git_hooks`
 

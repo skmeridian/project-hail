@@ -25,12 +25,16 @@ import { CHILD_SCRIPT, minimalEnv, tempDir } from "./support.js";
 
 const work = tempDir("hail-git-safety-");
 const log = new MemoryLogger();
+const ledger = new MemoryResourceTracker();
+const HOST_ROOT = path.join(work.dir, "host-only");
+/** Assembled at run time: an obviously non-personal identity that reaches nobody. */
+const BOT_EMAIL = ["hail-bot", "noreply.hail.invalid"].join("@");
 const executor = createAgentExecutor({
   host: createNodeProcessHost({
     killer: createTreeKiller({ termGraceMs: 300 }),
     sweepCwdUnder: [work.dir],
   }),
-  ledger: new MemoryResourceTracker(),
+  ledger,
   runs: { touch: () => Promise.resolve(true), finish: () => Promise.resolve() },
   limits: { postFinalMs: 1_500 },
   hostName: "worker-a",
@@ -44,6 +48,10 @@ const executor = createAgentExecutor({
   log,
   hostEnv: { ...process.env },
   fs: nodeScratchFs,
+  hostScratchRoot: HOST_ROOT,
+  // Probed here, as a caller would: the executor itself starts no probe.
+  gitVersion: execFileSync("git", ["--version"], { encoding: "utf8" }),
+  agentGitIdentity: { name: "hail-bot", email: BOT_EMAIL },
 });
 
 /** Forward slashes: the planted scripts are run by git's shell on every platform. */
@@ -80,9 +88,9 @@ function plantedRepo(id: string): Planted {
   const repo = path.join(root, "workspace");
   mkdirSync(repo, { recursive: true });
   git(repo, "init", "--quiet");
-  git(repo, "config", "user.name", "hail-bot");
-  // Not an address: git only needs a non-empty value here.
-  git(repo, "config", "user.email", "hail-bot.invalid");
+  // Somebody else's identity, written into the checkout: agent commits must not carry it.
+  git(repo, "config", "user.name", "planted-name");
+  git(repo, "config", "user.email", "planted.invalid");
   git(repo, "config", "commit.gpgsign", "false");
   writeFileSync(path.join(repo, "widget.txt"), "one\n");
   git(repo, "add", "-A");
@@ -149,9 +157,15 @@ describe("git started by an agent child", () => {
     assert.equal(commits(planted.repo), 2, "the agent's commit was made");
     assert.equal(existsSync(planted.fsmonitorRan), false, "the planted fsmonitor never ran");
     assert.equal(existsSync(planted.hookRan), false, "the planted hook never ran");
-    // The hooks directory the host made is there and empty.
-    assert.deepEqual(readdirSync(path.join(req.scratchDir, "git-safety", "hooks")), []);
-    assert.equal(readFileSync(path.join(req.scratchDir, "git-safety", "gitconfig"), "utf8"), "");
+    // The commit is the bot's, whatever the checkout's configuration says.
+    assert.equal(
+      git(planted.repo, "log", "-1", "--format=%an <%ae> / %cn <%ce>").trim(),
+      `hail-bot <${BOT_EMAIL}> / hail-bot <${BOT_EMAIL}>`,
+    );
+    // The host-only files are outside what the agent can write and are gone after the run.
+    assert.deepEqual(readdirSync(HOST_ROOT), []);
+    assert.equal(existsSync(path.join(req.scratchDir, "git-safety")), false);
+    assert.deepEqual(ledger.active(), []);
   });
 
   it("treats agent_git_hooks: repo as off for a profile that is not sandboxed", async () => {
