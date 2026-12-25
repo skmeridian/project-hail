@@ -1,6 +1,6 @@
 /**
  * The Postgres store of processed object versions. Requires
- * `migrations/140_processed_event.sql` and `142_processed_event_thread.sql`.
+ * `migrations/140_processed_event.sql` and `142_event_thread.sql`.
  *
  * Invariants protected here: one row per `(forge, repository, object, edit
  * version)` (primary key); `record` is a single INSERT that does nothing on

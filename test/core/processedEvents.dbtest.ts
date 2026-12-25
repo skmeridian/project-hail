@@ -21,7 +21,7 @@ before(async () => {
     "002_thread.sql",
     "017_thread_former_keys.sql",
     "140_processed_event.sql",
-    "142_processed_event_thread.sql",
+    "142_event_thread.sql",
     "158_thread_closed.sql",
   ]) {
     await applyMigration(database.pool, file);
@@ -54,7 +54,7 @@ describe("Postgres processed-event store", () => {
       "002_thread.sql",
       "017_thread_former_keys.sql",
       "140_processed_event.sql",
-      "142_processed_event_thread.sql",
+      "142_event_thread.sql",
       "158_thread_closed.sql",
     ]) {
       await applyMigration(database.pool, file);

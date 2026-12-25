@@ -344,14 +344,15 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 
 How long finished rows are kept in the database. All are durations.
 
-| Key          | Default | Rows                                       |
-| ------------ | ------- | ------------------------------------------ |
-| `deliveries` | `14d`   | Received webhook deliveries.               |
-| `jobs`       | `30d`   | Finished jobs.                             |
-| `agent_runs` | `30d`   | Finished agent runs.                       |
-| `effects`    | `90d`   | Records of side effects already performed. |
-| `audit`      | `365d`  | Audit rows.                                |
-| `usage`      | `400d`  | The usage ledger.                          |
+| Key              | Default | Rows                                                                                                          |
+| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
+| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
+| `jobs`           | `30d`   | Finished jobs.                                                                                                |
+| `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
+| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `audit`          | `365d`  | Audit rows.                                                                                                   |
+| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `usage`          | `400d`  | The usage ledger.                                                                                             |
 
 ## `jobs`
 
@@ -508,12 +509,29 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
 | `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                     |
 | `review`           | `bot:review`           | Asks for a review.                                                                                        |
-| `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                                         |
+| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                             |
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                         |
 | `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                     |
 | `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md). |
 | `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit.           |
 | `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.            |
+
+**Holding a pull request.** Start a line of the description with the `hold` tag. Whatever follows on that line is the reason. All of these hold it:
+
+```text
+bot:hold-merge
+- Bot:Hold-Merge
+bot:hold-merge waiting for the release
+**bot:hold-merge**: see the last comment
+<!-- bot:hold-merge reason="release freeze" -->
+```
+
+- Case does not matter, nor do spaces, list markers, task boxes, headings, emphasis and backticks before the tag. The hidden form may stand anywhere on a line.
+- **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
+- **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
+- In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.
+- The notice says on which line of the description, or in which comment, the hold stands.
 
 ### `markers`
 
@@ -622,7 +640,9 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
-- With `harness_paths` set, these are guarded as well: a file that a test script in `package.json` names, and a changed file that a changed test imports and no other code uses. An entry point that no other code names, such as a route file, looks the same: a fix to it together with a new test for it goes to a person.
+- With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import.
+- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or when reading takes longer than 20 seconds: "could not be determined".
+- A file that only the tests named after it import is their subject and no helper: `route.test.ts` beside `route.ts` or in a `__tests__` folder beside it, or `test/a/b.test.ts` for `src/a/b.ts`. For names that many folders have, such as `index`, `route` or `page`, the folder must match too. The test must exist at the start commit. As soon as another test imports the file, it is a shared helper, also when it has a test of its own, and a person decides. A file that exports only data is never cleared this way. An entry point that no code names and no test is named after goes to a person.
 - A pull request that is meant to change tests still works: its author changes them, or the fixer's refused change goes to a person with one notice. To let the fixer do it, set `allow`.
 - A new test runs code too, in the same process as the others. These rules make tampering visible; they are not a sandbox.
 
@@ -715,22 +735,22 @@ rules:
 
 ### `checks`
 
-| Key                     | Default       | Meaning                                                                                                 |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
-| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below. |
-| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                             |
-| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                               |
-| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                  |
-| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                       |
-| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                    |
-| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.      |
-| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                            |
-| `failure_log_limit`     | `32KB`        | The most log text of a failing check handed to the fixer.                                               |
-| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                  |
-| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                      |
-| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                        |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                |
-| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                               |
+| Key                     | Default       | Meaning                                                                                                                                      |
+| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
+| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
+| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                                                                    |
+| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
+| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
+| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
+| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                           |
+| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                 |
+| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check). |
+| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                                                       |
+| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                                                           |
+| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                                                             |
+| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                     |
+| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                    |
 
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 

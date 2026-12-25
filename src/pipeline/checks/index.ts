@@ -9,6 +9,7 @@ export * from "./required.js";
 export * from "./verdict.js";
 export * from "./classify.js";
 export * from "./log.js";
+export * from "./failureText.js";
 export * from "./deadline.js";
 export * from "./reaction.js";
 export * from "./status.js";

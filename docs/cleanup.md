@@ -83,7 +83,7 @@ Two limits: a budget for everything under the managed directories together, and 
 
 ## Database retention
 
-`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, audit rows, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, audit rows, commits of shadow mode, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
 
 **An open pull request keeps its history, whatever its age.** These rows go only when they are old and the pull request has been closed for at least as long, as far as Hail has read from the code host (`thread.closed_at`). When it is open again, the time starts anew. A pull request whose closing Hail missed keeps them.
 
@@ -96,6 +96,16 @@ Two limits: a budget for everything under the managed directories together, and 
 | `processed_event` | webhook and polling ingest, so that a comment is taken in once                             | age decides                              |
 
 Deleting old deliveries also forgets their ids. The comments in them are still known by `processed_event`. Keep the delivery limit at least as long as your code host may redeliver a webhook.
+
+## Commits of shadow mode
+
+In shadow mode a fix is not pushed. The commit it would have pushed is kept in Postgres, in the table `shadow_commit`, so that a later step can look at it. **This is content of your repository in the database**, so treat database backups accordingly.
+
+- Only a commit that passed the secret scan and the push policy is stored, and only while the repository is in shadow mode. Once the repository is live, no stored commit is read.
+- A row holds a git bundle of what the code host does not have, at most 5 MiB. A larger fix is not stored, and the round ends in one notice.
+- Nothing reads the stored commit yet; the review of it is planned.
+- Rows are removed after `retention.shadow_commits` (7 days unless you set it), and earlier when a newer fix builds on another head of the pull request. Removal by age is part of database retention, which no command runs yet.
+- When a commit is read, its checksum, its id, its parent and all its objects are checked. A damaged one is not used.
 
 ## Running it
 

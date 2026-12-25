@@ -83,7 +83,8 @@ describe("what limits and earlier-work checks read about a pull request", () => 
       .filter((rule) => names.has(rule.table) && rule.pullRequest === undefined)
       .map((rule) => rule.table);
     // Nothing decides from a run that has ended: usage is counted from `usage_ledger`.
-    assert.deepEqual(byAge, ["agent_run"]);
+    // A commit of shadow mode holds repository content; its reader takes a missing one for gone.
+    assert.deepEqual(byAge, ["agent_run", "shadow_commit"]);
     const kept = rules.filter((rule) => rule.pullRequest !== undefined).map(({ table }) => table);
     assert.deepEqual(kept.sort(), [...TABLES].sort());
   });

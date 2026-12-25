@@ -47,6 +47,8 @@ export interface RetentionDays {
   readonly processedEvent: number | null;
   /** Remembered security scans (`scan_result`). A deleted one is only scanned again. */
   readonly scanResult: number | null;
+  /** Commits a fix made in shadow mode (`shadow_commit`): content of the repository. */
+  readonly shadowCommit: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -59,6 +61,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   resource: 30,
   processedEvent: 30,
   scanResult: 30,
+  shadowCommit: 7,
 };
 
 /**
@@ -106,6 +109,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
+    { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
     {
       table: "conflict_try",
       timeColumn: "started_at",
