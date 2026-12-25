@@ -44,12 +44,14 @@ export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): Tic
     sourceFor: (forgeId) => {
       const host = forges.get(forgeId);
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
+      const stableId = host.repo.stableId?.bind(host.repo);
       return {
         listPrs: (repo, filter) => host.prs.list(repo, filter),
         getPr: (pr) => host.prs.get(pr),
         listComments: (target, options) => host.comments.list(target, options),
         listReviews: (pr) => host.reviews.list(pr),
         listThreads: (pr) => host.threads.list(pr),
+        ...(stableId === undefined ? {} : { stableId }),
         ...(labelAppliedBy === undefined
           ? {}
           : {

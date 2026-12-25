@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { formatJanitorReport } from "../../src/core/janitorReport.js";
+import type { JanitorReport } from "../../src/core/janitorRun.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
 
 const noDb = { query: () => assert.fail("a bad rule must not reach the database") };
@@ -39,5 +41,26 @@ describe("retention rules", () => {
       { table: "delivery", timeColumn: "received_at", keepDays: null },
     ]);
     assert.deepEqual(results, [{ table: "delivery", rows: 0, status: "off" }]);
+  });
+
+  it("shows an operator which table was not cleaned up, and why", () => {
+    const disk = { acceptAgentJobs: true, reason: null, freeBytes: 0, usedBytes: 0 };
+    const report = {
+      ...{ host: "worker-a", dryRun: false, items: [], warnings: [], bytes: 0, summary: "" },
+      ...{ diskBefore: disk, diskAfter: null },
+    } as unknown as JanitorReport;
+    const lines = formatJanitorReport(report, [
+      { table: "job", rows: 2, status: "done" },
+      { table: "effect", rows: 0, status: "failed", code: "42703" },
+      { table: "resource", rows: 0, status: "skipped", code: "42P01" },
+    ]).split("\n");
+    assert.deepEqual(
+      lines.filter((line) => line.includes("database:")),
+      [
+        "  database: deleted 2 rows from job",
+        "  database: effect FAILED (42703)",
+        "  database: resource skipped, the table does not exist (42P01)",
+      ],
+    );
   });
 });
