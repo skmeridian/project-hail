@@ -22,6 +22,7 @@ import {
   planMerge,
   readEligibility,
 } from "../../../src/pipeline/merge/index.js";
+import type { GateConfig } from "../../../src/pipeline/gate/inputs.js";
 import { refusal } from "../../../src/pipeline/merge/refusal.js";
 import * as contract from "../../../src/pipeline/types.js";
 import type { StopKind } from "../../../src/pipeline/types.js";
@@ -1094,8 +1095,18 @@ describe("planMerge: a rate limit waits until the code host said to come back", 
 });
 
 describe("planMerge: review stages are optional by configuration", () => {
-  it("merging with both stages off needs allow_unreviewed, unless a person merges", () => {
-    const off = { internalReview: "off", externalReview: "off" } as const;
+  for (const off of [
+    { internalReview: "off", externalReview: "off" },
+    { internalReview: "advisory", externalReview: "advisory" },
+    { internalReview: "advisory", externalReview: "off" },
+    { internalReview: "off", externalReview: "advisory" },
+  ] as const) {
+    unreviewed(off);
+  }
+});
+
+function unreviewed(off: Pick<GateConfig, "internalReview" | "externalReview">): void {
+  it(`merging with internal ${off.internalReview} and external ${off.externalReview} needs allow_unreviewed, unless a person merges`, () => {
     const facts = (config: Partial<MergeConfig>) => {
       const merged = { ...CONFIG, ...config };
       const { snapshot, inputs } = gateFacts({ ...GOOD, review: ok(null) });
@@ -1116,4 +1127,4 @@ describe("planMerge: review stages are optional by configuration", () => {
       assert.equal(facts({ mode }).kind, "plan", mode);
     }
   });
-});
+}

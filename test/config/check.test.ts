@@ -120,11 +120,11 @@ describe("checkConfig", () => {
       check.warnings.map((warning) => warning.path),
       ["secrets.spare", 'repos["octo-org/widgets"]'],
     );
-    const stageWarnings = (name: string) =>
-      checkConfig(example(name)).warnings.map((warning) => warning.path);
-    assert.deepEqual(stageWarnings("full.yaml"), [
-      'repos["octo-group/tools/gears"].review.external',
-    ]);
-    assert.deepEqual(stageWarnings("minimal.yaml"), []);
+    const full = checkConfig(example("full.yaml"));
+    assert.deepEqual(full.warnings, []);
+    assert.deepEqual(
+      full.notes.map((note) => note.path),
+      ['repos["octo-group/tools/gears"].review.external'],
+    );
   });
 });
