@@ -22,6 +22,14 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 ## Rules
 
 - A migration that has been merged is never edited; changes ship as a new migration.
+- **A migration must work when it arrives late.** Numbers are handed out per area, so a file with a lower number is often merged after a higher one was applied somewhere. The runner applies it then: by number among the files that are missing, after everything the database already has. A new database runs all files by number. Both must end with the same schema and the same data, so a new file
+  - uses only tables and columns from files that are already merged, whatever their number;
+  - has a number above every file it needs, or a new database could not run it. If the block is lower, use a number in the block of the file it needs;
+  - does not change the same column, index or constraint as another file that is not merged yet;
+  - does not rely on data that a higher-numbered file writes.
+
+  `test/core/migrationOrder.dbtest.ts` runs every shipped file late and compares the schema. It cannot see the last point: say in the pull request when a migration moves data.
+
 - Every statement is idempotent (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), so a migration can be applied more than once.
 - Migrations must be safe to run against a live system where workers of the previous version may still be running.
 - SQL is written by hand and reviewed as SQL.
@@ -61,5 +69,5 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 - **The runner is `migrate` in [`src/core/migrate.ts`](../src/core/migrate.ts).** It applies every `.sql` file in this directory in numeric order, each in its own transaction together with the `schema_migration` row that records it and its checksum. One database-wide lock is held for the whole run, so runners never interleave. `hail migrate` calls it.
 - **An applied migration is never edited.** The runner records a SHA-256 of each file (line endings normalised, so a Windows checkout matches) and refuses to run, changing nothing, when an applied file's content differs from the shipped one. It also refuses when the database records a migration this build does not have: the database was migrated by a newer build.
 - `schemaStatus` in the same file compares the database with the shipped migrations without changing anything (`current`, `behind`, `ahead`, `changed`). A process that must not migrate uses it to refuse to start on a schema that is not exactly current.
-- A file with a lower number that appears after higher ones were applied is still applied (once). Do not rely on that for anything but independent tables.
+- A file with a lower number that appears after higher ones were applied is applied once, on the next run (see the rule above). `hail migrate` prints it like any other; nothing is refused for its number.
 - **Every table of block `150`, and `agent_run`, has a `shadow` column** saying whether the row was written while the repository was not live. The stores of block `150` read only the rows of the current mode, so a repository that goes live starts with none of what shadow mode recorded.
