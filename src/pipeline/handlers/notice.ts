@@ -24,6 +24,8 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "The external review did not finish.",
   "budget-warning": "A budget is close to its limit.",
   "budget-exhausted": "A budget ran out and work on this pull request stopped.",
+  "limit-reached": "The loop stopped at a size limit or a loop bound.",
+  "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
@@ -38,6 +40,15 @@ function isNoticeKind(value: unknown): value is NoticeKind {
 function text(payload: JsonObject, key: string): string | null {
   const value = payload[key];
   return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** What a person can do. At a limit the reason says it: a plain retry would only reach the limit again. */
+function actionsFor(kind: NoticeKind, retry: string): readonly string[] {
+  if (INFORMATIONAL_NOTICES.includes(kind)) return [];
+  if (kind === "limit-reached" || kind === "limit-parked") {
+    return ["Take one of the steps named in the reason above."];
+  }
+  return [`Comment ${retry} to try again at this commit, or push a new commit.`];
 }
 
 /** Why a failed job stopped: its stored outcome, read from the job row, never from the notice job's payload. */
@@ -69,7 +80,6 @@ export async function noticeFor(
     kind === "job-failed" && text(payload, "detail") === null
       ? await failureDetail(deps, payload)
       : (text(payload, "detail") ?? "No further detail was recorded.");
-  const retry = tagHint(scope.settings.tags.retry);
   try {
     return buildNotice({
       kind,
@@ -78,9 +88,7 @@ export async function noticeFor(
       reason,
       what: WHAT[kind],
       why,
-      actions: INFORMATIONAL_NOTICES.includes(kind)
-        ? []
-        : [`Comment ${retry} to try again at this commit, or push a new commit.`],
+      actions: actionsFor(kind, tagHint(scope.settings.tags.retry)),
     });
   } catch {
     return null;

@@ -7,6 +7,7 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
+import { limitNoticeKind } from "../limits/verdict.js";
 import { buildNotice } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
@@ -166,7 +167,7 @@ export async function governRound(
   if (decision.action === "continue") return null;
   const parked = decision.action === "park";
   const notice = stopNotice(
-    "fix-failed",
+    limitNoticeKind(decision.action),
     { threadKey: state.threadKey, head: state.head },
     {
       reason: decision.reason,

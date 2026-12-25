@@ -1,9 +1,11 @@
 import { HostError, isHostError } from "../types.js";
-import type { Comment, RepoRef, Target } from "../types.js";
+import type { Comment, ForgeIdentity, RepoRef, Target } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optString } from "./json.js";
+import { issuePath } from "./labels.js";
 import { COMMENT_FIELDS, mapGraphqlComment, mapRestComment } from "./map.js";
+import type { WritePacer } from "./pacing.js";
 
 /** The comment read operations. Every comment carries its edit state, its last editor and its visibility. */
 export interface CommentReads {
@@ -87,6 +89,36 @@ export function createCommentReads(api: GitHubApi): CommentReads {
       // Deleted between the two reads.
       if (!isRecord(node) || node["body"] === undefined) return null;
       return mapGraphqlComment(node);
+    },
+  };
+}
+
+/** The comment write operations. */
+export interface CommentWrites {
+  post(target: Target, body: string, options?: { as?: ForgeIdentity }): Promise<Comment>;
+}
+
+/**
+ * Builds the comment writes. `post` sends the body exactly as given: the
+ * caller has already passed it through the outbound guard. Posting is not
+ * idempotent on GitHub, so the caller keys it in its effect table and, after
+ * an unknown outcome, looks for the comment before posting again.
+ */
+export function createCommentWrites(api: GitHubApi, pacer: WritePacer): CommentWrites {
+  return {
+    async post(target, body, options = {}): Promise<Comment> {
+      const json = await pacer.run(options.as, () =>
+        api.json({
+          method: "POST",
+          path: `${issuePath(target)}/comments`,
+          repo: target.repo,
+          body: { body },
+          ...(options.as === undefined ? {} : { identity: options.as }),
+        }),
+      );
+      const comment = mapRestComment(json);
+      // A comment that was just created has not been edited or minimized.
+      return { ...comment, lastEditor: comment.author, minimized: false };
     },
   };
 }

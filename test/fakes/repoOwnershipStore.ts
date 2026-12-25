@@ -29,6 +29,7 @@ export class FakeRepoOwnershipStore implements RepoOwnershipStore {
       const ownership: RepoOwnership = {
         repoId,
         instanceId,
+        epoch: current?.epoch ?? (this.rows.get(repoId)?.epoch ?? 0) + 1,
         claimedAt: current?.claimedAt ?? at,
         expiresAt: new Date(at.getTime() + ttlMs),
       };
@@ -51,8 +52,11 @@ export class FakeRepoOwnershipStore implements RepoOwnershipStore {
 
   release(repoId: string, instanceId: string): Promise<boolean> {
     return this.run(() => {
-      if (this.current(repoId, this.now())?.instanceId !== instanceId) return false;
-      this.rows.delete(repoId);
+      const at = this.now();
+      const current = this.current(repoId, at);
+      if (current?.instanceId !== instanceId) return false;
+      // Kept, expired: the next holder's epoch must be higher than this one's.
+      this.rows.set(repoId, { ...current, expiresAt: at });
       return true;
     });
   }
