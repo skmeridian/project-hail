@@ -1,0 +1,1 @@
+Added: Illustrative reviewer definitions for Codex, Claude Code Review, Bugbot and Copilot code review in `examples/reviewers/`. They hold only what each maker documents; everything else says `FILL IN`, and a definition that still holds a `FILL IN` value is refused. None was tried against the real service.
