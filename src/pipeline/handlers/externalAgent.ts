@@ -67,6 +67,30 @@ export function barredTiers(
   return strict.length === required.length ? [strict] : [strict, required];
 }
 
+/** Stored when the author is not known and the reviewer has to differ from it. */
+const AUTHOR_UNKNOWN: StoredAgentReview["outcome"] = {
+  kind: "unavailable",
+  reason:
+    "it is not known who wrote this commit, and this reviewer must not be an agent that wrote it",
+};
+
+/**
+ * Who wrote the head, as far as Hail can show.
+ *
+ * Invariant: a head without a record of a fixer is `unknown`, not `human`. A
+ * branch update, or an agent Hail has no record of, leaves the same gap.
+ */
+async function authorOf(
+  deps: StageDeps,
+  threadKey: string,
+  head: string,
+  [first]: readonly string[],
+): Promise<ReviewedAuthor> {
+  if (first !== undefined) return { kind: "runner", runner: first };
+  const person = (await deps.pushedByPerson?.(threadKey, head)) === true;
+  return { kind: person ? "human" : "unknown" };
+}
+
 const declined = (reason: string, retryable: boolean): StoredAgentReview["outcome"] => ({
   kind: "declined",
   reason,
@@ -133,6 +157,8 @@ async function runDistinct(
  *   is discarded and nothing is recorded or posted.
  * - A crash, a timeout, an unusable answer, a usage limit or a spent budget
  *   is recorded as "no review happened", never as a pass.
+ * - Under `notFixer: require` a head whose author is not known is not
+ *   reviewed at all: no agent could be shown to be independent of it.
  * - The agent gets a read-only checkout and no code-host credential; the
  *   host posts the result, held back in shadow mode.
  */
@@ -173,6 +199,11 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         return ignore(ctx, EVENT, "no-consent", `consent is absent (${consent.reason})`);
       }
       const authors = await authorsOf(agents, threadKey, head);
+      let author = await authorOf(deps, threadKey, head, authors);
+      const unproven = author.kind === "unknown" && settings.notFixer !== "off";
+      if (unproven) {
+        log.event("external-agent.author-unknown", { head, rule: settings.notFixer });
+      }
       const history = await deps.verdicts.history(threadKey);
       const reviewers = internalAt(history, head).flatMap((row) => row.runner ?? []);
       const [files, diff, instructions] = await Promise.all([
@@ -199,9 +230,12 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         log,
       };
       const tiers = barredTiers(settings, authors, reviewers);
-      const ran = await runDistinct(agents, turn, tiers, (input, ticket) =>
-        runReview(agents, ctx, input, ticket, { pull, prompt: rendered.text, nonce }),
-      );
+      const ran =
+        unproven && settings.notFixer === "require"
+          ? AUTHOR_UNKNOWN
+          : await runDistinct(agents, turn, tiers, (input, ticket) =>
+              runReview(agents, ctx, input, ticket, { pull, prompt: rendered.text, nonce }),
+            );
       // A review binds to a commit: the head is read again before the result may count.
       const fresh = await host.prs.get(pr);
       if (fresh.state !== "open") {
@@ -211,11 +245,8 @@ export function externalAgentHandler(deps: StageDeps): Handler {
 
       const at = clock.now().toISOString();
       const runner = "kind" in ran ? "" : ran.ticket.runner.id;
-      const [first] = authors;
-      let author: ReviewedAuthor = { kind: "human" };
-      if (first !== undefined) {
-        author = { kind: "runner", runner: authors.includes(runner) ? runner : first };
-      }
+      // Of several authors the reviewing one is named, so that the verdict's own check sees it.
+      if (authors.includes(runner)) author = { kind: "runner", runner };
       if ("kind" in ran) {
         review = { outcome: ran, at, runner, author, summary: "", findings: [] };
       } else {

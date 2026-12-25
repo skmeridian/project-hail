@@ -930,7 +930,7 @@
             "test/pipeline/handlers/registry.test.ts",
             "test/pipeline/handlers/externalAgent.test.ts"
           ],
-          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested through the real job runner against in-memory fakes and a scripted agent. Its settings (`type: agent` under `reviewers`) load and are mapped onto it, but no composition registers it, and no model has ever produced a review for it.",
+          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested through the real job runner against in-memory fakes and a scripted agent. Its settings (`type: agent` under `reviewers`) load and are mapped onto it, but no composition registers it, nothing supplies evidence that a person pushed a commit (so under the default rule only commits by Hail's fixer can be reviewed), and no model has ever produced a review for it.",
           "covers": ["job:run.external-agent"]
         },
         {
