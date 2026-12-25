@@ -6,7 +6,7 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
-import type { GateContext, ScanInput } from "./inputs.js";
+import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
 
 /**
  * A gate predicate over the snapshot and the other modules' results. Every
@@ -439,6 +439,16 @@ export const noPendingInstruction: Predicate = {
   recheckAtMerge: true,
 };
 
+/** The notice about rules of the code host that could not be read. Pure. */
+function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
+  const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
+  return (
+    `The checks the code host requires could not all be read${which === "" ? "" : `: ${which}`}. ` +
+    "Hail does not merge, because the bot account may be able to bypass the rules it cannot see. " +
+    "Give the bot account that read permission. Naming the checks in checks.required does not lift this."
+  );
+}
+
 /**
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
@@ -493,6 +503,9 @@ export const checksGreen: Predicate = {
             "refuse",
           );
         }
+        if (checks.reason === "required-unread") {
+          return block(id, "required-unread", unreadRulesText(checks.unread ?? []), "refuse");
+        }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":
         return context.config.fixOnRedChecks
@@ -515,6 +528,20 @@ export function awaitsScan(blocker: Blocker): boolean {
     (predicate === secretsClean.id || predicate === vulnsWithinPolicy.id) &&
     reason === `${predicate}${SCAN_PENDING}`
   );
+}
+
+/** Ends the reason of a stop because a scan failed for good. */
+const SCAN_FAILED = "-failed";
+
+/**
+ * For a stop because a scan failed for good: the reasons under which the gate
+ * may have ended its wait for the scans earlier. Empty for any other stop.
+ */
+export function scanFailure({ predicate, reason }: Blocker): readonly string[] {
+  const ids = [secretsClean.id, vulnsWithinPolicy.id];
+  return ids.includes(predicate) && reason === `${predicate}${SCAN_FAILED}`
+    ? ids.map((id) => `${id}${SCAN_PENDING}-expired`)
+    : [];
 }
 
 function scanPredicate(
@@ -540,7 +567,7 @@ function scanPredicate(
       }
       if (scan.outcome === "unreadable" && scan.tried === true) {
         const why = "A security scan of the current commit failed every time it was tried.";
-        return block(id, `${id}-failed`, why, "refuse");
+        return block(id, `${id}${SCAN_FAILED}`, why, "refuse");
       }
       if (scan.outcome === "unreadable") {
         // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.
