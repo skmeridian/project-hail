@@ -46,7 +46,8 @@ const MAX_READS = 3;
  * - The call carries the expected head. A head that moved goes back to the
  *   gate and is never a notice.
  * - No call that could reach the code host leaves without that record under
- *   the live key, in shadow mode too: the mode may change at any moment.
+ *   the live key, in shadow mode too: the mode may change at any moment. Why
+ *   a shadow plan's key is the live key is said at `MergeRun.rowKey`.
  *   A mode that changed since the plan stops the job, which plans again.
  * - Shadow mode makes the same transitions with every record flagged and
  *   nothing sent, whatever the mode is by the time they are written; once the
@@ -72,7 +73,8 @@ export function mergeHandler(deps: GateDeps): Handler {
     const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
     const liveKey = await liveKeyOf(deps, key);
     const open = (await deps.effects.get(threadKey, MERGE_EFFECT, liveKey))?.state === "attempted";
-    // A call that may have been real is settled in either mode; otherwise shadow has a row of its own.
+    // An open attempt is settled in either mode. Otherwise shadow uses the plain key, which is the
+    // live key too unless a held-back row stands there, and then nothing is called.
     const rowKey = writes === "shadow" && !open ? head : liveKey;
     const run: MergeRun = { deps, ctx, scope, setup, threadKey, head, rowKey };
 

@@ -24,7 +24,17 @@ export interface MergeRun {
   readonly setup: GateSetup;
   readonly threadKey: string;
   readonly head: string;
-  /** The ledger key of this head's merge in the current write mode (`liveKeyOf`). */
+  /**
+   * The ledger key this job reads and writes for the merge of the head.
+   *
+   * It is the live key (`liveKeyOf`): the plain head key, or `<head>:live`
+   * once a held-back row occupies the plain one. The single exception is a
+   * job in shadow mode without an open attempt under the live key, which uses
+   * the plain head key. The two differ only when a held-back row stands at
+   * the plain key, and such a job then ends without a call. So every call,
+   * planned in shadow or live, is on record under the live key, and an
+   * attempt with an unknown outcome is found by a job in either mode.
+   */
   readonly rowKey: string;
 }
 

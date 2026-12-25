@@ -26,7 +26,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
-import { isDone, markDone, standingRow } from "./effect.js";
+import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
@@ -154,9 +154,10 @@ export const MERGE_NOT_RETRIED_EFFECT = "command.merge-not-retried";
  * that nothing was merged, so a person may ask for another try.
  */
 async function mergeRecord(act: Act): Promise<"attempted" | "evicted" | null> {
-  const { deps, scope, threadKey, pr } = act;
+  const { deps, threadKey, pr } = act;
   const key = { threadKey, kind: MERGE_EFFECT, key: pr.headSha, head: pr.headSha };
-  const row = await standingRow(deps, scope, key);
+  // The live record in either mode, as the merge handler reads it: a held-back row was never a call.
+  const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
   if (row?.state === "attempted") return "attempted";
   return row?.state === "confirmed" && row.detail?.["state"] === "evicted" ? "evicted" : null;
 }
