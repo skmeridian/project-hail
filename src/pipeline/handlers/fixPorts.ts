@@ -29,6 +29,12 @@ export type FixPushOutcome =
       readonly violations: readonly {
         readonly rule: string;
         readonly action: "refuse" | "needs-human";
+        /** For a changed file that is, or may be, a helper of the tests. The paths are untrusted text. */
+        readonly helper?: {
+          readonly path: string;
+          readonly basis: "only-tests" | "unclear" | "limit";
+          readonly importedBy?: string;
+        };
       }[];
     }
   | { readonly kind: "head-moved"; readonly remoteHead: string | null }
