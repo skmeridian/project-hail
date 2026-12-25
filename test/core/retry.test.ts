@@ -149,3 +149,31 @@ describe("decideAfterError", () => {
     assert.equal(decideAfterError(foreign, fresh).action, "retry");
   });
 });
+
+describe("decideAfterError for an agent step", () => {
+  const agent = { ...fresh, agentStep: true };
+
+  it("allows one automatic retry, then fails", () => {
+    assert.equal(decideAfterError(new TransientError("runner crashed"), agent).action, "retry");
+    const second = decideAfterError(new TransientError("runner crashed"), { ...agent, attempt: 2 });
+    assert.equal(second.action, "fail");
+    assert.equal(second.action === "fail" && second.outcome.reason, "retries-exhausted");
+    // The same second attempt of a step that runs no agent is still retried.
+    assert.equal(
+      decideAfterError(new TransientError("db busy"), { ...fresh, attempt: 2 }).action,
+      "retry",
+    );
+  });
+
+  it("never lets the agent bound exceed the general one", () => {
+    const policy = { ...DEFAULT_RETRY_POLICY, maxAttempts: 1, maxAgentAttempts: 5 };
+    assert.equal(decideAfterError(new TransientError("x"), agent, policy).action, "fail");
+    const zero = { ...DEFAULT_RETRY_POLICY, maxAgentAttempts: 0 };
+    assert.equal(decideAfterError(new TransientError("x"), agent, zero).action, "fail");
+  });
+
+  it("still refunds a rate-limited agent step", () => {
+    const limited = new RateLimitedError("slow down", new Date(now.getTime() + 60_000));
+    assert.equal(decideAfterError(limited, { ...agent, attempt: 2 }).action, "requeue");
+  });
+});
