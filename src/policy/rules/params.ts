@@ -1,11 +1,11 @@
 /**
  * The parameters of every optional rule, as written in configuration.
  *
- * This file imports nothing but `zod`, so the configuration module can build
- * its `rules:` section from the same schemas the rules are typed with: the
- * two cannot disagree about a rule id, a parameter or a default. Every
- * object is strict, so an unknown parameter is a load error, and nothing is
- * transformed.
+ * Every object is strict, so an unknown parameter is an error, and nothing
+ * is transformed. The configuration module may not import this one, so it
+ * mirrors these schemas for its `rules:` section
+ * (`src/config/schema/rules.ts`); `test/config/rules.test.ts` compares the
+ * two, and a change here must be repeated there.
  */
 import { z } from "zod";
 

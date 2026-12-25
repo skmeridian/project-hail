@@ -2,6 +2,7 @@ import { configFor } from "../../config/resolve.js";
 import { reviewStagesOf } from "../../config/reviewStages.js";
 import type { ReviewStageMode } from "../../config/reviewStages.js";
 import type { HailConfig } from "../../config/types.js";
+import type { GateConfig } from "../../pipeline/gate/inputs.js";
 
 /** What the handlers and the gate need to know about the review stages of one repository. */
 export interface ReviewStagePolicy {
@@ -9,7 +10,7 @@ export interface ReviewStagePolicy {
   readonly internal: ReviewStageMode;
   /** The external review chain: `required`, `advisory` or `off`. */
   readonly external: ReviewStageMode;
-  /** True when the operator allowed merging with both stages off. */
+  /** True when the operator allowed merging while no stage is `required`. */
   readonly allowUnreviewedMerge: boolean;
 }
 
@@ -25,4 +26,25 @@ export function toReviewStages(config: HailConfig, repo: string): ReviewStagePol
   const settings = configFor(config, repo);
   if (settings === undefined) return undefined;
   return { ...reviewStagesOf(settings), allowUnreviewedMerge: settings.merge.allow_unreviewed };
+}
+
+/**
+ * The review part of a repository's gate settings, for the base the merge
+ * policy is layered on (`gateConfigForMerge`). Undefined for a repository
+ * that is not listed.
+ *
+ * Invariant: the gate's stage requirements are exactly `reviewStagesOf`;
+ * there is no second derivation.
+ */
+export function toGateReviewConfig(
+  config: HailConfig,
+  repo: string,
+): Pick<GateConfig, "internalReview" | "externalReview" | "allowUnreviewed"> | undefined {
+  const stages = toReviewStages(config, repo);
+  if (stages === undefined) return undefined;
+  return {
+    internalReview: stages.internal,
+    externalReview: stages.external,
+    allowUnreviewed: stages.allowUnreviewedMerge,
+  };
 }

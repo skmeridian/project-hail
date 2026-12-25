@@ -3,7 +3,7 @@
 - `**/*.test.ts`: unit tests. No database, no network, no real processes. Run with `pnpm test`.
 - `**/*.dbtest.ts`: integration tests against a real Postgres. Run with `pnpm test:db`; they are skipped with a message when `HAIL_TEST_DATABASE_URL` is unset.
 - `fakes/`: in-memory fakes for every IO interface.
-- `core/suites/*.suite.ts`: behavioural suites of the Postgres stores, run from their `*.dbtest.ts`. The job store also runs the shared contract suite `core/jobStoreConformance.ts`, which the in-memory fake runs too.
+- `core/suites/*.suite.ts`: behavioural suites of the Postgres stores, run from their `*.dbtest.ts`; the state stores (`stateStores.fake.test.ts`) run them against their fakes too. The job store also runs the shared contract suite `core/jobStoreConformance.ts`, which the in-memory fake runs too.
 - `core/support/testDb.ts`: gives an integration test file its own migrated schema, dropped afterwards.
 
 Tests use the built-in `node:test` runner and `node:assert/strict`. The directory tree mirrors `src/`.

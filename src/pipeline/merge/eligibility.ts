@@ -35,7 +35,7 @@ export type MergeGatePolicy = Pick<
  * base, the sync policy or the `fast-forward` strategy requires it. Which
  * review stages are required is the base's (the repository's review
  * policy); the merge policy's `externalReviewRequired` can only switch the
- * external stage on. Merging with both stages off needs `allowUnreviewed`
+ * external stage on. Merging while no stage is required needs `allowUnreviewed`
  * from either, unless the mode leaves the merge to a person.
  * The sync policy and the limits of the waits on checks, external reviewers
  * and mergeability are the merge policy's own, stated explicitly.

@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { checkConfig } from "../../src/config/check.js";
 import { toJsonSchema } from "../../src/config/jsonSchema.js";
 import { parseConfigText } from "../../src/config/parse.js";
 import { configFor } from "../../src/config/resolve.js";
@@ -25,6 +26,21 @@ describe("example configurations", () => {
       assert.ok(Object.keys(config.repos).length > 0);
     });
   }
+
+  it("no example draws a warning from config check, unless its README row says it demonstrates one", () => {
+    const rows = read("examples", "README.md").split(/\r?\n/u);
+    for (const name of names) {
+      const row = rows.find((line) => line.startsWith("|") && line.includes(`](${name})`));
+      assert.ok(row !== undefined, `${name} has no row in examples/README.md`);
+      const check = checkConfig(read("examples", name));
+      assert.equal(check.ok, true, name);
+      if (/demonstrates a warning/iu.test(row)) {
+        assert.notEqual(check.warnings.length, 0, `${name} claims a warning and has none`);
+      } else {
+        assert.deepEqual(check.warnings, [], name);
+      }
+    }
+  });
 
   it("minimal.yaml relies on defaults for everything but identity, one agent and the allowlist", () => {
     const config = parseConfigText(read("examples", "minimal.yaml"));
