@@ -26,17 +26,19 @@ function cpuTime(run: () => unknown): number {
  * Asserts that `read` takes time in proportion to the length of its text.
  * For each of `units` it is timed on two texts of that unit repeated, one
  * four times as long as the other. For every function that reads text from a
- * pull request, an agent, a check or a code host.
+ * pull request, an agent, a check or a code host. `timeOf` is replaced only by
+ * its own test, which must not depend on how busy the machine is.
  */
 export function assertLinear(
   read: (text: string) => unknown,
   units: readonly string[],
   length = LENGTH,
+  timeOf: (run: () => unknown) => number = cpuTime,
 ): void {
   for (const unit of units) {
     const time = (chars: number): number => {
       const text = unit.repeat(Math.ceil(chars / unit.length));
-      return cpuTime(() => read(text));
+      return timeOf(() => read(text));
     };
     let last = "";
     const grows = (): boolean => {
