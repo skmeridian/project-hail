@@ -27,7 +27,7 @@ const run = (name: string, patch: Partial<CheckRun> = {}): CheckRun => ({
 const requires = (...checks: RequiredCheck[]): RequiredChecks => ({ checks, unread: null });
 const hidden = (mayBypass: boolean | null, ...checks: RequiredCheck[]): RequiredChecks => ({
   checks,
-  unread: { parts: ["rulesets"], mayBypass },
+  unread: { parts: [{ rules: "rulesets", permission: "Metadata: read" }], mayBypass },
 });
 
 /** The gate's checks fact over a host that answers `answer`; null is a host that cannot tell. */
@@ -112,10 +112,43 @@ describe("checks the code host requires for the base branch", () => {
 });
 
 describe("rules of the code host that could not be read", () => {
-  it("are said once in the log, and the gate goes on with what it can see", async () => {
-    const { read, log } = gate(hidden(null, { name: "build" }));
+  const refused = ["required-unread", "refuse"];
+
+  it("refuse the merge when the bot account may bypass them or nobody says", async () => {
+    for (const mayBypass of [null, true]) {
+      const { read } = gate(hidden(mayBypass, { name: "build" }));
+      assert.deepEqual(decide(await read(run("build"))), refused);
+      assert.deepEqual(decide(await read()), refused);
+      assert.equal((await read(run("build", { conclusion: "failure" }))).verdict, "red");
+    }
+  });
+
+  it("refuse also when the configuration names the checks that passed", async () => {
+    const named = { required: [{ name: "build", source: "app:1" }] };
+    const input = await gate(hidden(null), named).read(run("build"));
+    assert.deepEqual(decide(input), refused);
+  });
+
+  it("name what was not read, the permission, and what does not help", async () => {
+    const input = await gate(hidden(null)).read();
+    const snapshot = { pr: { ok: true, value: { headSha: HEAD } } } as never;
+    const result = checksGreen.check(snapshot, { inputs: { checks: input } } as never);
+    const text = result !== "pass" && "message" in result ? result.message : "";
+    assert.match(text, /could not all be read: rulesets \(needs Metadata: read\)/u);
+    assert.match(text, /Naming the checks in checks\.required does not lift this/u);
+  });
+
+  it("leave the gate to what it can see only for an account the host says is bound", async () => {
+    const { read, log } = gate(hidden(false, { name: "build" }));
     assert.equal((await read()).verdict, "pending");
     assert.equal(decide(await read(run("build"))), "pass");
+    assert.equal(log.events.length, 1);
+  });
+
+  it("are said once in the log", async () => {
+    const { read, log } = gate(hidden(null));
+    await read();
+    await read();
     assert.deepEqual(log.events, [
       {
         name: "checks.required_unread",
@@ -127,19 +160,11 @@ describe("rules of the code host that could not be read", () => {
     ]);
   });
 
-  it("refuse the merge when the bot account may bypass them", async () => {
-    const { read } = gate(hidden(true, { name: "build" }));
-    const refused = ["required-unread-bypass", "refuse"];
-    assert.deepEqual(decide(await read(run("build"))), refused);
-    assert.deepEqual(decide(await read()), refused);
-    assert.equal((await read(run("build", { conclusion: "failure" }))).verdict, "red");
-    assert.equal(decide(await gate(hidden(false)).read()), "pass");
-  });
-
   it("are read again when the failure passes by itself", async () => {
     const limited = gate(new RateLimited("later", "primary", new Date(0)));
     const input = await limited.read(run("build"));
     assert.deepEqual([input.verdict, input.transient], ["unreadable", true]);
+    assert.deepEqual(decide(input), ["checks-transient", "retry"], "a retry, never the refusal");
     const cut = new HostError("transient", "cut off");
     await assert.rejects(gate(cut).read(run("build")), cut);
   });

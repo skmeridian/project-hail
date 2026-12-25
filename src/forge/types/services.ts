@@ -152,20 +152,29 @@ export interface RequiredCheck {
   readonly sourceId?: string;
 }
 
+/** A kind of rules that could not be read. Host-written words, safe to show. */
+export interface UnreadRules {
+  /** What it is, such as `rulesets`. */
+  readonly rules: string;
+  /** The read permission the account needs for it, in the forge's own terms. */
+  readonly permission: string;
+}
+
 /** What a code host answered when asked which checks a branch requires. */
 export interface RequiredChecks {
   /** Everything that could be read. */
   readonly checks: readonly RequiredCheck[];
   /**
    * Null when the list is complete. Otherwise the kinds of rules that could
-   * not be read, in words for the operator, and whether the account Hail
-   * merges as may bypass them (null: the host does not say).
+   * not be read, and whether the account Hail merges as may bypass them.
+   * False only when the host said that it may not; null when the host does
+   * not say, which a caller must treat like true.
    *
    * Invariant: a missing permission or an unusable answer is stated here; it
    * is never an empty list.
    */
   readonly unread: {
-    readonly parts: readonly string[];
+    readonly parts: readonly UnreadRules[];
     readonly mayBypass: boolean | null;
   } | null;
 }

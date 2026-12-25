@@ -6,7 +6,7 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
-import type { GateContext, ScanInput } from "./inputs.js";
+import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
 
 /**
  * A gate predicate over the snapshot and the other modules' results. Every
@@ -437,6 +437,16 @@ export const noPendingInstruction: Predicate = {
   recheckAtMerge: true,
 };
 
+/** The notice about rules of the code host that could not be read. Pure. */
+function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
+  const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
+  return (
+    `The checks the code host requires could not all be read${which === "" ? "" : `: ${which}`}. ` +
+    "Hail does not merge, because the bot account may be able to bypass the rules it cannot see. " +
+    "Give the bot account that read permission. Naming the checks in checks.required does not lift this."
+  );
+}
+
 /**
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
@@ -491,14 +501,8 @@ export const checksGreen: Predicate = {
             "refuse",
           );
         }
-        if (checks.reason === "required-unread-bypass") {
-          // The code host lets this account past its rules, so nobody would check what cannot be seen.
-          return block(
-            id,
-            "required-unread-bypass",
-            "The checks the code host requires could not all be read, and the bot account may bypass the code host's rules. Let the bot account read them, or take away its right to bypass them.",
-            "refuse",
-          );
+        if (checks.reason === "required-unread") {
+          return block(id, "required-unread", unreadRulesText(checks.unread ?? []), "refuse");
         }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":

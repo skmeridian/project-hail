@@ -1,14 +1,14 @@
 import { isHostError } from "../types.js";
-import type { RepoRef, RequiredCheck, RequiredChecks } from "../types.js";
+import type { RepoRef, RequiredCheck, RequiredChecks, UnreadRules } from "../types.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, optBool, optInt, optString, reqArray, reqBool, reqString } from "./json.js";
 
 const WHAT = "GitHub response";
 
-/** The two places GitHub keeps required checks, as named to the operator. */
-const CLASSIC = "classic branch protection";
-const RULESETS = "rulesets";
+/** The two places GitHub keeps required checks, and the permission that reads each. */
+const CLASSIC: UnreadRules = { rules: "classic branch protection", permission: "Contents: read" };
+const RULESETS: UnreadRules = { rules: "rulesets", permission: "Metadata: read" };
 
 /**
  * One entry of GitHub's required checks. `app` is the App that must report
@@ -81,9 +81,11 @@ export function createRequiredChecks(
 
   /**
    * True when the account administers the repository: GitHub does not apply
-   * branch protection to administrators by default. Null otherwise, because a
-   * custom role or a ruleset's bypass list can allow it too, and neither is
-   * shown to an account that cannot read the rules.
+   * branch protection to administrators by default. Null otherwise, never
+   * false: a custom role or a ruleset's bypass list can allow it too. A
+   * ruleset read by id would state it (`current_user_can_bypass`), but that
+   * read needs the Rulesets permission and the ids come from the rules that
+   * could not be read.
    */
   async function mayBypass(repo: RepoRef): Promise<true | null> {
     const answer = await readOrNull(async () =>
