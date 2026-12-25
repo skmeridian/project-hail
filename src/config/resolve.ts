@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { checkInstallation, settleDefaultForge } from "./checks/installation.js";
 import { checkRepo } from "./checks/repo.js";
+import { checkSecrets } from "./checks/secrets.js";
 import { IssueList } from "./issues.js";
 import { deepFreeze, hasPath, isPlainObject, mergeOverrides } from "./merge.js";
 import { repoSettings } from "./schema/root.js";
@@ -13,7 +14,7 @@ type Root = z.output<typeof root>;
 const REPLACE_WHOLE: ReadonlySet<string> = new Set(["consent"]);
 
 /** Keys of a repository entry that are not settings. */
-const ENTRY_ONLY = new Set(["forge", "enabled"]);
+const ENTRY_ONLY = new Set(["forge", "enabled", "mode"]);
 
 /**
  * Builds each repository's resolved view and checks the rules that span
@@ -36,6 +37,8 @@ export function resolveConfig(
   checkInstallation(parsed, issues);
 
   const rawRoot = isPlainObject(raw) ? raw : {};
+  checkSecrets(rawRoot, issues);
+  const owned = parsed.routing.owned_repos?.map((slug) => slug.toLowerCase());
   const rawDefaults = rawRoot["defaults"] ?? {};
   const rawRepos = isPlainObject(rawRoot["repos"]) ? rawRoot["repos"] : {};
   const repos: Record<string, RepoConfig> = {};
@@ -75,13 +78,19 @@ export function resolveConfig(
     }
     const settings = layered.data;
     checkRepo(settings, parsed, forge, report);
+    if (!entry.enabled && entry.mode !== undefined && entry.mode !== "off") {
+      issues.add(["repos", slug, "mode"], "contradicts enabled: false; set only mode");
+    }
     const maintainers = settings.trust.maintainers;
     if (forgeId === null || maintainers === undefined) continue;
+    const mode = entry.mode ?? (entry.enabled ? "live" : "off");
     repos[slug] = {
       ...settings,
       slug,
       forge: forgeId,
-      enabled: entry.enabled,
+      enabled: mode !== "off",
+      mode,
+      owned: owned === undefined || owned.includes(slug.toLowerCase()),
       trust: {
         maintainers,
         command_authors: settings.trust.command_authors ?? maintainers,
@@ -100,6 +109,17 @@ function omit<T extends object, K extends keyof T>(value: T, keys: readonly K[])
   return Object.fromEntries(
     Object.entries(value).filter(([key]) => !dropped.includes(key)),
   ) as Omit<T, K>;
+}
+
+/**
+ * What to do with an event for a repository: `live` (act), `shadow` (decide
+ * and log, write nothing) or `drop`. An event is dropped before any work when
+ * the repository is not listed, is not one this instance owns
+ * (`routing.owned_repos`), or is off. Slugs match as in {@link configFor}.
+ */
+export function routeRepo(config: HailConfig, slug: string): "live" | "shadow" | "drop" {
+  const repo = configFor(config, slug);
+  return repo === undefined || !repo.owned || repo.mode === "off" ? "drop" : repo.mode;
 }
 
 /**

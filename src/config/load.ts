@@ -121,7 +121,9 @@ export async function loadConfig(
 }
 
 /**
- * Reads the secret a reference points to, at the moment it is needed. A
+ * Reads the secret an `${env:NAME}` or `file:<path>` reference points to, at
+ * the moment it is needed. A `${secret:NAME}` reference is refused: declared
+ * secrets have one way out, the secret resolver. A
  * value from a file loses one trailing line break. The error names the
  * variable or says "file"; it never includes a value.
  *
@@ -132,7 +134,14 @@ export async function readSecret(
   source: { readonly env: ConfigEnv; readonly files: ConfigFiles },
 ): Promise<string> {
   const ref = parseSecretRef(reference);
-  if (ref === null) return fail("a secret must be referenced as ${env:NAME} or file:<path>");
+  if (ref === null) {
+    return fail("a secret must be referenced as ${secret:NAME}, ${env:NAME} or file:<path>");
+  }
+  if (ref.source === "secret") {
+    return fail(
+      `secret ${ref.name} is declared under secrets and is read through the secret resolver`,
+    );
+  }
   if (ref.source === "env") {
     const value = source.env[ref.name];
     if (value === undefined || value === "") {

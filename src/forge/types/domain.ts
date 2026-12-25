@@ -13,7 +13,40 @@ export type ForgeKind = "github" | "gitlab" | "azure-devops" | "bitbucket" | "gi
 export interface RepoRef {
   /** The key of the forge instance in configuration (`forges.<forgeId>`). */
   readonly forgeId: string;
+  /**
+   * In the forge's canonical spelling: adapters fold case with
+   * `foldRepoSlug` under their forge's {@link slugCaseOf} rule before a slug
+   * enters a key, so `Octo-Org/Widgets` and `octo-org/widgets` are one thread.
+   */
   readonly slug: string;
+  /**
+   * The forge's immutable repository id, where it has one. A slug changes on
+   * rename or transfer; this does not. Adapters set it whenever the forge
+   * reports it (in API reads and in webhook events), and the thread store
+   * uses it so a rename re-keys a thread instead of forking it. Opaque.
+   */
+  readonly id?: string;
+}
+
+/**
+ * How each forge compares repository paths. On an `insensitive` forge two
+ * spellings that differ only in case name the same repository, so slugs are
+ * folded to lower case before they become part of a thread key. Every forge
+ * Hail knows today is case-insensitive (the experimental adapters state this
+ * from vendor documentation, not from a live instance); a forge kind added later must be
+ * listed here before it compiles.
+ */
+export const SLUG_CASE: Readonly<Record<ForgeKind, "insensitive" | "sensitive">> = {
+  github: "insensitive",
+  gitlab: "insensitive",
+  "azure-devops": "insensitive",
+  bitbucket: "insensitive",
+  gitea: "insensitive",
+};
+
+/** The case rule for repository slugs on a forge of this kind. */
+export function slugCaseOf(kind: ForgeKind): "insensitive" | "sensitive" {
+  return SLUG_CASE[kind];
 }
 
 /** A pull request (merge request). `number` is the user-visible number. */

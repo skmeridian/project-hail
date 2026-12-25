@@ -18,6 +18,10 @@ export { BITBUCKET_GIT_USERNAME, createBitbucketTokenProvider } from "./auth.js"
 export type { BitbucketCredential, BitbucketCredentials } from "./auth.js";
 export { DEFAULT_RATE_LIMIT_WAIT_MS, bitbucketErrorFromResponse } from "./client.js";
 export { createBitbucketWebhookSource, verifyBitbucketSignature } from "./webhook.js";
+export { createBitbucketCodeHost } from "./host.js";
+export type { BitbucketChecks, BitbucketCodeHost } from "./host.js";
+export { BITBUCKET_MERGE_STRATEGY } from "./merge.js";
+export type { BitbucketReviewWrites, BitbucketStatus, BitbucketThreadWrites } from "./writes.js";
 
 /** What a Bitbucket adapter is built from. The transport carries the credentials; the adapter never sees a header. */
 export interface BitbucketDeps {

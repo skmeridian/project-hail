@@ -125,6 +125,11 @@ export interface ExternalReviewer {
  * How several reviewers combine. `all`: every one must approve. `any`: one
  * approval is enough. `quorum`: at least `quorum` must approve. In every mode
  * a `changes` verdict at head from any member blocks approval.
+ *
+ * `quorum` is a whole number from 1 to the number of reviewers, inclusive.
+ * The type cannot say so; `checkReviewerChain` enforces it when configuration
+ * is loaded and again at evaluation, where an invalid chain is `stalled` and
+ * never approves.
  */
 export type ReviewerChain =
   | { readonly mode: "all" | "any"; readonly reviewers: readonly string[] }

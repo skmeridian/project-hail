@@ -29,18 +29,20 @@ A higher role includes the lower ones.
 
 Sources can be combined, per installation with per-repository overrides. An account gets the highest role that any source grants.
 
-- **Explicit lists** of logins per role.
+- **Explicit lists** of accounts per role.
 - **The forge's permission level**, read live. The suggested mapping is: `admin` and `maintain` make a maintainer, `write` makes a contributor, `triage` and `read` grant nothing. No forge permission makes an operator.
 - **Team or group membership**, read live.
-- A **blocked** list always wins: a blocked login has no role.
+- A **blocked** list always wins: a blocked account has no role.
 
-Hail identifies an account by its login only. It never grants a role from a display name, an e-mail address or the "author association" text in an event, because those can be chosen or spoofed.
+Hail identifies an account by the forge's **stable account id**, never by its login. A login can be renamed, and a deleted login can be registered again by someone else; the account id cannot. So a renamed maintainer keeps the role, and whoever takes over an old login inherits nothing. Lists therefore hold account ids, the forge is asked about the account id, and rate limits and notices are counted per account id. The login is kept only so people can read notices, logs and audit rows. An account whose id is not known has no role.
+
+Hail never grants a role from a display name, an e-mail address or the "author association" text in an event, because those can be chosen or spoofed.
 
 A forge permission or a membership that cannot be read grants nothing. Reading them needs the optional forge capability `PermissionLookup`. No adapter provides it yet; until one does, only explicit lists grant roles.
 
 ### Bots
 
-An account the forge marks as a bot, app or service account never holds a role, and neither does any login on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other.
+An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other.
 
 ## What each role may do
 
@@ -70,11 +72,11 @@ Commands are plain-text tags such as `bot:fix`. A comment is a command only if a
 1. The tag opens a line. A tag in the middle of a sentence, in a `>` quote or inside a code block is not a command.
 2. The comment is not hidden or minimised.
 3. The author is not a bot.
-4. The comment was not edited. Fix a typo by posting a new comment. (An installation may instead accept an edited command when its last editor is known and holds the role too.)
+4. The forge positively reports that the comment was never edited. Fix a typo by posting a new comment. If the forge does not say whether or when the comment changed, or reports an edit without naming who made it, Hail assumes an unknown party edited it and ignores it. (An installation may instead accept an edited command when its last editor is named and holds the role too.)
 5. The author holds the required role **now**. Hail reads the role when it is about to act, not when the comment was written, so removing someone's access takes effect at once.
 6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is the one exception.
 
-Anything that fails a rule is ignored and costs zero tokens.
+Anything that fails a rule is ignored and costs zero tokens. These rules are one function, `authorizeCommand`; no other part of Hail decides whether comment text is a command.
 
 ## Forks and outside contributors
 
@@ -93,14 +95,14 @@ There is no automatic mode. Whatever the pull request, configuration, prompts, p
 
 ## Abuse limits
 
-- **Rate limits.** Authorized commands are counted per account and per pull request in fixed windows (defaults: 10 per account per hour, 30 per pull request per hour). Only commands that passed authorization count, so an outsider cannot use up a pull request's allowance. If the counter cannot be read, the command is refused.
+- **Rate limits.** Authorized commands are counted per account and per pull request in a sliding window (defaults: 10 per account in any hour, 30 per pull request in any hour). Only commands that passed authorization count, so an outsider cannot use up a pull request's allowance. A command is counted once per comment, so an event delivered twice is not charged twice, and a command that either limit refuses is charged to neither. If the count cannot be read, the command is refused.
 - **Quiet denials.** A refused command gets at most one short notice per account per pull request, and none at all when notices are set to `silent`. Bots are never answered. Hail posts nothing on a pull request that is not opted in. Denial therefore cannot be used to make Hail post repeatedly.
 
 ## Audit
 
 Every decision that involved a real command is recorded twice:
 
-- a log event, `authz.allowed` or `authz.denied`, with the actor, role, action, repository, pull request and reason code;
+- a log event, `authz.allowed` or `authz.denied`, with the actor's login and account id, role, action, repository, pull request and reason code;
 - a row in the `audit` table.
 
 The reason codes are a stable contract: `role-too-low`, `role-unreadable`, `bot-actor`, `not-a-command`, `edited`, `editor-unreadable`, `editor-not-authorized`, `not-opted-in`, `opt-in-unreadable`, `before-opt-in`, `bad-timestamp`, `fork-policy`, `rate-limited`, `rate-unreadable`. Ordinary comments (`not-a-command`) are not recorded.
