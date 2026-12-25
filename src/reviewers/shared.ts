@@ -202,8 +202,10 @@ export function ownLines(body: string): string[] {
     if (parts.some((part) => QUOTE_START.test(part.replace(LIST_MARKS, "")))) break;
     const tag = line.search(HTML_QUOTE);
     const mine = tag < 0 ? line : line.slice(0, tag);
+    // For some readers a soft break begins a line, so code can start behind one.
     // Not an end: the lines of a nested list are indented as well.
-    own.push(INDENTED_CODE.test(line) ? "" : mine.split(SOFT_BREAK).join(" "));
+    const code = parts.some((part) => INDENTED_CODE.test(part));
+    own.push(code ? "" : mine.split(SOFT_BREAK).join(" "));
     if (tag >= 0) break;
   }
   return own;
