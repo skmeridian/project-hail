@@ -25,7 +25,7 @@ import {
   CONTRACT_TTL_MS,
 } from "../pipeline/budgetLedger.contract.js";
 import { artifactStoreContract } from "./artifactStore.contract.js";
-import { breakerStoreContract, CONTRACT_NOW } from "./breakerStore.contract.js";
+import { breakerStoreContract, CONTRACT_NOW, CONTRACT_THREAD } from "./breakerStore.contract.js";
 import { usageLedgerContract } from "./usageLedger.contract.js";
 
 const MIGRATIONS = [
@@ -114,7 +114,15 @@ after(async () => {
 });
 
 usageLedgerContract("postgres", async () => createUsageLedger(await empty()));
-breakerStoreContract("postgres", async () => createBreakerStore(await empty(), () => CONTRACT_NOW));
+breakerStoreContract("postgres", async () => {
+  const empties = await empty();
+  const { threadKey, repo, pr } = CONTRACT_THREAD;
+  await empties.query(
+    "INSERT INTO thread (thread_key, repo, pr) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+    [threadKey, repo, pr],
+  );
+  return createBreakerStore(empties, () => CONTRACT_NOW);
+});
 artifactStoreContract("postgres", async () => createArtifactStore(await empty(), { fence }));
 budgetLedgerContract("postgres", async (clock) => {
   await empty();
