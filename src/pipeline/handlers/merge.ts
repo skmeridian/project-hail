@@ -6,7 +6,7 @@ import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
-import { ignore, isOutcome, ownership, scopeOf } from "./common.js";
+import { ignore, isOutcome, ownership, ownershipLost, scopeOf } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
@@ -185,7 +185,8 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   if (plan.kind !== "plan") return plan;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
-    return ignore(ctx, EVENT, "not-owned", "the repository changed owner");
+    // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
+    throw ownershipLost();
   }
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
@@ -227,7 +228,8 @@ async function markReady(run: MergeRun): Promise<StageOutcome> {
     }).text,
     isThisPost: (comment) => comment.body.includes(marker),
   });
-  if (result === "not-owned" || result === "no-consent") {
+  if (result === "not-owned") throw ownershipLost();
+  if (result === "no-consent") {
     return ignore(ctx, EVENT, result, "the pull request was not marked ready");
   }
   if (result === "posted") {
