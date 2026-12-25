@@ -3,18 +3,21 @@ import path from "node:path";
 import { withCleanTree } from "./cleanTree.js";
 import type { CleanTree, CleanTreeDeps } from "./cleanTree.js";
 import { splitOutput } from "./git.js";
-import { pathMatcher } from "./glob.js";
+import { changesToolSettings, settingsToRead } from "./toolSettings.js";
 import type { Workspace } from "./types.js";
 
 /** Why a rebuilt lockfile was not taken. Never holds a path or output: both are untrusted. */
 export type RebuildResult =
   "rebuilt" | "no-lockfile" | "tool-settings-changed" | "command-failed" | "changed-other-files";
 
-/** Files that tell a package manager which program, plugin, hook or registry to use. */
-const TOOL_SETTINGS = [
-  ...[".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs"],
-  ...["**/.yarn/**", "**/.cargo/config", "**/.cargo/config.toml", "**/.bundle/config"],
-];
+interface TreeEntry {
+  readonly mode: string;
+  readonly blob: string;
+  readonly size: number;
+}
+
+/** Larger settings files and lockfiles are not compared; a person is asked. */
+const MAX_SETTINGS_BYTES = 20 * 1024 * 1024;
 
 /**
  * Rebuilds one lockfile of a merge that is laid out in the workspace.
@@ -26,8 +29,8 @@ const TOOL_SETTINGS = [
  * - The command sees no git directory, nothing git ignores and nothing an
  *   agent left outside the merged files.
  * - Nothing is run when the merge holds other tool settings than the commit
- *   that is merged in: through them the pull request would decide what the
- *   command does.
+ *   that is merged in (`toolSettings.ts`): through them the pull request would
+ *   decide what the command does.
  * - Exactly one file is taken back: the lockfile, as a plain file. When the
  *   command changed, added or deleted any other file git would track, nothing
  *   is taken at all.
@@ -70,6 +73,35 @@ export async function rebuildLockfile(
     const listed = await git.run(["ls-tree", "-z", "--full-tree", tree, "--", lockfile], at);
     return /^100(?:644|755) blob /u.test(listed.stdout);
   };
+  const entriesOf = async (tree: string): Promise<Map<string, TreeEntry>> => {
+    const listed = await git.run(["ls-tree", "-r", "-z", "--long", "--full-tree", tree], at);
+    const entries = splitOutput(listed.stdout, "nul").flatMap((line) => {
+      const [, mode, blob, size, file] =
+        /^(\d+) blob ([0-9a-f]+) +(\d+)\t([\s\S]+)$/u.exec(line) ?? [];
+      if (mode === undefined || blob === undefined || file === undefined) return [];
+      return [[file, { mode, blob, size: Number(size) }] as const];
+    });
+    return new Map(entries);
+  };
+  const otherToolSettings = async (base: string, tree: string): Promise<boolean> => {
+    const [before, now] = [await entriesOf(base), await entriesOf(tree)];
+    const paths = [...new Set([...before.keys(), ...now.keys()])];
+    const changed = new Set(await changedFiles(base, tree));
+    const wanted = settingsToRead(paths, changed);
+    const sizes = wanted.flatMap((file) => [before.get(file)?.size ?? 0, now.get(file)?.size ?? 0]);
+    if (sizes.some((size) => size > MAX_SETTINGS_BYTES)) return true;
+    const textOf = async (entry: TreeEntry | undefined): Promise<string | null> =>
+      entry === undefined ? null : (await git.run(["cat-file", "blob", entry.blob], at)).stdout;
+    const texts = [];
+    for (const file of wanted) {
+      const [from, to] = [before.get(file), now.get(file)];
+      const base = await textOf(from);
+      const same = from !== undefined && from.blob === to?.blob;
+      texts.push({ path: file, base, merged: same ? base : await textOf(to) });
+    }
+    const links = [...now].filter(([, { mode }]) => mode === "120000").map(([file]) => file);
+    return changesToolSettings({ changed, links, texts });
+  };
 
   const merged = await treeOf(
     workspace.path,
@@ -77,9 +109,7 @@ export async function rebuildLockfile(
     path.join(workspace.hostDir, "lockfile-index"),
   );
   if (!(await isPlainFile(merged))) return "no-lockfile";
-  if ((await changedFiles(request.theirs, merged)).some(pathMatcher(TOOL_SETTINGS))) {
-    return "tool-settings-changed";
-  }
+  if (await otherToolSettings(request.theirs, merged)) return "tool-settings-changed";
   return withCleanTree(deps, { ...request, commit: merged }, async (tree) => {
     const cwd = path.join(tree.repoDir, ...lockfile.split("/").slice(0, -1));
     if (!(await run(tree, cwd))) return "command-failed";

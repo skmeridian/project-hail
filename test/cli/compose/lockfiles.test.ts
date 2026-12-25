@@ -216,6 +216,35 @@ describe("the lockfile rebuild", () => {
     );
   });
 
+  it("compares the settings in files that change for good reasons too", async () => {
+    const file = "pnpm-workspace.yaml";
+    const base = "packages: [pkg]\ncatalog: { gadget: ^1.0.0 }\n";
+    const theirs = { [file]: base, "package.json": '{"packageManager":"pnpm@10.0.0"}' };
+    for (const [ours, runs] of [
+      [{ [file]: base, "package.json": theirs["package.json"] }, 1],
+      [{ [file]: `${base}pnpmfile: hooks.cjs\n`, "package.json": theirs["package.json"] }, 0],
+      [{ [file]: base, "package.json": '{"packageManager":"pnpm@10.0.1"}' }, 0],
+    ] as const) {
+      await scene(
+        [rule(PM)],
+        async ({ checkout, started }) => {
+          const first = await checkout.mergeBase();
+          if (first.kind === "conflict") {
+            const open = await checkout.openConflict();
+            for (const { path: name } of open.files) {
+              const text = Object.entries(ours).find(([key]) => key === name)?.[1] ?? "";
+              await writeFile(path.join(checkout.cwd, name), text);
+            }
+            const done = await checkout.conclude();
+            assert.equal(done.kind, runs === 0 ? "unresolved" : "merged");
+          }
+          assert.equal(started.length, runs);
+        },
+        { ours, theirs },
+      );
+    }
+  });
+
   it("starts the program found when the worker started, never one from the checkout", async () => {
     const byName = { ...rule(PM), command: ["node", "-e", PM] };
     const planted = { "pkg/node": "planted\n", "pkg/node.cmd": "planted\n" };

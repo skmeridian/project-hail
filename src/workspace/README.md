@@ -50,6 +50,7 @@
 | `testHelpers.ts`  | Finds changed files that only tests import, within limits on files, bytes and time                                                                                          |
 | `cleanTree.ts`    | `withCleanTree`: the files of one commit in a directory no agent has seen, removed afterwards                                                                               |
 | `lockfiles.ts`    | `rebuildLockfile`: one lockfile of a merge, rebuilt in a clean tree                                                                                                         |
+| `toolSettings.ts` | `changesToolSettings`: whether a merge changes what chooses a package manager's program, plugins, hooks or registries                                                       |
 | `capture.ts`      | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                                                               |
 | `glob.ts`         | Path patterns for policy rules                                                                                                                                              |
 | `carry.ts`        | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                                                         |

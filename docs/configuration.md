@@ -911,8 +911,37 @@ How it runs:
 - **It may use the network.** Hail does not block it, and a package manager needs its registry to resolve versions. The names it asks for come from the pull request's manifests, and so can the addresses: a manifest may name a URL as a dependency. If that matters, limit what the worker's host can reach.
 - **Under `timeout`.** The whole process tree is ended with it, and the copy is removed.
 - **Only that lockfile is taken back.** When the command changes, adds or deletes any other file that git would track, nothing is used.
-- **Not when the pull request changes the package manager's settings** (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.yarn/`, `.cargo/config.toml`, `.bundle/config`), because they can name the program, the plugins and the registry.
+- **Not when the pull request changes the package manager's settings.** A setting that chooses a program, a plugin, a hook or a registry must be the base branch's. Otherwise nothing is started and a person is asked. See [below](#which-settings-are-compared).
 
 Whenever it does not work out, a person is asked, with one notice.
 
-Choose a command that runs no code from the repository. The options above switch off package scripts. They do not cover everything: a `yarnPath` outside `.yarn/` is a program in the repository, and tools whose manifest is a program, such as Bundler, run it. The command has the rights of the worker's account. With `--ignore-pnpmfile` the lockfile is built without your pnpm hooks; if the repository relies on them, leave the option out and trust the hooks of the base branch.
+Choose a command that runs no code from the repository. The options above switch off package scripts. They do not cover everything: a tool can run code to learn what a package depends on, such as the build backend of a Python package named by its path or address. The command has the rights of the worker's account. With `--ignore-pnpmfile` the lockfile is built without your pnpm hooks; if the repository relies on them, leave the option out and trust the hooks of the base branch.
+
+##### Which settings are compared
+
+Hail compares the merged files with the base branch, in every directory. When it cannot read a file with certainty, or a settings file is a symbolic link, it asks a person.
+
+| Tool                | Any change asks a person                                                                                                     | Only these parts ask a person                                                                                                                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pnpm                | `.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `package.json5`                                                                  | `pnpm-workspace.yaml`: everything but `packages`, `catalog`, `catalogs`, `overrides` and `patchedDependencies`, and every file the settings name. With `include`, always. `pnpm-lock.yaml`: the versions of pnpm and of its config dependencies |
+| npm, Yarn, Corepack | `.npmrc`, `.yarnrc`, `.yarn/`, `yarn.config.cjs`, `.corepack.env`, `.env` and `.env.*`                                       | `.yarnrc.yml`: as `pnpm-workspace.yaml`, so also the file `yarnPath` names                                                                                                                                                                      |
+| All of these, Bun   | `bunfig.toml`                                                                                                                | `package.json` and `package.yaml`: `packageManager`, `packageManagerMigration`, `devEngines`, `engines.runtime`, `dependenciesMeta`, `trustedDependencies`, the scripts an install runs, and `pnpm` without its dependency data                 |
+| uv, Poetry          | `uv.toml`, `poetry.toml`, `.python-version`, `.python-versions`, `setup.py`                                                  | `pyproject.toml`: everything outside `[project]`, `[dependency-groups]` and the dependency tables of Poetry                                                                                                                                     |
+| Cargo               | `.cargo/config.toml`, `.cargo/config`, `rust-toolchain.toml`, `rust-toolchain`                                               |                                                                                                                                                                                                                                                 |
+| Go                  |                                                                                                                              | `go.mod` and `go.work`: the `go` and `toolchain` lines                                                                                                                                                                                          |
+| NuGet               | `NuGet.config`                                                                                                               |                                                                                                                                                                                                                                                 |
+| Composer            |                                                                                                                              | `composer.json`: `config`, `repositories` and `scripts`                                                                                                                                                                                         |
+| Bundler, Gradle     | `Gemfile`, `gems.rb`, `*.gemspec`, `.bundle/`, `*.gradle`, `*.gradle.kts`, `gradle/wrapper/`, `gradlew`, `gradle.properties` |                                                                                                                                                                                                                                                 |
+
+What this means in practice:
+
+- **pnpm fetches and runs another version of itself** when `packageManager` or `devEngines` names one, and so does Corepack. A version bump in a pull request therefore goes to a person.
+- **A setting that is new in pnpm or Yarn asks a person too,** because everything but the named dependency data is compared.
+- **The manifests of Bundler and Gradle are programs.** Their lockfiles are rebuilt only while the pull request leaves those manifests as they are in the base branch.
+
+The limits:
+
+- **A tool that is not in the table is not covered at all.** Hail does not know its settings, so a pull request can change them and the command uses them. Configure a command for such a tool only if you trust everyone who can open a pull request Hail works on.
+- Other files that covered settings load are covered only for `pnpm-workspace.yaml` and `.yarnrc.yml`, and only the files named there. What a hook of the base branch imports, or what a Cargo configuration includes, is not followed.
+- Version managers that choose a program by a file in the repository, such as asdf, mise or Volta, are not covered. Give the full path of the real program instead of their shim.
+- Dependencies are data. A pull request can add a package from any address its manifest can name.

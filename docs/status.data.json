@@ -988,7 +988,8 @@
           "evidence": [
             "test/pipeline/handlers/resolveConflict.test.ts",
             "test/cli/compose/checkouts.test.ts",
-            "test/cli/compose/lockfiles.test.ts"
+            "test/cli/compose/lockfiles.test.ts",
+            "test/workspace/toolSettings.test.ts"
           ],
           "limits": "Tested with a scripted agent and in-memory fakes, and the checkout with real git against a local repository; no real agent has resolved a conflict. Lockfile rebuilds are tested with an invented package manager only, and a lockfile without a configured command needs a person. The worker composes it in shadow mode only, which no end-to-end test covers yet; for a live repository its checkout refuses before a model is called.",
           "covers": ["job:run.resolve-conflict"]

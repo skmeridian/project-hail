@@ -41,7 +41,8 @@ const WHY: Readonly<Record<UnresolvedReason, string>> = {
   "outside-conflict": "The agent changed files that did not conflict.",
   "not-text":
     "A conflicted file is not text (binary, a link or a submodule), so there are no two sides to combine.",
-  lockfile: "A lockfile that both sides changed could not be regenerated.",
+  lockfile:
+    "A lockfile that both sides changed could not be regenerated, or this pull request changes the package manager's settings, which a person has to check first.",
 };
 
 /**
