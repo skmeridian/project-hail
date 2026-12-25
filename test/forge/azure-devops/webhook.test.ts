@@ -150,6 +150,8 @@ describe("azure devops webhook source", () => {
       parentCommentId: 1,
       author: BOB,
       content: "bot:fix\r\nplease",
+      publishedDate: "2026-03-01T11:00:00Z",
+      lastUpdatedDate: "2026-03-01T11:05:00Z",
       _links: {
         threads: {
           href: "https://ado.example/octo-org/_apis/git/repositories/r1/pullRequests/7/threads/5",
@@ -168,6 +170,7 @@ describe("azure devops webhook source", () => {
       headBranch: "feature/widget",
       baseBranch: "main",
       commentId: "5-2",
+      editVersion: "2026-03-01T11:05:00Z",
       author: "bob",
       authorId: BOB.id,
       body: "bot:fix\r\nplease",

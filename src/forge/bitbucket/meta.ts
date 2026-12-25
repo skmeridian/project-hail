@@ -89,6 +89,10 @@ export function createRepoReads(client: BitbucketClient): RepoReads {
  * the bot's UUID normally comes from configuration; with a user API token it
  * is read once and remembered. Until the bot's UUID is known `isSelf` answers
  * false for everyone, which errs towards treating a comment as someone else's.
+ *
+ * `isBotAccount` compares account ids: an account that carries an id is the
+ * bot exactly when that id is the bot's. Only an account without an id is
+ * compared by login (which on this forge is the UUID as well).
  */
 export function createIdentity(
   client: BitbucketClient,
@@ -114,7 +118,10 @@ export function createIdentity(
     },
     isSelf,
     isBotAccount(actor) {
-      return actor.isBot === true || isSelf(actor.login);
+      if (actor.isBot === true) return true;
+      return actor.id === undefined
+        ? isSelf(actor.login)
+        : selfUuid !== null && actor.id === selfUuid;
     },
     gitCredentials(_repo, as = "bot") {
       try {

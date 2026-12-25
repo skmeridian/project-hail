@@ -143,6 +143,19 @@ describe("runJob outcome mapping", () => {
     assert.equal((await notices(r)).length, 1);
   });
 
+  it("queues a new notice when the same step fails at a new head", async () => {
+    const r = rig(() => Promise.resolve({ kind: "failed", summary: "nope", reason: "gate" }));
+    const first = "a".repeat(40);
+    const second = "b".repeat(40);
+    assert.equal(await runJob(r.deps(), await r.claim("comment", { headSha: first })), "failed");
+    assert.equal(await runJob(r.deps(), await r.claim("comment", { headSha: first })), "failed");
+    assert.equal(await runJob(r.deps(), await r.claim("comment", { headSha: second })), "failed");
+    assert.deepEqual((await notices(r)).map((job) => job.payload["headSha"]).sort(), [
+      first,
+      second,
+    ]);
+  });
+
   it("gives a failed notice job no notice of its own", async () => {
     const r = rig(() => Promise.reject(new Error("cannot post")), "run.notice");
     const claimed = await r.claim();
