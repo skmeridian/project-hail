@@ -37,6 +37,7 @@
 | `agentRepo.ts`   | The host/agent repository split: the agent's throwaway repository, reading its head as data, the seal                                                  |
 | `hostGit.ts`     | `GitHost`: adopting agent commits, base merge, merge prediction, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
 | `policy.ts`      | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                                   |
+| `history.ts`     | `readHistory`: what each commit of a range adds, commit by commit, as text                                                                             |
 | `inspect.ts`     | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                                    |
 | `ownChange.ts`   | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                                                 |
 | `testChanges.ts` | Pure: tells new tests from changes to existing ones, and finds the files tests rely on                                                                 |

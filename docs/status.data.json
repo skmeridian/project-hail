@@ -746,15 +746,16 @@
           "item": "Thread, wait, hold, runtime-setting and retry-budget stores",
           "level": "integration",
           "wired": "yes",
-          "date": "2026-12-24",
+          "date": "2026-12-25",
           "evidence": [
             "test/core/stateStores.dbtest.ts",
+            "test/core/storeFence.dbtest.ts",
             "test/core/suites/stateStores.suite.ts",
             "test/core/suites/waitStore.suite.ts",
             "test/core/suites/holdStore.suite.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it."
+          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it. A renamed or transferred repository keeps its pull requests, pauses and jobs only when the code host reports an immutable repository id. Threads are not given that id yet, so the rename handling has no effect outside tests."
         },
         {
           "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
@@ -1130,7 +1131,7 @@
             "test/security/allowList.test.ts",
             "test/security/scanCommand.test.ts"
           ],
-          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository."
+          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository. A history is scanned commit by commit; that was tested on temporary repositories on Linux and in CI only."
         },
         {
           "item": "Vulnerability audit format `pnpm-audit`",
