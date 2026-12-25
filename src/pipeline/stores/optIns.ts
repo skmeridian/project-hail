@@ -59,8 +59,13 @@ export class PgOptInStore implements OptInStore {
   }
 
   async close(threadKey: string): Promise<void> {
-    await writeState(this.db, this.options, threadKey, "replay-safe", (tx) =>
-      tx.query(`DELETE FROM opt_in WHERE thread_key = $1`, [threadKey]),
+    await writeState(
+      this.db,
+      this.options,
+      threadKey,
+      "replay-safe",
+      (tx) => tx.query(`DELETE FROM opt_in WHERE thread_key = $1`, [threadKey]),
+      "any",
     );
   }
 }

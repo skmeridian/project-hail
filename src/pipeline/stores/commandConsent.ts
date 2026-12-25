@@ -56,25 +56,32 @@ export class PgCommandConsentStore implements CommandConsentStore {
   }
 
   markStale(threadKey: string): Promise<number> {
-    return writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
-      const result = await tx.query<{ generation: string }>(
-        `SELECT COALESCE(max(generation), 0) + 1 AS generation
+    return writeState(
+      this.db,
+      this.options,
+      threadKey,
+      "replay-safe",
+      async (tx, shadow) => {
+        const result = await tx.query<{ generation: string }>(
+          `SELECT COALESCE(max(generation), 0) + 1 AS generation
          FROM command_consent WHERE thread_key = $1`,
-        [threadKey],
-      );
-      const generation = Number(result.rows[0]?.generation);
-      await tx.query(
-        `INSERT INTO command_consent (thread_key, shadow, stale, generation)
+          [threadKey],
+        );
+        const generation = Number(result.rows[0]?.generation);
+        await tx.query(
+          `INSERT INTO command_consent (thread_key, shadow, stale, generation)
          VALUES ($1, $2, true, $3) ON CONFLICT (thread_key, shadow) DO NOTHING`,
-        [threadKey, shadow, generation],
-      );
-      await tx.query(
-        `UPDATE command_consent SET stale = true, generation = $2, updated_at = now()
+          [threadKey, shadow, generation],
+        );
+        await tx.query(
+          `UPDATE command_consent SET stale = true, generation = $2, updated_at = now()
          WHERE thread_key = $1`,
-        [threadKey, generation],
-      );
-      return generation;
-    });
+          [threadKey, generation],
+        );
+        return generation;
+      },
+      "any",
+    );
   }
 
   set(

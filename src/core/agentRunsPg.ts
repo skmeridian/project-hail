@@ -116,18 +116,25 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
   async touch(runId: string, progress: AgentRunProgress = {}): Promise<boolean> {
     const run = await this.get(runId);
     if (run === null || run.finishedAt !== null) return false;
-    return writeState(this.db, this.options, run.threadKey, "replay-safe", async (tx) => {
-      const result = await tx.query(
-        `UPDATE agent_run
+    return writeState(
+      this.db,
+      this.options,
+      run.threadKey,
+      "replay-safe",
+      async (tx) => {
+        const result = await tx.query(
+          `UPDATE agent_run
          SET heartbeat_at = now(),
              pid = COALESCE($2::bigint, pid),
              state = COALESCE($3::text, state),
              last_activity_at = GREATEST(last_activity_at, $4::timestamptz)
          WHERE id = $1 AND finished_at IS NULL`,
-        [runId, progress.pid ?? null, progress.state ?? null, progress.lastActivityAt ?? null],
-      );
-      return result.rowCount > 0;
-    });
+          [runId, progress.pid ?? null, progress.state ?? null, progress.lastActivityAt ?? null],
+        );
+        return result.rowCount > 0;
+      },
+      "any",
+    );
   }
 
   async finish(runId: string, end: AgentRunEnd): Promise<void> {

@@ -460,8 +460,15 @@ async function decideToSend(
   state: GuardState,
 ): Promise<"live" | "shadow"> {
   const mode = decideOrRefuse(op, repo, state);
+  if (mode !== "live") return mode;
+  await assertRecordedLive(op, repo, state);
+  return decideOrRefuse(op, repo, state);
+}
+
+/** Refuses `op` unless the recorded mode is `live`, or this host has no record to ask. */
+async function assertRecordedLive(op: string, repo: RepoRef, state: GuardState): Promise<void> {
   const { recorded } = state.deps;
-  if (mode !== "live" || recorded === undefined) return mode;
+  if (recorded === undefined) return;
   const refuse = (reason: string, what: string, cause?: unknown): never => {
     state.deps.log.event("effect.refused", { op, repo: repo.slug, reason });
     throw new WriteModeChangedError(repo.slug, `write ${op} to ${repo.slug} refused: ${what}`, {
@@ -475,9 +482,25 @@ async function decideToSend(
     return refuse("recorded-mode-unreadable", "the recorded write mode could not be read", error);
   }
   if (newest !== "live") {
-    return refuse("recorded-mode-stricter", "a newer process recorded a stricter write mode");
+    refuse("recorded-mode-stricter", "a newer process recorded a stricter write mode");
   }
-  return decideOrRefuse(op, repo, state);
+}
+
+/**
+ * For live state that Hail keeps itself, beside the code host: throws unless
+ * a write to `repo` named `op` could be sent now, by the decider and by the
+ * recorded mode. So an older process stores nothing as live once a newer one
+ * recorded a stricter mode.
+ *
+ * @throws {WriteModeChangedError} when the recorded mode is stricter or unreadable.
+ * @throws {WriteRefusedError} when the host is not guarded or its own mode is not `live`.
+ */
+export async function assertLiveNow(host: CodeHost, repo: RepoRef, op: string): Promise<void> {
+  if (assertWritable(host, repo, op) !== "live") {
+    throw new WriteRefusedError(op, repo.slug, "the repository is not live");
+  }
+  const state = guards.get(host);
+  if (state !== undefined) await assertRecordedLive(op, repo, state);
 }
 
 /** Logs a write that shadow mode did not send, and tells the sink. */

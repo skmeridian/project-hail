@@ -13,6 +13,7 @@ import {
   PgLimitGrantStore,
   PgOptInStore,
   PgStepLedger,
+  createStateStores,
   shadowStateOf,
 } from "../../../src/pipeline/stores/index.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
@@ -125,5 +126,59 @@ describe("a write of a job whose mode no longer holds", () => {
         await assert.rejects(async () => write(), /the database was used/u, name);
       }
     }
+  });
+});
+
+describe("a live write after a newer process recorded a stricter mode", () => {
+  const threadKey = "octo-org/widgets#7";
+  const used = new Error("the database was used");
+  const fail = (): never => {
+    throw used;
+  };
+  const db: Db = { query: fail, transaction: fail, retry: fail, close: fail };
+  const records: Readonly<Record<string, readonly [() => Promise<WriteMode>, object]>> = {
+    shadow: [() => Promise.resolve("shadow"), { name: "WriteModeChangedError" }],
+    off: [() => Promise.resolve("off"), { name: "WriteModeChangedError" }],
+    unreadable: [() => Promise.reject(new Error("down")), { name: "WriteModeChangedError" }],
+    live: [() => Promise.resolve("live"), used],
+  };
+
+  for (const [name, [recorded, ending]] of Object.entries(records)) {
+    it(`recorded ${name}: ${name === "live" ? "is written" : "is refused before the database"}`, async () => {
+      const log = new MemoryLogger();
+      const host = guardWrites(new FakeCodeHost(), () => "live", { log, recorded });
+      const stores = createStateStores(db, registry(host), unfenced("no database here"));
+      const key = { threadKey, headSha: "a".repeat(40), step: "fix" };
+      for (const writes of [undefined, "live"] as const) {
+        await assert.rejects(async () => stores.steps.spend(key, writes), ending);
+        await assert.rejects(
+          async () => stores.optIns.open(threadKey, "2026-03-01T00:00:00Z", undefined, writes),
+          ending,
+        );
+      }
+    });
+  }
+
+  it("a withdrawal is made whatever is recorded", async () => {
+    const log = new MemoryLogger();
+    const recorded = (): Promise<WriteMode> => Promise.resolve("off");
+    const host = guardWrites(new FakeCodeHost(), () => "live", { log, recorded });
+    const stores = createStateStores(db, registry(host), unfenced("no database here"));
+    await assert.rejects(async () => stores.optIns.close(threadKey), used);
+    await assert.rejects(async () => stores.commandConsent.markStale(threadKey), used);
+  });
+
+  it("does not ask the record for a shadow row", async () => {
+    let asked = 0;
+    const recorded = (): Promise<WriteMode> => {
+      asked += 1;
+      return Promise.resolve("live");
+    };
+    const log = new MemoryLogger();
+    const host = guardWrites(new FakeCodeHost(), () => "shadow", { log, recorded });
+    const stores = createStateStores(db, registry(host), unfenced("no database here"));
+    const key = { threadKey, headSha: "a".repeat(40), step: "fix" };
+    await assert.rejects(async () => stores.steps.spend(key, "shadow"), used);
+    assert.equal(asked, 0);
   });
 });

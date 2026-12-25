@@ -10,7 +10,7 @@ import type { StateStoreOptions } from "../../core/stateRows.js";
 import { PgVerdictLog } from "../../core/verdictsPg.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
+import { assertLiveNow, writeModeOf } from "../../forge/writeGuard.js";
 
 import { PgCommandConsentStore } from "./commandConsent.js";
 import { PgLimitGrantStore } from "./limitGrants.js";
@@ -41,6 +41,19 @@ export function shadowStateOf(forges: ForgeRegistry): (threadKey: string) => boo
   };
 }
 
+/**
+ * Rejects unless a live row may be written for the thread now: its host's own
+ * mode and the mode recorded by the newest process of this instance must both
+ * be `live`, so the stricter one wins.
+ */
+export function liveStateGuard(forges: ForgeRegistry): (threadKey: string) => Promise<void> {
+  return async (threadKey) => {
+    const pr = prRefFromThreadKey(threadKey, forges.defaultForgeId);
+    if (pr === null) throw new Error("live state needs a readable thread key");
+    await assertLiveNow(forges.get(pr.repo.forgeId), pr.repo, "state.write");
+  };
+}
+
 /** The Postgres state stores, named as the handler bundle names them. */
 export interface StateStores {
   readonly optIns: PgOptInStore;
@@ -56,7 +69,11 @@ export interface StateStores {
 
 /** Builds every state store over one database. `forges` must be the guarded hosts the handlers get. */
 export function createStateStores(db: Db, forges: ForgeRegistry, fence: WriteFence): StateStores {
-  const options: StateStoreOptions = { isShadow: shadowStateOf(forges), fence };
+  const options: StateStoreOptions = {
+    isShadow: shadowStateOf(forges),
+    assertLive: liveStateGuard(forges),
+    fence,
+  };
   return {
     optIns: new PgOptInStore(db, options),
     limitGrants: new PgLimitGrantStore(db, options),

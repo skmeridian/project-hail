@@ -18,6 +18,12 @@ export interface StateStoreOptions extends FencedStoreOptions {
    * as real; an answer in doubt is `true`.
    */
   readonly isShadow: (threadKey: string) => boolean;
+  /**
+   * Asked before a row is written as live; rejects when another process of
+   * this instance has recorded a stricter mode for the repository, or when
+   * that cannot be read. Never asked for a shadow row.
+   */
+  readonly assertLive?: (threadKey: string) => Promise<void>;
 }
 
 /**
@@ -48,7 +54,10 @@ async function lockState(tx: Queryable, threadKey: string): Promise<void> {
  * number (see `withDbRetry`).
  *
  * `writes` is the mode the calling job is pinned to. A row of one mode is
- * never written by a job of the other.
+ * never written by a job of the other, and a live row only while
+ * {@link StateStoreOptions.assertLive} allows it. `any` is for a write that
+ * adds nothing live, such as a withdrawal or a heartbeat: it is made in every
+ * mode, because a stricter mode must never keep a permission in force.
  *
  * @throws {StateModeChangedError} when `writes` is given and is not the mode of the thread now.
  */
@@ -58,12 +67,13 @@ export async function writeState<T>(
   threadKey: string,
   safety: ReplaySafety,
   fn: (tx: Queryable, shadow: boolean, attempt: number) => Promise<T>,
-  writes?: JobWriteMode,
+  writes?: JobWriteMode | "any",
 ): Promise<T> {
   const shadow = options.isShadow(threadKey);
-  if (writes !== undefined && (writes !== "live") !== shadow) {
+  if (writes !== undefined && writes !== "any" && (writes !== "live") !== shadow) {
     throw new StateModeChangedError(threadKey);
   }
+  if (!shadow && writes !== "any") await options.assertLive?.(threadKey);
   return fencedWrite(db, options.fence, threadKey, safety, async (tx, attempt) => {
     await lockState(tx, threadKey);
     return fn(tx, shadow, attempt);
