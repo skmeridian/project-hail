@@ -10,6 +10,7 @@
  */
 import type { CleanupLog } from "./resourceTracking.js";
 import type { Queryable } from "./resourcesPg.js";
+import { SHADOW_COMMIT_NEEDED } from "./shadowCommits.js";
 
 /** How one table is pruned. Identifiers and `where` are code constants, never user input. */
 export interface RetentionRule {
@@ -109,7 +110,12 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
-    { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
+    {
+      table: "shadow_commit",
+      timeColumn: "created_at",
+      where: `NOT ${SHADOW_COMMIT_NEEDED}`,
+      keepDays: days.shadowCommit,
+    },
     {
       table: "conflict_try",
       timeColumn: "started_at",

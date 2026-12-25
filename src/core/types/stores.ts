@@ -89,6 +89,7 @@ export interface ThreadStore {
   /**
    * Records whether the pull request is closed, as just read from the code
    * host. The time it was first seen closed is kept until it is open again.
+   * Closing also deletes the commits shadow mode kept for it.
    * Does nothing for an unknown thread.
    */
   setClosed(threadKey: string, closed: boolean): Promise<void>;
