@@ -147,6 +147,16 @@ export type FixClaimCheck =
   | { readonly kind: "unproven"; readonly finding: string; readonly detail: string }
   | { readonly kind: "infra-error"; readonly finding: string; readonly detail: string };
 
+/**
+ * What the host made of one finding after a fix round: the check of a claimed
+ * fix, the answer to a decline (`accepted`, `rejected`), a deferral, or no
+ * answer at all. Stored as `judged` in the `fix-claims` record, so the names
+ * are a stable contract. A new one must say in the no-progress detector
+ * (`COUNTS_AS`) how it counts; the type check fails until it does.
+ */
+export type ClaimJudgement =
+  FixClaimCheck["kind"] | "accepted" | "rejected" | "deferred" | "unanswered";
+
 /** A reply the fixer wants posted in a review thread. The host posts it; the agent cannot. */
 export interface ThreadReplyRequest {
   readonly threadId: string;

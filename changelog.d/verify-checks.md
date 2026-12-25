@@ -1,0 +1,1 @@
+Fixed: `fix.verify_checks` does what it says. Hail runs `checks.commands` on the commit of a fix before it pushes, and does not push when one fails: the fixer gets the output and corrects its commits, within the limits on fix rounds. A command that cannot start or takes too long stops with one notice. `hail config check` prints a note when nothing would run.

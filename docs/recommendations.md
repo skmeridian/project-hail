@@ -56,7 +56,7 @@ The bounds are settings under `limits`; [limits.md](limits.md) has every default
 | `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                        |
 | `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                        |
 | `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                        |
-| `limits.max_elapsed`                                              | Allow for nights and weekends if people take part. It counts all time, not only working time.                            |
+| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up.   |
 | `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                   |
 | `agents.<id>.idle_timeout`, `timeout`                             | Raise the idle limit to about 20 minutes for an agent that is quiet while it thinks. Keep the overall limit as well.     |
 | `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                        |
@@ -122,7 +122,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
 - **Let one person or one agent plan the split.** Several planners at once hand out the same work twice.
 
-`sync.resolve_conflicts` lets an agent resolve a real conflict. Treat it as a safety net: each one costs a run and a new review.
+`sync.resolve_conflicts` lets an agent resolve a real conflict. Treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
 
 **Use a merge queue in a busy repository** (**your side**; turn it on at the code host, then set `merge.mode: queue`). It tests a pull request together with what will merge before it, so nobody has to update every branch after every merge. Leave `sync.require_up_to_date` off with a queue, or you do that work twice. See [merging.md](merging.md).
 

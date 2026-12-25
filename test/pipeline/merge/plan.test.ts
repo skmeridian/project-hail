@@ -428,10 +428,10 @@ describe("planMerge: every unreadable precondition is a refusal, never a plan", 
       const r = refused(plan({ [field]: UNREADABLE }));
       assert.equal(r.predicate, predicate);
       if (field === "killSwitch") {
-        // The merge's own fact: a person is told.
+        // Hail's own database: tried again within the worker's bound, never a final refusal.
         assert.equal(r.reason, "kill-switch-unreadable");
-        assert.equal(r.stop, "refuse");
-        assert.ok(r.notice);
+        assert.equal(r.stop, "retry");
+        assert.equal(r.notice, null);
       } else if (field === "security") {
         // A scan that did not complete is a bounded wait, never a pass.
         assert.equal(r.reason, "secrets-clean-unreadable");

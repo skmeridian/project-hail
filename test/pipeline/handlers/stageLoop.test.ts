@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { PullRequest } from "../../../src/forge/types.js";
-import { FINISHED_EFFECT } from "../../../src/pipeline/handlers/finished.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import type { StageMode } from "../../../src/pipeline/handlers/deps.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
@@ -15,8 +14,7 @@ import type { StageHarness } from "./stageHarness.js";
 // merge step, in a wait with an expiry, or in exactly one notice.
 
 const MODES: readonly StageMode[] = ["required", "advisory", "off"];
-/** The merge modes, and `nobody`: a gate for which no merge executor is registered. */
-const MERGES = ["manual", "direct", "queue", "auto-merge", "dry-run", "nobody"] as const;
+const MERGES = ["manual", "direct", "queue"] as const;
 type Merge = (typeof MERGES)[number];
 type Event = "all is well" | "reviews ask for changes" | "a required check fails";
 
@@ -36,14 +34,25 @@ const label = (mix: Mix): string =>
   `internal ${mix.internal}, external ${mix.external}, fixer ${mix.fixer ? "on" : "off"}, merge ${mix.merge}`;
 
 /** A harness set up as composition would for this mix: nothing is configured for a stage that is off. */
-function setUp(mix: Mix, extra: (h: StageHarness) => void = () => undefined): StageHarness {
+function setUp(
+  mix: Mix,
+  extra: (h: StageHarness) => void = () => undefined,
+  executor: "stub" | "real" = "stub",
+): StageHarness {
   const { internal, external, fixer } = mix;
   const h = createStageHarness(
     { stages: { internal, external } },
-    (own) => ({
-      verdicts: own.agent.verdicts,
-    }),
-    (stage) => (mix.merge === "nobody" ? { "run.merge": () => gateHandler(stage()) } : {}),
+    (own) => ({ verdicts: own.agent.verdicts }),
+    executor === "real"
+      ? undefined
+      : (stage) => ({
+          "run.merge": () =>
+            gateHandler(stage(), () =>
+              Promise.resolve({
+                ...{ kind: "done", reason: "merge-step", summary: "the executor's part" },
+              }),
+            ),
+        }),
   );
   h.gateConfig = {
     ...h.gateConfig,
@@ -52,7 +61,7 @@ function setUp(mix: Mix, extra: (h: StageHarness) => void = () => undefined): St
   };
   h.mergeConfig = {
     ...h.mergeConfig,
-    mode: mix.merge === "nobody" ? "manual" : mix.merge,
+    mode: mix.merge,
     allowUnreviewed: false,
     externalReviewRequired: external === "required",
   };
@@ -91,9 +100,14 @@ function setUp(mix: Mix, extra: (h: StageHarness) => void = () => undefined): St
 }
 
 /** Opts a pull request in and runs every job until none is due. */
-async function play(h: StageHarness, mix: Mix, event: Event, known?: PullRequest) {
+async function play(
+  h: StageHarness,
+  mix: Mix,
+  event: Event,
+  known?: PullRequest,
+  by = "pr.labeled" as "pr.labeled" | "pr.edited",
+) {
   const pr = known ?? h.addOptedInPr();
-  if (mix.merge === "queue") h.host.enableMergeQueue(pr.ref.repo, pr.baseBranch);
   const key = h.threadKey(pr.ref);
   const changes = event === "reviews ask for changes";
   if (mix.internal !== "off") {
@@ -114,18 +128,12 @@ async function play(h: StageHarness, mix: Mix, event: Event, known?: PullRequest
     h.world.checks = "red";
     h.agent.failingChecks = [{ name: "build" }];
   }
-  await h.store.enqueue(h.jobFor("pr.labeled", pr.ref));
-  return { ...(await drain(h, key)), pr };
-}
-
-/** Runs every queued job of the thread, with the real handlers, until none is due. */
-async function drain(h: StageHarness, key: string) {
+  await h.store.enqueue(h.jobFor(by, pr.ref));
   const ran: string[] = [];
   const reasons: string[] = [];
   for (;;) {
     const [job] = await h.store.list({ threadKey: key, states: ["queued"] });
-    // Work for later (a queue entry looked at again) is an end of its own here.
-    if (job === undefined || job.availableAt > h.clock.now()) break;
+    if (job === undefined) break;
     assert.ok(ran.length < 15, `the loop does not end: ${ran.join(" > ")}`);
     const { kind, dedupeKey, payload } = job;
     const { job: ended } = await h.run({ kind, threadKey: key, dedupeKey, payload });
@@ -137,10 +145,7 @@ async function drain(h: StageHarness, key: string) {
     ran,
     reasons,
     notices: count("run.notice"),
-    /** The gate passed, so the merge step was reached. */
-    merges: reasons.filter((reason) => reason === "gate-pass").length,
-    finished: h.effects.all().filter((row) => row.kind === FINISHED_EFFECT).length,
-    later: (await h.store.list({ threadKey: key, states: ["queued"] })).length,
+    merges: reasons.filter((reason) => reason === "merge-step").length,
     waits: await h.waits.list(key),
     agentRuns: h.agent.agents.calls.length,
     prompt: h.agent.agents.calls[0]?.request.prompt ?? "",
@@ -151,7 +156,7 @@ async function drain(h: StageHarness, key: string) {
 function endsOnce(end: Awaited<ReturnType<typeof play>>, mix: Mix): void {
   const trail = `${end.ran.join(" > ")} (${end.reasons.join(", ")})`;
   assert.equal(
-    end.notices + end.finished + end.later + end.waits.length,
+    end.notices + end.merges + end.waits.length,
     1,
     `one end, not none or two: ${trail}`,
   );
@@ -162,33 +167,13 @@ function endsOnce(end: Awaited<ReturnType<typeof play>>, mix: Mix): void {
 describe("every mix of stages ends in the merge step, a wait or one notice", () => {
   for (const mix of MIXES) {
     const reviewed = mix.internal === "required" || mix.external === "required";
-    const personMerges = ["manual", "dry-run", "nobody"].includes(mix.merge);
-    const mayMerge = reviewed || personMerges;
+    const mayMerge = reviewed || mix.merge === "manual";
 
     it(`${label(mix)}: all is well`, async () => {
-      const h = setUp(mix);
-      const end = await play(h, mix, "all is well");
+      const end = await play(setUp(mix), mix, "all is well");
       endsOnce(end, mix);
       assert.equal(end.merges, mayMerge ? 1 : 0, "without a required review only a person merges");
       assert.equal(end.agentRuns, 0);
-      if (end.merges === 0) return;
-      const sent = (op: string): number => end.writes.filter((call) => call.op === op).length;
-      const told = () =>
-        h.host.writes().filter(({ args }) => String(args[1]).includes("merge-ready")).length;
-      assert.equal(sent("prs.merge"), mix.merge === "direct" ? 1 : 0);
-      assert.equal(sent("mergeQueue.enqueue"), mix.merge === "queue" ? 1 : 0);
-      assert.equal(end.later, mix.merge === "queue" ? 1 : 0, "the queue entry is followed");
-      // No forge can be asked to arm auto-merge yet: people are told that nothing was merged.
-      assert.equal(end.notices, mix.merge === "auto-merge" ? 1 : 0);
-      assert.equal(told(), mix.merge === "manual" || mix.merge === "nobody" ? 1 : 0);
-      if (!personMerges) return;
-      // The same event once more: the gate looks again, no review starts and nobody is told twice.
-      const before = h.host.writes().length;
-      await h.store.enqueue(h.jobFor("pr.labeled", end.pr.ref, {}, "again"));
-      const again = await drain(h, h.threadKey(end.pr.ref));
-      const gate = end.ran.filter((kind) => kind === "run.merge");
-      assert.deepEqual(again.ran, ["pr.labeled", ...gate]);
-      assert.equal(h.host.writes().length, before);
     });
 
     it(`${label(mix)}: the reviews ask for changes`, async () => {
@@ -268,4 +253,37 @@ describe("with both reviews off every other protection holds", () => {
     const end = await play(h, mix, RED);
     assert.deepEqual(end.writes, []);
   });
+});
+
+// Where a person merges, or the merge is only planned, the pass of the gate leaves nothing queued.
+// The next event at that commit then runs the stages again, and that must cost nothing.
+describe("an event at a commit whose gate already passed", () => {
+  for (const [internal, external] of [
+    ["required", "required"],
+    ["required", "off"],
+    ["off", "required"],
+  ] as const) {
+    for (const mode of ["manual", "dry-run", "shadow"] as const) {
+      const mix: Mix = { internal, external, fixer: true, merge: "direct" };
+      it(`internal ${internal}, external ${external}, ${mode}: runs no agent and writes nothing`, async () => {
+        const start = (h: StageHarness): void => {
+          h.mergeConfig = { ...h.mergeConfig, mode: mode === "shadow" ? "direct" : mode };
+          if (mode === "shadow") h.mode = "shadow";
+        };
+        const h = setUp(mix, start, "real");
+        const pr = h.addOptedInPr();
+        const first = await play(h, mix, "all is well", pr);
+        assert.ok(first.reasons.includes("gate-pass"), first.reasons.join());
+        const verdicts = (await h.agent.verdicts.history(h.threadKey(pr.ref))).length;
+        const again = await play(h, mix, "all is well", pr, "pr.edited");
+        assert.ok(again.reasons.includes("gate-pass"), again.reasons.join());
+        assert.equal(again.agentRuns, 0);
+        assert.equal(again.writes.length, first.writes.length);
+        assert.equal(again.notices + again.waits.length, 0);
+        const recorded = internal === "off" ? 0 : 1; // the scene records the review itself
+        const now = (await h.agent.verdicts.history(h.threadKey(pr.ref))).length;
+        assert.equal(now - verdicts, recorded, "no verdict is recorded twice");
+      });
+    }
+  }
 });

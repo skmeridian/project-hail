@@ -127,6 +127,7 @@ export function world(options: WorldOptions = {}) {
     budget: agent.budget,
     breakers: agent.breakers,
     checkouts: agent.checkouts,
+    unpushedCheckouts: agent.unpushedCheckouts,
     fixCheckouts: agent.fixCheckouts,
     runs: agent.runs,
     exhaustions: agent.exhaustions,
@@ -157,4 +158,11 @@ export function notices(outcome: OutcomeWithFollowUps): Job["payload"][] {
   return (outcome.followUps ?? [])
     .filter((job) => job.kind === "run.notice")
     .map((job) => job.payload);
+}
+
+/** Lists an account as an external reviewer of the repository, by its id. */
+export function listReviewer(w: World, id: string): void {
+  const { settings } = w.harness;
+  if (settings === null) throw new Error("the repository has no settings");
+  w.harness.settings = { ...settings, externalReviewerIds: [id] };
 }

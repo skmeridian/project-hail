@@ -4,6 +4,7 @@ import { createLogger } from "../../core/log.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { Logger } from "../../core/types.js";
 import type { ForgeRegistry } from "../../forge/types.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { composeForges } from "./forges.js";
 import { recordedMode } from "./recordedModes.js";
 import { ComposeError } from "./runtime.js";
@@ -21,6 +22,10 @@ export interface ProcessBase {
   readonly forges: ForgeRegistry;
   /** Checked: its schema is exactly the one this build ships. The caller closes it. */
   readonly db: Db;
+  /** Registers one more value for redaction. */
+  readonly protect: (value: string) => void;
+  /** Finds registered values in a text. */
+  readonly secrets: Pick<SecretValueRegistry, "spans">;
 }
 
 /** The slugs this instance serves. @throws {ComposeError} when there is none. */
@@ -72,6 +77,8 @@ export async function composeBase(
     fetch: runtime.fetch,
     clock,
     log,
+    // Only a worker records modes, under its instance id. A process without one can read no mode:
+    // it may not write to a live repository, and a poll reads as if every pull request were opted in.
     recorded: (repo) => recordedMode(new PgRuntimeConfigStore(db), instanceId ?? "", repo),
   });
   const db = runtime.connectDb({
@@ -82,5 +89,11 @@ export async function composeBase(
     },
   });
   await assertSchemaCurrent(db, runtime);
-  return { log, forges, db };
+  return {
+    ...{ log, forges, db },
+    secrets: secrets.registry,
+    protect: (value) => {
+      secrets.protect(value);
+    },
+  };
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { TransientError } from "../../src/core/types.js";
+import { LeaseLostError, TransientError } from "../../src/core/types.js";
 import type { EffectStore, OnceOptions, OnceResult } from "../../src/core/types.js";
 import {
   WOULD_TEXT_LIMIT,
@@ -10,6 +10,7 @@ import {
   guardWrites,
   isShadowId,
   isShadowed,
+  leaveQueueAfterStop,
   onceWhenLive,
   pinWriteMode,
   pinWriteModeNow,
@@ -18,6 +19,7 @@ import {
 } from "../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../src/forge/writeGuard.js";
 import { FORGE_METHOD_ACCESS } from "../../src/forge/writeOps.js";
+import { withSendCheck } from "../../src/util/sendCheck.js";
 import { WRITE_OPS } from "../fakes/codeHost/world.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
@@ -36,6 +38,16 @@ describe("guardWrites", () => {
   });
 
   for (const op of OPS) {
+    it(`live: ${op} is not sent by a job that lost its lease`, async () => {
+      const { fake, host, world } = setup("live");
+      const lost = (): Promise<void> => Promise.reject(new LeaseLostError());
+      await assert.rejects(
+        withSendCheck(lost, () => CALLS[op](host, world)),
+        LeaseLostError,
+      );
+      assert.deepEqual(fake.writes(), []);
+    });
+
     it(`shadow: ${op} is logged and not sent`, async () => {
       const { fake, host, log, sunk, world } = setup("shadow");
       const result = await CALLS[op](host, world);
@@ -70,6 +82,39 @@ describe("guardWrites", () => {
       assert.deepEqual(log.names(), ["effect.refused"]);
     });
   }
+
+  it("asks for the lease before each write, then for the mode, and not in shadow", async () => {
+    let asked = 0;
+    let mode: WriteMode = "live";
+    const fake = new FakeCodeHost();
+    const pr = fake.addPr({}).ref;
+    const host = guardWrites(fake, () => mode, { log: new MemoryLogger() });
+    const post = () => host.comments.post({ kind: "pr", ...pr }, "A notice");
+    const check = (): Promise<void> => {
+      asked += 1;
+      if (asked === 3) mode = "shadow";
+      return Promise.resolve();
+    };
+    await withSendCheck(check, async () => {
+      await post();
+      await post();
+      assert.equal(fake.writes().length, 2);
+      // The mode leaves live while the lease is read: the third write is held back.
+      assert.ok(isShadowed(await post()));
+      await post();
+    });
+    assert.equal(asked, 3);
+    assert.equal(fake.writes().length, 2);
+  });
+
+  it("holds a write back that was shadow when it began, also when the mode turns live", async () => {
+    const modes: WriteMode[] = ["shadow", "live"];
+    const fake = new FakeCodeHost();
+    const pr = fake.addPr({}).ref;
+    const host = guardWrites(fake, () => modes.shift() ?? "live", { log: new MemoryLogger() });
+    await host.comments.post({ kind: "pr", ...pr }, "A notice");
+    assert.deepEqual(fake.writes(), []);
+  });
 
   it("gives synthetic ids that cannot be mistaken for the forge's", async () => {
     const { host, world } = setup("shadow");
@@ -379,6 +424,59 @@ describe("onceWhenLive", () => {
   });
 });
 
+describe("leaveQueueAfterStop", () => {
+  const made = {
+    threadKey: "octo-org/widgets#1",
+    kind: "merge",
+    key: "c1",
+    state: "confirmed",
+    head: "c1",
+    detail: { mode: "queue", state: "requested" },
+    updatedAt: new Date(0),
+  } as const;
+  const scene = (mode: WriteMode) => {
+    const { fake, host, log } = setup(mode);
+    const pr = fake.addPr().ref;
+    const row = { ...made, threadKey: `octo-org/widgets#${String(pr.number)}` };
+    return { fake, host, log, pr, row };
+  };
+
+  it("sends the one removal in live and in shadow mode, and logs it", async () => {
+    for (const mode of ["live", "shadow"] as const) {
+      const { fake, host, log, pr, row } = scene(mode);
+      await leaveQueueAfterStop(host, pr, row, "no-consent");
+      assert.deepEqual(
+        fake.writes().map((call) => call.op),
+        ["mergeQueue.dequeue"],
+      );
+      assert.deepEqual(log.names(), ["effect.after_stop"]);
+    }
+  });
+
+  it("refuses an unguarded host, writes that are off, and any row that is not Hail's live request", async () => {
+    const off = scene("off");
+    await assert.rejects(
+      leaveQueueAfterStop(off.host, off.pr, off.row, "shadow"),
+      WriteRefusedError,
+    );
+    const { fake, host, pr, row } = scene("shadow");
+    await assert.rejects(leaveQueueAfterStop(fake, pr, row, "shadow"), WriteRefusedError);
+    for (const wrong of [
+      { state: "attempted" as const },
+      { detail: null },
+      { detail: { ...row.detail, shadow: true } },
+      { detail: { ...row.detail, state: "merged" } },
+      { detail: { ...row.detail, mode: "direct" } },
+      { threadKey: `octo-org/widgets#${String(pr.number + 1)}` },
+      { threadKey: `octo-org/gadgets#${String(pr.number)}` },
+    ]) {
+      const refused = leaveQueueAfterStop(host, pr, { ...row, ...wrong }, "shadow");
+      await assert.rejects(refused, WriteRefusedError, JSON.stringify(wrong));
+    }
+    assert.deepEqual([...fake.writes(), ...off.fake.writes()], []);
+  });
+});
+
 describe("pinWriteMode", () => {
   const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
   const effect = { threadKey: "octo-org/widgets#1", kind: "test", key: "k1" };
@@ -513,6 +611,7 @@ describe("the recorded write mode", () => {
       ["live", "shadow", "shadow"],
       ["live", "off", "off"],
       ["shadow", "live", "shadow"],
+      ["shadow", "off", "off"],
       ["off", "shadow", "off"],
     ] as const) {
       const p = recording(own, () => Promise.resolve(recorded));
@@ -528,6 +627,32 @@ describe("the recorded write mode", () => {
     await assert.rejects(pinWriteModeNow(live.host, live.world.repo), WriteModeChangedError);
     const shadow = recording("shadow", lost);
     assert.equal((await pinWriteModeNow(shadow.host, shadow.world.repo)).mode, "shadow");
+  });
+
+  it("lets Hail's own queue entry go in shadow mode, and not once a newer process said off", async () => {
+    const lost = (): Promise<never> => Promise.reject(new Error("connection lost"));
+    const says = (mode: WriteMode) => () => Promise.resolve(mode);
+    for (const own of ["live", "shadow"] as const) {
+      for (const [recorded, sent] of [
+        [says("live"), 1],
+        [says("shadow"), 1],
+        [says("off"), 0],
+        [lost, 0],
+      ] as const) {
+        const p = recording(own, recorded);
+        const pr = p.fake.addPr().ref;
+        const row = {
+          ...{ threadKey: `octo-org/widgets#${String(pr.number)}`, kind: "merge", key: "c1" },
+          ...{ state: "confirmed" as const, head: "c1", updatedAt: new Date(0) },
+          detail: { mode: "queue", state: "requested" },
+        };
+        const before = p.fake.writes().length;
+        const left = leaveQueueAfterStop(p.host, pr, row, "kill-switch");
+        await (sent === 1 ? left : assert.rejects(left, WriteModeChangedError));
+        assert.equal(p.fake.writes().length - before, sent);
+        assert.equal(p.log.names().includes("effect.after_stop"), sent === 1);
+      }
+    }
   });
 
   it("frees the effect of a refused write, so it is done once the repository is live", async () => {

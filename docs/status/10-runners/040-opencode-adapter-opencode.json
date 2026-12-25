@@ -1,0 +1,14 @@
+{
+  "item": "`opencode` adapter (opencode)",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/runners.md",
+    "test/runners/adapters/bundled.test.ts",
+    "test/runners/adapters/streams.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "Experimental. Flags from the documentation only. Event shapes, and that the `plan` agent does not edit, are assumed. Enforcement is prompt-only.",
+  "covers": ["adapter:opencode"]
+}

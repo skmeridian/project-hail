@@ -22,7 +22,7 @@ export interface Thread {
    * Review/fix round counter. Starts at 0 and only grows. A round is counted
    * only when a verdict was recorded or a run handed back through the
    * compare-and-set in {@link ThreadStore.beginCycle}; a run that failed or
-   * hung produced nothing and is not a round (see {@link fixRounds}).
+   * hung produced nothing and is not a round.
    */
   readonly cycle: number;
   readonly phase: ThreadPhase;
@@ -48,6 +48,8 @@ export interface PhaseGuard {
 /** Filter for {@link ThreadStore.list}. */
 export interface ThreadFilter {
   readonly repo?: string;
+  /** Only threads whose recorded head is this commit. */
+  readonly headSha?: string;
   readonly phases?: readonly ThreadPhase[];
   readonly limit?: number;
 }
@@ -85,6 +87,13 @@ export interface ThreadStore {
    * matches. @returns false when the guard did not match or the thread is unknown.
    */
   setPhase(threadKey: string, phase: ThreadPhase, guard?: PhaseGuard): Promise<boolean>;
+
+  /**
+   * Records whether the pull request is closed, as just read from the code
+   * host. The time it was first seen closed is kept until it is open again.
+   * Does nothing for an unknown thread.
+   */
+  setClosed(threadKey: string, closed: boolean): Promise<void>;
 
   /**
    * Records the head commit the bot last acted on. Compare-and-set: the write

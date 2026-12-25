@@ -53,13 +53,30 @@ The guard covers every way out, not only the code-host API. A `git push` runs it
 
 Credentials are held back as well, so that no code Hail runs through the guard is given a token that could push. This is a rule about what is handed out, not about what exists: the forge adapter still holds the credentials it was configured with and could mint a write token, so for a stronger guarantee give the instance credentials that cannot write. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when the forge minted it without write access. The GitHub adapter can ask for a token limited to reading repository contents (its `fetchTokens` option), but nothing in Hail configures that yet, so for now a private GitHub repository cannot be cloned in shadow mode either. The other forge adapters cannot do that yet, so **a private repository on GitLab, Gitea, Bitbucket or Azure DevOps cannot be cloned in shadow mode**: Hail withholds the token (logged as `credential.withheld`) and the clone is attempted anonymously.
 
-What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
+What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A request to an external reviewer is the exception: [it was not sent, so it is never late](#shadow-mode-beside-another-live-bot). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
+
+### Shadow mode beside another live bot
+
+The other bot does its work, and Hail watches the same pull requests. When both use the same external reviewer, the other bot asks and Hail reads the answer:
+
+| What happens                                                     | What Hail does                                                                        |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| The reviewer answered before Hail looked                         | Uses the answer                                                                       |
+| The reviewer answers while Hail waits                            | Uses the answer when it looks again                                                   |
+| The answer names another commit, or comes from another account   | It does not count                                                                     |
+| The reviewer refuses the other bot, for example at a usage limit | Goes on waiting. It was not Hail's request and does not use up Hail's own limits      |
+| An approval, and then findings for the same commit               | The findings count                                                                    |
+| Nobody asks, or nobody answers, for a day                        | Records one notice and goes on listening. A later answer for this commit still counts |
+
+**Problems in a comment that names no commit count** until the reviewer approves the current commit, also when the comment is about an older one. In live mode the same holds before Hail's first request for a commit.
+
+Hail cannot know who asked. Its record says that Hail did not, and that somebody else did or nobody. With several reviewers, `any` takes an answer of any of them; `all` and `quorum` need as many as they do live.
 
 ### Switching the mode
 
 A worker process reads each repository's mode from the configuration it loaded at start and keeps it, so a changed file does nothing until a worker starts with it. During a rolling restart, or while a supervised old generation finishes its jobs (up to `supervisor.drain_timeout`, two hours by default, before an operator is told), two processes can hold different modes. What happens then depends on the direction:
 
-- **Stricter (`live` to `shadow` or `off`, or the repository is no longer listed): at once.** Before its first job, a starting worker records the mode of every repository in Postgres (`runtime_config`, with an audit row for each switch). Before every write that would really be sent, a worker reads that record; if it does not say `live`, or cannot be read, the write is refused and the job starts over later. A job that starts after the switch, also in the older worker, runs in the stricter mode from its first step: in `shadow` it logs what it would have sent. The state Hail keeps itself, such as a verdict, is stored as shadow from then on, also by a job that was already running. The record is read immediately before each request, not in one step with it, so a request that was already on its way, or left in that moment, is not called back.
+- **Stricter (`live` to `shadow` or `off`, or the repository is no longer listed): at once.** Before its first job, a starting worker records the mode of every repository in Postgres (`runtime_config`, with an audit row for each switch). Before every write that would really be sent, a worker reads that record; if it does not say `live`, or cannot be read, the write is refused and the job starts over later. A job that starts after the switch, also in the older worker, runs in the stricter mode from its first step: in `shadow` it logs what it would have sent. The state Hail keeps itself, such as a verdict, is stored as shadow from then on, also by a job that was already running. The record is read immediately before each request, not in one step with it, so a request that was already on its way, or left in that moment, is not called back. An entry Hail made in a merge queue is still taken out after a switch to `shadow`, and no longer after `off` or a removal from the configuration: switch to `shadow` first (see [ADR 0010](decisions/0010-leaving-the-merge-queue-after-a-stop.md)).
 - **Looser (`shadow` or `off` to `live`): when the old worker has ended.** A process never writes in a looser mode than its own configuration says, so jobs of the old one stay held back. **Drain the workers for this direction**: stop them so that they finish the job they hold and exit, change the configuration, then start them again.
 
 The record is that of the worker that started **last**. Do not start a worker with an older configuration after a switch, for example from an autoscaler that still has the old file: it would record the old mode again. A repository moved to another Hail instance is protected by the ownership lease, not by this record.
@@ -70,6 +87,17 @@ Hail does not depend on the drain to keep its own records right:
 - What a job held back is recorded as held back, so it is done for real once the repository is live.
 
 A write that was already sent stays sent.
+
+### The loop after a fix in shadow mode
+
+A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps the commit in its database ([how long](cleanup.md#commits-of-shadow-mode)) and goes on from there: the internal review reads the stored commit, the next fix starts from it, and so on.
+
+- The verdict is recorded under a source of its own, `internal-unpushed`. No rule that lets a pull request go on reads that source: not the merge gate, not after the repository goes live, and not when the same commit is later pushed by somebody.
+- Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit.
+- Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
+- If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
+- When the review asks for nothing more, the loop ends in one recorded line, `shadow.loop-ended`, with the commit and the stage a live run would go to next. The required checks, an external review and the merge gate are not asked: they cannot see a commit that was not pushed. **The line is never a pass for them.**
+- A stored commit that is gone or damaged ends the loop in one notice. No fix is repeated.
 
 ## Moving a repository to Hail
 

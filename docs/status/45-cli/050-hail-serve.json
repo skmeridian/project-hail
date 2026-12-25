@@ -1,0 +1,9 @@
+{
+  "item": "`hail serve`",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/cli/README.md"],
+  "limits": "Would start webhook ingest. The ingest function and server exist as libraries.",
+  "covers": ["planned-command:serve"]
+}

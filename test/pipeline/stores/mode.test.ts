@@ -5,6 +5,7 @@ import { PgAgentRunStore } from "../../../src/core/agentRunsPg.js";
 import type { Db } from "../../../src/core/db.js";
 import type { StateStoreOptions } from "../../../src/core/stateRows.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
+import { PgShadowCommitStore } from "../../../src/core/shadowCommits.js";
 import type { JobWriteMode } from "../../../src/core/types.js";
 import { PgVerdictLog } from "../../../src/core/verdictsPg.js";
 import type { CodeHost, ForgeRegistry } from "../../../src/forge/types.js";
@@ -17,6 +18,7 @@ import {
   PgStepLedger,
   shadowStateOf,
 } from "../../../src/pipeline/stores/index.js";
+import { PgConflictTries } from "../../../src/pipeline/stores/conflictTries.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 
@@ -174,6 +176,15 @@ describe("after a newer process recorded another mode", () => {
     assert.deepEqual(flags, all(true));
   });
 
+  it("a live repository has no shadow commit to read", async () => {
+    const live = options("live", () => Promise.resolve("live"));
+    const asked: string[] = [];
+    const { db } = recordingDb();
+    const watched: Db = { ...db, query: (text) => (asked.push(text), db.query(text)) };
+    assert.equal(await new PgShadowCommitStore(watched, live).read(threadKey, headSha), null);
+    assert.deepEqual(asked, []);
+  });
+
   it("stores and answers nothing when the record cannot be read, but still withdraws", async () => {
     const { db, shadowFlags } = recordingDb();
     const unreadable = options("live", () => Promise.reject(new Error("down")));
@@ -181,7 +192,13 @@ describe("after a newer process recorded another mode", () => {
     for (const [name, write] of Object.entries(writesOf(db, unreadable, "live"))) {
       await assert.rejects(write, failure, name);
     }
-    await assert.rejects(new PgOptInStore(db, unreadable).get(threadKey), failure);
+    for (const read of [
+      () => new PgOptInStore(db, unreadable).get(threadKey),
+      () => new PgConflictTries(db, unreadable).list(threadKey),
+      () => new PgShadowCommitStore(db, unreadable).read(threadKey, headSha),
+    ]) {
+      await assert.rejects(read, failure);
+    }
     assert.deepEqual(shadowFlags, []);
     await new PgOptInStore(db, unreadable).close(threadKey);
     await new PgCommandConsentStore(db, unreadable).markStale(threadKey);

@@ -45,6 +45,7 @@ const UNREAD_FACTS: GateFactSources = {
     const scan = { head: pr.headSha, outcome: "unreadable" } as const;
     return Promise.resolve({ secrets: scan, vulnerabilities: scan });
   },
+  runScans: () => Promise.reject(new Error("nothing to scan with")),
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
   trustedIds: () => [],
@@ -107,7 +108,7 @@ export interface Harness {
   /** Counter increments recorded through `deps.metrics`, as `name{label=value,…}`. */
   readonly metrics: string[];
   /** What `deps.loopGovernor` answers; replace to stop or park the loop. */
-  governor: (state: LoopQuestion) => LoopVerdict;
+  governor: (state: LoopQuestion) => LoopVerdict | Promise<LoopVerdict>;
   /** What `deps.stages` answers. */
   stages: StagePolicy;
   /** The settings `deps.settingsFor` returns; null makes the repository unconfigured. */
@@ -181,10 +182,13 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         matrix: DEFAULT_PERMISSION_MATRIX,
         edited: "ignore",
       },
+      externalReviewerIds: [],
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
+      holdMarker: "bot:hold-merge",
       markerNamespace: "hail",
+      mentions: { people: [], teams: [] },
       ...options.settings,
     },
     threadKey,

@@ -1,5 +1,5 @@
 /**
- * Retry and round brakes, counted per (thread, head, step).
+ * The retry brake, counted per (thread, head, step).
  *
  * A job row is the wrong thing to count: a re-delivered or re-queued job
  * would get a fresh allowance and a loop could spend for ever. These rules
@@ -41,42 +41,6 @@ export function decideRetry(
 ): RetryDecision {
   if (attemptsAtHead <= Math.max(0, maxAutoRetries)) return { kind: "retry" };
   return { kind: "stop", noticeKey: `retry-exhausted:${stepKey(key)}` };
-}
-
-/** Facts for the round brake. */
-export interface RoundBrakeInputs {
-  /** Completed fix rounds of the thread, from verdict records. */
-  readonly fixRounds: number;
-  /** Fix rounds allowed before a human must look. */
-  readonly maxFixRounds: number;
-  /** How often each finding family (same fingerprint) has been raised again after a fix. */
-  readonly repeatsByFamily: Readonly<Record<string, number>>;
-  /** Times one family may come back before a human must look. */
-  readonly maxFamilyRepeats: number;
-}
-
-/** Outcome of the round brake. */
-export type RoundBrake =
-  | { readonly kind: "continue" }
-  | {
-      readonly kind: "park";
-      readonly reason: "max-fix-rounds" | "repeated-finding";
-      readonly family?: string;
-    };
-
-/**
- * Parks a thread for a human when the loop is not converging: too many fix
- * rounds, or the same finding returning after it was "fixed". Spending more
- * tokens on a loop that repeats itself is the costliest failure there is.
- */
-export function roundBrake(inputs: RoundBrakeInputs): RoundBrake {
-  if (inputs.fixRounds >= inputs.maxFixRounds) return { kind: "park", reason: "max-fix-rounds" };
-  const family = Object.keys(inputs.repeatsByFamily)
-    .sort()
-    .find((name) => (inputs.repeatsByFamily[name] ?? 0) >= inputs.maxFamilyRepeats);
-  return family === undefined
-    ? { kind: "continue" }
-    : { kind: "park", reason: "repeated-finding", family };
 }
 
 /** What the loop achieved for what it spent. */

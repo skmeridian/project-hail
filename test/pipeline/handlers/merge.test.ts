@@ -7,7 +7,7 @@ import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { isDone } from "../../../src/pipeline/handlers/effect.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
-import { READY_EFFECT } from "../../../src/pipeline/handlers/finished.js";
+import { READY_EFFECT } from "../../../src/pipeline/handlers/merge.js";
 import { BRANCH_DELETE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
@@ -191,12 +191,17 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(back.job.outcome?.reason, "hold");
     assert.equal(merges(back.queued)[0]?.payload["execute"], undefined, "the gate says why");
 
-    const owner = atTheEnd((s) => (s.h.epoch += 1));
-    assert.equal((await owner.merge()).job.outcome?.reason, "not-owned");
+    const owner = atTheEnd((s) => (s.h.epoch = 2));
+    const lost = await owner.merge();
+    assert.equal(lost.result, "requeued", "the owner of the repository decides about this merge");
     for (const s of [consent, hold, owner]) {
       assert.equal(s.sent("prs.merge"), 0);
-      assert.equal(await s.row(), null);
+      if (s !== owner) assert.equal(await s.row(), null);
     }
+    owner.h.clock.advance(5_000);
+    const again = owner.h.jobFor("run.merge", owner.pr.ref, {}, "execute");
+    assert.equal((await owner.h.run(again)).job.outcome?.reason, "merged");
+    assert.equal(owner.sent("prs.merge"), 1);
 
     const unread = atTheEnd((s) => {
       s.h.holds.active = () => Promise.reject(new Error("store down"));
@@ -249,9 +254,15 @@ describe("run.merge handler: the merge executor", () => {
     const unread = scene();
     Object.defineProperty(unread.h.world, "killSwitch", {
       get: () => assert.fail("no database"),
+      configurable: true,
     });
-    assert.deepEqual(notices((await unread.merge()).queued), ["kill-switch-unreadable"]);
-    for (const s of [red, unread]) assert.equal(s.sent("prs.merge"), 0);
+    const tried = await unread.merge();
+    assert.notEqual(tried.job.outcome?.kind, "done", "the worker tries again, with its own bound");
+    assert.deepEqual(notices(tried.queued), []);
+    assert.equal(unread.sent("prs.merge"), 0);
+    Object.defineProperty(unread.h.world, "killSwitch", { value: false });
+    assert.equal((await unread.merge()).job.outcome?.reason, "merged", "readable again");
+    assert.equal(red.sent("prs.merge"), 0);
   });
 
   it("writes switched off before the job ran, or under the plan, send nothing", async () => {
@@ -416,7 +427,7 @@ describe("run.merge handler: the merge executor", () => {
     });
 
     it("live to shadow after a call without an answer: shadow settles it by reading", async () => {
-      // The guard asks before and after it reads the recorded mode.
+      // The guard asks before and after it reads the lease and the recorded mode.
       const s = flipping("live", ["live", "live", "live", "shadow"]);
       s.h.host.fail("prs.merge", "transient", { times: 1 });
       await s.merge();
@@ -424,6 +435,39 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal((await s.merge()).job.outcome?.reason, "merge-unconfirmed");
       assert.equal((await s.row())?.state, "attempted");
       assert.equal(s.sent("prs.merge"), 1);
+    });
+
+    it("live: a job lost after the attempt is on record sends nothing and settles nothing", async () => {
+      const s = scene();
+      const { store, effects } = s.h;
+      const mark = effects.markAttempted.bind(effects);
+      effects.markAttempted = async (...args) => {
+        const marked = await mark(...args);
+        if (args[1] === MERGE_EFFECT) store.heartbeat = () => Promise.resolve(false);
+        return marked;
+      };
+      await s.merge();
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal((await s.row())?.state, "attempted", "the next holder settles it by reading");
+      assert.ok(s.h.events().includes("job.lease-lost"), s.h.events().join(" "));
+      assert.ok(!s.h.events().some((name) => name.startsWith("merge.")), s.h.events().join(" "));
+    });
+
+    it("live: an unreadable lease at the merge sends nothing and settles nothing in this run", async () => {
+      const s = scene();
+      const { store, effects } = s.h;
+      const mark = effects.markAttempted.bind(effects);
+      effects.markAttempted = async (...args) => {
+        const marked = await mark(...args);
+        if (args[1] === MERGE_EFFECT) {
+          store.heartbeat = () => Promise.reject(new Error("the database is away"));
+        }
+        return marked;
+      };
+      const { job } = await s.merge();
+      assert.equal(job.state, "queued");
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal((await s.row())?.state, "attempted");
     });
 
     it("shadow: a lost lease sends nothing", async () => {

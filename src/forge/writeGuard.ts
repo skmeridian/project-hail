@@ -1,8 +1,17 @@
 import { EffectNotSentError, TransientError } from "../core/types.js";
-import type { ClassifiedError, Clock, EffectLedger, EffectStore, Logger } from "../core/types.js";
+import type {
+  ClassifiedError,
+  Clock,
+  EffectLedger,
+  EffectRecord,
+  EffectStore,
+  Logger,
+} from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
-import type { CodeHost, RepoRef } from "./types.js";
+import { assertMaySend } from "../util/sendCheck.js";
+import { prRefFromThreadKey } from "./types.js";
+import type { CodeHost, PrRef, RepoRef } from "./types.js";
 import { FORGE_METHOD_ACCESS, WRITE_SPECS } from "./writeOps.js";
 import type { ForgeAccess, ServiceKey, ShadowContext, WouldValue, WouldWrite } from "./writeOps.js";
 
@@ -252,9 +261,17 @@ export function pinWriteMode(
  */
 export async function pinWriteModeNow(host: CodeHost, repo: RepoRef): Promise<PinnedWrites> {
   const own = pinWriteMode(host, repo);
-  if (own.mode !== "live") return own;
-  const recorded = await recordedOf(host, repo);
-  return recorded === "live" ? own : pinWriteMode(host, repo, recorded);
+  if (own.mode === "off") return own;
+  let recorded: WriteMode;
+  try {
+    recorded = await recordedOf(host, repo);
+  } catch (error) {
+    // Shadow sends nothing that this record could forbid, except the removal that asks for it itself.
+    if (own.mode === "shadow") return own;
+    throw error;
+  }
+  const same = stricterMode(own.mode, recorded) === own.mode;
+  return same ? own : pinWriteMode(host, repo, recorded);
 }
 
 /**
@@ -285,6 +302,8 @@ export type SendResult<T> =
  * the same decider and the same recorded mode that guard the host's own writes.
  *
  * - `live`: `send` runs and its value is returned.
+ *   The job's lease is checked first (`assertMaySend`): a job that was taken
+ *   back sends nothing.
  * - `shadow`: `send` does not run; `effect.would` is logged (and passed to the
  *   sink) exactly as for a guarded forge write.
  * - `off`, an undecidable mode, or a host that was never wrapped by
@@ -322,6 +341,62 @@ export function assertWritable(host: CodeHost, repo: RepoRef, op: string): "live
     throw new WriteRefusedError(op, repo.slug, "the host is not write-guarded");
   }
   return decideOrRefuse(op, repo, state);
+}
+
+/**
+ * Why an entry that Hail made must leave the merge queue although Hail may not write otherwise.
+ * `unreadable`: consent or the kill switch could not be read, which counts as a stop.
+ * `lifted`: the stop is over, and the removal that had begun is carried through.
+ */
+export type QueueStop = "no-consent" | "shadow" | "kill-switch" | "unreadable" | "lifted";
+
+/** True for the ledger row of a merge that Hail really requested through the queue, for this pull request. */
+function requestedInQueue(made: EffectRecord, pr: PrRef): boolean {
+  const { detail } = made;
+  if (made.state !== "confirmed" || detail?.[SHADOW_EFFECT_FLAG] === true) return false;
+  const of = prRefFromThreadKey(made.threadKey, pr.repo.forgeId);
+  const same = of?.number === pr.number && repoKey(of.repo) === repoKey(pr.repo);
+  return same && detail?.["mode"] === "queue" && detail["state"] === "requested";
+}
+
+/**
+ * The single exception to the write mode (ADR 0010): takes a pull request
+ * out of the merge queue after the permission to merge ended, in shadow mode
+ * too. It can do nothing else: the operation is fixed, and `made` must be the
+ * ledger row that says Hail itself put this pull request into the queue.
+ *
+ * Invariants: a repository whose writes are off, a mode that cannot be
+ * decided, an unguarded host and any other row are refused with
+ * {@link WriteRefusedError}. So is, with {@link WriteModeChangedError}, a
+ * repository a newer process recorded as `off`: this instance gave it up, and
+ * the job starts over in that mode. Each use is logged as
+ * `effect.after_stop`. The caller checks ownership, and that the entry in the
+ * queue is Hail's.
+ */
+export async function leaveQueueAfterStop(
+  host: CodeHost,
+  pr: PrRef,
+  made: EffectRecord,
+  stop: QueueStop,
+): Promise<void> {
+  const op = "mergeQueue.dequeue";
+  const mode = assertWritable(host, pr.repo, op);
+  const leave = guards.get(host)?.leaveQueue;
+  if (leave === undefined || !requestedInQueue(made, pr)) {
+    guards
+      .get(host)
+      ?.deps.log.event("effect.refused", { op, repo: pr.repo.slug, reason: "origin" });
+    throw new WriteRefusedError(op, pr.repo.slug, "the queue entry is not on record as Hail's");
+  }
+  if ((await recordedOf(host, pr.repo)) === "off") {
+    const what = `write ${op} to ${pr.repo.slug} refused: a newer process turned writes off`;
+    const event = { op, repo: pr.repo.slug, reason: "recorded-mode-stricter" };
+    guards.get(host)?.deps.log.event("effect.refused", event);
+    throw new WriteModeChangedError(pr.repo.slug, what);
+  }
+  const fields = { op, repo: pr.repo.slug, pr: pr.number, stop, mode };
+  guards.get(host)?.deps.log.event("effect.after_stop", fields);
+  await leave(pr);
 }
 
 /** {@link OnceResult}, or the statement that the effect was held back by shadow mode. */
@@ -478,6 +553,8 @@ type Spec = (...args: readonly unknown[]) => WouldWrite<unknown> & {
 };
 
 interface GuardState {
+  /** The unguarded removal from the merge queue, for {@link leaveQueueAfterStop} alone. */
+  readonly leaveQueue: ((pr: PrRef) => Promise<void>) | undefined;
   readonly forgeId: string;
   /** The host the guard wraps. */
   readonly raw: CodeHost;
@@ -509,18 +586,20 @@ function decideOrRefuse(op: string, repo: RepoRef, state: GuardState): "live" | 
 }
 
 /**
- * {@link decideOrRefuse} for a write that is about to go out. A live one also
- * needs the recorded mode to be `live`, and the decider is asked again after
- * that read, so it still answers immediately before the write is sent.
+ * The mode a write goes out in. `live` is answered only when the recorded mode
+ * is `live` too and the job's lease was read and is still held. The decider is
+ * asked again after these reads, which take a moment, so it answers
+ * immediately before the write is sent. A mode that is `shadow` first stays so
+ * for this write: it can never go out without these reads.
  */
 async function decideToSend(
   op: string,
   repo: RepoRef,
   state: GuardState,
 ): Promise<"live" | "shadow"> {
-  const mode = decideOrRefuse(op, repo, state);
-  if (mode !== "live") return mode;
+  if (decideOrRefuse(op, repo, state) === "shadow") return "shadow";
   await assertRecordedLive(op, repo, state);
+  await assertMaySend();
   return decideOrRefuse(op, repo, state);
 }
 
@@ -651,8 +730,11 @@ export function guardWrites(host: CodeHost, decide: WriteDecider, deps: WriteGua
     id: () => `${SHADOW_ID_PREFIX}${String((issued += 1))}`,
     now: () => now.now().toISOString(),
   };
+  const queue = host.mergeQueue;
+  const leaveQueue = queue === undefined ? undefined : (pr: PrRef) => queue.dequeue(pr);
   const { forgeId } = host;
-  return wrap(host, { forgeId, raw: host, decide, deps, context, sent: { count: 0 } });
+  const sent = { count: 0 };
+  return wrap(host, { forgeId, raw: host, decide, deps, context, sent, leaveQueue });
 }
 
 /** Builds the guarded host of one state. */

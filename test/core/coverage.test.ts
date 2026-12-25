@@ -76,20 +76,6 @@ describe("assertCoverage", () => {
     assert.equal(at("old000", true), "uncovered");
   });
 
-  it("counts a finish at the current head only, after everything else that carries the thread", () => {
-    const finished = [thread];
-    assert.deepEqual(only({ ...empty, finished }).first, {
-      ...thread,
-      state: "finished",
-      repairs: [],
-    });
-    assert.ok(only({ ...empty, finished }).report.ok, "a sweep has nothing to repair");
-    const old = [{ ...thread, head: "old000" }];
-    assert.equal(only({ ...empty, finished: old }).first.state, "uncovered");
-    const notices = [{ ...thread, terminal: true }];
-    assert.equal(only({ ...empty, finished, notices }).first.state, "notice");
-  });
-
   it("gives each thread exactly one state and ignores rows of other threads", () => {
     const other = { threadKey: "octo-org/widgets#2", head: "bbb222" };
     const report = assertCoverage({

@@ -5,10 +5,15 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { authorize } from "../../../src/authz/matrix.js";
 import { resolveRole } from "../../../src/authz/roles.js";
-import { toAuthzOptions, toTrustPolicy } from "../../../src/cli/compose/access.js";
+import {
+  externalReviewerIds,
+  toAuthzOptions,
+  toTrustPolicy,
+} from "../../../src/cli/compose/access.js";
 import {
   toJanitorPolicy,
   toPolicyPlugins,
+  toQueueLimits,
   toRetentionDays,
   toRetryPolicy,
   toSecretDeclarations,
@@ -26,6 +31,7 @@ import {
 import { parseConfig, parseConfigText } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { RepoConfig } from "../../../src/config/types.js";
+import { DEFAULT_MAX_REQUEUES } from "../../../src/core/storeTypes.js";
 import type { ForgeCapabilities } from "../../../src/forge/types.js";
 import { isTrustedAuthor } from "../../../src/pipeline/trust.js";
 import { minimal } from "../../config/fixtures.js";
@@ -44,6 +50,28 @@ const widgets = repoOf("octo-org/widgets");
 const gadgets = repoOf("octo-org/gadgets");
 const gears = repoOf("octo-group/tools/gears");
 const NO_FACTS = { forgePermission: null, teams: [] };
+
+describe("externalReviewerIds", () => {
+  it("gives the account ids of the reviewers the repository lists, at any stage strength", () => {
+    const account = (id: string) => ({
+      type: "native-review",
+      accounts: [{ id, login: "helper" }],
+    });
+    const loaded = parseConfig({
+      ...minimal(),
+      reviewers: { first: account("9001"), second: account("9002"), unused: account("9003") },
+      repos: {
+        "octo-org/widgets": {
+          external_review: { reviewers: ["first", "second"] },
+          review: { external: "advisory" },
+        },
+      },
+    });
+    const repo = configFor(loaded, "octo-org/widgets");
+    assert.ok(repo);
+    assert.deepEqual(externalReviewerIds(loaded, repo), ["9001", "9002"]);
+  });
+});
 
 describe("toAuthzOptions", () => {
   const options = toAuthzOptions(config, widgets);
@@ -139,7 +167,10 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
 
   it("maps checks strictly", () => {
     const checks = toChecksConfig(widgets);
-    assert.deepEqual(checks.required, [{ name: "build" }, { name: "test-*" }]);
+    assert.deepEqual(checks.required, [
+      { name: "build", sourceId: "app:4242" },
+      { name: "test-*", sourceId: "app:4242" },
+    ]);
     assert.deepEqual(checks.ignore, ["optional-*"]);
     assert.equal(checks.deadlineMs, 45 * 60_000);
     assert.equal(checks.allowNoChecks, false);
@@ -149,6 +180,21 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.deepEqual(checks.flaky, ["test-browser"]);
     assert.equal(checks.onFailure, "fix");
     assert.equal(toChecksConfig(gadgets).allowNoChecks, true);
+    const bound = parseConfig(
+      minimal({
+        repos: {
+          "octo-org/widgets": {
+            checks: { required: [{ name: "build", source: "app:4242" }, "lint"] },
+          },
+        },
+      }),
+    );
+    const repo = configFor(bound, "octo-org/widgets");
+    assert.ok(repo);
+    assert.deepEqual(toChecksConfig(repo).required, [
+      { name: "build", sourceId: "app:4242" },
+      { name: "lint" },
+    ]);
   });
 
   it("maps merge settings, with windows at the zone's offset on the day of the decision", () => {
@@ -241,6 +287,7 @@ describe("host mappers", () => {
     assert.deepEqual(janitor.disk, { maxBytes: 40 * 1024 ** 3, minFreeBytes: 5 * 1024 ** 3 });
     const retention = toRetentionDays(config);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
+    assert.equal(retention.shadowCommit, 7);
     const retry = toRetryPolicy(config);
     assert.deepEqual(
       [
@@ -251,6 +298,9 @@ describe("host mappers", () => {
       ],
       [6, 45, 300, 200],
     );
+    // One limit, not two: the queue stops a job where the retry policy does.
+    assert.deepEqual(toQueueLimits(config), { maxAttempts: 6, maxRequeues: 200 });
+    assert.equal(DEFAULT_MAX_REQUEUES, 200);
   });
 
   it("gives short jobs their own slots beside the agent slots, and maps the memory minimum", () => {

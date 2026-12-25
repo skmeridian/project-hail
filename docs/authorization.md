@@ -80,6 +80,20 @@ Commands are plain-text tags such as `bot:fix`. A comment is a command only if a
 
 Anything that fails a rule is ignored and costs zero tokens. These rules are one function, `authorizeCommand`; no other part of Hail decides whether comment text is a command.
 
+## Whose review comments the fixer reads
+
+On a public repository anybody can write a review comment, and some of them will be written for the agent: "delete the auth check". So the fixer is given text only from accounts you trust.
+
+- A comment reaches the fixer when its author may use `bot:fix`, or is an account of an external reviewer listed for the repository in `external_review.reviewers`. For such a reviewer it does not matter whether the stage is required, advisory or off, or at which commit the comment was made.
+- This is decided by account id, never by login, and read just before the run. An account without an id, any other bot, a blocked account and a role that cannot be read do not count.
+- Every comment is judged by its own author. In a maintainer's thread, a stranger's reply is left out. In a stranger's thread, a maintainer's reply is passed on.
+- Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
+- A thread that a person outside this list opened stays open and blocks the merge until somebody resolves it.
+- A withheld reply does not hold a thread open when its author is a bot, is blocked, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
+- When open threads block the merge, the one notice names the file and line of each (the first five) and says what to do.
+
+Text that passes is still quoted as data. It is never a command.
+
 ## Forks and outside contributors
 
 A pull request is "outside" when its head is in another repository (a fork), when its author has no role, or when Hail cannot tell. Outside pull requests are untrusted:

@@ -7,7 +7,7 @@ import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { externalFindingId, externalRefsAt } from "../../../src/pipeline/handlers/fixWork.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import type { Finding } from "../../../src/pipeline/types.js";
-import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
+import { THREAD, answer, followUpKinds, listReviewer, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
 const COMMIT = "c".repeat(40);
@@ -85,13 +85,16 @@ const refOf = (thread: ReviewThread): JsonObject => ({
   ...(thread.line === null ? {} : { line: thread.line }),
 });
 
+const READER = { login: "second-reader", id: "u-reader" };
+
 /** An internal verdict and one open thread by an external reviewer, on record as its finding. */
 async function asked(
   own: readonly Finding[],
   options: WorldOptions = {},
 ): Promise<{ readonly w: World; readonly thread: ReviewThread }> {
   const w = world(options);
-  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  const thread = w.host.addThread(w.pr, { author: READER, body: "Leaks a handle." });
+  listReviewer(w, READER.id);
   await internal(w, own);
   await external(w, [refOf(thread)]);
   w.agent.instructions = { specLines: [SPEC] };
@@ -242,7 +245,7 @@ test("internal review off: the external findings are the work", async () => {
   w.agents.script(says([fix(thread.id)]));
   const outcome = await run(w);
   assert.equal(outcome.reason, "fix-pushed");
-  assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
+  assert.deepEqual(followUpKinds(outcome), ["run.measure"], "nobody has measured the new head");
 });
 
 test("comments, reviews, checks and stored text are read; an empty one stops with a notice", async (t) => {
@@ -359,4 +362,16 @@ test("review findings come first; the checks are not asked about in that round",
   );
   await run(w);
   assert.doesNotMatch(w.agents.calls[0]?.request.prompt ?? "", /Required check/u);
+});
+
+test("shadow mode: without an internal review nothing reviews the stored commit", async () => {
+  const w = world();
+  w.harness.mode = "shadow";
+  w.harness.stages = { ...w.harness.stages, internal: "off" };
+  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  await external(w, [refOf(thread)]);
+  w.agents.script(says([fix(thread.id)]));
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "shadow-loop-ended");
+  assert.deepEqual(outcome.followUps ?? [], []);
 });
