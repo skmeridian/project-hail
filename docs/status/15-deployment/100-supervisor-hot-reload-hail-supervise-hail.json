@@ -1,0 +1,8 @@
+{
+  "item": "Supervisor hot reload: `hail supervise`, `hail reload`, the worker's drain protocol, the systemd unit",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/supervisor/README.md", "docs/hot-reload.md"],
+  "limits": "The commands do not exist and the worker loop does not consult the claim gate. The systemd unit in the documentation was never run."
+}

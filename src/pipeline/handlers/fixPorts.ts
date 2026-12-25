@@ -56,6 +56,26 @@ export type PushScan =
       readonly actions: readonly string[];
     };
 
+/**
+ * What running the repository's own checks on the commits about to be pushed
+ * said.
+ *
+ * - `none`: no command is configured, or nothing was committed; nothing ran.
+ * - `failed`: a command ran to its end and reported a failure. `output` is
+ *   the end of what it printed, which is untrusted text.
+ * - `unknown`: the checks could not be carried out, which is no failure of
+ *   the fix: a command did not start or was stopped, or a setup command failed.
+ */
+export type CheckRun =
+  | { readonly kind: "none" }
+  | { readonly kind: "passed" }
+  | { readonly kind: "failed"; readonly name: string; readonly output: string }
+  | {
+      readonly kind: "unknown";
+      readonly name: string;
+      readonly why: "not-started" | "stopped" | "setup-failed";
+    };
+
 /** What saving an interrupted run's work did. */
 export type PreserveOutcome =
   | { readonly kind: "nothing-to-save" }
@@ -80,14 +100,22 @@ export interface FixCheckout extends Checkout {
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
   /**
+   * Runs the operator's checks on `commit`, the one a push would send. It
+   * changes nothing in the checkout. Can take minutes: facts that guard the
+   * push are read again afterwards.
+   */
+  runChecks(commit: string): Promise<CheckRun>;
+  /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
    * is sent: the answer is `would-push` in place of `pushed`. The
    * handler asks for `send` only when the repository's write mode is `live`,
    * and the host's push asks the write guard once more: when the mode changed
    * in between, `send` answers `would-push` and nothing left the host.
+   *
+   * @param commit the commit the caller scanned and checked; any other head is refused.
    */
-  push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
+  push(mode: "send" | "dry-run", commit: string): Promise<FixPushOutcome>;
   /**
    * Keeps the commit a dry run accepted, so that a later step of shadow mode
    * can look at it. `too-large`: it exceeds what may be stored, and nothing
