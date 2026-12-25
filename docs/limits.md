@@ -48,6 +48,8 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 | `no_progress.flip_flop_rounds`      | 3       | 10      | `park`         | Rounds in a row in which a reviewer raised a new, different finding on the same lines. A plain number.             | As above; consider another reviewer.                                                     |
 | `park_timeout`                      | 7d      | 30d     | (none)         | How long a parked pull request waits for a command. A plain duration. When it passes, the wait ends with a notice. | Send the command, or let it end.                                                         |
 
+A **budget** can stop a pull request before a round limit does. `budgets.limits` counts agent runs, tokens or money, not rounds: eight fixes and the nine reviews around them are 17 agent runs, so a budget of 12 runs for each pull request ends the loop first. See [configuration.md](configuration.md).
+
 One more condition ends the loop as "not converging", with `no_progress.action`, and has no number to configure: **oscillation**. A fix brings back a finding that an earlier fix removed, or the head's file tree is identical to an earlier head's with a different tree in between.
 
 ## What is left out of the size limits
