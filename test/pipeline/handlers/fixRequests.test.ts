@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { JsonObject } from "../../../src/core/types.js";
-import type { Actor } from "../../../src/forge/types.js";
+import type { Actor, EditState } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { BOB, MONA } from "./harness.js";
-import { THREAD, answer, world } from "./support.js";
+import { THREAD, answer, listReviewer, world } from "./support.js";
 import type { World } from "./support.js";
 
 const COMMIT = "c".repeat(40);
@@ -124,6 +124,54 @@ describe("a trusted person's request for changes", () => {
       settle(w, request(w, MONA, "Handle zero.").review.id);
       assert.doesNotMatch((await round(w, ["F1"])) ?? "", /Handle zero/u);
     }
+  });
+});
+
+describe("a trusted request whose text somebody else touched", () => {
+  const HELPER: Actor = { login: "helper", id: "u-helper" };
+  const cases: readonly [string, EditState, boolean][] = [
+    ["its author changed it", { edited: true, lastEditor: { ...MONA, login: "new" } }, true],
+    ["another trusted account changed it", { edited: true, lastEditor: HELPER }, true],
+    ["a stranger changed it", { edited: true, lastEditor: BOB }, false],
+    [
+      "an account with the author's login did",
+      { edited: true, lastEditor: { ...MONA, id: "u-other" } },
+      false,
+    ],
+    ["the editor is gone", { edited: true, lastEditor: null }, false],
+    ["it is hidden", { edited: false, minimized: true }, false],
+  ];
+  for (const [name, edit, read] of cases) {
+    it(`${name}: the review and its comment are ${read ? "passed on" : "withheld"}`, async () => {
+      const w = world();
+      listReviewer(w, "u-helper");
+      await reviewed(w, "F1");
+      const review = w.host.addReview(w.pr, {
+        author: MONA,
+        state: "changes_requested",
+        body: "Fine.",
+      });
+      w.host.editReview(w.pr, review.id, { body: ATTACK, ...edit });
+      const thread = w.host.addThread(w.pr, {
+        author: MONA,
+        body: ATTACK,
+        reviewId: review.id,
+        ...edit,
+      });
+      const prompt = (await round(w, ["F1"], BY_COMMAND)) ?? "";
+      assert.ok(prompt.includes("Finding F1"));
+      assert.equal(prompt.includes(`review:${review.id} [MAJOR]`), read);
+      assert.equal(prompt.includes(`${thread.id} [MAJOR]`), read);
+      assert.equal(prompt.includes(ATTACK), read);
+    });
+  }
+
+  it("is withheld where the code host does not say who changed a review's text", async () => {
+    const w = world({ reviewTexts: false });
+    await reviewed(w, "F1");
+    request(w, MONA, ATTACK, "Rename this.");
+    const prompt = (await round(w, ["F1"])) ?? "";
+    assert.ok(prompt.includes("Rename this.") && !prompt.includes(ATTACK));
   });
 });
 

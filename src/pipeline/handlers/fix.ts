@@ -201,7 +201,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fix === null
         ? []
         : await readRequestedWork({
-            ...{ deps: kit, scope, threadKey, job },
+            ...{ deps: kit, scope, threadKey, job, trust },
             findings: work.findings,
           });
     const findings = [...work.findings, ...requested.map(({ finding }) => finding)];
