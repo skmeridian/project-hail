@@ -19,7 +19,9 @@ const config: GitLabConfig = {
   maxPages: 3,
 };
 const world = CONFORMANCE;
-const PROJECT = `/api/v4/projects/${encodeURIComponent(world.slug)}`;
+/** A project in a subgroup: a GitLab path has as many segments as its groups are deep. */
+const SLUG = "octo-org/gadgets/widgets";
+const PROJECT = `/api/v4/projects/${encodeURIComponent(SLUG)}`;
 
 const notFound = (): HostError => new HostError("not_found", "404 Not Found", 404);
 const staleHead = (): HostError => new HostError("conflict", "SHA does not match HEAD", 409);
@@ -35,7 +37,7 @@ const open = mergeRequest({
   labels: [...world.open.labels],
   reviewers: [],
   changes_count: String(world.open.files.length),
-  web_url: `${INSTANCE}/${world.slug}/-/merge_requests/${String(world.open.number)}`,
+  web_url: `${INSTANCE}/${SLUG}/-/merge_requests/${String(world.open.number)}`,
 });
 const closed = mergeRequest({
   id: 9002,
@@ -44,7 +46,7 @@ const closed = mergeRequest({
   state: "closed",
   author: user(world.closed.author),
   source_branch: world.closed.headBranch,
-  web_url: `${INSTANCE}/${world.slug}/-/merge_requests/${String(world.closed.number)}`,
+  web_url: `${INSTANCE}/${SLUG}/-/merge_requests/${String(world.closed.number)}`,
 });
 const comments = world.open.comments.map((comment, index) =>
   note(100 + index, { body: comment.body, author: user(comment.author) }),
@@ -76,6 +78,16 @@ const statuses = world.open.checks.map((check, index) => ({
   author: user("alice"),
   name: check.name,
   status: check.status === "completed" ? "success" : "running",
+}));
+
+const labelEvents = world.open.labels.map((name, index) => ({
+  id: 300 + index,
+  action: "add",
+  user: user(world.open.labelAppliedBy),
+  created_at: "2026-01-01T12:00:00.000Z",
+  resource_type: "MergeRequest",
+  resource_id: 9001,
+  label: { id: 70 + index, name },
 }));
 
 /** A minimal GitLab that serves the conformance world and enforces the head guards. */
@@ -119,6 +131,8 @@ function serve(request: HttpRequest): HttpResponse {
       return ok({ approved: false, approved_by: [], user_has_approved: false });
     case `GET ${mr}/reviewers`:
       return ok([]);
+    case `GET ${mr}/resource_label_events`:
+      return ok(labelEvents);
     case `GET /repository/commits/${world.open.headSha}/statuses`:
       return ok(statuses);
     case `GET /repository/branches/${world.defaultBranch}`:
@@ -160,7 +174,34 @@ function subject(): ConformanceSubject {
   };
   const tokens = createGitLabTokenProvider({ bot: () => "invented-token-value" });
   const host = createGitLabCodeHost(config, { transport, tokens, now: () => new Date(0) });
-  return { host, failNext: (next) => void (failure = next) };
+  return {
+    host,
+    failNext: (next) => void (failure = next),
+    commentDelivery: (comment, pr) => ({
+      rawBody: new TextEncoder().encode(
+        JSON.stringify({
+          object_kind: "note",
+          user: user(comment.author.login),
+          project: { id: 31, path_with_namespace: pr.repo.slug },
+          object_attributes: {
+            id: Number(comment.id),
+            note: comment.body,
+            noteable_type: "MergeRequest",
+            system: false,
+            action: "create",
+            created_at: comment.createdAt,
+            updated_at: comment.updatedAt ?? comment.createdAt,
+          },
+          merge_request: { iid: pr.number, last_commit: { id: world.open.headSha } },
+        }),
+      ),
+      headers: {
+        "x-gitlab-event": "Note Hook",
+        "x-gitlab-token": config.webhook.secretToken,
+        "idempotency-key": "0a1b2c3d-0000-4000-8000-000000000001",
+      },
+    }),
+  };
 }
 
 describeCodeHostConformance({
@@ -169,4 +210,6 @@ describeCodeHostConformance({
   create: subject,
   // The stub replays canned answers; the stale-head refusals still run.
   statefulWrites: false,
+  slug: SLUG,
+  labelProvenance: true,
 });
