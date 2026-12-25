@@ -55,6 +55,46 @@ describe("GitHub merge queue", () => {
     assert.deepEqual(step, { kind: "waiting" });
   });
 
+  it("reads why the queue let go of a pull request, and the commit it had built", async () => {
+    const at = "2026-01-02T00:30:00Z";
+    const cases: readonly (readonly [readonly unknown[], unknown])[] = [
+      [[], null],
+      [
+        [{ createdAt: at, reason: "failed_checks", beforeCommit: { oid: BASE } }],
+        { at, reason: "checks-failed", batchSha: BASE },
+      ],
+      [
+        [{ createdAt: at, reason: "checks_timed_out", beforeCommit: { oid: BASE } }],
+        { at, reason: "checks-timed-out", batchSha: BASE },
+      ],
+      [
+        [{ createdAt: at, reason: "merge_conflict", beforeCommit: null }],
+        { at, reason: "conflict" },
+      ],
+      [
+        [{ createdAt: at, reason: "constructor", beforeCommit: { oid: BASE } }],
+        { at, reason: "unknown", batchSha: BASE },
+      ],
+      [[{ createdAt: at, reason: null, beforeCommit: null }], { at, reason: "unknown" }],
+    ];
+    for (const [nodes, expected] of cases) {
+      const { transport, host } = setup();
+      transport.onGraphql("REMOVED_FROM_MERGE_QUEUE_EVENT", () =>
+        data({ repository: { pullRequest: { timelineItems: { nodes } } } }),
+      );
+      assert.deepEqual(await host.mergeQueue.lastRemoval(pr), expected);
+      assert.equal(transport.writes.length, 0);
+    }
+  });
+
+  it("does not take an unreadable timeline for no removal", async () => {
+    const { transport, host } = setup();
+    transport.onGraphql("REMOVED_FROM_MERGE_QUEUE_EVENT", () =>
+      data({ repository: { pullRequest: { timelineItems: null } } }),
+    );
+    await assert.rejects(host.mergeQueue.lastRemoval(pr), isHostError);
+  });
+
   it("refuses a stale head before sending anything", async () => {
     const { transport, host } = setup();
     transport.onGraphql("mergeQueueEntry", () => entryReply(BASE, null));

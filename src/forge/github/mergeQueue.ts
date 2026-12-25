@@ -1,8 +1,9 @@
 import { HostError, isHostError } from "../types.js";
-import type { MergeQueue, MergeQueueEntry, PrRef, RepoRef, Sha } from "../types.js";
+import type { MergeQueue, MergeQueueEntry, PrRef, QueueRemoval } from "../types.js";
+import type { QueueRemovalReason, RepoRef, Sha } from "../types.js";
 import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { at, isRecord, optString, reqSha, reqString } from "./json.js";
+import { at, isRecord, optSha, optString, reqArray, reqSha, reqString } from "./json.js";
 import { withoutUndefined } from "./json.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullVariables } from "./pulls.js";
@@ -32,6 +33,28 @@ const DEQUEUE = `mutation($id: ID!) {
   dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { state } }
 }`;
 
+const REMOVED_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+        nodes { ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } } }
+      }
+    }
+  }
+}`;
+
+/**
+ * GitHub documents `reason` only as a string. These are the values seen in
+ * public repositories; anything else is `unknown`.
+ */
+const REASONS: ReadonlyMap<string, QueueRemovalReason> = new Map([
+  ["merged", "merged"],
+  ["failed_checks", "checks-failed"],
+  ["checks_timed_out", "checks-timed-out"],
+  ["merge_conflict", "conflict"],
+  ["manual", "manual"],
+]);
+
 const STATES: Readonly<Record<string, MergeQueueEntry["state"]>> = {
   QUEUED: "queued",
   AWAITING_CHECKS: "awaiting_checks",
@@ -46,10 +69,12 @@ const STATES: Readonly<Record<string, MergeQueueEntry["state"]>> = {
  * - `enqueue` sends the expected head as GitHub's own guard and also checks
  *   it first, so a stale head is `head_moved` whichever side notices. A
  *   refusal for any other reason is `not_mergeable`.
+ * - `lastRemoval` reads the pull request's timeline. `beforeCommit` is the
+ *   commit the queue had built, which is where the checks of the batch ran.
  * - `enqueue` and `dequeue` are idempotent: a pull request already in the
  *   queue at that head, or already out of it, is left alone.
  */
-export function createMergeQueue(api: GitHubApi, pacer: WritePacer): MergeQueue {
+export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<MergeQueue> {
   async function read(
     pr: PrRef,
   ): Promise<{ id: string; head: Sha; entry: MergeQueueEntry | null }> {
@@ -115,6 +140,17 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): MergeQueue 
       const before = await read(pr);
       if (before.entry === null) return;
       await pacer.run(undefined, () => api.graphql(DEQUEUE, { id: before.id }, { repo: pr.repo }));
+    },
+
+    async lastRemoval(pr: PrRef): Promise<QueueRemoval | null> {
+      const pull = pullNode(await api.graphql(REMOVED_QUERY, pullVariables(pr), { repo: pr.repo }));
+      const event = reqArray(pull, "timelineItems.nodes", WHAT).at(-1);
+      if (event === undefined) return null;
+      return withoutUndefined<QueueRemoval>({
+        at: reqString(event, "createdAt", WHAT),
+        reason: REASONS.get(optString(event, "reason", WHAT) ?? "") ?? "unknown",
+        batchSha: optSha(event, "beforeCommit.oid", WHAT),
+      });
     },
   };
 }

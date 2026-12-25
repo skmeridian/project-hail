@@ -308,6 +308,15 @@ export async function verifyGitHubReads(
       async () => ((await host.mergeQueue.entry(pr)) === null ? "not queued" : "queued"),
     ],
     [
+      "mergeQueue.lastRemoval",
+      "GraphQL query pullRequest { timelineItems(REMOVED_FROM_MERGE_QUEUE_EVENT) }",
+      async () => {
+        const removal = await host.mergeQueue.lastRemoval(pr);
+        if (removal === null) return "never removed";
+        return `${removal.reason}, batch commit ${removal.batchSha === undefined ? "unknown" : "known"}`;
+      },
+    ],
+    [
       "editHistory.lastEditors",
       "GraphQL query issueOrPullRequest { editor timelineItems }",
       async () => {

@@ -32,7 +32,7 @@
 | `json.ts`        | Narrowing helpers for untrusted JSON                                                                      |
 | `pullWrites.ts`  | Create, update, draft flag and the head-guarded merge with refusal classification                         |
 | `threads.ts`     | Review threads: complete list, reply that is confirmed published, resolve                                 |
-| `mergeQueue.ts`  | Merge queue: enabled, entry, head-guarded enqueue, dequeue                                                |
+| `mergeQueue.ts`  | Merge queue: enabled, entry, head-guarded enqueue, dequeue, last removal                                  |
 | `branchSync.ts`  | Update a pull request branch from its base, with the expected head                                        |
 | `editHistory.ts` | Last editors of body and title; when and by whom a label was last applied                                 |
 | `pacing.ts`      | Serial, spaced writes per identity and back-off after a secondary rate limit                              |
