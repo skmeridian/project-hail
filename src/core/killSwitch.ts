@@ -48,6 +48,11 @@ export interface KillSwitchChange {
  *   and its records go, so a later stop at the same commit is told again and
  *   no person has the next move because of a stop that ended. A stop with
  *   another reason is left alone.
+ * - There is one switch for the database, so this asks for no ownership lease
+ *   and touches the threads of every instance: a stop must also work when the
+ *   instance that owns a repository is gone. It decides nothing for them. It
+ *   makes jobs due that exist already, each of which checks ownership and
+ *   consent before it acts, and removes only what this very stop left behind.
  * - Lifting a switch that is off changes no setting and still wakes what waits.
  */
 export function setKillSwitch(
