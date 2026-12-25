@@ -9,6 +9,7 @@ import { withDbRetry } from "../../src/core/db.js";
 import { PgLeaseReader } from "../../src/core/leasesPg.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
 import { unfenced } from "../../src/core/ownershipFence.js";
+import { ownerKey } from "../../src/core/resources.js";
 import type { StateStoreOptions } from "../../src/core/stateRows.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import type { AccountPlace, AgentRunEnd, NewAgentRun } from "../../src/core/types.js";
@@ -379,6 +380,48 @@ describe("runs whose host has gone", () => {
 });
 
 describe("readers of agent_run", () => {
+  it("names the worker behind a run and a job, only while their own claim stands", async () => {
+    await testDb.db.query("TRUNCATE job");
+    const job = await testDb.db.query<{ id: string }>(
+      `INSERT INTO job (thread_key, kind, dedupe_key, state, attempts, claimed_by, lease_token, claimed_at, heartbeat_at)
+       VALUES ($1, 'run.fixer', 'k', 'claimed', 1, 'host-a:4000:gen', gen_random_uuid()::text, now(), now())
+       RETURNING id::text AS id`,
+      [KEY],
+    );
+    const jobId = job.rows[0]?.id ?? "";
+    const runs = store();
+    const mine = { kind: "run", id: (await runs.start(run({ jobId }))).id } as const;
+    const ended = { kind: "run", id: (await runs.start(run({ jobId }))).id } as const;
+    await runs.finish(ended.id, EXITED);
+    const alone = { kind: "run", id: (await runs.start(run())).id } as const;
+    const claim = { kind: "job", id: jobId, lease: "1" } as const;
+    const earlier = { kind: "job", id: jobId, lease: "0" } as const;
+    const owners = [mine, ended, alone, claim, earlier];
+    const leases = new PgLeaseReader(driver);
+    const worker = "host-a:4000:gen";
+    assert.deepEqual(
+      [...(await leases.workersOf(owners))],
+      [
+        [ownerKey(mine), worker],
+        [ownerKey(claim), worker],
+      ],
+    );
+    await testDb.db.query("UPDATE job SET claimed_at = now() + interval '1 minute'");
+    assert.equal((await leases.workersOf([mine])).size, 0, "a later claim is another worker's");
+    await testDb.db.query("TRUNCATE job");
+    assert.equal((await leases.workersOf(owners)).size, 0);
+  });
+
+  it("a run is ended as lost once, and never after it ended by itself", async () => {
+    const runs = store();
+    const open = (await runs.start(run())).id;
+    const done = (await runs.start(run())).id;
+    await runs.finish(done, EXITED);
+    for (const id of [open, done]) await runs.endLost(id);
+    const states = await Promise.all([open, done].map(async (id) => (await runs.get(id))?.state));
+    assert.deepEqual(states, ["lost", "exited"]);
+  });
+
   it("the janitor sees a run as alive until it has ended", async () => {
     const runs = store();
     const starting = { kind: "run", id: (await runs.start(run())).id } as const;
