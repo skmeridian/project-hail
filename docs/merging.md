@@ -174,6 +174,7 @@ In `queue` mode Hail tracks the entry it created (`nextQueueStep`):
 | Observation                                          | Step                                                           |
 | ---------------------------------------------------- | -------------------------------------------------------------- |
 | Still queued                                         | Keep waiting.                                                  |
+| A hold is in force                                   | Dequeue; back to the gate, which posts the notice of the hold. |
 | Merged                                               | Done.                                                          |
 | No longer in the queue, pull request open, same head | Evicted: record the failure, post one notice.                  |
 | Marked unmergeable, or the entry is for another head | Evicted: dequeue, record the failure, post one notice.         |
@@ -183,6 +184,7 @@ In `queue` mode Hail tracks the entry it created (`nextQueueStep`):
 
 - **An eviction is a fact bound to the head.** Hail will not enqueue that same commit again by itself: a pull request the queue keeps rejecting is not fed back in a loop. A new head, or a person asking for a retry, clears it.
 - **The notice says what failed in the queue.** The checks of a queue run on a commit the queue builds, so they do not show on the pull request. Hail reads the last removal from the code host, the failed checks at that commit, and the first failed test or error in their logs, and names them. A queue can test several pull requests in one commit, so the notice does not say whose fault it is. What cannot be read is said to be unread. Only the GitHub adapter reads this today.
+- **A hold takes the pull request out of the queue,** whether it was placed by command or written into the description. Hail looks as soon as the comment or the edit arrives, and at every regular look. **Holds that cannot be read count as a hold:** Hail reads them again within seconds and then takes the pull request out, without a notice of a hold, because nobody placed one. When the hold is lifted, or the holds can be read again, the gate decides again and the same commit may be queued again. The code host may finish a merge in the moment before Hail asks; that merge stands. Hail takes out only entries it made: it does not touch one a person made.
 - **Hail dequeues before it pushes.** It never pushes to a branch whose pull request sits in the queue; when it cannot tell whether it does, it does not push.
 
 ## Merge windows and freezes

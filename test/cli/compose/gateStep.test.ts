@@ -134,20 +134,17 @@ describe("composeGateStep", () => {
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
   });
 
-  it("answers no external review only when none is configured; a configured chain throws", () => {
+  it("answers the configured external reviewers, and null when none is configured", () => {
     assert.equal(step(configured()).externalReview(REPO), null);
-    const reviewer = {
-      type: "comment-pattern",
-      accounts: [{ id: "5150", login: "review-service" }],
-      approve_pattern: "^No issues found at [0-9a-f]{40}",
-      changes_pattern: "^Found [0-9]+ issues?",
-      summon_comment: "Please review {head}.",
-    };
     const config = configured(
       { external_review: { reviewers: ["second"] } },
-      { reviewers: { second: reviewer } },
+      { reviewers: { second: { type: "native-review", accounts: ["101"] } } },
     );
-    assert.throws(() => step(config).externalReview(REPO), GatePartUnavailableError);
+    assert.deepEqual(step(config).externalReview(REPO)?.chain.reviewers, ["second"]);
+    assert.throws(
+      () => step(config).externalReview({ ...REPO, slug: "octo-org/other" }),
+      GatePartUnavailableError,
+    );
   });
 
   it("answers the scans from the composed source", async () => {

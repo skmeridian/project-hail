@@ -8,17 +8,18 @@ import { readable } from "../types.js";
 import type { Readable } from "../types.js";
 
 import { effect, recordShadow } from "./effect.js";
+import type { EffectKey } from "./effect.js";
 import { attempt } from "./gateFacts.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.js";
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
-import type { MergeRun } from "./mergeRun.js";
+import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
 import { evictionText, readEviction } from "./queueEviction.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */
 export const BRANCH_DELETE_EFFECT = "merge-branch-delete";
-/** Effect kind of taking a pull request out of the merge queue: key = the enqueued head. */
+/** Effect kind of taking a pull request out of the merge queue: key = the head and when it was enqueued. */
 export const DEQUEUE_EFFECT = "merge-dequeue";
 
 /** How many other open pull requests target the head branch of `pull`. */
@@ -126,6 +127,27 @@ export async function finishShadowed(run: MergeRun, reason: string): Promise<Sta
   return ended(reason, "shadow mode: the merge was planned and held back");
 }
 
+/** The ledger key of taking the entry of `head` made at `enqueuedAt` out of the queue. */
+export function dequeueKey(threadKey: string, head: string, enqueuedAt: string): EffectKey {
+  // The same head may be queued again after a hold, so the entry is part of the key.
+  return { threadKey, kind: DEQUEUE_EFFECT, key: `${head}:${enqueuedAt}`, head };
+}
+
+/** Asks the code host to take Hail's entry out of the merge queue, once, with consent. */
+export async function leaveQueue(run: MergeJob, enqueuedAt: string): Promise<void> {
+  const { deps, ctx, scope, threadKey, head } = run;
+  const queue = scope.host.mergeQueue;
+  if (queue === undefined || !(await readConsentOrRetry(deps, scope.pr)).granted) return;
+  await effect(
+    deps,
+    ctx,
+    scope,
+    dequeueKey(threadKey, head, enqueuedAt),
+    () => queue.dequeue(scope.pr),
+    async () => ({ happened: (await queue.entry(scope.pr)) === null }),
+  );
+}
+
 /**
  * Looks at a merge-queue entry Hail made and acts on what became of it.
  *
@@ -133,7 +155,8 @@ export async function finishShadowed(run: MergeRun, reason: string): Promise<Sta
  * an unreadable or missing entry is looked at again, not taken for an
  * eviction; an eviction is recorded for its head, so that head is not fed
  * back to the queue; its one notice says what failed there, or that this could
- * not be read; a dequeue needs consent like any write.
+ * not be read; a dequeue needs consent like any write; holds were looked at
+ * before (`leaveQueueWhenHeld`).
  *
  * @param settle Reads what happened when something else merged the pull request.
  */
@@ -146,6 +169,7 @@ export async function trackQueue(
   const stored = row?.detail?.["enqueuedAt"];
   const enqueuedAt = typeof stored === "string" ? stored : "";
   const absentBefore = countIn(row, "absent");
+  const dequeue = (): Promise<void> => leaveQueue(run, enqueuedAt);
   const look = () =>
     attempt(async () => {
       const { state, headSha } = await scope.host.prs.get(scope.pr);
@@ -165,18 +189,6 @@ export async function trackQueue(
   );
   ctx.log.event("merge.queue", { head, step: step.kind });
   const seen = (absent: number): JsonObject => ({ enqueuedAt, absent });
-  const dequeue = async (): Promise<void> => {
-    const queue = scope.host.mergeQueue;
-    if (queue === undefined || !(await readConsentOrRetry(deps, scope.pr)).granted) return;
-    await effect(
-      deps,
-      ctx,
-      scope,
-      { threadKey, kind: DEQUEUE_EFFECT, key: head, head },
-      () => queue.dequeue(scope.pr),
-      async () => ({ happened: (await queue.entry(scope.pr)) === null }),
-    );
-  };
   switch (step.kind) {
     case "waiting":
       if (absentBefore > 0) await storeMergeState(run, "queue", "requested", seen(0));
