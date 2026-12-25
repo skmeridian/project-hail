@@ -13,7 +13,7 @@ import type { FixAnswers } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
-import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP } from "./roundSteps.js";
+import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP, updateRoundKey } from "./roundSteps.js";
 import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
@@ -186,10 +186,7 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
-    if (step === "update" && question.baseSha === undefined) {
-      // Without it the limit per base tip could not be checked, and nobody would notice.
-      throw new Error("a question about an update must name the tip of the base branch");
-    }
+    const updateKey = step === "update" ? updateRoundKey(question) : "";
     const { limits, blockingSeverities, stages, checksConfigured } = deps.limitsFor(threadKey);
     const [log, reviews, fixes, externals, updates, clean, unanswered, optIn, work, grants, size] =
       await Promise.all([
@@ -206,7 +203,7 @@ export function storeGovernor(
         deps.measure(question, limits),
       ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
-    const resolved = roundCount(updates, question.baseSha ?? "");
+    const resolved = roundCount(updates, updateKey);
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
       review: roundCount(reviews, headSha),
       fix: roundCount(fixes, headSha),

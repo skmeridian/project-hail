@@ -1,4 +1,4 @@
-import type { LoopStep } from "../handlers/deps.js";
+import type { LoopQuestion, LoopStep } from "../handlers/deps.js";
 
 /**
  * The step names under which finished rounds are spent in the step ledger,
@@ -17,9 +17,8 @@ export const ROUND_STEPS = {
   /** An external review that ended in a verdict; several reviewers answering one request are one round. */
   external: "external-run",
   /**
-   * A conflict resolution that called a model, once it has started. The row
-   * is keyed by the tip of the BASE branch it merged, not by a head: each
-   * update makes a new head, so a count per head would hardly ever apply.
+   * A conflict resolution that called a model, once it has started. Its row
+   * is keyed by {@link updateRoundKey}, not simply by the head.
    * The handler of `run.resolve-conflict` must spend it; none does yet.
    */
   update: "update-run",
@@ -40,3 +39,21 @@ export const UNANSWERED_STEP = "external-unanswered";
  * it as an update only when that head was reviewed.
  */
 export const CLEAN_UPDATE_STEP = "update-clean";
+
+/**
+ * What a conflict resolution is counted under, in the `headSha` column of the
+ * step ledger: the tip of the BASE branch it merges. Each update makes a new
+ * head, so a count per head would hardly ever apply.
+ *
+ * Invariant: this is the one place that rule is written. The governor reads
+ * with it, and the handler that runs the update must spend with it.
+ *
+ * @throws when the question does not name the base tip: the limit could not
+ * be checked, and nobody would notice.
+ */
+export function updateRoundKey({ baseSha }: Pick<LoopQuestion, "headSha" | "baseSha">): string {
+  if (baseSha === undefined) {
+    throw new Error("a question about an update must name the tip of the base branch");
+  }
+  return baseSha;
+}
