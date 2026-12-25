@@ -48,7 +48,7 @@ const IMPORTS = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|mdx|html)$/u;
 const SCRIPT = /\.[cm]?[jt]sx?$/u;
 /** Folders and names that say a file holds what a test expects. */
 const EXPECTATION =
-  /(?:^|\/)(?:__)?(?:fixtures?|snapshots?|test-?data|goldens?|expected|expectations?)(?:__)?(?:\/|\.|$)/iu;
+  /(?:^|[/._-])(?:__)?(?:fixtures?|snapshots?|test-?data|goldens?|expected|expectations?)(?:__)?(?:[/._-]|$)/iu;
 const SETTINGS = /(?:^|\/)(?:package|[jt]sconfig[^/]*)\.json$/u;
 /** Larger product files are bundles; not reading one can only keep a file guarded. */
 const MAX_PRODUCT_FILE = 1024 * 1024;

@@ -142,7 +142,7 @@ describe("evaluatePushPolicy", () => {
       ["test-helper-changed"],
     );
     assert.deepEqual(
-      evaluatePushPolicy(harness, lifted).map(({ rule }) => rule),
+      evaluatePushPolicy(support, lifted).map(({ rule }) => rule),
       ["harness-changed"],
     );
     // Binary test data cannot be judged by lines, so it is treated as changed.
