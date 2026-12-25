@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { Db, Queryable } from "./db.js";
 import { rekeyState } from "./stateRows.js";
 import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase, ThreadStore } from "./types.js";
@@ -152,28 +154,48 @@ export class PgThreadStore implements ThreadStoreExt {
     return stored;
   }
 
+  /**
+   * Each call carries its own id, stored with the write. When the answer is
+   * lost and the call is sent again, the second run matches nothing; it then
+   * reports the stored result if the row still shows this call's write, so
+   * the caller is not told "not applied" about a round it did begin.
+   */
   async beginCycle(threadKey: string, expectedCycle: number): Promise<number | null> {
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query<{ cycle: number }>(
-        `UPDATE thread SET cycle = cycle + 1, updated_at = now()
+    const op = randomUUID();
+    return this.db.retry("replay-safe", async (attempt) => {
+      const result = await this.db.query<{ cycle: number }>(
+        `UPDATE thread SET cycle = cycle + 1, cycle_op = $3, updated_at = now()
          WHERE thread_key = $1 AND cycle = $2
          RETURNING cycle`,
-        [threadKey, expectedCycle],
-      ),
-    );
-    return result.rows[0]?.cycle ?? null;
+        [threadKey, expectedCycle, op],
+      );
+      const moved = result.rows[0]?.cycle;
+      if (moved !== undefined) return moved;
+      return attempt === 1 ? null : this.cycleWrittenBy(threadKey, op);
+    });
   }
 
   async handBackCycle(threadKey: string, cycle: number): Promise<boolean> {
     if (cycle <= 0) return false;
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query(
-        `UPDATE thread SET cycle = cycle - 1, updated_at = now()
+    const op = randomUUID();
+    return this.db.retry("replay-safe", async (attempt) => {
+      const result = await this.db.query(
+        `UPDATE thread SET cycle = cycle - 1, cycle_op = $3, updated_at = now()
          WHERE thread_key = $1 AND cycle = $2`,
-        [threadKey, cycle],
-      ),
+        [threadKey, cycle, op],
+      );
+      if (result.rowCount > 0) return true;
+      return attempt > 1 && (await this.cycleWrittenBy(threadKey, op)) !== null;
+    });
+  }
+
+  /** The stored cycle, if the call with id `op` was the last to move it. */
+  private async cycleWrittenBy(threadKey: string, op: string): Promise<number | null> {
+    const stored = await this.db.query<{ cycle: number }>(
+      `SELECT cycle FROM thread WHERE thread_key = $1 AND cycle_op = $2`,
+      [threadKey, op],
     );
-    return result.rowCount > 0;
+    return stored.rows[0]?.cycle ?? null;
   }
 
   async setPhase(threadKey: string, phase: ThreadPhase, guard: PhaseGuard = {}): Promise<boolean> {
