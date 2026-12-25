@@ -82,8 +82,10 @@ export function deriveCommandConsent(
     const state = commandIn(policy, comment.body);
     if (state === null) continue;
     const at = countsFrom(comment, state);
-    // Two of one time: the later one in the list, as the forge orders them.
+    // Two of one time: the later one in the list, as the forge orders them. But times can have
+    // whole seconds only, so an `on` has to be surely later than the `off` it ends.
     if (Date.parse(at) < newest) continue;
+    if (state === "on" && current?.state === "off" && !(Date.parse(at) > newest)) continue;
     const reason = state === "on" ? unsureText(comment, ctx) : null;
     if (reason !== null) {
       doubtful.push({ commentId: comment.id, reason, at: Date.parse(at) });

@@ -76,7 +76,7 @@ A trusted author posts a comment with the `on` tag. A later comment with the `of
 - A tag counts only when it opens a line of prose. A tag mid-sentence, in a `>` quote or inside a fenced code block is not a command.
 - Only comments by trusted authors count. A comment by anyone else is data, whatever it says, and that includes `bot:off`: a person who is not trusted cannot switch someone else's loop off with this tag. (Anyone with permission on the pull request can still stop Hail by other means, such as a hold marker or closing it.)
 - The bot's own comments are never commands.
-- A comment that contains both tags means `off`.
+- A comment that contains both tags means `off`, and so do an `on` and an `off` of the same second.
 - Comments are read as they are now. A trusted person who edits the tag out of a comment withdraws that command.
 - **`on` counts only from a text that is surely a trusted person's.** Everybody with write access can edit or hide somebody else's comment. So the comment must be shown, and either unchanged or last changed by a trusted account, by id. If not, it gives no consent, and the log event `consent.on-refused` says why: `hidden`, `editor-not-trusted` or `editor-unknown`. The remedy is a new comment.
 - **`off` counts from any comment of a trusted author,** also a changed or hidden one. Once Hail has recorded an `off`, only a newer `on` ends it, or a trusted person who edits the tag out. Deleting the comment, or an edit by somebody else, does not (`consent.off-kept` in the log).

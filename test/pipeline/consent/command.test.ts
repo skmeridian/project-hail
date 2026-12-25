@@ -135,6 +135,13 @@ describe("deriveCommandConsent", () => {
     }
   });
 
+  it("lets off win over an on of the same second, in either order", () => {
+    const off = comment("bob", "bot:off");
+    const on = { ...comment("alice", "bot:on"), createdAt: off.createdAt };
+    assert.equal(derive([off, on])?.state, "off");
+    assert.equal(derive([on, off])?.state, "off");
+  });
+
   it("goes back to an older sure on, and says nothing of a doubtful one that a command follows", () => {
     const on = comment("alice", "bot:on");
     const doubtful = { ...comment("bob", "bot:on"), edited: true, lastEditor: mallory };
