@@ -9,7 +9,17 @@ export interface JobDirs {
   readonly home: string;
   readonly tmp: string;
   readonly cache: string;
+  /**
+   * An EMPTY directory git is told to look for hooks in (`core.hooksPath`).
+   * The host creates it; nothing is ever put there.
+   */
+  readonly gitHooks: string;
+  /** An EMPTY file that stands in for the user-level git configuration. */
+  readonly gitConfig: string;
 }
+
+/** The directory, under a run's scratch directory, that holds the git safety files. */
+export const GIT_SAFETY_DIR = "git-safety";
 
 /**
  * The per-job directories under a run's scratch directory. The scratch
@@ -22,7 +32,65 @@ export function jobDirsUnder(scratchDir: string): JobDirs {
     home: path.join(scratchDir, "home"),
     tmp: path.join(scratchDir, "tmp"),
     cache: path.join(scratchDir, "cache"),
+    gitHooks: path.join(scratchDir, GIT_SAFETY_DIR, "hooks"),
+    gitConfig: path.join(scratchDir, GIT_SAFETY_DIR, "gitconfig"),
   };
+}
+
+/**
+ * Whether git commands an agent starts may run the repository's hooks.
+ *
+ * - `off` (the default): hooks are looked for in an empty directory, so none
+ *   runs.
+ * - `repo`: the repository's own hooks run. A hook is a program the pull
+ *   request (or the agent) can write, so this is allowed only for a runner
+ *   whose profile is `sandboxed`.
+ */
+export type AgentGitHooks = "off" | "repo";
+
+/**
+ * The git safety block: the environment that makes every `git` an agent
+ * child starts ignore the ways a checkout can make git run a program.
+ *
+ * Invariants:
+ * - This function is the ONLY source of `GIT_CONFIG_COUNT`, the numbered
+ *   `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_NOSYSTEM` and
+ *   `GIT_CONFIG_GLOBAL` in a child's environment. Those names are forbidden
+ *   to inherited, adapter-set and caller host-set values, and
+ *   {@link buildChildEnv} applies this block last, so nothing can override,
+ *   extend or strip it.
+ * - Configuration given this way outranks the repository's `.git/config`,
+ *   so a planted `core.fsmonitor` (run by `git status` and `git diff`) or
+ *   `core.hooksPath` has no effect, and `protocol.ext.allow=never` refuses
+ *   the `ext::` transport that runs a command as a "remote".
+ * - With hooks `off`, `core.hooksPath` names an empty directory: a real
+ *   one, because the null device has no spelling that works on every host.
+ * - The system and user configuration files are not read: the first is
+ *   switched off and the second is an empty file. `core.sshCommand` and the
+ *   like therefore come from nowhere but the repository, and the variables
+ *   that would set them (`GIT_SSH_COMMAND`…) are forbidden.
+ *
+ * Needs git 2.32 or later; an older git ignores these variables.
+ */
+export function gitSafetyEnv(
+  dirs: Pick<JobDirs, "gitHooks" | "gitConfig">,
+  hooks: AgentGitHooks = "off",
+): Readonly<Record<string, string>> {
+  const settings: [string, string][] = [
+    ["core.fsmonitor", "false"],
+    ["protocol.ext.allow", "never"],
+  ];
+  if (hooks !== "repo") settings.push(["core.hooksPath", dirs.gitHooks]);
+  const env: Record<string, string> = {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: dirs.gitConfig,
+    GIT_CONFIG_COUNT: String(settings.length),
+  };
+  settings.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${String(index)}`] = key;
+    env[`GIT_CONFIG_VALUE_${String(index)}`] = value;
+  });
+  return env;
 }
 
 /** Input of {@link buildChildEnv}. */
@@ -36,6 +104,8 @@ export interface ChildEnvInput {
   readonly dirs: JobDirs;
   /** Values the host itself sets for the child, such as where to write the result. */
   readonly hostSet?: Readonly<Record<string, string>>;
+  /** Whether the repository's git hooks may run. Default `off`. See {@link AgentGitHooks}. */
+  readonly agentGitHooks?: AgentGitHooks;
 }
 
 /** The environment to start a child with, and the names that were refused (names only, never values). */
@@ -143,6 +213,11 @@ const FORBIDDEN_NAMES = new Set(
     "GIT_EXTERNAL_DIFF",
     "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG_COUNT",
+    // Where git reads configuration from. Only the built-in safety block sets these.
+    "GIT_CONFIG",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
     // Hooks that load code into every program of a kind before it starts.
     "NODE_OPTIONS",
     "LD_PRELOAD",
@@ -192,6 +267,9 @@ const CREDENTIAL_NAME =
  *   the few host-made names in `HOST_SET_NAMES`.
  * - An inherited proxy variable loses its user and password; `PATH` keeps
  *   only absolute directories.
+ * - Every child gets the git safety block ({@link gitSafetyEnv}), applied
+ *   last and from that one function only: no plan, host variable, caller
+ *   addition or strip rule can change, extend or remove it.
  */
 export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   const { plan, auth, hostEnv, platform, dirs } = input;
@@ -288,6 +366,15 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   for (const [name, value] of Object.entries(input.hostSet ?? {})) {
     if (forbidden(name) && !HOST_SET_NAMES.has(name)) refused.add(name);
     else put(name, value);
+  }
+
+  // Last, and from one place: the git safety block. Its names are forbidden to everyone above,
+  // so nothing of the kind can be in `out`; the sweep makes that hold even if a rule above changes.
+  for (const [key, { name }] of [...out]) {
+    if (/^GIT_CONFIG(?:_|$)/iu.test(name)) out.delete(key);
+  }
+  for (const [name, value] of Object.entries(gitSafetyEnv(dirs, input.agentGitHooks))) {
+    put(name, value);
   }
 
   const env: Record<string, string> = {};

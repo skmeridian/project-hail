@@ -396,6 +396,9 @@ describe("bitbucket checks, repository and identity", () => {
     assert.equal(host.identity.isSelf(ALICE), false);
     assert.equal(host.identity.isBotAccount({ login: ALICE, isBot: true }), true);
     assert.equal(host.identity.isBotAccount({ login: ALICE }), false);
+    // An account that carries an id is the bot exactly when the id is the bot's.
+    assert.equal(host.identity.isBotAccount({ login: BOT, id: bareUuid(ALICE) }), false);
+    assert.equal(host.identity.isBotAccount({ login: ALICE, id: bareUuid(BOT) }), true);
     assert.deepEqual(await host.identity.rateBudget(), []);
     assert.equal(transport.requests.length, 0);
   });

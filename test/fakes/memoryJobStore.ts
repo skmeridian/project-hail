@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 
 import { mergePayloadKeepingMissing } from "../../src/core/types.js";
+import { inMemoryTransaction } from "./memoryTx.js";
 import type {
   ClaimedJob,
   ClaimOptions,
   EnqueueResult,
   FailOptions,
+  IngestAdmission,
   IngestResult,
   Job,
   JobFilter,
@@ -75,18 +77,26 @@ export class MemoryJobStore implements JobStore {
     }
   }
 
-  ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult> {
+  ingest(
+    delivery: NewDelivery,
+    jobs: readonly NewJob[],
+    admit?: IngestAdmission,
+  ): Promise<IngestResult> {
     // Delivery identity is (forge, delivery id).
     const key = JSON.stringify([delivery.forgeId ?? null, delivery.deliveryId]);
-    if (this.deliveries.has(key)) {
-      return Promise.resolve({ duplicate: true, deliveryId: delivery.deliveryId, jobs: [] });
-    }
-    return this.settle(() => {
-      const results = jobs.map((job) =>
-        this.insert({ ...job, deliveryId: job.deliveryId ?? delivery.deliveryId }),
-      );
-      this.deliveries.add(key);
-      return { duplicate: false, deliveryId: delivery.deliveryId, jobs: results };
+    const duplicate = { duplicate: true, deliveryId: delivery.deliveryId, jobs: [] };
+    // Like the Postgres store: the admission runs first, in the transaction,
+    // and what it wrote is undone when the enqueue fails.
+    return inMemoryTransaction(async (tx) => {
+      if (admit !== undefined && !(await admit(tx))) return duplicate;
+      if (this.deliveries.has(key)) return duplicate;
+      return this.settle(() => {
+        const results = jobs.map((job) =>
+          this.insert({ ...job, deliveryId: job.deliveryId ?? delivery.deliveryId }),
+        );
+        this.deliveries.add(key);
+        return { duplicate: false, deliveryId: delivery.deliveryId, jobs: results };
+      });
     });
   }
 

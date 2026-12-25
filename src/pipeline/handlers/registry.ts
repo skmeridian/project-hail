@@ -3,6 +3,7 @@ import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/type
 
 import type { HandlerDeps } from "./deps.js";
 import { createFixHandler } from "./fix.js";
+import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
@@ -63,7 +64,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),
   "reconcile.repo": notImplemented("reconcile.repo"),
 
-  "run.notice": notImplemented("run.notice"),
+  "run.notice": noticeHandler,
 };
 
 /**

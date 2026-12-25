@@ -46,6 +46,8 @@ export type RoleConfig = DeepReadonly<NonNullable<Settings["roles"]["review"]>>;
 export type SecurityConfig = DeepReadonly<Settings["security"]>;
 /** The checks model of one repository. */
 export type ChecksConfig = DeepReadonly<Settings["checks"]>;
+/** The optional rules of one repository (`rules`), as written: a mode, or a mode with parameters, per rule id. */
+export type RulesConfig = DeepReadonly<Settings["rules"]>;
 /** The merge settings of one repository. */
 export type MergeConfig = DeepReadonly<Settings["merge"]>;
 /** The consent policy as configured; `auto` is settled against the forge's capabilities at startup. */

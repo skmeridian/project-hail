@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { IngestResult, NewDelivery, NewJob } from "../../../src/core/types.js";
+import type { IngestAdmission, IngestResult } from "../../../src/core/types.js";
+import type { NewDelivery, NewJob } from "../../../src/core/types.js";
 import { signGitHubBody } from "../../../src/forge/github/signature.js";
 import { createGitHubWebhookSource } from "../../../src/forge/github/webhook.js";
 import { pollRepo } from "../../../src/pipeline/poll/index.js";
@@ -12,6 +13,7 @@ import type { PollDeps, PollSource } from "../../../src/pipeline/poll/index.js";
 import { createWebhookHandler } from "../../../src/webhook/handler.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { inMemoryTransaction } from "../../fakes/memoryTx.js";
 import { MemoryPollCursorStore } from "../../fakes/pollCursorStore.js";
 import { MemoryProcessedEventStore } from "../../fakes/processedEventStore.js";
 import { DEFAULT_FORGE, at, comment, pull, widgets } from "./support.js";
@@ -27,15 +29,22 @@ class FinishingQueue {
   readonly deliveries = new Set<string>();
   readonly jobs: NewJob[] = [];
 
-  ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult> {
-    const deliveryId = delivery.deliveryId;
-    if (this.deliveries.has(deliveryId)) {
-      return Promise.resolve({ duplicate: true, deliveryId, jobs: [] });
-    }
-    this.deliveries.add(deliveryId);
-    this.jobs.push(...jobs);
-    const results = jobs.map((_, n) => ({ jobId: `${deliveryId}-${String(n)}`, created: true }));
-    return Promise.resolve({ duplicate: false, deliveryId, jobs: results });
+  ingest(
+    delivery: NewDelivery,
+    jobs: readonly NewJob[],
+    admit?: IngestAdmission,
+  ): Promise<IngestResult> {
+    return inMemoryTransaction(async (tx) => {
+      if (admit !== undefined && !(await admit(tx))) {
+        return { duplicate: true, deliveryId: delivery.deliveryId, jobs: [] };
+      }
+      const deliveryId = delivery.deliveryId;
+      if (this.deliveries.has(deliveryId)) return { duplicate: true, deliveryId, jobs: [] };
+      this.deliveries.add(deliveryId);
+      this.jobs.push(...jobs);
+      const results = jobs.map((_, n) => ({ jobId: `${deliveryId}-${String(n)}`, created: true }));
+      return { duplicate: false, deliveryId, jobs: results };
+    });
   }
 
   comments(): NewJob[] {

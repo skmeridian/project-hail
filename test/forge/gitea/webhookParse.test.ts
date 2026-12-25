@@ -108,7 +108,15 @@ describe("gitea webhook normalisation", () => {
       assert.equal(event.payload.commentId, "501");
       assert.equal(event.payload.author, "bob");
       assert.equal(event.payload.body, hostile);
+      assert.equal(event.payload.editVersion, undefined);
     }
+    const version = (times: Record<string, string>): unknown =>
+      parse("issue_comment", { ...body, comment: { ...body.comment, ...times } })?.payload
+        .editVersion;
+    const created = "2026-01-02T00:00:00Z";
+    const updated = "2026-01-02T00:05:00Z";
+    assert.equal(version({ created_at: created, updated_at: updated }), updated);
+    assert.equal(version({ created_at: created }), created);
   });
 
   it("ignores deleted comments and comments on plain issues", () => {
