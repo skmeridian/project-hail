@@ -335,6 +335,7 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (pr.state !== "open") {
     const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
     await standDown(deps, threadKey, "pr-closed");
+    await deps.threads.setClosed(threadKey, true);
     ctx.log.event("route.closed", { state: pr.state });
     const cleanup: NewJob = {
       kind: "run.cleanup-workspace",
@@ -350,5 +351,6 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
     };
     return outcome;
   }
+  await deps.threads.setClosed(threadKeyFor(scope.pr, deps.forges.defaultForgeId), false);
   return routeOpen(deps, ctx, scope, pr);
 };

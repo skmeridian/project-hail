@@ -264,6 +264,16 @@ export class PgThreadStore implements ThreadStoreExt {
     return result.rowCount > 0;
   }
 
+  async setClosed(threadKey: string, closed: boolean): Promise<void> {
+    await this.write(threadKey, (tx) =>
+      tx.query(
+        `UPDATE thread SET closed_at = CASE WHEN $2 THEN now() END, updated_at = now()
+         WHERE thread_key = $1 AND (closed_at IS NOT NULL) <> $2::boolean`,
+        [threadKey, closed],
+      ),
+    );
+  }
+
   /** Compare-and-set on the stored head; a replay after it applied reports true only if the head is still `headSha`. */
   async setHead(
     threadKey: string,

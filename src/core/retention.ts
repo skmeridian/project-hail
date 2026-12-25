@@ -15,7 +15,7 @@ export interface RetentionRule {
   readonly table: string;
   /** The timestamp a row's age is measured from. */
   readonly timeColumn: string;
-  /** Extra SQL condition restricting deletion to final rows. */
+  /** Extra SQL condition restricting deletion to final rows. `$1` is the time before which a row is old. */
   readonly where?: string;
   /** Rows older than this many days are deleted. `null` keeps everything. */
   readonly keepDays: number | null;
@@ -73,6 +73,14 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     { table: "effect", timeColumn: "created_at", keepDays: days.effect },
     // As long as effects: an open pull request must not lose the time it has used.
     { table: "work_log", timeColumn: "ended_at", keepDays: days.effect },
+    // They bound the loop, so they go only once the pull request has been closed that long ($1).
+    {
+      table: "conflict_try",
+      timeColumn: "started_at",
+      where: `EXISTS (SELECT 1 FROM thread t
+                      WHERE t.thread_key = conflict_try.thread_key AND t.closed_at < $1)`,
+      keepDays: days.effect,
+    },
     { table: "runtime_config_audit", timeColumn: "changed_at", keepDays: days.audit },
     {
       table: "resource",

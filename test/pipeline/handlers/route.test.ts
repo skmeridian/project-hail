@@ -399,6 +399,11 @@ describe("router", () => {
     assert.equal(report.job.outcome?.reason, "pr-closed");
     assert.deepEqual(kinds(report.queued), ["run.cleanup-workspace"]);
     assert.equal(await harness.optIns.get(harness.threadKey(pr.ref)), null);
+    assert.deepEqual([...harness.threads.closed], [harness.threadKey(pr.ref)]);
+
+    harness.host.editPr(pr.ref, { state: "open" });
+    await harness.run(harness.jobFor("pr.reopened", pr.ref));
+    assert.deepEqual([...harness.threads.closed], [], "open again, so its counts must stay");
   });
 
   it("ignores an event that names no pull request", async () => {
