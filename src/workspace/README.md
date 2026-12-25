@@ -38,6 +38,7 @@
 | `hostGit.ts`   | `GitHost`: adopting agent commits, base merge, merge prediction, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
 | `policy.ts`    | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                                   |
 | `inspect.ts`   | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                                    |
+| `cleanTree.ts` | `withCleanTree`: the files of one commit in a directory no agent has seen, removed afterwards                                                          |
 | `capture.ts`   | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                                          |
 | `glob.ts`      | Path patterns for policy rules                                                                                                                         |
 | `carry.ts`     | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                                    |

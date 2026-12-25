@@ -1,0 +1,1 @@
+Added: a fix claim is checked by running the operator's own `checks.setup` and `checks.commands` in a clean copy of the claimed commit (`src/cli/compose/claimTests.ts`). A claim is verified only when they pass and a known test summary shows that a test ran. No command composes it yet.

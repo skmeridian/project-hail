@@ -671,6 +671,8 @@ A required check that never reported is missing, and missing is not green. Check
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
 
+**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. It runs `setup` and then every one of `commands` in a clean copy of the claimed commit (files only, without a `.git` directory). A claim counts as verified only when every command succeeds and at least one test was executed. The count is read from the summary of the test runner: node:test, Jest, Vitest, pytest, Cargo, Mocha and `go test -v` are recognised. With no `commands`, or no recognised summary, no claim is verified and no review thread is resolved. The commands run code from the pull request, with the environment an agent gets and without any credential.
+
 ### `security`
 
 Everything here is done by Hail itself with fixed rules; no model is involved. The scan of what Hail is about to push cannot be turned off: a hit means the push is refused and one notice names the file, line and rule, never the value.

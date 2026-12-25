@@ -33,6 +33,8 @@ import type {
   WorkspaceManager,
   WorkspacePolicy,
 } from "../../workspace/types.js";
+import { createClaimTestRunner } from "./claimTests.js";
+import type { ClaimTestOptions } from "./claimTests.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
@@ -45,6 +47,10 @@ export type RunClaimedTest = (claim: {
   readonly workspace: Workspace;
   readonly sha: string;
   readonly test: string | undefined;
+  readonly jobId: string;
+  readonly signal: AbortSignal;
+  /** Called when the run shows progress. */
+  readonly onActivity?: () => void;
 }) => Promise<FixClaimObservation["run"]>;
 
 /** What {@link createCheckoutPorts} joins. */
@@ -200,7 +206,10 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         const provable = shaOnBranch && (test === undefined || testExists === true);
         const run: FixClaimObservation["run"] =
           provable && options.runClaimedTest !== undefined
-            ? await options.runClaimedTest({ workspace, sha, test })
+            ? await options.runClaimedTest({
+                ...{ workspace, sha, test, signal, jobId: request.jobId },
+                ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
+              })
             : { kind: "not-run" };
         return { shaOnBranch, testExists, run };
       },
@@ -254,6 +263,15 @@ export interface ComposeCheckoutsInput {
     readonly cache: CachePolicy;
     readonly policy: WorkspacePolicy;
   };
+  /**
+   * Checks fix claims by running the repository's configured commands; see
+   * `createClaimTestRunner`. Absent: no claim is ever verified.
+   */
+  readonly claimTests?: Pick<
+    ClaimTestOptions,
+    "processHost" | "tracker" | "inspect" | "commandsFor"
+  >;
+  /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;
   /** Replaces the process boundary git runs through. Tests only. */
   readonly exec?: Exec;
@@ -277,6 +295,14 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     ...parts,
     policy: shared?.cache ?? { enabled: false, maxAgeMs: 0, ttlMs: 0 },
   });
+  const { hostname, hostEnv, identity } = input;
+  const runClaimedTest =
+    input.claimTests === undefined
+      ? input.runClaimedTest
+      : createClaimTestRunner({
+          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...input.claimTests,
+        });
   return createCheckoutPorts({
     forges: input.forges,
     workspaces: new GitWorkspaceManager({
@@ -290,6 +316,6 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
         pushPolicy: input.pushPolicyFor(repo),
       }),
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
-    ...(input.runClaimedTest === undefined ? {} : { runClaimedTest: input.runClaimedTest }),
+    ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
   });
 }
