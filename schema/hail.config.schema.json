@@ -1081,6 +1081,7 @@
       "type": "object",
       "properties": {
         "enabled": { "default": true, "type": "boolean" },
+        "distinct_from_reviewer": { "default": "prefer", "$ref": "#/$defs/__schema35" },
         "auto_retry": { "default": 1, "$ref": "#/$defs/__schema12" },
         "verify_checks": { "default": true, "type": "boolean" },
         "protected_paths": { "default": [], "$ref": "#/$defs/__schema56" },

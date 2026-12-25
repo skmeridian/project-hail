@@ -20,7 +20,7 @@ import {
  * now, else the same one. `off`: no rule. The older booleans still read:
  * `true` as `require`, `false` as `off`.
  */
-const distinctFrom = z.union([
+const independence = z.union([
   z.enum(["require", "prefer", "off"]),
   z.boolean().transform((value): "require" | "off" => (value ? "require" : "off")),
 ]);
@@ -126,7 +126,7 @@ export const review = z
     /** When every changed file matches, no model is called and the review passes by rule. */
     skip_paths: globs.default([]),
     /** Whether the reviewer may be the agent that wrote the change under review. */
-    distinct_from_fixer: distinctFrom.prefault("require"),
+    distinct_from_fixer: independence.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
   })
@@ -136,6 +136,8 @@ export const review = z
 export const fix = z
   .strictObject({
     enabled: z.boolean().default(true),
+    /** Whether the fixer may be the agent that raised the findings it answers. */
+    distinct_from_reviewer: independence.prefault("prefer"),
     /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
     auto_retry: count.default(1),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
@@ -198,9 +200,9 @@ export const reviewer = z.discriminatedUnion("type", [
     ...staffing,
     ...requests,
     /** Whether the agent may be one that wrote the commit under review. */
-    distinct_from_fixer: distinctFrom.prefault("require"),
+    distinct_from_fixer: independence.prefault("require"),
     /** Whether the agent may be the one that did the internal review of the same commit. */
-    distinct_from_reviewer: distinctFrom.prefault("prefer"),
+    distinct_from_reviewer: independence.prefault("prefer"),
   }),
 ]);
 

@@ -1,3 +1,4 @@
+import type { Independence } from "../../runners/types.js";
 import type { HandlerContext, NewJob, Outcome, VerdictLog } from "../../core/types.js";
 import type { PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -26,17 +27,14 @@ export interface ExternalReviewSetup {
   readonly agents?: ReadonlyMap<string, ExternalAgentSettings>;
 }
 
-/** Whether an agent may take a seat next to one it should differ from: never, only when no other can run, or freely. */
-export type DistinctRule = "require" | "prefer" | "off";
-
 /** How Hail runs a local agent on behalf of one external reviewer. */
 export interface ExternalAgentSettings {
   /** The agents, their rotation and failover, the prompt and the limits: like any role. */
   readonly role: RoleSettings;
   /** Differ from the agents whose fix is the reviewed commit. */
-  readonly notFixer: DistinctRule;
+  readonly notFixer: Independence;
   /** Differ from the agent that did the internal review of the same commit. */
-  readonly notReviewer: DistinctRule;
+  readonly notReviewer: Independence;
 }
 
 /**

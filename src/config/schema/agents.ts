@@ -87,7 +87,7 @@ export const agent = z.discriminatedUnion("type", [cliAgent, directAgent]);
 export const staffing = {
   /** Agent ids in order of preference; rotation walks this list. */
   agents: z.array(text).min(1),
-  /** Move to the next agent every N rounds. 0: no rotation. */
+  /** Move to the next agent every N rounds. 0: no rotation. Independence between roles wins over it. */
   rotate_every_rounds: count.default(0),
   /** Always use this agent (rotation off). */
   pinned: text.optional(),

@@ -45,6 +45,8 @@ export interface AgentReviewRecord {
   readonly id: string;
   /** The runner (configured runner id) that performed this review. */
   readonly runner: string;
+  /** Whose turn in the rotation it used, when that runner stood in for another. Kept for the host. */
+  readonly turnOf?: string;
   /** Who wrote the head commit under review, as the host established it. */
   readonly author: ReviewedAuthor;
   readonly result:

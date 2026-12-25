@@ -52,7 +52,7 @@ describe("trustedRepoConfigTable", () => {
         runners: ["open-sub"],
         failover: ["open-key"],
       },
-      round: 1,
+      turns: [],
       breakers: [],
       enforcement: enforcementTable(registry, "workspace-write"),
       requiresTrustedRepoConfig: table,
@@ -60,11 +60,13 @@ describe("trustedRepoConfigTable", () => {
     assert.deepEqual(assign({ ...input, repoConfigTrusted: false }), {
       kind: "run",
       runnerId: "open-key",
+      turnOf: "open-key",
       failoverFrom: "open-sub",
     });
     assert.deepEqual(assign({ ...input, repoConfigTrusted: true }), {
       kind: "run",
       runnerId: "open-sub",
+      turnOf: "open-sub",
     });
   });
 });

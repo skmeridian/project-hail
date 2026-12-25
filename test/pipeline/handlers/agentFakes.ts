@@ -341,6 +341,10 @@ export interface AgentFakeOptions {
   readonly advisoryFindings?: "fix" | "post-only";
   /** Default: `require`, as in the configuration. */
   readonly distinctFromFixer?: AgentRepoSettings["distinctFromFixer"];
+  /** Default: `off`, so a test that is not about independence sees the lists as written. */
+  readonly distinctFromReviewer?: FixSettings["distinctFromReviewer"];
+  /** `rotate_every_rounds` of both roles. Default: no rotation. */
+  readonly rotateEveryRounds?: number;
 }
 
 /** The agent-step ports of a handler bundle, with the fakes behind them for seeding and assertions. */
@@ -381,6 +385,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       profile,
       runners: [...(options.roleRunners ?? runners.map((runner) => runner.id))],
       failover: [...(options.failover ?? [])],
+      rotateEveryRounds: options.rotateEveryRounds ?? 0,
       ...(options.minEnforcement === undefined ? {} : { minEnforcement: options.minEnforcement }),
     },
     template,
@@ -408,6 +413,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     },
     fixSettings: {
       fix: role("fix", "workspace-write", FIXER_TEMPLATE),
+      distinctFromReviewer: options.distinctFromReviewer ?? "off",
       scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",

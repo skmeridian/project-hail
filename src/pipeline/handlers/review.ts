@@ -5,6 +5,7 @@
  * the posted result into a verdict bound to the commit the run started on.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { barsFor } from "../../runners/independence.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
 import { reviewUnusableNotice } from "../notices.js";
@@ -37,6 +38,7 @@ import {
   stopWith,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { reviewTurns, turnDetail } from "./turns.js";
 
 /** The step name under which unusable review results are counted per head. */
 export const REVIEW_STEP = "review";
@@ -173,10 +175,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       role: settings.review.assignment.role,
       profile: "read-only",
       settings: settings.review,
-      round: internal.length + 1,
+      turns: reviewTurns(internal),
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
-      exclude: authors,
-      excludeIsPreference: settings.distinctFromFixer === "prefer",
+      bars: barsFor("review.distinct_from_fixer", settings.distinctFromFixer, authors),
       now: clock.now(),
       log,
     };
@@ -244,7 +245,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       source: INTERNAL_SOURCE,
       verdict: decision.verdict,
       cycle: internal.length + 1,
-      detail: verdictDetail(summary, findings, advisory),
+      detail: { ...verdictDetail(summary, findings, advisory), ...turnDetail(ran.ticket) },
       runner: ran.ticket.runner.id,
       promptVersion: rendered.version,
       specLines: [...instructions.specLines],

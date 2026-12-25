@@ -8,9 +8,10 @@ import { RunnersPausedError } from "../../core/types.js";
 import type { Handler, JsonObject } from "../../core/types.js";
 import type { AgentReviewLauncher } from "../../reviewers/agent.js";
 import type { ReviewedAuthor } from "../../reviewers/types.js";
+import { barsFor } from "../../runners/independence.js";
 import { decideVerdict } from "../verdict.js";
 import { openTicket } from "./agentTurn.js";
-import type { TicketRefusal, TurnInput } from "./agentTurn.js";
+import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
 import { ignore, isOutcome } from "./common.js";
 import { AGENT_REVIEW_EFFECT, readAgentReview, recordAgentReview } from "./externalAgentRecord.js";
 import type { AgentReviewKey, StoredAgentReview } from "./externalAgentRecord.js";
@@ -24,8 +25,9 @@ import { renderReviewPrompt } from "./reviewPrompt.js";
 import { runReview } from "./reviewRun.js";
 import { internalAt, ownershipLost } from "./shared.js";
 import { openStage } from "./stageKit.js";
-import type { DistinctRule, ExternalAgentSettings, StageDeps, StageOutcome } from "./stageKit.js";
+import type { StageDeps, StageOutcome } from "./stageKit.js";
 import { firstStage, stepJob } from "./stages.js";
+import { reviewTurns, turnDetail } from "./turns.js";
 
 /** Log event of a job this handler ended without acting. */
 const EVENT = "external-agent.skipped";
@@ -44,27 +46,6 @@ function requestIn(payload: JsonObject): (AgentReviewKey & { readonly headSha: s
   if (typeof headSha !== "string" || typeof reviewer !== "string") return null;
   if (typeof attempt !== "number" || !Number.isInteger(attempt) || attempt < 1) return null;
   return { headSha, reviewerId: reviewer, attempt };
-}
-
-/**
- * Which agents may not review, strictest first. The first list holds every
- * agent the reviewer should differ from; the second, tried only when the
- * first leaves nobody who can run, holds those it must differ from. Pure.
- */
-export function barredTiers(
-  settings: Pick<ExternalAgentSettings, "notFixer" | "notReviewer">,
-  authors: readonly string[],
-  reviewers: readonly string[],
-): readonly (readonly string[])[] {
-  const under = (...rules: DistinctRule[]): string[] => [
-    ...new Set([
-      ...(rules.includes(settings.notFixer) ? authors : []),
-      ...(rules.includes(settings.notReviewer) ? reviewers : []),
-    ]),
-  ];
-  const strict = under("require", "prefer");
-  const required = under("require");
-  return strict.length === required.length ? [strict] : [strict, required];
 }
 
 /** Stored when the author is not known and the reviewer has to differ from it. */
@@ -101,46 +82,32 @@ const declined = (reason: string, retryable: boolean): StoredAgentReview["outcom
 function refused(refusal: TicketRefusal): StoredAgentReview["outcome"] {
   return refusal.kind === "budget"
     ? declined("a budget would be exceeded, so the review was not run", true)
-    : { kind: "unavailable", reason: "no agent that may do this review is configured" };
+    : { kind: "unavailable", reason: refusal.reason };
 }
 
 type Ran = Exclude<Awaited<ReturnType<typeof runReview>>, TicketRefusal>;
 
 /**
- * Runs the review with the strictest list of barred agents that leaves
- * somebody to run it.
+ * Opens a ticket and runs the review.
  *
- * Invariant: an agent that must not review never does, on failover and repair
- * included. Agents that are all paused (a usage limit) are a result, not a
+ * Invariant: agents that are all paused (a usage limit) are a result, not a
  * wait: no review happened, and the chain decides what that means. Asking
  * again is allowed (it costs nothing while they are paused), so a person's
  * `retry` works once the limit has passed.
  */
-async function runDistinct(
+async function runOnce(
   deps: AgentStepDeps,
-  turn: Omit<TurnInput, "exclude">,
-  tiers: readonly (readonly string[])[],
-  run: (
-    input: TurnInput,
-    ticket: Exclude<Awaited<ReturnType<typeof openTicket>>, TicketRefusal>,
-  ) => Promise<Ran | TicketRefusal>,
+  turn: TurnInput,
+  run: (ticket: Ticket) => Promise<Ran | TicketRefusal>,
 ): Promise<Ran | StoredAgentReview["outcome"]> {
-  let last: StoredAgentReview["outcome"] = declined("no agent could run", false);
-  for (const [index, exclude] of tiers.entries()) {
-    if (index > 0) turn.log.event("external-agent.not-distinct", { role: turn.role });
-    const input: TurnInput = { ...turn, exclude };
-    try {
-      const ticket = await openTicket(deps, input);
-      const ran = "kind" in ticket ? ticket : await run(input, ticket);
-      if (!("kind" in ran)) return ran;
-      last = refused(ran);
-      if (ran.kind === "budget") return last;
-    } catch (error) {
-      if (!(error instanceof RunnersPausedError)) throw error;
-      last = declined("every agent for this review is at a usage limit or paused", true);
-    }
+  try {
+    const ticket = await openTicket(deps, turn);
+    const ran = "kind" in ticket ? ticket : await run(ticket);
+    return "kind" in ran ? refused(ran) : ran;
+  } catch (error) {
+    if (!(error instanceof RunnersPausedError)) throw error;
+    return declined("every agent for this review is at a usage limit or paused", true);
   }
-  return last;
 }
 
 /**
@@ -224,17 +191,20 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         role: settings.role.assignment.role,
         profile: "read-only",
         settings: settings.role,
-        round: history.filter((row) => row.source === request.reviewerId).length + 1,
+        turns: reviewTurns(history.filter((row) => row.source === request.reviewerId)),
+        bars: [
+          ...barsFor("reviewers.distinct_from_fixer", settings.notFixer, authors),
+          ...barsFor("reviewers.distinct_from_reviewer", settings.notReviewer, reviewers),
+        ],
         repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
         now: clock.now(),
         log,
       };
-      const tiers = barredTiers(settings, authors, reviewers);
       const ran =
         unproven && settings.notFixer === "require"
           ? AUTHOR_UNKNOWN
-          : await runDistinct(agents, turn, tiers, (input, ticket) =>
-              runReview(agents, ctx, input, ticket, { pull, prompt: rendered.text, nonce }),
+          : await runOnce(agents, turn, (ticket) =>
+              runReview(agents, ctx, turn, ticket, { pull, prompt: rendered.text, nonce }),
             );
       // A review binds to a commit: the head is read again before the result may count.
       const fresh = await host.prs.get(pr);
@@ -260,7 +230,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
           outcome: unusable
             ? declined("the agent's run gave no usable review", true)
             : { kind: decision.verdict === "pass" ? "approved" : "changes" },
-          ...{ at, runner, author },
+          ...{ at, runner, author, ...turnDetail(ran.ticket) },
           summary: !unusable && ran.parsed.ok ? ran.parsed.value.summary : "",
           findings: unusable ? [] : [...decision.blocking, ...decision.minor],
         };

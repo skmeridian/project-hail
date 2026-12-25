@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
-import {
-  barredTiers,
-  RECORDED_REQUEST_LAUNCHER,
-} from "../../../src/pipeline/handlers/externalAgent.js";
+import { RECORDED_REQUEST_LAUNCHER } from "../../../src/pipeline/handlers/externalAgent.js";
 import {
   AGENT_REVIEW_EFFECT,
   agentReviewReader,
@@ -42,6 +39,7 @@ interface Options {
   readonly runners?: readonly string[];
   readonly stage?: "required" | "advisory";
   readonly maxSummons?: number;
+  readonly rotateEveryRounds?: number;
   /** Whether there is evidence that a person pushed the head. Default true. */
   readonly person?: boolean;
   readonly rules?: Partial<Pick<ExternalAgentSettings, "notFixer" | "notReviewer">>;
@@ -63,7 +61,14 @@ function scene(options: Options = {}) {
   const role = h.agent.settings?.review;
   assert.ok(role !== undefined);
   const settings: ExternalAgentSettings = {
-    role: { ...role, assignment: { ...role.assignment, role: "external" } },
+    role: {
+      ...role,
+      assignment: {
+        ...role.assignment,
+        role: "external",
+        rotateEveryRounds: options.rotateEveryRounds ?? 0,
+      },
+    },
     notFixer: options.rules?.notFixer ?? "require",
     notReviewer: options.rules?.notReviewer ?? "prefer",
   };
@@ -226,7 +231,9 @@ describe("run.external-agent handler", () => {
     await alone.wroteHead("alpha");
     assert.equal((await alone.ask()).job.outcome?.reason, "external-agent-unavailable");
     assert.deepEqual(alone.ranOn(), []);
-    assert.equal((await alone.external()).job.outcome?.reason, "external-stalled");
+    const ended = await alone.external();
+    assert.equal(ended.job.outcome?.reason, "external-stalled");
+    assert.match(s.notice(ended), /wrote the change under review/u);
   });
 
   it("a head whose author is not known is not taken for a person's", async () => {
@@ -273,17 +280,39 @@ describe("run.external-agent handler", () => {
     const two = scene();
     await judgedBy(two);
     assert.deepEqual(two.ranOn(), ["beta"]);
-    assert.ok(!two.h.events().includes("external-agent.not-distinct"));
+    assert.ok(!two.h.events().includes("assignment.same-agent"));
 
     const one = scene({ runners: ["alpha"] });
     await judgedBy(one);
     assert.deepEqual(one.ranOn(), ["alpha"]);
-    assert.ok(one.h.events().includes("external-agent.not-distinct"));
+    assert.ok(one.h.events().includes("assignment.same-agent"));
 
     const strict = scene({ runners: ["alpha"], rules: { notReviewer: "require" } });
     await judgedBy(strict);
     assert.deepEqual(strict.ranOn(), []);
     assert.equal((await strict.external()).job.outcome?.reason, "external-stalled");
+  });
+
+  it("agents take turns by round, and a stand-in uses the turn of the agent it replaces", async () => {
+    const s = scene({ rotateEveryRounds: 1 });
+    const round = async (at: ReturnType<typeof scene>, ...steps: ScriptedStep[]): Promise<void> => {
+      at.h.agent.agents.script(...steps);
+      await at.ask();
+      await at.external();
+    };
+    await round(s, reviewed("changes"));
+    s.h.host.pushHead(s.pr.ref, "d".repeat(40));
+    await round(s, reviewed("changes"));
+    const rows = await s.h.verdicts.history(s.key);
+    assert.deepEqual(
+      rows.map((row) => row.runner),
+      ["alpha", "beta"],
+    );
+    const stand = scene({ rotateEveryRounds: 1 });
+    await round(stand, fails("usage-exhausted"), reviewed("pass"));
+    const row = (await stand.h.verdicts.history(stand.key))[0];
+    assert.equal(row?.runner, "beta");
+    assert.equal(row.detail["turnOf"], "alpha");
   });
 
   it("discards the review when the head moved during the run, or before it", async () => {
@@ -347,15 +376,5 @@ describe("run.external-agent handler", () => {
     s.h.stages = { internal: "required", external: "off" };
     assert.equal((await s.agentRun()).job.outcome?.reason, "stage-off");
     assert.equal(s.h.agent.agents.calls.length, 0);
-  });
-});
-
-describe("barredTiers", () => {
-  it("drops the preferences, never the requirements", () => {
-    const tiers = (notFixer: "require" | "prefer" | "off", notReviewer: "require" | "prefer") =>
-      barredTiers({ notFixer, notReviewer }, ["a"], ["b"]);
-    assert.deepEqual(tiers("require", "prefer"), [["a", "b"], ["a"]]);
-    assert.deepEqual(tiers("require", "require"), [["a", "b"]]);
-    assert.deepEqual(tiers("off", "prefer"), [["b"], []]);
   });
 });

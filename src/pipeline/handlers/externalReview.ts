@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { Handler, JsonObject, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
-import type { FindingRef } from "../../reviewers/types.js";
+import type { AgentReviewRecord, FindingRef } from "../../reviewers/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { buildNotice, roundBrakeNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
@@ -75,6 +75,7 @@ async function recordVerdicts(
   threadKey: string,
   head: string,
   members: readonly MemberState[],
+  agentReviews: readonly AgentReviewRecord[] = [],
 ): Promise<void> {
   const known = await deps.verdicts.atHead(threadKey, head);
   for (const { id, verdict } of members) {
@@ -82,10 +83,13 @@ async function recordVerdicts(
     if ((verdict.kind !== "approved" && verdict.kind !== "changes") || verdict.at !== head)
       continue;
     const outcome = verdict.kind === "approved" ? "pass" : "changes";
+    const newest = agentReviews.findLast((one) => one.reviewerId === id && one.head === head);
+    const turn: JsonObject = newest?.turnOf === undefined ? {} : { turnOf: newest.turnOf };
     const detail: JsonObject =
       verdict.kind === "approved"
-        ? { evidenceId: verdict.evidenceId, binding: verdict.binding }
+        ? { evidenceId: verdict.evidenceId, binding: verdict.binding, ...turn }
         : {
+            ...turn,
             // Only an agent reviewer's verdict names its independence record.
             findings: verdict.findings.map((finding) =>
               findingDetail(finding, verdict.independence !== undefined),
@@ -225,12 +229,12 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     if (asks) {
       const limited = await govern("external");
       if (limited !== null) {
-        await recordVerdicts(deps, target, threadKey, head, reading.members);
+        await recordVerdicts(deps, target, threadKey, head, reading.members, activity.agentReviews);
         return limited;
       }
       reading = await readChain({ ...chain, ctx });
     }
-    await recordVerdicts(deps, target, threadKey, head, reading.members);
+    await recordVerdicts(deps, target, threadKey, head, reading.members, activity.agentReviews);
     const { verdict } = reading;
     ctx.log.event("external.verdict", {
       head,

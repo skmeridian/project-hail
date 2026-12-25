@@ -36,6 +36,8 @@ export interface StoredAgentReview {
   /** The agent that reviewed; empty when none ran. */
   readonly runner: string;
   readonly author: ReviewedAuthor;
+  /** Whose turn in the rotation it used, when the agent stood in for another. */
+  readonly turnOf?: string;
   readonly summary: string;
   /** Blocking and minor findings. Untrusted text. */
   readonly findings: readonly Finding[];
@@ -81,6 +83,7 @@ export async function recordAgentReview(
   const detail: JsonObject = {
     ...verdictDetail(review.summary, review.findings, false),
     ...{ at, runner, author: { ...author }, result: outcome.kind },
+    ...(review.turnOf === undefined ? {} : { turnOf: review.turnOf }),
     ...("reason" in outcome ? { reason: outcome.reason } : {}),
     ...(outcome.kind === "declined" ? { retryable: outcome.retryable } : {}),
   };
@@ -113,6 +116,7 @@ function parseRow(row: EffectRecord | null): StoredAgentReview | null {
     at: typeof at === "string" ? at : row.updatedAt.toISOString(),
     runner: typeof runner === "string" ? runner : "",
     author: authorIn(author),
+    ...(typeof detail["turnOf"] === "string" ? { turnOf: detail["turnOf"] } : {}),
     summary: storedSummary({ detail }),
     findings,
   };
@@ -169,6 +173,7 @@ export function agentReviewReader(deps: () => StageDeps): NonNullable<StageDeps[
         records.push({
           ...{ reviewerId, head, at, runner, author },
           id: `${reviewerId}:${String(attempt)}`,
+          ...(review.turnOf === undefined ? {} : { turnOf: review.turnOf }),
           result:
             outcome.kind === "changes"
               ? {

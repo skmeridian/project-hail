@@ -6,6 +6,7 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { barsFor } from "../../runners/independence.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -40,6 +41,7 @@ import {
   withoutConsent,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { fixTurns, recordFixTurn, reviewersAt } from "./turns.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
@@ -63,6 +65,9 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   head, from the internal review and the external reviewers
  *   (`readFixWork`). None, or only size findings: no model call. A size
  *   finding is never handed to the fixer.
+ * - With `distinctFromReviewer: require`, no agent answers findings it raised,
+ *   on failover and repair turns included; with `prefer` it does so only when
+ *   no other agent can run now.
  * - Hail never pushes to a fork, and the round governor is asked before
  *   every round.
  * - The agent never pushes. The host commits leftovers, scans the diff for
@@ -227,6 +232,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       settings: fix.fix,
       nonce,
     });
+    const round = Object.values(fixRuns).reduce((sum, runs) => sum + runs, 1);
+    const apart = fix.distinctFromReviewer;
+    const raisedBy = apart === "off" ? [] : reviewersAt(history, headSha);
     const turn: TurnInput = {
       jobId: job.id,
       threadKey,
@@ -234,7 +242,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       role: fix.fix.assignment.role,
       profile: "workspace-write",
       settings: fix.fix,
-      round: Object.values(fixRuns).reduce((sum, runs) => sum + runs, 1),
+      turns: await fixTurns(deps, scope, threadKey, fix.fix.assignment, round),
+      bars: barsFor("fix.distinct_from_reviewer", apart, raisedBy),
       repoConfigTrusted: consent.authorTrusted,
       now: clock.now(),
       log,
@@ -301,6 +310,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         }
       }
       if (first.result.ok) {
+        await recordFixTurn(deps, scope, threadKey, fix.fix.assignment, round, first.ticket);
         // Before anything is judged: an answer that is refused later has cost its tokens all the same.
         await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
       }
