@@ -736,7 +736,14 @@ A required check that never reported is missing, and missing is not green. Check
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
 
-**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven` and the finding stays open for a person.
+**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven`.
+
+**What an `unproven` claim means for the merge.**
+
+- **A finding of Hail's own review** needs no person. That review is one comment and opens no review thread, so nothing is left to resolve. After the fix Hail reviews the new commit, and that review decides: when it passes, the finding no longer blocks. This is the normal case when `claim_tests` is empty. What you lose is the evidence of a test: the fix rests on the review alone.
+- **A review thread of a person or an external reviewer** stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
+
+`hail config check` prints a note for every repository with a fixer and no `claim_tests`. [`examples/full.yaml`](../examples/full.yaml) shows the setting in a whole configuration.
 
 ```yaml
 checks:
@@ -791,13 +798,15 @@ Allowances come from this file only. A pull request cannot allow-list itself.
 
 A vulnerability source has a `type`:
 
-| `type`              | Keys                                                           | Meaning                                                                          |
-| ------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `forge-alerts`      | none                                                           | The forge's own dependency alerts, where it has them.                            |
-| `dependency-review` | none                                                           | The forge's dependency review of the pull request.                               |
-| `command`           | `name`, `run`, `format` or `mapping`, `timeout` (default `5m`) | An audit command run by Hail. Exactly one of `format` and `mapping` is required. |
+| `type`              | Keys                                                                                          | Meaning                                                                          |
+| ------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `forge-alerts`      | none                                                                                          | The forge's own dependency alerts, where it has them.                            |
+| `dependency-review` | none                                                                                          | The forge's dependency review of the pull request.                               |
+| `command`           | `name`, `run`, `format` or `mapping`, `timeout` (default `5m`), `config_files` (default `[]`) | An audit command run by Hail. Exactly one of `format` and `mapping` is required. |
 
 `format` names an output Hail can read directly: `pnpm-audit`, `npm-audit`, `pip-audit`, `cargo-audit` or `osv-scanner`. For any other tool that prints JSON, `mapping` gives dotted paths into the output: `items` (the list of findings), and within one finding `id`, `severity` and optionally `package`.
+
+The first element of `run` is a program name or an absolute path. A relative path would name a file of the pull request and is refused. `config_files` lists globs of files in the repository that configure the tool, such as its ignore list: Hail takes them from the base branch, so a pull request cannot change them. The files of common package managers are treated this way without being listed.
 
 Each entry of `risky_changes`:
 

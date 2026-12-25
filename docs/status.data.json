@@ -962,7 +962,7 @@
             "test/cli/compose/gateStep.test.ts",
             "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it with a stand-in loop governor. **It passes no pull request yet:** no secret or vulnerability scan is composed, so it waits for both and then ends in one notice. The merge step would refuse as well, because the global stop for merges has no source. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub's branch protection requires are not read; only the configured ones count. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
+          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it with a stand-in loop governor. **It passes no pull request yet:** no secret or vulnerability scan is composed, so it waits for both and then ends in one notice. The merge step reads the operator's stop (`hail kill-switch`); that is tested over Postgres, not yet through a whole run. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub's branch protection requires are not read; only the configured ones count. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
           "covers": ["job:run.merge"]
         },
         {
@@ -1196,7 +1196,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/security/vuln.test.ts", "test/security/fromConfig.test.ts"],
-          "limits": "The command runner in tests is a fake; no real audit command is started by Hail."
+          "limits": "Started as a real process with an invented tool in tests."
         },
         {
           "item": "Remembered scan results (bound to head, base and settings; maximum age)",
@@ -1204,7 +1204,19 @@
           "wired": "no",
           "date": "2026-12-25",
           "evidence": ["test/core/scanResultsPg.dbtest.ts", "test/security/outcome.test.ts"],
-          "limits": "Nothing writes or reads a result yet."
+          "limits": "Only `composeScans` uses it, and no command calls that yet."
+        },
+        {
+          "item": "Scanning a pull request head (`composeScans`: every commit for secrets, head and branch point for vulnerabilities)",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": [
+            "test/cli/compose/scans.test.ts",
+            "test/cli/compose/headScans.test.ts",
+            "test/workspace/scanTrees.test.ts"
+          ],
+          "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. No head on a real code host was scanned."
         },
         {
           "item": "Forge-backed vulnerability sources (`forge-alerts`, `dependency-review`)",
