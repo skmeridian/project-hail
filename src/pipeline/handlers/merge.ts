@@ -1,5 +1,5 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
-import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { KILL_SWITCH_REASON, KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import type { Handler, HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { planMerge } from "../merge/plan.js";
@@ -395,7 +395,9 @@ async function refused(
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") {
-    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });
+    // Out of tries, the notice names the switch that could not be read.
+    const spent = predicate === KILL_SWITCH_REASON ? { spentReason: KILL_SWITCH_UNREAD } : {};
+    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason }, spent);
   }
   if (byGate) return replan(run, run.head, reason, RECHECK_MS);
   const said = noticeOf(

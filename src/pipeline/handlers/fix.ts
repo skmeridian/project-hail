@@ -34,6 +34,7 @@ import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
 import {
   enterStep,
+  fixLiveNotice,
   governRound,
   heldStop,
   internalAt,
@@ -102,6 +103,8 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - Work is preserved when a run ends without a push, except work the host
  *   refused for a secret or found in a tampered workspace.
  * - Every stop returns exactly one notice job.
+ * - Where this version may not run a fixer, the step stops with a notice of
+ *   its own before any agent, checkout or push.
  */
 export function createFixHandler(kit: HandlerDeps): StepHandler {
   const deps = agentStepDeps(kit);
@@ -111,7 +114,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("scope" in entry)) return entry;
     const { scope, threadKey, settings, consent } = entry;
     const { host, pr } = scope;
-    const fix = deps.fixSettingsFor(scope.repo);
     const pull = await readPr(scope);
     if (pull?.state !== "open") {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
@@ -119,6 +121,11 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const scoped: Scene = { ctx, scope, threadKey, settings };
     const unpushed = unpushedCommitOf(scoped, pull);
     if (typeof unpushed === "object" && unpushed !== null) return unpushed;
+    if (deps.fixUnsupported(scope.repo)) {
+      const notice = fixLiveNotice({ threadKey, head: pull.headSha });
+      return stopWith(notice, "the fixer may not run here yet; nothing was run");
+    }
+    const fix = deps.fixSettingsFor(scope.repo);
     if (unpushed !== null) return runShadowFix(deps, scoped, entry, pull, unpushed, fix);
     const headSha = pull.headSha;
     const at = { threadKey, head: headSha, retryTag: scope.settings.tags.retry };

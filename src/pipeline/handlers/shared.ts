@@ -81,6 +81,22 @@ export function stopNotice(
   });
 }
 
+/** Reason of the stop at a fix step that this version may run in shadow mode only. */
+const FIX_LIVE_UNSUPPORTED = "fix-live-unsupported";
+
+/** The stop of a fix step in a repository where Hail may write. */
+export function fixLiveNotice(at: { readonly threadKey: string; readonly head: string }): Notice {
+  return buildNotice({
+    ...{ kind: "config-invalid", ...at, reason: FIX_LIVE_UNSUPPORTED },
+    what: "The findings were not fixed.",
+    why: "This version of Hail runs its fixer in shadow mode only, and this repository is live.",
+    actions: [
+      "Fix the open findings yourself and push.",
+      "Or ask an operator to set the repository to shadow mode, or to configure it without a fixer.",
+    ],
+  });
+}
+
 /**
  * The outcome for absent consent. Fail closed: nothing is posted, pushed or
  * queued. (An unreadable consent never gets here: `readConsentOrRetry`

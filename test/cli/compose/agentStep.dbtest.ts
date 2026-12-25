@@ -429,6 +429,9 @@ describe("composeAgentStep", () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
+    assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
+    const shadow = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    assert.equal(shadow.fixUnsupported(w.pr.repo), false);
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
@@ -436,6 +439,7 @@ describe("composeAgentStep", () => {
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
+    assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");
     assert.equal(live.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
   });
 });

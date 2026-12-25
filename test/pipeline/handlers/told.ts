@@ -16,7 +16,7 @@ const WITHOUT_WORDS: readonly unknown[] = ["job-failed", "wait-expired", ...INFO
 export function assertTold(payload: Job["payload"]): void {
   const { notice, reason, what, actions } = payload;
   if (WITHOUT_WORDS.includes(notice)) return;
-  const stop = `the notice job ${String(notice)}/${String(reason)}`;
+  const stop = `the notice job ${JSON.stringify([notice, reason])}`;
   assert.ok(typeof what === "string" && what !== "", `${stop} does not say what stopped`);
   assert.ok(Array.isArray(actions) && actions.length > 0, `${stop} lost what a person can do`);
   if (notice !== "limit-reached" && notice !== "limit-parked") return;

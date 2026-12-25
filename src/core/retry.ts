@@ -1,5 +1,5 @@
 import { redact } from "../util/redact.js";
-import { classifyError } from "./types.js";
+import { classifyError, TransientError } from "./types.js";
 import type { Outcome } from "./types.js";
 
 /**
@@ -220,7 +220,7 @@ export function decideAfterError(
         policy,
         error,
         backoffSeconds(input.attempt, policy),
-        "retries-exhausted",
+        (err instanceof TransientError ? err.spentReason : undefined) ?? "retries-exhausted",
       );
 
     case "rate-limited":

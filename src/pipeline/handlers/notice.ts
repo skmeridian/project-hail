@@ -1,3 +1,4 @@
+import { KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import { LeaseLostError, TransientError } from "../../core/types.js";
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
@@ -56,13 +57,18 @@ const MAX_ACTIONS = 20;
 function ownActions(payload: JsonObject): readonly string[] {
   const { actions } = payload;
   if (!Array.isArray(actions)) return [];
-  return actions
-    .filter((action) => typeof action === "string" && action.trim() !== "")
+  const listed: readonly unknown[] = actions;
+  return listed
+    .filter((action): action is string => typeof action === "string" && action.trim() !== "")
     .slice(0, MAX_ACTIONS);
 }
 
+const SWITCH_UNREAD =
+  "Hail could not read whether an operator stopped all merging, so it did not merge. It tried several times. The answer is in Hail's own database: an operator can check it with `hail kill-switch status`.";
+
 /** Why a failed job stopped: its stored outcome, read from the job row, never from the notice job's payload. */
 async function failureDetail(deps: HandlerDeps, payload: JsonObject): Promise<string> {
+  if (payload["reason"] === KILL_SWITCH_UNREAD) return SWITCH_UNREAD;
   const kind = text(payload, "failedKind") ?? "a step";
   const id = text(payload, "failedJobId");
   const failed = id === null ? null : await deps.jobs.get(id);
