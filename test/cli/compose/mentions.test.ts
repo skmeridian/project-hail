@@ -25,7 +25,7 @@ it("hands each repository's own mentions to the handlers", () => {
     clock: deps.clock,
     log: { event: () => undefined, child: () => assert.fail("not used") },
     metrics: deps.metrics,
-    loopGovernor: deps.loopGovernor,
+    loopGovernor: (state) => deps.loopGovernor(state),
     agentStep: deps.agentStep,
   });
   const of = (slug: string) => composed.settingsFor({ forgeId: "main", slug })?.mentions;
