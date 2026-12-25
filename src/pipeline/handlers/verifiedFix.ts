@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { HandlerContext } from "../../core/types.js";
 import { classifyError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
+import type { VerifiedFixInput } from "../gate/inputs.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { markDone, standingRow } from "./effect.js";
@@ -50,8 +51,9 @@ export function recordVerifiedFix(
 }
 
 /**
- * Whether the host verified the fix that a reply on a review thread names,
- * and the head of `pull` still contains it.
+ * Whether the host verified the fix that a reply on a review thread names:
+ * on the head of `pull` (`measured`), or on another one while this head has
+ * the commit in its history (`contained`). Null when neither holds.
  *
  * Invariants:
  * - Only the host's own record counts, for this thread and this commit. A
@@ -60,6 +62,8 @@ export function recordVerifiedFix(
  *   head's history, in a checkout of the host's own that is released again.
  *   Where that cannot be looked up, as on a worker without a workspace, the
  *   fix is not verified.
+ * - `contained` does not say that the fix is still in effect: a later commit
+ *   may undo it. The look-up is made only when the caller can use the answer.
  * - A read that may work next time throws, so the job is tried again.
  */
 export async function isFixVerified(
@@ -68,27 +72,30 @@ export async function isFixVerified(
   scope: Scope,
   pull: PullRequest,
   fix: { readonly thread: string; readonly sha: string },
-): Promise<boolean> {
+  laterHeads: boolean,
+): Promise<VerifiedFixInput["at"] | null> {
   const { threadKey, id: jobId } = ctx.job;
   const row = await standingRow(deps, scope, keyOf(threadKey, fix.thread, fix.sha));
   const read = recorded.safeParse(row?.detail);
-  if (row?.state !== "confirmed" || !read.success) return false;
+  if (row?.state !== "confirmed" || !read.success) return null;
   const { commit, head } = read.data;
-  if (commit !== fix.sha.toLowerCase()) return false;
+  if (commit !== fix.sha.toLowerCase()) return null;
   const { headSha } = pull;
-  if (headSha === head || headSha.toLowerCase() === commit) return true;
+  if (headSha === head) return "measured";
+  if (!laterHeads) return null;
+  if (headSha.toLowerCase() === commit) return "contained";
   try {
     const checkout = await deps.agentStep.checkouts.acquire({
       ...{ pull, headSha, threadKey, jobId, profile: "read-only", signal: ctx.signal },
     });
     try {
-      return await checkout.contains(commit);
+      return (await checkout.contains(commit)) ? "contained" : null;
     } finally {
       await checkout.release();
     }
   } catch (error) {
     ctx.signal.throwIfAborted();
     if (classifyError(error).retryClass !== "fatal") throw error;
-    return false;
+    return null;
   }
 }

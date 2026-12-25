@@ -345,8 +345,11 @@ describe("run.merge handler: the gate", () => {
   });
 
   /** A pull request with a resolved thread that the bot answered with a fix in an earlier commit. */
-  const answered = (over: { readonly commit?: string; readonly test?: number } = {}) => {
-    const s = scene();
+  const answered = (
+    over: { readonly commit?: string; readonly test?: number } = {},
+    reviewed = false,
+  ) => {
+    const s = scene(reviewed ? internalRequired : undefined);
     const commit = "c".repeat(40);
     const thread = s.h.host.addThread(s.pr.ref, {
       resolved: true,
@@ -359,6 +362,12 @@ describe("run.merge handler: the gate", () => {
         ...{ commit, test: "test/a.test.ts", head, ...over },
       });
     const reason = async () => {
+      if (reviewed) {
+        await s.h.verdicts.record({
+          ...{ threadKey: s.key, headSha: s.pr.headSha, source: "internal" },
+          ...{ verdict: "pass", cycle: 1, detail: {} },
+        });
+      }
       const { job, queued } = await s.run();
       return notices(queued)[0]?.payload["reason"] ?? job.outcome?.reason;
     };
@@ -383,26 +392,32 @@ describe("run.merge handler: the gate", () => {
     assert.equal(good.checkouts.acquired.length, 0, "measured at this head, nothing to look up");
   });
 
-  it("a verified fix holds at a later head only while that head contains the commit", async () => {
-    const kept = answered();
+  it("a verified fix holds at a later head only while that head is reviewed and contains the commit", async () => {
+    const kept = answered({}, true);
     await kept.record("d".repeat(40));
     kept.checkouts.history = [kept.commit];
     assert.equal(await kept.reason(), "gate-pass");
     assert.ok(kept.checkouts.acquired.every(({ headSha }) => headSha === kept.s.pr.headSha));
     assert.equal(kept.checkouts.released, kept.checkouts.acquired.length);
 
-    const gone = answered();
+    const unreviewed = answered();
+    await unreviewed.record("d".repeat(40));
+    unreviewed.checkouts.history = [unreviewed.commit];
+    assert.equal(await unreviewed.reason(), "threads-unanswered", "a later commit may undo it");
+    assert.equal(unreviewed.checkouts.acquired.length, 0, "so there is nothing to look up");
+
+    const gone = answered({}, true);
     await gone.record("d".repeat(40));
     assert.equal(await gone.reason(), "threads-unanswered");
 
-    const blind = answered();
+    const blind = answered({}, true);
     await blind.record("d".repeat(40));
     blind.checkouts.failWith = new Error("no workspace on this worker");
     assert.equal(await blind.reason(), "threads-unanswered", "not looked up is not verified");
   });
 
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {
-    const { s, record, checkouts } = answered();
+    const { s, record, checkouts } = answered({}, true);
     await record("d".repeat(40));
     checkouts.failWith = new TransientError("the code host is busy");
     const { job, queued } = await s.run();

@@ -12,7 +12,7 @@ import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
 import { namedFix } from "../gate/predicates.js";
-import type { ChecksInput, GateInputs } from "../gate/inputs.js";
+import type { ChecksInput, GateInputs, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
@@ -175,6 +175,9 @@ function failed<T>(read: Readable<unknown>): Readable<T> {
  * Which fixes named by the bot's own "Fixed in <sha>" replies the host
  * verified, each with its thread. Undefined when the threads are unreadable.
  *
+ * `reviewed` says whether the gate requires a review at the head. Without one
+ * a fix measured on another head cannot count, so its history is not read.
+ *
  * Invariant: a look-up that failed is a retry, never "not verified": that
  * would refute a true fix reply and stop the pull request.
  */
@@ -185,9 +188,10 @@ async function readVerifiedFixes(
   pull: PullRequest,
   threads: Readable<readonly ReviewThread[]>,
   known: GateInputs["replyAuthors"],
+  reviewed: boolean,
 ): Promise<GateInputs["replyAuthors"]["verifiedFixes"]> {
   if (!threads.ok || known.botId === null) return undefined;
-  const verified: { readonly thread: string; readonly sha: string }[] = [];
+  const verified: VerifiedFixInput[] = [];
   for (const thread of threads.value) {
     const named = thread.replies.flatMap((reply) =>
       reply.author?.id === known.botId ? [namedFix(reply.body)] : [],
@@ -196,13 +200,12 @@ async function readVerifiedFixes(
       if (sha === null) continue;
       const fix = { thread: thread.id, sha };
       // Whether one commit contains another never changes: found once for this head is enough.
-      const before = known.verifiedFixes?.some(
+      const before = known.verifiedFixes?.find(
         (one) => one.thread === fix.thread && one.sha === sha,
       );
       try {
-        if (before === true || (await isFixVerified(deps, ctx, scope, pull, fix))) {
-          verified.push(fix);
-        }
+        const at = before?.at ?? (await isFixVerified(deps, ctx, scope, pull, fix, reviewed));
+        if (at !== null) verified.push({ ...fix, at });
       } catch (error) {
         if (error instanceof RateLimited || ctx.signal.aborted) throw error;
         throw new TransientError("a verified fix could not be looked up", { cause: error });
@@ -370,12 +373,16 @@ export async function readGateFacts(
       if (fixing.length > 0) return true;
       return (await deps.facts.pendingInstruction?.(threadKey, head)) ?? false;
     }),
-    readVerifiedFixes(deps, ctx, scope, pull, threads, {
-      ...replyAuthors,
-      ...(kept?.inputs.replyAuthors.verifiedFixes === undefined
-        ? {}
-        : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
-    }),
+    readVerifiedFixes(
+      ...([deps, ctx, scope, pull, threads] as const),
+      {
+        ...replyAuthors,
+        ...(kept?.inputs.replyAuthors.verifiedFixes === undefined
+          ? {}
+          : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
+      },
+      stages.internal === "required" || stages.external === "required",
+    ),
   ]);
 
   return {

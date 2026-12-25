@@ -376,6 +376,9 @@ export const threadsResolved: Predicate = {
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
     const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
+    // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
+    const { internalReview: internal, externalReview: external } = context.config;
+    const reviewed = internal === "required" || external === "required";
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
     const answers = (
       thread: string,
@@ -384,7 +387,9 @@ export const threadsResolved: Predicate = {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
       if (trustedIds.includes(id)) return true;
-      const verified = (verifiedFixes ?? []).filter((fix) => fix.thread === thread);
+      const verified = (verifiedFixes ?? []).filter(
+        (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
+      );
       return (
         id === botId &&
         isCanonicalReply(

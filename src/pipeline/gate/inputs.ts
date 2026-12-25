@@ -52,6 +52,19 @@ export interface BudgetInput {
   readonly stopped: boolean;
 }
 
+/** A fix the host verified, and what that says about the current head. */
+export interface VerifiedFixInput {
+  /** The id of the review thread the fix answers. */
+  readonly thread: string;
+  readonly sha: string;
+  /**
+   * `measured`: the test ran on this very head. `contained`: it ran on
+   * another one, and this head has the commit in its history. A later commit
+   * may have undone the fix, so the gate counts that only with a required review.
+   */
+  readonly at: "measured" | "contained";
+}
+
 /** Everything the gate reads besides the snapshot. */
 export interface GateInputs {
   readonly checks: ChecksInput;
@@ -85,7 +98,7 @@ export interface GateInputs {
      * "Fixed in <sha>" reply answers its thread only when it names one of
      * these. Absent: none is verified, so no such reply counts.
      */
-    readonly verifiedFixes?: readonly { readonly thread: string; readonly sha: string }[];
+    readonly verifiedFixes?: readonly VerifiedFixInput[];
   };
   /**
    * When the current head was first seen. A park waits for an event about

@@ -860,12 +860,51 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
         replyAuthors: {
           botId: BOT_ID,
           trustedIds: [ALICE_ID],
-          ...(verified ? { verifiedFixes: verified.map((sha) => ({ thread: of, sha })) } : {}),
+          ...(verified
+            ? {
+                verifiedFixes: verified.map((sha) => ({
+                  thread: of,
+                  sha,
+                  at: "measured" as const,
+                })),
+              }
+            : {}),
         },
       },
     );
   };
   const unanswered = "refuse:threads-unanswered";
+
+  it("accepts a fix measured on another head only when a review is required at this one", () => {
+    const answer = thread(true, [
+      { author: bot, body: `Fixed in ${HEAD}. Test: test/a.test.ts`, published: true },
+    ]);
+    const at = (measured: "measured" | "contained", config: Partial<GateContext["config"]>) =>
+      gate(
+        {
+          threads: readable([{ ...answer, id: "T" }]),
+          ...(config.externalReview === "required"
+            ? { externalVerdict: readable({ kind: "approved", at: HEAD, by: ["second-reader"] }) }
+            : {}),
+        },
+        {
+          replyAuthors: {
+            ...{ botId: BOT_ID, trustedIds: [ALICE_ID] },
+            verifiedFixes: [{ thread: "T", sha: HEAD, at: measured }],
+          },
+        },
+        { allowUnreviewed: true, ...config },
+      );
+    for (const internalReview of ["off", "advisory"] as const) {
+      for (const externalReview of ["off", "advisory"] as const) {
+        const config = { internalReview, externalReview };
+        assert.equal(at("contained", config), unanswered, "nothing would see it undone");
+        assert.equal(at("measured", config), "merge");
+      }
+      assert.equal(at("contained", { internalReview, externalReview: "required" }), "merge");
+    }
+    assert.equal(at("contained", { internalReview: "required", externalReview: "off" }), "merge");
+  });
 
   it("does not accept free text, a decline without a Spec line or a deferral to nothing", () => {
     assert.equal(answered("Done."), unanswered);
