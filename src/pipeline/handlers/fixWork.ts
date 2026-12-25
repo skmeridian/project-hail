@@ -182,8 +182,12 @@ export interface FixWorkInput {
   readonly answeredBefore: boolean;
   /** Whether the external finding with this id was declined at this head. */
   declinedAt(findingId: string): Promise<boolean>;
-  /** The required checks failing at this head (`FixSettings.failingChecks`). */
-  failingChecks(): Promise<readonly FailingCheck[]>;
+  /**
+   * The required checks failing at this head (`FixSettings.failingChecks`);
+   * null when the repository has no fixer to hand them to. An empty list means
+   * "read, and nothing fails"; it never stands for "not read".
+   */
+  readonly failingChecks: (() => Promise<readonly FailingCheck[]>) | null;
 }
 
 /**
@@ -266,7 +270,8 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
   }
   let declinedChecks = 0;
   const checks: FailingCheck[] = [];
-  if (findings.length + internalBlockingIds.length + declined + unreadable === 0) {
+  const noFinding = findings.length + internalBlockingIds.length + declined + unreadable === 0;
+  if (noFinding && input.failingChecks !== null) {
     for (const check of await input.failingChecks()) {
       const id = externalFindingId({ source: "check", id: check.name });
       if (await input.declinedAt(id)) {

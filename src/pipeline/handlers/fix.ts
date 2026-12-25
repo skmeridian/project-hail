@@ -169,7 +169,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fixSeverities: settings.fixSeverities,
       answeredBefore: await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }),
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
-      failingChecks: () => fix?.failingChecks(pull) ?? Promise.resolve([]),
+      failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });
     const { findings } = work;
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
@@ -207,7 +207,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const newest = newestReviewAt(history, headSha, shadow);
     if (findings.length === 0) {
       const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
-      const reason = answered ? "already-answered" : "nothing-to-fix";
+      // Without a fixer the checks were not read, so this is not "nothing is open".
+      const reason = answered ? "already-answered" : fix === null ? "no-fixer" : "nothing-to-fix";
       skipped(reason);
       if (typeof job.payload["reason"] === "string") {
         // The gate sent this job. Once per head it may have changed its mind meanwhile; twice is a circle.
@@ -222,13 +223,18 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         }
         await markDone(kit, scope, sent);
       }
-      const nothing = `Nothing is open at commit ${short} that the fixer could work on.`;
+      const nothing =
+        fix === null
+          ? `This repository has no fixer, so nothing was run for commit ${short}. A person makes the change.`
+          : `Nothing is open at commit ${short} that the fixer could work on.`;
       return idle(nothing, {
         kind: "ignored",
         reason,
         summary: answered
           ? "every blocking finding of this head was declined on a trusted instruction"
-          : "no fixable finding is open at this head",
+          : fix === null
+            ? "this repository has no fixer, and no review finding is open"
+            : "no fixable finding is open at this head",
         // Only an open size finding ends the thread here: its reviewer already told a human.
         followUps: work.internalBlockingIds.length === 0 ? [onward] : [],
       });
