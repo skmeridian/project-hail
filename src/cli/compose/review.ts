@@ -34,17 +34,21 @@ export function toReviewStages(config: HailConfig, repo: string): ReviewStagePol
  * that is not listed.
  *
  * Invariant: the gate's stage requirements are exactly `reviewStagesOf`;
- * there is no second derivation.
+ * there is no second derivation. A failed required check goes to the fixer
+ * only where the repository has one; elsewhere the gate tells a person.
  */
 export function toGateReviewConfig(
   config: HailConfig,
   repo: string,
-): Pick<GateConfig, "internalReview" | "externalReview" | "allowUnreviewed"> | undefined {
+):
+  | Pick<GateConfig, "internalReview" | "externalReview" | "allowUnreviewed" | "fixOnRedChecks">
+  | undefined {
   const stages = toReviewStages(config, repo);
   if (stages === undefined) return undefined;
   return {
     internalReview: stages.internal,
     externalReview: stages.external,
     allowUnreviewed: stages.allowUnreviewedMerge,
+    fixOnRedChecks: configFor(config, repo)?.fix.enabled ?? false,
   };
 }

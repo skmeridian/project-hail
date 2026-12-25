@@ -251,7 +251,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     readonly role: string;
   }): Promise<readonly RunnerAvailability[]> => {
     const pr = prRefFromThreadKey(subject.threadKey, forges.defaultForgeId);
-    const assignment = pr === null ? undefined : settingsFor(pr.repo)?.review.assignment;
+    const assignment = pr === null ? undefined : settingsFor(pr.repo)?.review?.assignment;
     if (pr === null || assignment?.role !== subject.role) return [];
     const { threadKey } = subject;
     const repo = pr.repo.slug;
