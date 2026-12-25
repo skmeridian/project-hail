@@ -313,11 +313,9 @@ describe("hail worker with an agent, in shadow mode", () => {
     { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
     { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-pass" },
   ];
-  // The merge executor asks the gate again, and is stopped: the global stop for merges has no source yet.
-  const stopped = [
-    { kind: "run.merge", state: "done", attempts: 1, reason: "kill-switch-unreadable" },
-    { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
-  ];
+  const passed = { kind: "run.merge", state: "done", attempts: 1, reason: "gate-pass" };
+  // The merge executor asks every condition again and holds the call back: shadow mode.
+  const merged = { kind: "run.merge", state: "done", attempts: 1, reason: "merge-shadowed" };
   /** Queues the gate's own job again, as if nothing had followed from it. */
   const gateAgain = async (): Promise<void> => {
     await scratch.db.query(
@@ -334,11 +332,10 @@ describe("hail worker with an agent, in shadow mode", () => {
       .filter((line) => line["event"] === "gate.scan")
       .map((line) => line["outcome"]);
 
-  it("a review that passes reaches the gate, which scans the head once and passes", async () => {
+  it("a review that passes reaches the gate, which scans the head once, and would be merged", async () => {
     await withPassingReview(async () => {
       const first = await drainGoverned();
-      const passed = { kind: "run.merge", state: "done", attempts: 1, reason: "gate-pass" };
-      assert.deepEqual(await jobs(), [...reviewed, passed, ...stopped], first);
+      assert.deepEqual(await jobs(), [...reviewed, passed, merged], first);
       // No audit command is configured: that is said, and is not called clean.
       assert.deepEqual(scansIn(first), ["clean", "not-scanned"]);
       assert.equal(eventsOf(first).filter((line) => line["event"] === "scan.done").length, 1);
@@ -352,12 +349,44 @@ describe("hail worker with an agent, in shadow mode", () => {
       // A worker without a workspace judges the same head by the remembered result.
       await gateAgain();
       const { text } = await hail("worker", "--mode", "drain");
-      assert.deepEqual(await jobs(), [...reviewed, passed, ...stopped], text);
+      assert.deepEqual(await jobs(), [...reviewed, passed, merged], text);
       assert.deepEqual(scansIn(text), ["clean", "not-scanned"]);
       assert.deepEqual(
         eventsOf(text).filter((line) => line["event"] === "scan.done"),
         [],
       );
+    });
+  });
+
+  it("the operator's stop holds a ready merge with one notice, and lifting it lets the merge go", async () => {
+    await withPassingReview(async () => {
+      const change = async (word: string): Promise<void> => {
+        const argv = ["kill-switch", word, "--by", "operator", "--schema", scratch.schema];
+        assert.equal(await runCli(argv, contextOf().context), 0);
+      };
+      const waiting = { kind: "run.merge", state: "queued", attempts: 0, reason: null };
+      const held = { kind: "run.merge", state: "done", attempts: 1, reason: "kill-switch" };
+      const notice = { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" };
+      await change("on");
+      try {
+        const stopped = await drainGoverned();
+        const kinds = await jobs();
+        assert.deepEqual(kinds.slice(0, 4), [...reviewed, passed, held], stopped);
+        assert.deepEqual(new Set(kinds.slice(4)), new Set([notice, waiting]), stopped);
+        assert.equal(kinds.length, 6);
+        assertNothingWritten(stopped);
+      } finally {
+        await change("off");
+      }
+      const { text } = await hail("worker", "--mode", "drain");
+      const all = await jobs();
+      assert.equal(all.length, 6, "no second notice");
+      assert.deepEqual(
+        all.filter((job) => JSON.stringify(job) === JSON.stringify(merged)).length,
+        1,
+        text,
+      );
+      assertNothingWritten(text);
     });
   });
 

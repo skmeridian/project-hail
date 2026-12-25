@@ -1,0 +1,1 @@
+Added: the merge step of `hail worker` obeys `hail kill-switch`. While the stop is on, a ready pull request waits with one notice; lifting it lets the merge go on. In shadow mode the merge is only logged.

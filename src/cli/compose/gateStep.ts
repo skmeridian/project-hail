@@ -2,7 +2,8 @@ import { configFor } from "../../config/resolve.js";
 import { reviewStagesOf } from "../../config/reviewStages.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
-import type { Clock } from "../../core/types.js";
+import { killSwitchOn } from "../../core/killSwitch.js";
+import type { Clock, RuntimeConfigStore } from "../../core/types.js";
 import { createUsageLedger } from "../../core/usageStore.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { CheckRun, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
@@ -37,6 +38,8 @@ export interface GateStepInput {
   readonly clock: Clock;
   /** Both scans of a pull request's head (`composeScans`). */
   readonly scans: GateFactSources["scans"];
+  /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
+  readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
 }
 
 /**
@@ -148,7 +151,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
-    killSwitch: () => Promise.reject(new GatePartUnavailableError("the global stop for merges")),
+    killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
 
   return {
