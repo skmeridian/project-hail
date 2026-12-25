@@ -21,8 +21,10 @@ describe("announceWarnings", () => {
       for (const job of report.queued.filter((queued) => queued.kind === "run.notice")) {
         assert.equal(job.payload["notice"], "limit-warning");
         assert.equal(job.payload["detail"], WARNING);
-        await harness.run(job);
-        await harness.run(job);
+        const { threadKey, dedupeKey, payload } = job;
+        const notice = { kind: "run.notice", threadKey, dedupeKey, payload } as const;
+        await harness.run(notice);
+        await harness.run(notice);
       }
     }
     assert.equal(comments().length, 1);

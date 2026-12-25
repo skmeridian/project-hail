@@ -2,7 +2,7 @@
 
 Project Hail is one codebase that runs in three shapes: on a virtual machine, as containers, or with serverless webhook ingest. This page explains the roles, which role can run where, and the files under [`deploy/`](../deploy/README.md) for each shape.
 
-> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. The other commands named below (`hail serve`, `hail worker`, `hail tick`, `hail gc`) and the ingest function are **not implemented yet**; their names, flags and settings may change before v0.1. Nothing here has been run in production.
+> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode only (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). The other commands named below (`hail serve`, `hail tick`, `hail gc`) and the ingest function are **not implemented yet**; their names, flags and settings may change before v0.1. Nothing here has been run in production.
 
 ## Three roles, one program
 
@@ -20,20 +20,41 @@ These rules make the roles separable:
 
 ### Worker modes
 
-| Mode      | Behaviour                                            | Fits                                               |
-| --------- | ---------------------------------------------------- | -------------------------------------------------- |
-| `--loop`  | Claim and run jobs until stopped                     | VM services, long-running containers               |
-| `--once`  | Claim one job, run it, exit                          | A container or function started per job            |
-| `--drain` | Run until the queue has nothing claimable, then exit | Cron, scheduled container jobs, serverless workers |
+| Mode           | Behaviour                                            | Fits                                               |
+| -------------- | ---------------------------------------------------- | -------------------------------------------------- |
+| `--mode loop`  | Claim and run jobs until stopped                     | VM services, long-running containers               |
+| `--mode once`  | Claim one job, run it, exit                          | A container or function started per job            |
+| `--mode drain` | Run until the queue has nothing claimable, then exit | Cron, scheduled container jobs, serverless workers |
 
 ### Worker capabilities: which jobs run where
 
+### What the worker can do today
+
+`hail worker --mode loop|once|drain [--capabilities short|agent] [--config <file>] [--schema <name>]` composes the whole graph (secrets, database, job queue, GitHub code host behind the write guard, repository ownership lease, handlers) and runs it. It reads the connection string from `HAIL_DATABASE_URL` and needs `routing.instance_id` in the configuration. It never migrates: it refuses to start unless the database schema is exactly the one its build ships (every migration applied, none unknown, none edited), and the message says to run `hail migrate`. Exit code 0 means the worker ended as asked, including "nothing to do"; 1 means it could not start, ended on an error, or a job it ran ended failed.
+
+A worker acts only on repositories whose ownership lease it holds. It does not start when the lease cannot be read. A job for a repository that another instance holds, or whose lease cannot be read at that moment, goes back to the queue with its attempt refunded (`ownership.not-now`); it is never consumed.
+
+What it is not yet:
+
+- **Shadow mode only.** A served repository with `mode: live` is refused at start. In shadow mode every write to the code host is logged as `effect.would` and nothing is sent.
+- **All state is in Postgres.** Jobs, threads, waits, effects, holds, retry budgets, the ownership lease, the audit log, command spend, opt-in times, limit grants, command consent, verdicts and step counts are kept in Postgres. The handler that reads commands from comments is registered, but no test has run it through the worker yet. Nothing is kept in memory between jobs.
+- **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal.
+- **GitHub only.** A served repository on another forge kind is refused at start.
+- **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
+- **No review or fix round starts.** The worker has no loop governor and no agent runner composed yet. An event that would start a round ends as a failed job with a notice.
+- **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick`, `hail gc` and `hail serve` do not exist.
+- A worker started with `--capabilities agent` checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
+
+The manifests under `deploy/` still show the target command lines (`--loop`, `--once`, `--drain`); they are marked as not runnable yet.
+
 Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`.
 
-| Capability | Jobs                                                                  | Needs                                                                                 | Time                                                                                      |
-| ---------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `short`    | Routing events, the merge gate, merging, notices, reconciliation      | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
-| `agent`    | AI review, AI fix, conflict resolution, branch updates in a workspace | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+| Capability | Jobs                                                                       | Needs                                                                                 | Time                                                                                      |
+| ---------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `short`    | Routing events, the merge gate, merging, notices, reconciliation           | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
+| `agent`    | AI review, AI fix, conflict resolution, branch updates, measuring a change | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+
+A repository that uses only an external review still needs one worker with `git` and a workspace: it measures each change before the reviewer is asked (`run.measure`). The request to the reviewer itself is a short job.
 
 Where each can run:
 
@@ -126,7 +147,7 @@ Things this topology leaves to you: network reachability from the function to Po
 
 ### Installations without inbound webhooks
 
-Where the code host cannot reach any endpoint, the design is a polling ingest driven by the tick, which lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. This is not implemented yet.
+Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and run `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container); it makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It exits 1 when a repository could not be read. `polling.interval` and `polling.lookback` are not used by it: the timer sets the interval, and the stored cursor says how far back to look. It has not been run against github.com.
 
 ## Configuration without a file
 

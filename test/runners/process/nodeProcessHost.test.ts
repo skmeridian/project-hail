@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { after, describe, it, mock } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import {
   JOB_REFUSED_ERROR,
+  KILL_ATTEMPTS,
   createNodeProcessHost,
 } from "../../../src/runners/process/nodeProcessHost.js";
 import { createCwdReader } from "../../../src/runners/process/strays.js";
+import { withTrackedProcess } from "../../../src/runners/process/tracked.js";
 import { createTreeKiller } from "../../../src/runners/process/tree.js";
 import type { TreeKiller } from "../../../src/runners/process/tree.js";
 import { JOB_LAUNCHER_SCRIPT } from "../../../src/runners/process/windowsJob.js";
@@ -15,6 +19,7 @@ import { parseConfig } from "../../../src/config/parse.js";
 import { parseDuration } from "../../../src/util/duration.js";
 import { minimal } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv } from "./support.js";
 import { noteStarted, tempDir, watch } from "./support.js";
 
@@ -324,6 +329,28 @@ describe("node process host", () => {
   });
 });
 
+describe("output printed before the first listener", () => {
+  it("reaches a caller that is slow to record the pid, also when the child has ended", async () => {
+    // Recording the pid reads the process's start time, which takes a PowerShell start on Windows.
+    // The child is ready long before this.
+    const inspect = (): Promise<{ generation: string }> =>
+      new Promise((resolve) => {
+        setTimeout(() => resolve({ generation: "ticks:1" }), windows ? 6_000 : 1_500);
+      });
+    const deps = { host, ledger: new MemoryResourceTracker(), hostName: "worker-a", inspect };
+    const options = { owner: { kind: "run", id: "r1" } } as const;
+    await withTrackedProcess(deps, childSpec("sleep"), options, async (child) => {
+      const seen = watch(child);
+      assert.deepEqual(seen.stdout, ["ready"]);
+      await seen.line(/^ready$/u);
+    });
+    await withTrackedProcess(deps, childSpec("echo", { stdin: "hi" }), options, async (child) => {
+      assert.equal((await child.exited).exitCode, 0);
+      assert.match(watch(child).stdout.join("\n"), /"stdin":"hi"/u);
+    });
+  });
+});
+
 describe("node process host stop order", () => {
   /** The real killer, recording the order of its calls; the first listing waits to be released. */
   function recording(): { killer: TreeKiller; order: string[] } {
@@ -375,6 +402,53 @@ describe("node process host stop order", () => {
     assert.deepEqual(order.slice(0, 2), ["list", "kill"], "the look was started, then abandoned");
     assert.equal((await child.exited).killReason, "aborted");
     await assertAllGone((p) => host.isAlive(p), [pid]);
+  });
+
+  it("kills again by handle when the first kill does nothing", async () => {
+    const deaf = createNodeProcessHost({
+      killer: { ...killer, killTree: () => Promise.resolve(false) },
+      trackIntervalMs: 0,
+      killConfirmMs: 50,
+    });
+    const child = deaf.spawn(childSpec("sleep"));
+    const pid = noteStarted(child.pid ?? 0);
+    await watch(child).line(/^ready$/u);
+    await child.kill();
+    const exit = await child.exited;
+    assert.equal(exit.killReason, "aborted");
+    assert.equal(exit.killFailed, undefined);
+    await assertAllGone((p) => host.isAlive(p), [pid]);
+  });
+
+  it("gives up after three attempts, says so, and still counts the child as its own", async () => {
+    let first = 0;
+    const deaf = createNodeProcessHost({
+      killer: { ...killer, killTree: () => ((first += 1), Promise.resolve(false)) },
+      trackIntervalMs: 0,
+      killConfirmMs: 50,
+    });
+    const child = deaf.spawn(childSpec("sleep"));
+    const pid = noteStarted(child.pid ?? 0);
+    await watch(child).line(/^ready$/u);
+    // No real process survives this, so the kill by handle is made to do nothing.
+    const byHandle = mock.method(ChildProcess.prototype, "kill", () => false);
+    try {
+      await child.kill();
+      const exit = await child.exited;
+      assert.equal(exit.killFailed, true);
+      assert.equal(exit.killReason, "aborted");
+      assert.equal(exit.exitCode, null);
+      assert.equal(first + byHandle.mock.callCount(), KILL_ATTEMPTS);
+      assert.ok(deaf.isAlive(pid), "the process is really still there");
+      assert.ok(deaf.activePids().includes(pid), "a process that is still there is not forgotten");
+    } finally {
+      byHandle.mock.restore();
+    }
+    process.kill(pid, "SIGKILL");
+    await assertAllGone((p) => host.isAlive(p), [pid]);
+    // The exit event can come a little after the system stops listing the process.
+    for (let tries = 0; tries < 200 && deaf.activePids().includes(pid); tries += 1) await sleep(25);
+    assert.ok(!deaf.activePids().includes(pid), "it is forgotten once it has ended");
   });
 
   it("does not kill by pid once the root ended during the look", async () => {

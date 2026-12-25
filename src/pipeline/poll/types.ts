@@ -26,6 +26,17 @@ export interface SeenPr {
   readonly textDigest: string;
   readonly updatedAt: IsoTime;
   readonly comments: ActivityMark;
+  /**
+   * Comments timed before this existed when polling began, and are never
+   * reported. Absent in cursors from before this was kept; `comments.at` then
+   * decides.
+   */
+  readonly commentsFrom?: IsoTime | undefined;
+  /**
+   * A short digest of the id and time of every comment read. A complete read
+   * reports a comment that is not among them, however old its time is.
+   */
+  readonly knownComments?: readonly string[] | undefined;
   readonly reviews: ActivityMark;
   /**
    * The version of every review at the last read, by review id. A dismissal
@@ -38,7 +49,7 @@ export interface SeenPr {
    * entries each had and a digest of them. Absent until they were read once.
    */
   readonly threads?: Readonly<Record<string, string>> | undefined;
-  /** When the comments and reviews were last read, or taken as seen. Absent in cursors from before this was kept. */
+  /** When the activity was last read completely, or taken as seen. Absent in cursors from before this was kept. */
   readonly activityAt?: IsoTime | undefined;
   /** How many changes were seen without `updatedAt` moving; keeps their delivery ids apart. Absent: none. */
   readonly turn?: number | undefined;
@@ -58,6 +69,8 @@ export interface RepoCursor {
   readonly notBefore?: IsoTime | undefined;
   /** When the first pass started; bounds `since` once that pass completes. Null afterwards. */
   readonly baselineAt: IsoTime | null;
+  /** The immutable id of the repository this is about. Absent where the forge adapter cannot read one. */
+  readonly repoId?: string | undefined;
   /** Keyed by pull request number in decimal. */
   readonly prs: Readonly<Record<string, SeenPr>>;
 }
@@ -73,6 +86,8 @@ const seenSchema = z.strictObject({
   textDigest: z.string(),
   updatedAt: z.string(),
   comments: markSchema,
+  commentsFrom: z.string().optional(),
+  knownComments: z.array(z.string()).optional(),
   reviews: markSchema,
   reviewVersions: z.record(z.string(), z.string()).optional(),
   threads: z.record(z.string(), z.string()).optional(),
@@ -85,6 +100,7 @@ const cursorSchema = z.strictObject({
   sinceBefore: z.string().optional(),
   notBefore: z.string().optional(),
   baselineAt: z.string().nullable(),
+  repoId: z.string().optional(),
   prs: z.record(z.string().regex(/^[1-9][0-9]*$/u), seenSchema),
 });
 
@@ -123,6 +139,8 @@ export interface PrActivityRead {
   readonly comments: readonly Comment[];
   readonly reviews: readonly Review[];
   readonly threads: readonly ReviewThread[];
+  /** Every comment was listed, not only those from the cursor's mark on. */
+  readonly complete: boolean;
 }
 
 /** One pull request from the listing, with its activity where that was needed and could be read. */

@@ -12,6 +12,20 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-25: Any mix of stages per repository
+
+### Current state
+
+- Internal review, external review, fixer and merge are switched separately per repository with the settings that existed already. [`docs/stages.md`](../stages.md) has every combination, and `hail config check` prints the stages.
+- `test/pipeline/handlers/stageLoop.test.ts` runs every mix through the real handlers and checks that each ends once.
+
+### Next steps
+
+- Composition must supply `FixSettings.failingChecks` from the same source as the gate's checks.
+- Repeat the table with the merge executor once it is on `main`.
+
+---
+
 ## 2026-12-24: Postgres stores for the handlers' state
 
 ### Current state
@@ -236,5 +250,5 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 
 - `src/pipeline/handlers` holds `createReviewHandler` (`run.internal-review`) and `createFixHandler` (`run.fixer`), both registered in `HANDLER_FACTORIES`. The handler bundle has an `agentStep` member (`ports.ts`) with what an agent step needs: runners, breakers, budget ledger, verdict log, step counters, checkout ports and per-repository agent settings.
 - Both are tested against in-memory fakes only (`test/pipeline/handlers/agentFakes.ts`, built into the harness).
-- Open: no composition code builds `agentStep`. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; it needs a runner for claimed tests (without one no claim is verified) and, for the shared cache, a cross-process lock. Missing adapters: executor to `AgentPort`, security module to `FixSettings.scanPush`, a durable `StepLedger`, `instructionsFor`, `onExhaustion`.
+- `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; it needs a runner for claimed tests (without one no claim is verified) and, for the shared cache, a cross-process lock.
 - The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.

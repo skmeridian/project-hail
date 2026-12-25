@@ -126,13 +126,18 @@
               "changes_pattern": { "$ref": "#/$defs/__schema22" },
               "decline_pattern": { "$ref": "#/$defs/__schema22" },
               "summon_comment": { "type": "string", "minLength": 1 },
+              "summon_marker": {
+                "default": "hidden",
+                "type": "string",
+                "enum": ["hidden", "none"]
+              },
               "max_summons_per_head": { "$ref": "#/$defs/__schema23" },
               "silence": { "$ref": "#/$defs/__schema24" },
               "summon_identity": { "$ref": "#/$defs/__schema25" },
               "auto_reviews_on_push": { "$ref": "#/$defs/__schema26" },
               "allow_time_bound_approval": { "$ref": "#/$defs/__schema27" }
             },
-            "required": ["type", "accounts", "approve_pattern"],
+            "required": ["type", "accounts"],
             "additionalProperties": false
           },
           {
@@ -158,13 +163,17 @@
             "properties": {
               "type": { "type": "string", "const": "status-check" },
               "check": { "$ref": "#/$defs/__schema2" },
+              "source": {
+                "type": "string",
+                "pattern": "^(?:app:[0-9]+(?::workflow:\\S(?:.*\\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$"
+              },
               "max_summons_per_head": { "$ref": "#/$defs/__schema23" },
               "silence": { "$ref": "#/$defs/__schema24" },
               "summon_identity": { "$ref": "#/$defs/__schema25" },
               "auto_reviews_on_push": { "$ref": "#/$defs/__schema26" },
               "allow_time_bound_approval": { "$ref": "#/$defs/__schema27" }
             },
-            "required": ["type", "check"],
+            "required": ["type", "check", "source"],
             "additionalProperties": false
           }
         ]
@@ -251,6 +260,8 @@
       "type": "object",
       "properties": {
         "root": { "$ref": "#/$defs/__schema2" },
+        "host_root": { "$ref": "#/$defs/__schema2" },
+        "accept_detection_only": { "default": false, "type": "boolean" },
         "mode": { "default": "ephemeral", "type": "string", "enum": ["ephemeral", "per-thread"] },
         "ttl": { "default": "24h", "$ref": "#/$defs/__schema3" },
         "max_disk": { "default": "20GB", "$ref": "#/$defs/__schema33" },
@@ -444,7 +455,11 @@
     "routing": {
       "default": {},
       "type": "object",
-      "properties": { "owned_repos": { "type": "array", "items": { "type": "string" } } },
+      "properties": {
+        "owned_repos": { "type": "array", "items": { "type": "string" } },
+        "instance_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" },
+        "lease_ttl": { "default": "5m", "$ref": "#/$defs/__schema3" }
+      },
       "additionalProperties": false
     },
     "defaults": {
@@ -521,6 +536,7 @@
               "properties": {
                 "type": { "type": "string", "const": "token" },
                 "token": { "$ref": "#/$defs/__schema1" },
+                "read_token": { "$ref": "#/$defs/__schema1" },
                 "username": { "$ref": "#/$defs/__schema2" }
               },
               "required": ["type", "token"],
@@ -1037,7 +1053,13 @@
           "items": { "$ref": "#/$defs/__schema13" }
         },
         "skip_paths": { "default": [], "$ref": "#/$defs/__schema48" },
-        "distinct_from_fixer": { "default": true, "type": "boolean" },
+        "distinct_from_fixer": {
+          "default": "require",
+          "anyOf": [
+            { "type": "string", "enum": ["require", "prefer", "off"] },
+            { "type": "boolean" }
+          ]
+        },
         "max_diff_size": { "default": "256KB", "$ref": "#/$defs/__schema33" }
       },
       "additionalProperties": false
@@ -1052,7 +1074,85 @@
         "auto_retry": { "default": 1, "$ref": "#/$defs/__schema12" },
         "verify_checks": { "default": true, "type": "boolean" },
         "protected_paths": { "default": [], "$ref": "#/$defs/__schema48" },
-        "test_paths": { "default": [], "$ref": "#/$defs/__schema48" },
+        "test_paths": {
+          "default": [
+            "**/test/**",
+            "**/tests/**",
+            "**/spec/**",
+            "**/__tests__/**",
+            "**/__snapshots__/**",
+            "**/fixtures/**",
+            "**/__fixtures__/**",
+            "**/testdata/**",
+            "**/test-data/**",
+            "**/*.test.*",
+            "**/*.spec.*",
+            "**/*_test.*",
+            "**/*_spec.*",
+            "**/test_*.py",
+            "**/*Test.java",
+            "**/*Test.kt",
+            "**/*Tests.cs"
+          ],
+          "$ref": "#/$defs/__schema48"
+        },
+        "harness_paths": {
+          "default": [
+            "**/package.json",
+            "**/pnpm-workspace.yaml",
+            "**/.npmrc",
+            "**/*.config.*",
+            "**/tsconfig*.json",
+            "**/.babelrc*",
+            "**/.swcrc",
+            "**/.mocharc*",
+            "**/.nycrc*",
+            "**/jest.setup.*",
+            "**/vitest.setup.*",
+            "**/vitest.workspace.*",
+            "**/turbo.json",
+            "**/nx.json",
+            "**/pyproject.toml",
+            "**/setup.cfg",
+            "**/setup.py",
+            "**/pytest.ini",
+            "**/tox.ini",
+            "**/noxfile.py",
+            "**/conftest.py",
+            "**/Cargo.toml",
+            "**/.cargo/**",
+            "**/build.rs",
+            "**/go.mod",
+            "**/go.work",
+            "**/pom.xml",
+            "**/build.gradle*",
+            "**/settings.gradle*",
+            "**/Gemfile",
+            "**/Rakefile",
+            "**/.rspec",
+            "**/composer.json",
+            "**/phpunit.xml*",
+            "**/mix.exs",
+            "**/Makefile",
+            "**/__mocks__/**",
+            "**/.env*",
+            ".github/workflows/**",
+            ".github/actions/**",
+            ".gitlab-ci.yml",
+            "azure-pipelines*.yml",
+            ".azure-pipelines/**",
+            "bitbucket-pipelines.yml",
+            ".circleci/**",
+            "Jenkinsfile",
+            "**/justfile"
+          ],
+          "$ref": "#/$defs/__schema48"
+        },
+        "allow": {
+          "default": [],
+          "type": "array",
+          "items": { "type": "string", "enum": ["harness-changes", "test-changes"] }
+        },
         "max_changed_lines": { "type": "integer", "minimum": 1, "maximum": 5000 }
       },
       "additionalProperties": false
@@ -1218,6 +1318,15 @@
                 "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false
+            },
+            "max_unanswered_per_pr": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 12, "type": "integer", "minimum": 1, "maximum": 40 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -1226,11 +1335,11 @@
           "default": {},
           "type": "object",
           "properties": {
-            "max_rounds_per_base": {
+            "max_attempts_per_file": {
               "default": {},
               "type": "object",
               "properties": {
-                "max": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
+                "max": { "default": 2, "type": "integer", "minimum": 1, "maximum": 5 },
                 "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false

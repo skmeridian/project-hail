@@ -6,6 +6,7 @@ import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
 import { GATE_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
+import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
@@ -93,6 +94,24 @@ describe("command handler", () => {
     assert.equal(report.job.outcome?.reason, "denied");
     assert.deepEqual(report.queued, []);
     assert.deepEqual(out.harness.host.writes(), []);
+  });
+
+  it("names the thread by the repository id in every call", async () => {
+    const harness = createHarness();
+    const { forgeId } = harness.host;
+    harness.host.repoRef = (slug = "octo-org/widgets") => ({ forgeId, slug, id: "101" });
+    const pr = harness.addOptedInPr();
+    const seen: string[] = [];
+    const ensure = harness.threads.ensure.bind(harness.threads);
+    harness.threads.ensure = (key, repo, number, id) => {
+      seen.push(`ensure ${id ?? "without an id"}`);
+      return ensure(key, repo, number, id);
+    };
+    harness.clock.advance(60_000);
+    const comment = harness.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:fix");
+    await harness.run(harness.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id));
+    assert.ok(seen.length > 0);
+    assert.deepEqual([...new Set(seen)], ["ensure 101"]);
   });
 
   it("runs one comment once when it arrives by webhook and again by polling", async () => {
@@ -204,6 +223,41 @@ describe("command handler", () => {
     );
   });
 
+  it("retry says that a merge with an unknown outcome is not tried again, and changes nothing", async () => {
+    const s = await setup();
+    const head = s.pr.headSha;
+    const { effects } = s.harness;
+    effects.seed(s.threadKey, MERGE_EFFECT, head, "attempted", head);
+    effects.seed(s.threadKey, TERMINAL_NOTICE_EFFECT, head, "confirmed", head);
+    assert.deepEqual(kinds(await s.say(MONA, "bot:retry")), []);
+    assert.equal(botPosts(s).length, 1);
+    assert.match(botPosts(s)[0] ?? "", /The merge is not tried again\..*push a new commit/su);
+    assert.equal((await effects.get(s.threadKey, MERGE_EFFECT, head))?.state, "attempted");
+    assert.ok(
+      await effects.has(s.threadKey, TERMINAL_NOTICE_EFFECT, head),
+      "the notice still stands, so the thread is not stranded",
+    );
+    await s.say(MONA, "bot:retry");
+    assert.equal(botPosts(s).length, 2, "every retry is answered");
+    s.harness.host.pushHead(s.pr.ref);
+    assert.deepEqual(kinds(await s.say(MONA, "bot:retry")), ["run.internal-review"]);
+  });
+
+  it("retry clears a rejection by the merge queue, which proves that nothing was merged", async () => {
+    const s = await setup();
+    const head = s.pr.headSha;
+    const { effects } = s.harness;
+    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT]) {
+      await effects.reserve(s.threadKey, kind, head, head);
+      await effects.confirm(s.threadKey, kind, head, { state: "evicted", reason: "x" });
+    }
+    assert.deepEqual(kinds(await s.say(MONA, "bot:retry")), ["run.internal-review"]);
+    assert.deepEqual(botPosts(s), []);
+    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT]) {
+      assert.equal(await effects.get(s.threadKey, kind, head), null);
+    }
+  });
+
   it("extend records one audited limit grant for the head and re-drives", async () => {
     const s = await setup();
     const report = await s.say(MONA, "bot:extend");
@@ -243,6 +297,48 @@ describe("command handler", () => {
   it("review picks the first review stage that is on", async () => {
     const s = await setup({ stages: { internal: "off", external: "required" } });
     assert.deepEqual(kinds(await s.say(MONA, "bot:review")), ["run.external-review"]);
+  });
+
+  it("a commanded fix with nothing open gets one answer, and its text is not repeated", async () => {
+    const s = await setup({ stages: { internal: "off", external: "off" } });
+    const fixer = async (): Promise<RunReport> => {
+      const [job] = await s.harness.store.list({ kinds: ["run.fixer"], states: ["queued"] });
+      assert.ok(job);
+      const { kind, dedupeKey, payload } = job;
+      return s.harness.run({ kind, threadKey: s.threadKey, dedupeKey, payload });
+    };
+    await s.say(MONA, "bot:fix rename the sprocket");
+    const report = await fixer();
+    assert.deepEqual(kinds(report), ["run.merge"], "the thread moves on as before");
+    const [answer = "", ...more] = botPosts(s);
+    assert.deepEqual(more, []);
+    assert.match(answer, /Nothing is open at commit [0-9a-f]{12} that the fixer could work on\./u);
+    assert.match(answer, /Text after `bot:fix` is not passed on to the fixer\./u);
+    assert.doesNotMatch(answer, /sprocket/u);
+
+    await s.say(MONA, "bot:fix");
+    await fixer();
+    assert.equal(botPosts(s).length, 2, "a second request gets its own answer");
+    assert.equal(s.harness.agent.agents.calls.length, 0);
+  });
+
+  it("a commanded fix before the first review is answered, and the review comes next", async () => {
+    const s = await setup();
+    const [job] = (await s.say(MONA, "bot:fix")).queued;
+    assert.ok(job);
+    const { kind, dedupeKey, payload } = job;
+    const again = { kind, threadKey: s.threadKey, dedupeKey, payload };
+    assert.deepEqual(kinds(await s.harness.run(again)), ["run.internal-review"]);
+    assert.equal(botPosts(s).length, 1);
+    assert.match(botPosts(s)[0] ?? "", /has no review yet/u);
+    await s.harness.run(again);
+    assert.equal(botPosts(s).length, 1, "a repeated job answers nothing again");
+  });
+
+  it("a fix nobody asked for answers nobody", async () => {
+    const s = await setup({ stages: { internal: "off", external: "off" } });
+    await s.harness.run(s.harness.jobFor("run.fixer", s.pr.ref));
+    assert.deepEqual(botPosts(s), []);
   });
 
   it("asks the loop governor before a commanded fix", async () => {

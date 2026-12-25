@@ -244,9 +244,14 @@ describe("verification status page", () => {
   });
 
   it("claims nothing is reachable from the command line beyond what a command reaches", () => {
-    // Today one command exists. A row may say "yes" only in the section that lists commands.
+    // Outside the section that lists commands, "yes" needs a test that goes through a command or its composition.
     const reachable = allRows(data).filter(({ row }) => row.wired === "yes");
-    for (const { section, row } of reachable) assert.equal(section.id, "cli", row.item);
+    for (const { section, row } of reachable) {
+      assert.ok(
+        section.id === "cli" || row.evidence.some((path) => /^test\/(?:cli|e2e)\//u.test(path)),
+        row.item,
+      );
+    }
   });
 
   it("is linked from the README, the documentation index and the contributing guide", () => {

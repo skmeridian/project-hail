@@ -15,6 +15,7 @@ import type {
 } from "./loopTypes.js";
 import { detectNoProgress } from "./progress.js";
 import { evaluateSizeLimits, lineBounds, linesPerRound, SIZE_CEILING } from "./size.js";
+import { NOT_MEASURED_YET } from "./sizeTypes.js";
 import type { SizeFacts, SizeLimitsConfig, UnmeasuredSize } from "./sizeTypes.js";
 import { workingMs } from "./workingTime.js";
 
@@ -52,7 +53,7 @@ class Grants {
   constructor(private readonly state: LoopState) {}
 
   private matching(limit: LimitId): ExtendGrant[] {
-    const perHead = /per_(?:head|base)$/u.test(limit);
+    const perHead = limit.endsWith("per_head");
     return this.state.grants.filter(
       (grant) =>
         covers(grant, limit, this.state) && (!perHead || grant.headSha === this.state.headSha),
@@ -102,6 +103,24 @@ class Grants {
     return this.matching("no_progress").some(
       (grant) => whole(grant.used) > 0 && grant.usedAtHistory === now,
     );
+  }
+
+  /**
+   * The grant one more conflict resolution may use up, past the limit per
+   * file. One grant is one attempt: `gone` are those an attempt has used. A
+   * grant that raised the limit per pull request at this head covers the
+   * files as well, so one command is enough when both limits are reached.
+   */
+  forConflict(gone: readonly string[]): string | null {
+    const limit = "update.max_attempts_per_file";
+    const inForce = this.state.grants.find(
+      (grant) =>
+        !gone.includes(grant.id) &&
+        (grant.limit === limit ||
+          (grant.limit === "update.max_rounds_per_pr" && grant.headSha === this.state.headSha)) &&
+        whole(grant.used) + (this.spent.get(grant.id) ?? 0) > 0,
+    );
+    return inForce?.id ?? this.takeWhole(limit)?.id ?? null;
   }
 
   uses(): GrantUse[] {
@@ -158,6 +177,31 @@ function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt
   }
   return actual <= max ? null : { limit, actual, max, atCeiling: actual > ceiling };
 }
+
+/**
+ * Checks the files that conflict now. One file at the limit holds the whole
+ * resolution back: a model resolves them together, and the files that are
+ * new to the conflict do not make the old one easier.
+ */
+function checkFiles(
+  grants: Grants,
+  conflict: NonNullable<LoopState["conflict"]>,
+  base: number,
+): { readonly halt: Omit<Halt, "action"> | null; readonly extension?: string } {
+  const limit = "update.max_attempts_per_file";
+  const { ceiling } = LIMIT_BOUNDS[limit];
+  const files = conflict.files.filter(({ open }) => !(open < base)).sort((a, b) => b.open - a.open);
+  const [worst] = files;
+  if (worst === undefined) return { halt: null };
+  const atCeiling = !(worst.open < ceiling);
+  const extension = atCeiling ? null : grants.forConflict(conflict.extensions);
+  if (extension !== null) return { halt: null, extension };
+  const named = files.map(({ file }) => file);
+  return { halt: { limit, actual: worst.open, max: base, atCeiling, files: named } };
+}
+
+/** Reasons an extension can always answer, however often they came up. */
+const UNCAPPED: readonly string[] = ["oscillation", "claims-untestable"];
 
 /** The highest thresholds configuration can set. A loop stuck by these is stuck whatever was configured or granted. */
 const NO_PROGRESS_CEILING = {
@@ -244,7 +288,9 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
  *   a `continue` for a fix says how many lines it may change.
  * - A size finding never routes to a fixer: it stops, parks or warns.
  * - A change that could not be measured never continues: it stops when no
- *   later attempt could measure it, and is otherwise `unmeasured`.
+ *   later attempt could measure it, and is otherwise `unmeasured`. The one
+ *   exception is `NOT_MEASURED_YET`, which only a planning question gets: the
+ *   job that runs the step asks again and is not given it.
  * - Grant units are used only by a `continue`; a stop or park uses none.
  * - An unreadable clock or count fails closed: it counts as past the ceiling, so the loop stops.
  * - Pure: same state and configuration, same decision.
@@ -265,18 +311,29 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     halts.push({ ...halt, step: state.step, action: actionOf(halt, configured.action) });
   };
 
-  const rounds = config.rounds[state.step];
-  const count = (value: number): number => (Number.isFinite(value) ? whole(value) : Infinity);
-  bounded(`${state.step}.max_rounds_per_pr`, count(state.roundsForPr), rounds.perPr, {
-    counter: true,
-  });
   const { step } = state;
-  const here =
-    step === "update" ? "update.max_rounds_per_base" : (`${step}.max_rounds_per_head` as const);
-  bounded(here, count(state.roundsAtHead), rounds.perHead, { counter: true });
+  const count = (value: number): number => (Number.isFinite(value) ? whole(value) : Infinity);
+  const rounds = { counter: true };
+  bounded(`${step}.max_rounds_per_pr`, count(state.roundsForPr), config.rounds[step].perPr, rounds);
+  if (step !== "update") {
+    const { perHead } = config.rounds[step];
+    bounded(`${step}.max_rounds_per_head`, count(state.roundsAtHead), perHead, rounds);
+  }
+  let extension: string | undefined;
+  if (state.conflict !== null) {
+    const { max, action } = config.rounds.update.perFile;
+    const base = clampToBound("update.max_attempts_per_file", max);
+    const files = checkFiles(grants, state.conflict, base);
+    if (files.halt !== null)
+      halts.push({ ...files.halt, step, action: actionOf(files.halt, action) });
+    extension = files.extension;
+  }
   if (state.step === "external") {
-    const key = "external.max_unanswered_per_head";
-    bounded(key, count(state.unanswered), config.unanswered, { counter: true });
+    const { unanswered } = state;
+    const { perHead, perPr } = config.unanswered;
+    const mode = { counter: true };
+    bounded("external.max_unanswered_per_pr", count(unanswered.forPr), perPr, mode);
+    bounded("external.max_unanswered_per_head", count(unanswered.atHead), perHead, mode);
   }
   if (state.step === "fix") {
     // A fix nobody may check is not worth its tokens: both rounds are there, or neither starts.
@@ -317,9 +374,9 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
 
   const progress = detectNoProgress(state.history, config.noProgress);
   if (progress.kind === "no-progress") {
-    // Oscillation has no threshold and so no ceiling; the round limits bound it.
+    // Oscillation has no threshold, and a missing setting can be added: neither has a ceiling. The round limits bound both.
     const worst = detectNoProgress(state.history, { ...config.noProgress, ...NO_PROGRESS_CEILING });
-    const atCeiling = worst.kind === "no-progress" && worst.reason !== "oscillation";
+    const atCeiling = worst.kind === "no-progress" && !UNCAPPED.includes(worst.reason);
     if (atCeiling || (!grants.coversLap() && grants.take("no_progress", 1) === 0)) {
       const halt = { limit: "no_progress", actual: 0, max: 0, atCeiling, progress } as const;
       halts.push({ ...halt, action: actionOf(halt, config.noProgress.action) });
@@ -327,12 +384,13 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   }
 
   const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];
-  if (decisive === undefined && unmeasured !== null) {
+  if (decisive === undefined && unmeasured !== null && unmeasured !== NOT_MEASURED_YET) {
     return { kind: "unmeasured", reason: unmeasured.unmeasured, warnings };
   }
   if (decisive === undefined) {
     const room = lineAllowance === undefined ? {} : { lineAllowance };
-    return { kind: "continue", warnings, consume: grants.uses(), ...room };
+    const used = extension === undefined ? {} : { extension };
+    return { kind: "continue", warnings, consume: grants.uses(), ...room, ...used };
   }
   return {
     kind: decisive.action,

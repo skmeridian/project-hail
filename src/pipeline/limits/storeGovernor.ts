@@ -1,19 +1,23 @@
 import { TransientError } from "../../core/types.js";
 import type { Clock, EffectLedger, Logger, VerdictLog } from "../../core/types.js";
 import type { WorkLog } from "../../core/workLog.js";
-import type { StagePolicy, LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
+import type { ConflictFile, LoopQuestion, LoopVerdict } from "../handlers/deps.js";
+import type { OptInStore, StagePolicy } from "../handlers/deps.js";
 import { liveKeyOf } from "../handlers/effect.js";
 import { FIX_CLAIMS_EFFECT } from "../handlers/fix.js";
 import { FIX_PUSH_EFFECT } from "../handlers/fixPush.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
-import type { FindingFingerprint } from "../types.js";
+import { countFileTries, repeatedConflicts } from "./conflictTries.js";
+import type { ConflictTries } from "./conflictTries.js";
 import { decideLoop } from "./governor.js";
-import { handledFindings, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
+import { fixAnswers, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
+import type { FixAnswers } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
 import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP } from "./roundSteps.js";
+import { NOT_MEASURED_YET } from "./sizeTypes.js";
 import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
@@ -26,6 +30,8 @@ export interface ThreadLimits {
   readonly blockingSeverities: readonly string[];
   /** Which reviews the repository runs: they decide what must be left before a fix may start. */
   readonly stages: StagePolicy;
+  /** Whether the repository names commands (`checks.commands`) that can test a claimed fix. */
+  readonly checksConfigured: boolean;
 }
 
 /** The stores and readers behind the governor. Each is read afresh for every question. */
@@ -36,11 +42,13 @@ export interface StoreGovernorDeps {
   readonly steps: Pick<StepLedger, "byHead">;
   /** Read for what the fixer pushed and claimed: which head answered which reviewed head. */
   readonly effects: Pick<EffectLedger, "get">;
+  /** Every conflict resolution that was started, and which of them the host confirmed. */
+  readonly conflicts: Pick<ConflictTries, "list">;
   readonly optIns: Pick<OptInStore, "get">;
   /** When the thread's jobs were running: the time `max_elapsed` counts. */
   readonly workLog: WorkLog;
   readonly grants: Pick<LimitGrantLog, "list" | "use">;
-  /** The measured change at the head, or why there is none: see `measurePullRequest`. */
+  /** The measured change at the head, or why there is none: see `sizeReader`. */
   measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
   readonly log: Pick<Logger, "event">;
@@ -55,6 +63,9 @@ function grantedLimit(
   { limit, reached }: Extract<LoopDecision, { limit: LimitId }>,
   step: LoopStep,
 ): LimitId {
+  if (limit === "update.max_attempts_per_file" && reached.includes("update.max_rounds_per_pr")) {
+    return "update.max_rounds_per_pr"; // One command buys the attempt where both are reached.
+  }
   if (step !== "fix" || !limit.includes(".max_rounds_per_")) return limit;
   return reached.some((id) => id.endsWith(".max_rounds_per_pr")) ? "fix.max_rounds_per_pr" : limit;
 }
@@ -87,21 +98,36 @@ async function fixedHeads(
 }
 
 /**
- * Per head the fixer ran at, the findings it reported as handled. The fix
+ * Per head the fixer ran at, what the host judged of its answers. The fix
  * handler keeps one row per head, that of the first round it finished there.
  */
-async function handledByHead(
+async function answersByHead(
   effects: StoreGovernorDeps["effects"],
   threadKey: string,
   heads: readonly string[],
-): Promise<Record<string, FindingFingerprint[]>> {
-  const byHead: Record<string, FindingFingerprint[]> = {};
+): Promise<Record<string, FixAnswers>> {
+  const byHead: Record<string, FixAnswers> = {};
   for (const head of heads) {
     const effect = { threadKey, kind: FIX_CLAIMS_EFFECT, key: head, head };
     const row = await effects.get(threadKey, effect.kind, await liveKeyOf({ effects }, effect));
-    byHead[head] = handledFindings(row?.detail ?? null);
+    byHead[head] = fixAnswers(row?.detail ?? null);
   }
   return byHead;
+}
+
+/**
+ * The files a question about a conflict names; null where there are none to
+ * count: another step, an update without a conflict, or a planning question.
+ *
+ * @throws when a job is about to start a model and does not say on which
+ * files. Nothing could be counted then, so it is a mistake, not a pass.
+ */
+function conflictFilesOf(question: LoopQuestion): readonly ConflictFile[] | null {
+  const { step, conflict, conflictFiles, planning } = question;
+  if (step !== "update" || conflict === false) return null;
+  if (conflictFiles !== undefined && conflictFiles.length > 0) return conflictFiles;
+  if (planning === true) return null;
+  throw new Error("a question about a conflict must name the conflicting files");
 }
 
 /** How far one grant raises a limit: one round, or for size and time as much again as is configured. */
@@ -184,14 +210,15 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
-    const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
-    const [log, reviews, fixes, externals, updates, clean, unanswered, optIn, work, grants, size] =
+    const files = conflictFilesOf(question);
+    const { limits, blockingSeverities, stages, checksConfigured } = deps.limitsFor(threadKey);
+    const [log, reviews, fixes, externals, tries, clean, unanswered, optIn, work, grants, size] =
       await Promise.all([
         deps.verdicts.history(threadKey),
         deps.steps.byHead(threadKey, ROUND_STEPS.review),
         deps.steps.byHead(threadKey, ROUND_STEPS.fix),
         deps.steps.byHead(threadKey, ROUND_STEPS.external),
-        deps.steps.byHead(threadKey, ROUND_STEPS.update),
+        step === "update" ? deps.conflicts.list(threadKey) : [],
         deps.steps.byHead(threadKey, CLEAN_UPDATE_STEP),
         deps.steps.byHead(threadKey, UNANSWERED_STEP),
         deps.optIns.get(threadKey),
@@ -200,22 +227,31 @@ export function storeGovernor(
         deps.measure(question, limits),
       ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
-    const resolved = roundCount(updates, question.baseSha ?? "");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
       review: roundCount(reviews, headSha),
       fix: roundCount(fixes, headSha),
       external: roundCount(externals, headSha),
+      // An update makes a new head, so there is no count at one commit.
       update: {
-        atHead: resolved.atHead,
-        forPr: resolved.forPr + reviewedUpdates(clean, [reviews, externals]),
+        atHead: 0,
+        forPr: tries.length + reviewedUpdates(clean, [reviews, externals]),
       },
     };
-    const claims = await handledByHead(deps.effects, threadKey, Object.keys(fixes));
+    const answers = await answersByHead(deps.effects, threadKey, Object.keys(fixes));
+    const unknown = Object.values(answers).reduce((sum, answer) => sum + answer.unknown, 0);
+    if (unknown > 0) {
+      deps.log.event("limit.unknown-judgement", { threadKey, head: headSha, count: unknown });
+    }
     const fixed = await fixedHeads(deps.effects, question, grants, {
       review: reviews,
       external: externals,
     });
     const now = deps.clock.now();
+    const counts =
+      files === null ? null : countFileTries(tries, { files, headSha, baseSha: question.baseSha });
+    const extensions = tries.flatMap(({ extension, returned }) =>
+      extension === null || returned ? [] : [extension],
+    );
     const state = {
       step,
       headSha,
@@ -225,9 +261,10 @@ export function storeGovernor(
         review: stages.internal === "off" ? null : rounds.review.forPr,
         external: stages.external === "required" ? rounds.external.forPr : null,
       },
-      unanswered: roundCount(unanswered, headSha).atHead,
+      unanswered: roundCount(unanswered, headSha),
+      conflict: counts === null ? null : { files: counts, extensions },
       fixedHeads: fixed,
-      history: reviewHistory(log, claims, blockingSeverities),
+      history: reviewHistory(log, answers, blockingSeverities, checksConfigured),
       size,
       work,
       loopStartedAt: new Date(optIn.at),
@@ -250,6 +287,15 @@ export function storeGovernor(
       const { limit, reached } = decision;
       deps.log.event("limit.reached", { threadKey, step, action: decision.kind, limit, reached });
     }
-    return toLoopVerdict(decision, now, limits.parkTimeoutMs);
+    const verdict = toLoopVerdict(decision, now, limits.parkTimeoutMs);
+    if (verdict.action !== "continue") return verdict;
+    const extension = decision.kind === "continue" ? (decision.extension ?? null) : null;
+    const again = repeatedConflicts(counts ?? []);
+    return {
+      ...verdict,
+      ...(size === NOT_MEASURED_YET ? { unmeasured: true as const } : {}),
+      ...(counts === null ? {} : { conflictTry: { ordinal: tries.length + 1, extension } }),
+      ...(again.length === 0 ? {} : { repeated: again }),
+    };
   };
 }

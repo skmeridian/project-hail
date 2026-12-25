@@ -46,6 +46,7 @@ const ALL_KINDS: NoticeKind[] = [
   "job-failed",
   "wait-expired",
   "merged",
+  "resumed",
 ];
 
 describe("buildNotice", () => {
@@ -95,6 +96,26 @@ describe("noticeKey", () => {
     assert.notEqual(noticeKey({ ...notice, head: "b".repeat(40) }), noticeKey(notice));
     assert.notEqual(noticeKey({ ...notice, reason: "checks-red" }), noticeKey(notice));
     assert.notEqual(noticeKey({ ...notice, kind: "job-failed" }), noticeKey(notice));
+  });
+
+  it("names the step for a failed job only, in the key and in the marker", () => {
+    for (const kind of ALL_KINDS) {
+      const stopped = buildNotice({
+        kind,
+        threadKey: context.threadKey,
+        head,
+        reason: "handler-error",
+        step: "run.fixer",
+        what: "w",
+        why: "y",
+        actions: ["Do this."],
+      });
+      const step = kind === "job-failed" ? "run.fixer" : undefined;
+      assert.equal(stopped.step, step, kind);
+      const key = step === undefined ? kind : `${kind}:${step}`;
+      assert.equal(noticeKey(stopped), `${key}:handler-error:${head}`);
+      assert.equal(findMarker(render(stopped), "hail", "notice")?.fields["step"], step);
+    }
   });
 });
 

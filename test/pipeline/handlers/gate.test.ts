@@ -6,6 +6,7 @@ import type { PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { composeGate } from "../../../src/policy/compose.js";
@@ -33,7 +34,12 @@ interface Scene {
   run(): Promise<RunReport>;
 }
 
-/** Registers a merge executor that only ends its job, as composition would register the real one. */
+/** Registers the gate alone, without a merge executor. */
+const gateOnly = (stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> => ({
+  "run.merge": () => (ctx) => gateHandler(stage())(ctx),
+});
+
+/** Registers a merge executor that only ends its job. */
 const withExecutor = (stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> => ({
   "run.merge": () => (ctx) =>
     gateHandler(stage(), () => Promise.resolve({ kind: "done", reason: "stub", summary: "" }))(ctx),
@@ -69,7 +75,7 @@ const internalRequired = (h: StageHarness): void => {
 
 describe("run.merge handler: the gate", () => {
   it("pass: without a merge executor the gate decides and queues nothing nobody would handle", async () => {
-    const s = scene();
+    const s = scene(undefined, gateOnly);
     const { job, queued } = await s.run();
     assert.equal(job.outcome?.kind, "done");
     assert.equal(job.outcome?.reason, "gate-pass");
@@ -171,6 +177,38 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(kinds(queued), ["run.notice"]);
     assert.equal(queued[0]?.payload["reason"], "max-review-rounds");
     assert.equal(queued[0]?.payload["notice"], "limit-reached");
+  });
+
+  it("route: a conflict asks the loop governor with the tip of the base branch", async () => {
+    const s = scene();
+    s.h.host.setMergeability(s.pr.ref, {
+      conflicts: "conflicting",
+      behindBase: false,
+      hostVerdict: "blocked",
+    });
+    const asked: LoopQuestion[] = [];
+    s.h.governor = (question) => {
+      asked.push(question);
+      return {
+        action: "stop",
+        reason: "limit-update-max-rounds-per-pr",
+        detail: "Limit reached.",
+      };
+    };
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.baseBranch);
+    assert.ok(tip !== null);
+    assert.deepEqual(asked, [
+      {
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "update",
+        planning: true,
+        baseSha: tip,
+        conflict: true,
+      },
+    ]);
   });
 
   it("route: a required stage that is switched off is a notice, never a loop", async () => {

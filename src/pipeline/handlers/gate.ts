@@ -7,13 +7,14 @@ import { buildNotice, gateBlockedNotice, roundBrakeNotice } from "../notices.js"
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
-import { ignore, isOutcome } from "./common.js";
+import { baseTipOf, ignore, isOutcome } from "./common.js";
+import type { StagePolicy } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { postOnce } from "./post.js";
-import { loopStepOf, stepJob } from "./stages.js";
-import { openStage, stopJob } from "./stageKit.js";
+import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
+import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
@@ -124,8 +125,8 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     const facts = await readGateFacts(deps, target, threadKey);
     // Built for this decision from the facts just read: the optional rules judge this head.
     const setup = deps.gateFor(target.repo, facts.rules);
-    if (setup === null) return ignore(ctx, EVENT, "gate-not-configured", "no gate is configured");
     const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
+    if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
     let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
     if (
       (decision.kind === "park" || decision.kind === "wait") &&
@@ -144,6 +145,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       head,
       retryTag: target.settings.tags.retry,
       stages: deps.stages(target.repo),
+      baseTip: () => baseTipOf(target, target.pull),
       canMerge: execute !== undefined,
       notice: (notice) => setup.notice?.(notice) ?? notice,
     });
@@ -194,7 +196,9 @@ interface ActOn {
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
   readonly canMerge: boolean;
   readonly retryTag: string;
-  readonly stages: { readonly internal: string; readonly external: string };
+  readonly stages: StagePolicy;
+  /** Reads the tip of the base branch. Asked only before an update. */
+  baseTip(): Promise<string>;
 }
 
 /** Carries out one gate decision. Exhaustive over the stop taxonomy. */
@@ -284,8 +288,11 @@ async function act(
           }),
         );
       }
+      let unmeasured: boolean | undefined;
       if (step !== null) {
-        const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
+        const base = step === "update" ? { baseSha: await on.baseTip(), ...updateFacts(to) } : {};
+        const planned = { threadKey, headSha: head, step, planning: true } as const;
+        const loop = await deps.loopGovernor({ ...planned, ...base });
         if (loop.action === "park" && loop.until > deps.clock.now()) {
           await park(loop.reason, loop.until);
           return done(`parked by the loop governor: ${loop.reason}`);
@@ -295,9 +302,11 @@ async function act(
             roundBrakeNotice(on, loop.reason, loop.detail, limitNoticeKind(loop.action)),
           );
         }
+        unmeasured = loop.unmeasured;
       }
-      const next = stepJob(to, threadKey, head);
-      return done(`routed to ${to}: ${blocker.reason}`, [
+      const kind = skipMeasured(entryOf(to, on.stages), unmeasured);
+      const next = stepJob(kind, threadKey, head);
+      return done(`routed to ${kind}: ${blocker.reason}`, [
         { ...next, payload: { ...next.payload, reason: blocker.reason } },
       ]);
     }

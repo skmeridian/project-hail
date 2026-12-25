@@ -7,6 +7,7 @@ import type { SelfIdentity } from "../../core/selfEvents.js";
 import type { Clock, EffectLedger, HoldActor, HoldStore, JobStore } from "../../core/types.js";
 import type { Logger, ThreadStore, WaitStore } from "../../core/types.js";
 import type { ConsentPolicy, ForgeRegistry, IsoTime, RepoRef } from "../../forge/types.js";
+import type { MergeStepPorts } from "./gateFacts.js";
 import type { AgentStepPorts } from "./ports.js";
 import type { CommandConsentStore, ConsentContext, ConsentReader } from "../consent/index.js";
 
@@ -42,12 +43,51 @@ export interface LoopQuestion {
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
   /**
-   * For `update`: the tip of the base branch that would be merged in, under
-   * which `update-run` is spent. The router does not know it and leaves it
-   * out, so the limit per base tip is not checked then. The handler that
-   * runs the update knows it after its fetch and must ask again with it.
+   * The asker only plans the step, and the job that runs it asks again before
+   * a model is called. The router and the gate set it: they run on workers
+   * without git, so nothing is measured for them. A stored size is used, and
+   * without one the step is planned.
+   */
+  readonly planning?: true;
+  /**
+   * For `update`: the tip of the base branch that would be merged in, as the
+   * router or the gate read it from the code host. The base branch can move
+   * while the job waits, so the handler that runs the update asks again with
+   * the tip it fetched.
    */
   readonly baseSha?: string;
+  /** For `update`: whether a model would resolve a conflict. Omitted counts as yes. */
+  readonly conflict?: boolean;
+  /**
+   * For a conflict: every file that conflicts now, without the lockfiles the
+   * host regenerates. Only a job with a checkout knows them, so a planning
+   * question leaves them out and is answered from the other limits. Every
+   * other question about a conflict must name at least one.
+   */
+  readonly conflictFiles?: readonly ConflictFile[];
+}
+
+/** One file that conflicts when the base branch is merged in. */
+export interface ConflictFile {
+  readonly path: string;
+  /** The name before, where git reports a rename. */
+  readonly renamedFrom?: string;
+  /** Number of the pull request that brought in the other side, where known. */
+  readonly otherPr?: number;
+}
+
+/** A file that conflicted before in this pull request. */
+export type RepeatedConflict = Pick<ConflictFile, "path" | "otherPr">;
+
+/**
+ * What the governor's `continue` for a conflict is good for: exactly one
+ * attempt. Hand it to `ConflictTries.started` as it is.
+ */
+export interface ConflictTry {
+  /** Which attempt of the pull request it is, counted from 1. */
+  readonly ordinal: number;
+  /** Comment id of the limit grant the attempt uses up, or null. */
+  readonly extension: string | null;
 }
 
 /**
@@ -65,6 +105,12 @@ export type LoopVerdict =
       readonly lineAllowance?: number;
       /** A size limit set to `warn` was passed: host-written text for the one notice this commit gets. */
       readonly warning?: string;
+      /** To a planning question only: no size is stored for this head and base tip yet. */
+      readonly unmeasured?: true;
+      /** To a question that names conflicting files, always. */
+      readonly conflictTry?: ConflictTry;
+      /** Files that conflict again, for the pull request's normal status text. Absent when there are none. */
+      readonly repeated?: readonly RepeatedConflict[];
     }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {
@@ -227,4 +273,6 @@ export interface HandlerDeps {
   // ---- agent-step dependencies (review and fix handlers) are added below this line ----
   /** What the review and fix handlers need to run an agent: runners, budgets, checkouts, the verdict log. */
   readonly agentStep: AgentStepPorts;
+  /** What the external review, the gate and the merge decide from: reviewer chains, the composed gate, its fact sources. */
+  readonly mergeStep: MergeStepPorts;
 }

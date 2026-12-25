@@ -1,3 +1,5 @@
+import type { ConflictFile } from "../handlers/deps.js";
+import { quotedPath } from "./conflictTries.js";
 import type { BoundAction, LimitId, LoopNotice, LoopStep } from "./loopTypes.js";
 import type { Progress } from "./progress.js";
 import type { SizeFinding } from "./sizeTypes.js";
@@ -15,6 +17,8 @@ export interface Halt {
   readonly step?: LoopStep;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
+  /** The conflicting files that were tried too often, the worst first. */
+  readonly files?: readonly ConflictFile[];
   /** The limit is not passed, but nothing is left under it for a fix. */
   readonly noRoom?: true;
   /**
@@ -25,20 +29,14 @@ export interface Halt {
   readonly unmeasured?: "total" | "file-list-truncated" | "sources-disagree";
 }
 
-/** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
-const MAX_PATH_CHARS = 200;
-
 /** Most limits named in one warning. The rest are counted. */
 const MAX_WARNED = 5;
-
-/** A path as a notice quotes it: capped, and escaped, because a file name is untrusted. */
-const quoted = (path: string): string => JSON.stringify(path.slice(0, MAX_PATH_CHARS));
 
 /** The text of the one warning a commit gets, about every size limit that only warns; undefined when none does. */
 export function warningText(findings: readonly SizeFinding[]): string | undefined {
   if (findings.length === 0) return undefined;
   const lines = findings.slice(0, MAX_WARNED).map(({ actual, max, limit, path }) => {
-    const where = path === undefined ? "" : ` in ${quoted(path)}`;
+    const where = path === undefined ? "" : ` in ${quotedPath(path)}`;
     return `${actual} against a limit of ${max} (limits.${limit})${where}`;
   });
   const more = findings.length - lines.length;
@@ -47,7 +45,8 @@ export function warningText(findings: readonly SizeFinding[]): string | undefine
 
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
-  "repeated-finding": "the same finding came back after the fixer reported it as fixed or declined",
+  "repeated-finding":
+    "the same finding came back after every fix round, whether the fixer fixed, declined, deferred or skipped it",
   "reviewer-flip-flop": "the reviewer keeps raising a different finding on the same lines",
   "only-minor-findings":
     "the reviewer keeps asking for changes without a finding severe enough to block",
@@ -56,6 +55,13 @@ const NOT_CONVERGING: Readonly<Record<string, string>> = {
 
 function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly first: string[] } {
   const figures = `${halt.actual} against a limit of ${halt.max} (limits.${halt.limit})`;
+  if (halt.progress?.reason === "claims-untestable") {
+    return {
+      what: "The fixes cannot be tested, so no further round was started.",
+      why: `This repository has no check commands configured (checks.commands), so no claimed fix was ever confirmed, and the same finding came back ${halt.progress.times} times.`,
+      first: ["Configure checks.commands for this repository, with a command that runs its tests."],
+    };
+  }
   if (halt.progress !== undefined) {
     return {
       what: "The loop is not converging, so no further round was started.",
@@ -93,7 +99,7 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   if (halt.finding !== undefined) {
-    const where = halt.finding.path === undefined ? "" : ` in ${quoted(halt.finding.path)}`;
+    const where = halt.finding.path === undefined ? "" : ` in ${quotedPath(halt.finding.path)}`;
     return {
       what: "The change is over a size limit. A fixer cannot make a change smaller, so none was started.",
       why: `${figures}${where}.`,
@@ -113,20 +119,35 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   const perHead = halt.limit.endsWith("per_head");
-  if (halt.limit === "external.max_unanswered_per_head") {
+  if (halt.limit.startsWith("external.max_unanswered_")) {
+    const where = perHead ? "at this commit" : "too often on this pull request";
     return {
-      what: "The external reviewers were asked and gave no verdict at this commit, so nobody was asked again.",
+      what: `The external reviewers were asked and gave no verdict ${where}, so nobody was asked again.`,
       why: `${figures}. A refusal, silence and a reviewer that has used up its own allowance all count.`,
       first: ["Check that the external reviewer works for this repository and has allowance left."],
+    };
+  }
+  const [file] = halt.files ?? [];
+  if (file !== undefined) {
+    const more = (halt.files ?? []).length - 1;
+    const others =
+      more > 0 ? ` The same holds for ${more} more conflicting file${more === 1 ? "" : "s"}.` : "";
+    const other = file.otherPr;
+    return {
+      what: `The conflict in ${quotedPath(file.path)} came back or was not resolved, so no model was started again.`,
+      why: `${figures} for this file.${other === undefined ? "" : ` The other side comes from pull request ${other}.`}${others} Only a resolution that reached the code host clears the count.`,
+      first: [
+        "Resolve the conflict by hand and push.",
+        other === undefined
+          ? "Merge the pull requests that change this file one after the other, not side by side."
+          : `Merge the pull requests that change this file one after the other, not side by side: this one and pull request ${other} touch the same lines.`,
+      ],
     };
   }
   if (halt.step === "update") {
     return {
       what: "The branch was updated from its base branch again and again, so nothing more was started.",
-      why:
-        halt.limit === "update.max_rounds_per_base"
-          ? `${figures}. These are conflict resolutions against the same commit of the base branch.`
-          : `${figures}. Conflict resolutions count, and updates that led to a new review.`,
+      why: `${figures}. Conflict resolutions count, and updates that led to a new review.`,
       first: [
         "Check whether another open pull request keeps changing the same files, and merge one of them first.",
         "Update the branch by hand when the base branch is quiet.",
@@ -151,6 +172,29 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
   };
 }
 
+/** What one extension buys, for the limits that a new commit does not reset; null for the others. */
+function buys({ limit, step }: Halt): string | null {
+  if (limit === "max_elapsed") return "the configured time once more";
+  if (limit === "no_progress") return "one more round";
+  if (limit === "external.max_unanswered_per_pr") return "one more request";
+  if (limit === "update.max_rounds_per_pr") return "one more update";
+  if (limit === "update.max_attempts_per_file") return "one more attempt";
+  if (!limit.endsWith(".max_rounds_per_pr")) return null;
+  return step === "fix" ? "one more fix and its review" : "one more round";
+}
+
+/**
+ * How to go on below the hard ceiling. Where the count goes on with the pull
+ * request it says that a new commit does not help: people push one first and
+ * wonder why nothing happens.
+ */
+function resume(halt: Halt, extendCommand: string): string {
+  const bought = buys(halt);
+  return bought === null
+    ? `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`
+    : `To resume, a maintainer comments ${extendCommand}, which allows ${bought}. A new commit does not resume it.`;
+}
+
 /**
  * Builds the one notice for a reached limit: what stopped, why, and what a
  * human can do. The text is host-authored; a file path appears only quoted,
@@ -168,10 +212,12 @@ export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
   }
   const extend = halt.atCeiling
     ? "This limit is at its hard ceiling and cannot be extended."
-    : `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`;
+    : resume(halt, extendCommand);
   const reason =
     halt.progress === undefined
       ? `limit-${halt.limit.replace(/[._]/gu, "-")}`
-      : `no-progress-${halt.progress.reason}`;
+      : halt.progress.reason === "claims-untestable"
+        ? "checks-not-configured"
+        : `no-progress-${halt.progress.reason}`;
   return { reason, what, why, actions: [...first, extend] };
 }

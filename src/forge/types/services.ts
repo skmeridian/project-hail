@@ -46,6 +46,13 @@ export interface MergeOptions {
   /** Mandatory. The merge happens only if the head is still this commit. */
   readonly expectedHead: Sha;
   readonly deleteBranch?: boolean;
+  /**
+   * Title and body of the commit a squash or merge writes, built by the host
+   * from trusted fields only. An adapter that does not support them leaves
+   * the forge's own default message in place.
+   */
+  readonly commitTitle?: string;
+  readonly commitBody?: string;
 }
 
 /** Pull request reads and writes. Every read throws `HostError` rather than guess. */
@@ -163,6 +170,12 @@ export type WebTarget =
 
 /** Repository facts and URL building. */
 export interface RepoMeta {
+  /**
+   * The forge's immutable id of the repository (`RepoRef.id`), read now.
+   * Absent on an adapter that cannot read one; its repositories then cannot
+   * be owned, and an instance that serves them refuses to start.
+   */
+  stableId?(repo: RepoRef): Promise<string>;
   defaultBranch(repo: RepoRef): Promise<string>;
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;

@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+
+import { systemClock } from "../../src/cli/compose/runtime.js";
+import { runCli } from "../../src/cli/run.js";
+import { connectDb } from "../../src/core/db.js";
+import { readMigrations } from "../../src/core/migrate.js";
+import type { FetchFn } from "../../src/forge/transport.js";
+import { FakeConfigFiles } from "../fakes/configFiles.js";
+import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
+import type { TestDb } from "../core/support/testDb.js";
+import { pullJson } from "../forge/github/restFixtures.js";
+import { testContext } from "../cli/support.js";
+
+// `hail poll --once` as a command: the real GitHub adapter over an in-memory
+// network, the real queue and cursor store. The forge is polled only: it has
+// no webhook secret at all.
+
+const CONFIG = `
+version: 1
+secrets:
+  bot: env:HAIL_BOT_CREDENTIAL
+forges:
+  main:
+    kind: github
+    auth: { type: token, token: "\${secret:bot}" }
+    bot_id: "4000"
+    webhook: { enabled: false }
+    polling: { enabled: true }
+default_forge: main
+agents:
+  helper: { type: cli, adapter: example-cli, auth: { mode: subscription } }
+defaults:
+  trust: { maintainers: [{ id: "101", login: alice }] }
+  roles: { review: { agents: [helper] }, fix: { agents: [helper] } }
+repos:
+  octo-org/widgets: { mode: shadow }
+`;
+const CREDENTIAL = "invented-bot-credential-value";
+
+const PAGE = { hasNextPage: false, endCursor: null };
+const LABELED_BY_ALICE = {
+  createdAt: "2026-01-03T00:00:00Z",
+  actor: { __typename: "User", login: "alice", databaseId: 101 },
+  label: { name: "ready" },
+};
+/** The GraphQL reads polling makes: the review threads, the comments, and who added a label. */
+const graphql = (query: string): unknown =>
+  query.includes("reviewThreads")
+    ? { repository: { pullRequest: { reviewThreads: { pageInfo: PAGE, nodes: [] } } } }
+    : {
+        repository: {
+          issueOrPullRequest: {
+            comments: { pageInfo: PAGE, nodes: [] },
+            labels: { pageInfo: PAGE, nodes: [{ name: "ready" }] },
+            timelineItems: { pageInfo: PAGE, nodes: [LABELED_BY_ALICE] },
+          },
+        },
+      };
+
+describe("hail poll --once, end to end", () => {
+  let scratch: TestDb;
+  let pulls: unknown[] = [];
+  let status = 200;
+  const requests: { line: string; read: boolean }[] = [];
+  const fetch: FetchFn = (url, init) => {
+    const { pathname } = new URL(url);
+    const query = pathname === "/graphql" ? String(init.body) : "";
+    // A GraphQL read is a POST; only a mutation writes.
+    const read = init.method === "GET" || (query !== "" && !query.includes("mutation"));
+    requests.push({ line: `${init.method} ${pathname}`, read });
+    const listing = url.includes("/repos/octo-org/widgets/pulls?");
+    const repository = pathname === "/repos/octo-org/widgets";
+    const rest = repository ? { id: 11, full_name: "octo-org/widgets" } : listing ? pulls : [];
+    const answer = query === "" ? rest : { data: graphql(query) };
+    return Promise.resolve({
+      status,
+      headers: { forEach: (callback) => void callback("application/json", "content-type") },
+      text: () => Promise.resolve(JSON.stringify(answer)),
+    });
+  };
+
+  before(async () => {
+    scratch = await openTestDb();
+  });
+  after(async () => {
+    await scratch.close();
+  });
+
+  const poll = async (): Promise<{ code: number; text: string }> => {
+    const { context, out, err } = testContext({
+      env: { HAIL_BOT_CREDENTIAL: CREDENTIAL, HAIL_DATABASE_URL: testDatabaseUrl() },
+      files: new FakeConfigFiles({ "hail.yaml": CONFIG }),
+      clock: systemClock,
+      connectDb,
+      readMigrations: () => readMigrations(),
+      fetch,
+    });
+    const code = await runCli(
+      ["poll", "--once", "--config", "hail.yaml", "--schema", scratch.schema],
+      context,
+    );
+    return { code, text: out() + err() };
+  };
+  const queued = async (): Promise<unknown[]> =>
+    (await scratch.db.query("SELECT kind, thread_key, state FROM job ORDER BY id")).rows;
+
+  it("queues a job for an open pull request and only reads the forge", async () => {
+    pulls = [pullJson({ user: { login: "alice", id: 101, type: "User" } })];
+    const result = await poll();
+    assert.equal(result.code, 0, result.text);
+    assert.deepEqual(await queued(), [
+      { kind: "pr.opened", thread_key: "octo-org/widgets#7", state: "queued" },
+    ]);
+    assert.ok(requests.length > 0);
+    assert.deepEqual(
+      requests.filter((request) => !request.read),
+      [],
+    );
+    assert.match(result.text, /"deferred":0/u);
+    const stored = await scratch.db.query("SELECT cursor->>'repoId' AS id FROM poll_cursor");
+    assert.deepEqual(stored.rows, [{ id: "11" }]);
+    assert.ok(!result.text.includes(CREDENTIAL));
+    assert.ok(!result.text.includes(testDatabaseUrl()));
+  });
+
+  it("queues nothing for an unchanged listing: the cursor outlives the process", async () => {
+    // With the job and the delivery record gone, only the stored cursor can keep it from being queued again.
+    await scratch.db.query("DELETE FROM job");
+    await scratch.db.query("DELETE FROM delivery");
+    assert.equal((await poll()).code, 0);
+    assert.deepEqual(await queued(), []);
+  });
+
+  it("queues a label that was added, with the account that added it", async () => {
+    pulls = [
+      pullJson({
+        user: { login: "alice", id: 101, type: "User" },
+        labels: [{ name: "bot" }, { name: "docs" }, { name: "ready" }],
+        updated_at: "2026-01-03T00:00:00Z",
+      }),
+    ];
+    const result = await poll();
+    assert.equal(result.code, 0);
+    assert.match(result.text, /"deferred":0/u);
+    const { rows } = await scratch.db.query<{ kind: string; payload: Record<string, unknown> }>(
+      "SELECT kind, payload FROM job",
+    );
+    const labeled = rows.filter((row) => row.kind === "pr.labeled");
+    assert.equal(labeled.length, 1, JSON.stringify(rows));
+    assert.match(JSON.stringify(labeled[0]?.payload), /"101"/u);
+    assert.ok(requests.every((request) => request.read));
+  });
+
+  it("reads an unchanged pull request again after an hour, only when it is opted in", async () => {
+    const rereads = async (): Promise<number> => {
+      const age = `UPDATE poll_cursor SET cursor = jsonb_set(cursor, '{prs,7,activityAt}', '"2026-01-01T00:00:00.000Z"')`;
+      await scratch.db.query(age);
+      requests.length = 0;
+      assert.equal((await poll()).code, 0);
+      return requests.filter((request) => request.line.endsWith("/pulls/7/reviews")).length;
+    };
+    const optIn = (shadow: boolean) =>
+      scratch.db.query(
+        "INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ('octo-org/widgets#7', $1, now())",
+        [shadow],
+      );
+    assert.equal(await rereads(), 0);
+    await optIn(false);
+    assert.equal(
+      await rereads(),
+      0,
+      "the repository runs in shadow mode; a live opt-in is not its own",
+    );
+    await optIn(true);
+    assert.equal(await rereads(), 1);
+  });
+
+  it("exits 1 when a repository could not be read", async () => {
+    status = 404;
+    const result = await poll();
+    assert.equal(result.code, 1);
+    assert.match(result.text, /poll\.repo\.failed/u);
+  });
+});

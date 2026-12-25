@@ -97,13 +97,15 @@ export const limits = z
         ...rounds("external"),
         /** Requests at one commit that no reviewer answered with a verdict: a refusal, silence or a used-up allowance. */
         max_unanswered_per_head: loopBound("external.max_unanswered_per_head"),
+        /** The same over the whole life of the pull request, because every new commit starts the count above again. */
+        max_unanswered_per_pr: loopBound("external.max_unanswered_per_pr", "park"),
       })
       .prefault({}),
     /** Conflict resolutions by a model, and updates from the base branch that led to a new review. */
     update: z
       .strictObject({
-        /** Conflict resolutions against one tip of the base branch. A base branch that has moved starts a new count. */
-        max_rounds_per_base: loopBound("update.max_rounds_per_base"),
+        /** Tries of a model at one conflicting file since the last confirmed success on it. */
+        max_attempts_per_file: loopBound("update.max_attempts_per_file"),
         max_rounds_per_pr: loopBound("update.max_rounds_per_pr", "park"),
       })
       .prefault({}),

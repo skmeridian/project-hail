@@ -7,7 +7,8 @@ import type { LoopStep } from "../handlers/deps.js";
  * Invariant: these rows are the only counter of rounds. The handler that ran
  * a round spends it here, the loop governor reads it here, and nobody counts
  * rounds from the verdict log, a thread column or a job. Both sides use
- * these constants, so they cannot drift apart.
+ * these constants, so they cannot drift apart. Conflict resolutions are not
+ * here: they are counted per file, in `ConflictTries`.
  */
 export const ROUND_STEPS = {
   /** A review run that handed back an answer, usable or not. */
@@ -16,14 +17,7 @@ export const ROUND_STEPS = {
   fix: "fix-run",
   /** An external review that ended in a verdict; several reviewers answering one request are one round. */
   external: "external-run",
-  /**
-   * A conflict resolution that called a model, once it has started. The row
-   * is keyed by the tip of the BASE branch it merged, not by a head: each
-   * update makes a new head, so a count per head would hardly ever apply.
-   * The handler of `run.resolve-conflict` must spend it; none does yet.
-   */
-  update: "update-run",
-} as const satisfies Readonly<Record<LoopStep, string>>;
+} as const satisfies Readonly<Record<Exclude<LoopStep, "update">, string>>;
 
 /**
  * The step under which a request to an external reviewer is spent that ended

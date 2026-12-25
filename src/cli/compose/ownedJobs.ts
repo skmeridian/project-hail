@@ -1,0 +1,73 @@
+import type { OwnershipDecision } from "../../core/ownership.js";
+import type { ClaimedJob, ClassifiedError, Logger, Outcome } from "../../core/types.js";
+import type { RepoRef } from "../../forge/types.js";
+import { prRefFromThreadKey } from "../../forge/types.js";
+
+/**
+ * "Not now" for a job whose repository this instance does not hold at the
+ * moment. Classified `paused`, so the job runner puts the job back in the
+ * queue without spending an attempt and without a notice.
+ */
+export class NotOwnedNowError extends Error implements ClassifiedError {
+  readonly retryClass = "paused" as const;
+  constructor(
+    reason: string,
+    readonly retryAt: Date,
+  ) {
+    super(`the repository is not held by this instance right now (${reason})`);
+    this.name = "NotOwnedNowError";
+  }
+}
+
+/** What {@link ownedOrNotNow} is built from. */
+export interface OwnedJobsDeps {
+  readonly defaultForgeId: string;
+  /** The ownership decision for a repository, read now. May throw. */
+  readonly decide: (repo: RepoRef) => Promise<OwnershipDecision>;
+  /**
+   * Told the lease epoch a job is about to run under, before its handler starts. When it
+   * rejects, the job goes back to the queue.
+   */
+  readonly onOwned?: (claimed: ClaimedJob, repo: RepoRef, epoch: number) => Promise<void>;
+  /** When a job that is not ours right now becomes claimable again. */
+  readonly retryAt: () => Date;
+  readonly log: Logger;
+}
+
+/**
+ * The check the worker makes on every claimed job before its handler runs.
+ *
+ * Invariant: a job about a repository this instance is configured to serve
+ * but does not hold right now is never consumed. The lease held by another
+ * instance, a lease nobody holds, a lease that could not be read and a
+ * failed read all put the job back in the queue with its attempt refunded
+ * (`ownership.not-now`); the instance that does hold the repository, or this
+ * one after it has taken the lease, runs it later. Only a repository this
+ * configuration does not list or has switched off goes on to the handler,
+ * which ends the job as ignored: nobody here will ever do that work.
+ *
+ * A job that names no pull request is not about a repository and goes on.
+ */
+export function ownedOrNotNow(
+  deps: OwnedJobsDeps,
+): (claimed: ClaimedJob) => Promise<Outcome | null> {
+  return async (claimed) => {
+    const { job } = claimed;
+    const pr = prRefFromThreadKey(job.threadKey, deps.defaultForgeId);
+    if (pr === null) return null;
+    let reason: string;
+    try {
+      const decision = await deps.decide(pr.repo);
+      if (decision.allowed) {
+        await deps.onOwned?.(claimed, pr.repo, decision.epoch);
+        return null;
+      }
+      if (decision.reason === "not-listed" || decision.reason === "off") return null;
+      reason = decision.reason;
+    } catch {
+      reason = "ownership-unreadable";
+    }
+    deps.log.event("ownership.not-now", { job_id: job.id, kind: job.kind, reason });
+    throw new NotOwnedNowError(reason, deps.retryAt());
+  };
+}

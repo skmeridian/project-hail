@@ -7,21 +7,23 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
-import { fixRejectedNotice } from "../notices.js";
+import { buildNotice, fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import { parseResult } from "../protocol/parse.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ParsedResult } from "../types.js";
+import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
+import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
+import { logIgnoredSpec } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -34,6 +36,7 @@ import {
   governRound,
   internalAt,
   nextStageKind,
+  ownershipLost,
   refusalStop,
   stopNotice,
   stopWith,
@@ -50,6 +53,8 @@ const SHADOWED = "fix-shadowed";
  * claimed fix. The first finished round of a head is the one recorded.
  */
 export const FIX_CLAIMS_EFFECT = "fix-claims";
+/** The record that a fix job from the gate found nothing to do at a head, keyed by that head. */
+const NO_WORK_EFFECT = "fix-no-work";
 /** The record that shadow mode finished the fix round of a head, keyed by that head. */
 export const FIX_SHADOWED_EFFECT = "fix-shadowed";
 
@@ -63,6 +68,12 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   head, from the internal review and the external reviewers
  *   (`readFixWork`). None, or only size findings: no model call. A size
  *   finding is never handed to the fixer.
+ * - A failing required check is work too, when no review finding is open.
+ * - Without a fixer, open blocking findings end in one notice to a person;
+ *   advisory ones move on.
+ * - A gate that keeps sending a head the fixer finds nothing at is stopped
+ *   with one notice, never answered for ever.
+ * - A person whose command finds nothing to fix gets one answer, per comment.
  * - Hail never pushes to a fork, and the round governor is asked before
  *   every round.
  * - The agent never pushes. The host commits leftovers, scans the diff for
@@ -96,10 +107,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const { scope, threadKey, settings, consent } = entry;
     const { host, pr } = scope;
     const fix = deps.fixSettingsFor(scope.repo);
-    if (fix === null) {
-      log.event("fix.skipped", { reason: "repo-not-configured" });
-      return { kind: "ignored", reason: "repo-not-configured", summary: "no fixer is configured" };
-    }
     const pull = await readPr(scope);
     if (pull?.state !== "open") {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
@@ -111,17 +118,29 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       if (event !== null) log.event(event.name, event.fields);
     };
 
+    const short = headSha.slice(0, 12);
+    /** Ends a job with no work in it. A person who asked for the fix gets one answer. */
+    const idle = async (
+      sentence: string,
+      outcome: OutcomeWithFollowUps,
+    ): Promise<OutcomeWithFollowUps> => {
+      const answer = await answerFixCommand(kit, ctx, scope, at, sentence);
+      if (answer === "not-owned") throw ownershipLost();
+      if (answer !== "no-consent") return outcome;
+      return { kind: "ignored", reason: answer, summary: "consent is absent; nothing was queued" };
+    };
+
     const history = await deps.verdicts.history(threadKey);
     const recorded = internalAt(history, headSha).at(-1);
     if (recorded === undefined && settings.stages.internal !== "off") {
       // Nothing was found at this head yet: the thread goes to its first enabled stage.
       skipped("no-verdict-at-head");
-      return {
+      return idle(`Commit ${short} has no review yet, so nothing is open to fix.`, {
         kind: "ignored",
         reason: "no-verdict-at-head",
         summary: "this head has no review to answer",
         followUps: [stepJob(nextStageKind("fix", settings.stages), threadKey, headSha)],
-      };
+      });
     }
     const shadow = writeModeOf(host, scope.repo) === "shadow";
     const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
@@ -148,6 +167,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fixSeverities: settings.fixSeverities,
       answeredBefore: await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }),
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
+      failingChecks: () => fix?.failingChecks(pull) ?? Promise.resolve([]),
     });
     const { findings } = work;
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
@@ -168,12 +188,40 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       );
       return stopWith(notice, "external findings stay open; nothing was run");
     }
+    if (work.declinedChecks > 0 && findings.length === 0) {
+      skipped("check-declined");
+      const notice = stopNotice(
+        "gate-blocked",
+        at,
+        {
+          reason: "check-declined",
+          what: "A required check fails and the fixer was told to leave it.",
+          why: `${String(work.declinedChecks)} failing check(s) were declined on a maintainer instruction and still fail at this commit.`,
+        },
+        ["Repair the check yourself, or run it again."],
+      );
+      return stopWith(notice, "a declined check still fails; nothing was run");
+    }
     const newest = newestReviewAt(history, headSha, shadow);
     if (findings.length === 0) {
       const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
       const reason = answered ? "already-answered" : "nothing-to-fix";
       skipped(reason);
-      return {
+      if (typeof job.payload["reason"] === "string") {
+        // The gate sent this job. Once per head it may have changed its mind meanwhile; twice is a circle.
+        const sent = { ...terminal, kind: NO_WORK_EFFECT };
+        if (await isDone(kit, scope, sent)) {
+          const notice = stopNotice("gate-blocked", at, {
+            reason: "nothing-to-fix",
+            what: "The merge gate asks for a fix, and the fixer finds nothing to work on.",
+            why: "This happened twice at this commit, so asking again would not help.",
+          });
+          return stopWith(notice, "the gate and the fixer disagree; a person decides");
+        }
+        await markDone(kit, scope, sent);
+      }
+      const nothing = `Nothing is open at commit ${short} that the fixer could work on.`;
+      return idle(nothing, {
         kind: "ignored",
         reason,
         summary: answered
@@ -181,7 +229,23 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
           : "no fixable finding is open at this head",
         // Only an open size finding ends the thread here: its reviewer already told a human.
         followUps: work.internalBlockingIds.length === 0 ? [onward] : [],
-      };
+      });
+    }
+    if (fix === null) {
+      skipped("no-fixer");
+      if (work.blockingIds.length === 0) {
+        const summary = "advisory findings, and this repository has no fixer";
+        return { kind: "ignored", reason: "no-fixer", summary, followUps: [onward] };
+      }
+      const notice = buildNotice({
+        kind: "gate-blocked",
+        ...at,
+        reason: "no-fixer",
+        what: "The findings at this commit are waiting for a person.",
+        why: `${String(work.blockingIds.length)} blocking finding(s) are open, and this repository has no fixer.`,
+        actions: ["Answer the findings and push a new commit."],
+      });
+      return stopWith(notice, "this repository has no fixer; a person answers the findings");
     }
     if (pull.headIsFork) {
       skipped("fork-head");
@@ -215,6 +279,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
 
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
+    logIgnoredSpec(log, instructions, headSha);
     const threads = (await host.threads.list(pr)).filter((thread) => !thread.resolved);
     const prompt = renderFixPrompt({
       pull,
@@ -288,6 +353,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         detail: "the run did not reach a final answer",
       };
       let answer = first.result;
+      const authors = [...first.started];
       let parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
       if (!parsed.ok && answer.ok) {
         log.event("fix.repair", { why: parsed.why });
@@ -297,6 +363,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         });
         if (repair.kind === "ran") {
           answer = repair.result;
+          authors.push(...repair.started);
           parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
         }
       }
@@ -304,7 +371,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         // Before anything is judged: an answer that is refused later has cost its tokens all the same.
         await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
       }
-      ended = await finishInCheckout(deps, scene, checkout, parsed, keep);
+      ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
     } finally {
       if (keep.work) {
         try {
@@ -330,11 +397,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
-    const claims = findings.flatMap(({ id, fingerprint }) => {
+    const claims = findings.map(({ id, fingerprint }) => {
       const claim = judged.find((item) => item.finding === id);
-      return claim === undefined
-        ? []
-        : [{ fingerprint: { ...fingerprint }, claimed: claim.claimed, judged: claim.judgement }];
+      const judgement: ClaimJudgement = claim?.judgement ?? "unanswered";
+      return {
+        fingerprint: { ...fingerprint },
+        claimed: claim?.claimed ?? null,
+        judged: judgement,
+      };
     });
     await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
     const again = await readConsentOrRetry(kit, pr);

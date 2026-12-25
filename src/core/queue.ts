@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { Db } from "./db.js";
+import type { Db, Queryable } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, clipError, fenceParams, isJobId, requeueLimitOutcome } from "./jobRow.js";
 import { REASON_ATTEMPTS_EXHAUSTED, REASON_CLAIMS_ABANDONED, exhaustedOutcome } from "./jobRow.js";
@@ -36,10 +36,11 @@ const MAX_LIST_LIMIT = 1_000;
 /** Options for {@link PgJobStore}. */
 export interface PgJobStoreOptions extends JobStoreOptions, FencedStoreOptions {
   /**
-   * The ownership fence for `enqueue`, `enqueueAt`, `supersede` and
-   * `supersedeQueued` only: writes made for a repository without a job lease.
-   * Ingest, claims, job endings and reaping never ask it (`src/core/README.md`
-   * says why). A process that only ingests passes a fence that refuses.
+   * The ownership fence for every write that plans or cancels work: `enqueue`,
+   * `enqueueAt`, `supersede`, `supersedeQueued`, and a `finish` or `fail` with
+   * follow-up jobs. Ingest, claims, reaping and endings without follow-ups
+   * never ask it (`src/core/README.md` says why). A process that only ingests
+   * passes a fence that refuses.
    */
   readonly fence: WriteFence;
   /**
@@ -298,6 +299,7 @@ export class PgJobStore implements JobStoreExt {
     }
     return this.settle(lease, () =>
       this.db.transaction(async (tx) => {
+        if (!(await this.mayPlan(tx, fence))) return false;
         if ((await countReleased(tx, END_SQL, params)) === 0) return false;
         await upsertJobs(tx, followUps, this.merges, this.newToken);
         return true;
@@ -328,6 +330,7 @@ export class PgJobStore implements JobStoreExt {
       const params = [...fence, state, JSON.stringify(outcome), state === "failed" ? error : null];
       return this.settle(lease, () =>
         this.db.transaction(async (tx) => {
+          if (!(await this.mayPlan(tx, fence))) return false;
           if ((await countReleased(tx, END_SQL, params)) === 0) return false;
           await upsertJobs(tx, followUps, this.merges, this.newToken);
           return true;
@@ -341,9 +344,9 @@ export class PgJobStore implements JobStoreExt {
           this.db,
           releasing(`UPDATE job
            SET state = 'queued', error = $4, available_at = now() + make_interval(secs => $5),
-               updated_at = now()
+               wait_reason = $6, updated_at = now()
            WHERE ${FENCE}`),
-          [...(fenceParams(lease) ?? NO_ROW), error, delay],
+          [...(fenceParams(lease) ?? NO_ROW), error, delay, options.reason ?? null],
         ),
       ),
     );
@@ -370,7 +373,8 @@ export class PgJobStore implements JobStoreExt {
           this.db,
           releasing(`UPDATE job
            SET state = 'queued', attempts = GREATEST(attempts - 1, 0), requeues = requeues + 1,
-               error = $4, available_at = $5::timestamptz, updated_at = now()
+               error = $4, wait_reason = $4, available_at = $5::timestamptz,
+               updated_at = now()
            WHERE ${FENCE} AND requeues < $6`),
           [...fence, reason, options.availableAt, this.maxRequeues],
         ),
@@ -574,6 +578,22 @@ export class PgJobStore implements JobStoreExt {
     });
   }
 
+  /**
+   * Whether the claim may still plan the thread's next step: the job lease
+   * holds, and the ownership fence passes (it throws when it does not). Runs
+   * before the ending takes the job row, so the ownership row is locked first.
+   */
+  private async mayPlan(tx: Queryable, fence: readonly [string, string, string]): Promise<boolean> {
+    const held = await tx.query<{ thread_key: string }>(
+      `SELECT thread_key FROM job WHERE ${FENCE}`,
+      fence,
+    );
+    const row = held.rows[0];
+    if (row === undefined) return false;
+    await this.fence(tx, row.thread_key);
+    return true;
+  }
+
   /** The row as it is now, if it was released by exactly this lease (see {@link settle}). */
   private async releasedBy(
     fence: readonly [string, string, string],
@@ -597,7 +617,8 @@ const NO_ROW = ["0", "", ""] as const;
 
 const END_SQL = releasing(`
   UPDATE job
-  SET state = $4, outcome = $5::jsonb, error = $6, finished_at = now(), updated_at = now()
+  SET state = $4, outcome = $5::jsonb, wait_reason = $5::jsonb ->> 'waitedFor', error = $6,
+      finished_at = now(), updated_at = now()
   WHERE ${FENCE}`);
 
 /** Ends a job that a claim found used up; the claim's own count is taken back off `attempts`. */

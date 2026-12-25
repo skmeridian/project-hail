@@ -13,13 +13,15 @@ export interface ReviewRound {
   readonly findings: readonly FindingFingerprint[];
   /** The review asked for changes and raised no blocking finding. */
   readonly minorOnly?: true;
-  /** The findings the fixer reported as handled (fixed, or declined) in answer to this review. */
-  readonly claimedFixed: readonly FindingFingerprint[];
+  /** The findings a fix round answered or left open after this review, by the host's judgement. */
+  readonly attempted: readonly FindingFingerprint[];
+  /** The findings whose claimed fix nobody can test, because the repository has no checks configured. */
+  readonly untestable: readonly FindingFingerprint[];
 }
 
 /** Thresholds of the no-progress detector. */
 export interface NoProgressConfig {
-  /** Times one finding may come back after a claimed fix. */
+  /** Times one finding may come back after a fix round. */
   readonly maxRepeatedFindings: number;
   /** Consecutive rounds in which the number of findings did not go down. */
   readonly stalledRounds: number;
@@ -56,7 +58,8 @@ export type Progress =
     }
   | {
       readonly kind: "no-progress";
-      readonly reason: "repeated-finding";
+      /** `claims-untestable`: the same, but no check is configured with which to test the claimed fixes. */
+      readonly reason: "repeated-finding" | "claims-untestable";
       readonly source: string;
       readonly finding: FindingFingerprint;
       readonly times: number;
@@ -88,8 +91,9 @@ function roundsOf(history: readonly ReviewRound[], source: string): ReviewRound[
     if (round.source !== source) continue;
     const last = rounds.at(-1);
     if (last !== undefined && last.headSha === round.headSha) {
-      const claimedFixed = [...last.claimedFixed, ...round.claimedFixed];
-      rounds[rounds.length - 1] = { ...round, claimedFixed };
+      const attempted = [...last.attempted, ...round.attempted];
+      const untestable = [...last.untestable, ...round.untestable];
+      rounds[rounds.length - 1] = { ...round, attempted, untestable };
     } else {
       rounds.push(round);
     }
@@ -138,15 +142,20 @@ function judgeSource(rounds: readonly ReviewRound[], config: NoProgressConfig): 
   }
 
   for (const finding of latest.findings) {
+    const among = (list: readonly FindingFingerprint[] | undefined): boolean =>
+      list?.some((other) => sameFinding(other, finding, config.lineWindow)) === true;
     let times = 0;
+    let untestable = 0;
     for (let i = 0; i + 1 < rounds.length; i += 1) {
-      const claimed =
-        rounds[i]?.claimedFixed.some((other) => sameFinding(other, finding, config.lineWindow)) ===
-        true;
-      if (claimed && has(rounds[i], finding) && has(rounds[i + 1], finding)) times += 1;
+      if (!has(rounds[i], finding) || !has(rounds[i + 1], finding)) continue;
+      if (among(rounds[i]?.attempted)) times += 1;
+      else if (among(rounds[i]?.untestable)) untestable += 1;
     }
     if (times >= config.maxRepeatedFindings) {
       return { ...stop, reason: "repeated-finding", finding, times };
+    }
+    if (untestable > 0 && times + untestable >= config.maxRepeatedFindings) {
+      return { ...stop, reason: "claims-untestable", finding, times: times + untestable };
     }
   }
 
@@ -191,7 +200,8 @@ function samePlace(a: FindingFingerprint, b: FindingFingerprint, lineWindow: num
  * whether the loop has stopped converging. Reasons, first match wins:
  * the head tree equals an earlier head's tree with a different tree in
  * between; a finding that went away has come back; a finding came back
- * `maxRepeatedFindings` times after the fixer reported it as handled; a reviewer
+ * `maxRepeatedFindings` times after a fix round (with a reason of its own
+ * when claimed fixes could not be tested for want of checks); a reviewer
  * raised a new, different finding on the same lines for `flipFlopRounds`
  * rounds running; a reviewer asked for changes `stalledRounds` rounds running
  * without one blocking finding; the number of findings did not go down over

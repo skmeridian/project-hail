@@ -9,7 +9,7 @@ import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
 import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { FixClaimCheck } from "../types.js";
+import type { ClaimJudgement, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
@@ -34,13 +34,11 @@ export interface JudgedClaim {
   /** The finding id, or the id of the review thread the disposition answers. */
   readonly finding: string;
   readonly claimed: "fixed" | "declined" | "deferred";
-  /** `verified` and `accepted` close the finding; everything else leaves it open. */
-  readonly judgement:
-    | FixClaimCheck["kind"]
-    /** A decline that cites a trusted instruction line, and one that does not. */
-    | "accepted"
-    | "rejected"
-    | "deferred";
+  /**
+   * `verified` and `accepted` (a decline that cites a trusted instruction
+   * line) close the finding; everything else leaves it open.
+   */
+  readonly judgement: Exclude<ClaimJudgement, "unanswered">;
   /** Stable lowercase code for a claim that did not hold. */
   readonly reason?: string;
   /** The claimed commit, on a verified claim only. */
@@ -102,6 +100,7 @@ export async function judgeClaims(
       const observed = await checkout.observeClaim({
         sha: claim.sha,
         ...(claim.test === undefined ? {} : { test: claim.test }),
+        ...(claim.testName === undefined ? {} : { testName: claim.testName }),
       });
       check = judgeFixClaim(claim, observed, settings.claimPolicy);
     } catch {

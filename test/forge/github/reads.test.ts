@@ -354,6 +354,15 @@ describe("GitHub repository facts", () => {
     assert.equal(await meta.branchHead(repo, "feature/a#b"), HEAD);
   });
 
+  it("reads the immutable id, and never makes one up", async () => {
+    const { transport, api } = setup();
+    transport.on("GET", R, { json: { id: 4711, full_name: "octo-org/widgets" } });
+    assert.equal(await createRepoReads(api).stableId(repo), "4711");
+    const other = setup();
+    other.transport.on("GET", R, { json: { full_name: "octo-org/widgets" } });
+    await assert.rejects(createRepoReads(other.api).stableId(repo));
+  });
+
   it("answers null only for a branch GitHub says is missing", async () => {
     const { transport, api } = setup();
     transport

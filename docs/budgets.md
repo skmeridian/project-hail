@@ -154,6 +154,8 @@ A pause is a breaker: a durable row saying "no agent work in this scope for now"
 | `time`      | The stated time passes.                                                                                         |
 | `manual`    | An operator resumes it.                                                                                         |
 
+**A pause follows its repository through a rename.** The breaker of a `repo` scope stores the immutable repository id the code host reports, and a pull request is paused by that id first. After a rename or transfer the pause is listed under the new name. A repository that takes the old name is not paused by it and cannot lift it; until the paused repository is seen again, its breaker is listed as `id:<repository id>`, and an operator closes it under that name. A pause is always opened through a pull request of the repository, so it finds the right one even when the work that opens it still has the old name. Only where the code host reports no id does the pause apply to whatever has the name; so do pauses stored before the id was. When the repository that has the name is renamed and its id is known by then, the pause goes with it. On a code host that reports no id, a rename leaves the pause behind under the old name: open it again under the new one.
+
 Opening a breaker that is already open changes nothing, which is what makes the operator notice happen once. If a breaker cannot be read, agent work is treated as paused: failing closed costs a delay, failing open costs money.
 
 ## Notices: exactly one
@@ -186,6 +188,8 @@ The patch is stored in the database, not on disk, because the next run may be on
 - a patch over the size cap (5 MiB by default) is not offered;
 - a patch is handed to exactly one later run;
 - old patches are removed by retention in bounded batches.
+
+**Ending a pause by hand.** `hail breaker list` shows every open breaker with its scope, reason and end. `hail breaker clear <scope>` closes one, for example `hail breaker clear runner:hosted`; the audit table records who did it (`--by <name>`, by default the operating system's user name). Waiting jobs are due at once. A job may wait for a limited time only (24 hours by default) and then ends as failed; those that ended that way since the pause opened are queued again, unless their pull request has had a later job of the same kind. If the pull request was already told that the step had failed, one more notice says that work resumed; if that notice was still waiting, it is dropped.
 
 Each breaker open, replacement and close is written to an audit table with the actor.
 

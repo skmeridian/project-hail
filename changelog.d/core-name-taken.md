@@ -1,0 +1,1 @@
+Fixed: a repository that takes the name of a renamed one no longer inherits the state of its pull requests (consent, cycle, verdicts), and its jobs are no longer merged into queued jobs of the renamed one.

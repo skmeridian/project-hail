@@ -67,6 +67,7 @@ export const FORGE_METHOD_ACCESS = {
   threads: { list: "read", reply: "write", setResolved: "write" },
   checks: { atCommit: "read" },
   repo: {
+    stableId: "read",
     defaultBranch: "read",
     branchHead: "read",
     deleteBranch: "write",
@@ -90,7 +91,12 @@ export const FORGE_METHOD_ACCESS = {
   ci: { list: "read", failedLog: "read" },
   ciReruns: { rerun: "write" },
   mergeQueue: { enabledFor: "read", entry: "read", enqueue: "write", dequeue: "write" },
-  editHistory: { lastEditors: "read", labelAddedAt: "read", labelAppliedBy: "read" },
+  editHistory: {
+    lastEditors: "read",
+    bodyEditor: "read",
+    labelAddedAt: "read",
+    labelAppliedBy: "read",
+  },
 } as const satisfies AccessShape;
 
 type AccessTable = typeof FORGE_METHOD_ACCESS;

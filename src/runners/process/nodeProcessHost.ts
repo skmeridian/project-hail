@@ -65,6 +65,12 @@ export interface NodeProcessHostOptions {
    * object removes descendants and listing processes is slow.
    */
   readonly lookBeforeKillMs?: number;
+  /**
+   * How long a killed root may take to report its exit before it is killed
+   * again. After {@link KILL_ATTEMPTS} attempts the host stops waiting and the
+   * exit says `killFailed`. Default: 10000.
+   */
+  readonly killConfirmMs?: number;
   /** The host's own environment, for locating Windows itself. Default: `process.env`. */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
 }
@@ -76,6 +82,12 @@ export interface NodeProcessHost extends ProcessHost {
   /** Kills every tree this host started and waits for them; for shutdown. */
   killAll(): Promise<void>;
 }
+
+/** How often a root that does not end is killed before the host gives up. */
+export const KILL_ATTEMPTS = 3;
+
+/** Output kept for a listener that is not there yet. More than this counts as truncated. */
+const EARLY_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 type StopReason = Exclude<KillReason, "none">;
 
@@ -163,7 +175,9 @@ function neverStarted(exit: Partial<ProcessExit>): SpawnedProcess {
  *   removed when the root exits, descendants are remembered while their
  *   parent chain is intact and removed even after they detached, and inside
  *   a per-job work root anything still working in the job's directory goes.
- * - `exited` always resolves, even when a stray holds the output pipes open.
+ * - Output printed before the first listener is kept and given to it.
+ * - `exited` always resolves: also when a stray holds the output pipes open,
+ *   and also when the root cannot be killed, which it then says.
  */
 export function createNodeProcessHost(options: NodeProcessHostOptions = {}): NodeProcessHost {
   const platform = options.platform ?? process.platform;
@@ -179,6 +193,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     platform === "win32" ? (options.windowsJob ?? "required") : "off";
   const useJob = jobMode !== "off";
   const lookBeforeKillMs = options.lookBeforeKillMs ?? (platform === "win32" ? 0 : 2_000);
+  const killConfirmMs = options.killConfirmMs ?? 10_000;
   const hostEnv = options.hostEnv ?? process.env;
 
   /** Processes started during the run whose working directory is still inside the job's own. */
@@ -242,7 +257,17 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     const limits = spec.limits ?? {};
     const stdoutListeners: ((line: string) => void)[] = [];
     const stderrListeners: ((line: string) => void)[] = [];
+    // What a child prints before the first listener is there. The caller may wait between the spawn
+    // and the first listener (it records the pid first), and those lines must not be lost.
+    const early = new Map<((line: string) => void)[], string[]>([
+      [stdoutListeners, []],
+      [stderrListeners, []],
+    ]);
     const deliver = (listeners: ((line: string) => void)[], line: string): void => {
+      if (listeners.length === 0) {
+        early.get(listeners)?.push(line);
+        return;
+      }
       for (const listener of listeners) {
         try {
           listener(line);
@@ -251,6 +276,15 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
         }
       }
     };
+    const listen = (listeners: ((line: string) => void)[], add: (line: string) => void): void => {
+      listeners.push(add);
+      const waiting = early.get(listeners) ?? [];
+      early.delete(listeners);
+      for (const line of waiting) deliver(listeners, line);
+    };
+    /** True when a stream nobody listens to yet has printed more than is kept for a late listener. */
+    const overEarlyLimit = (listeners: readonly unknown[], bytes: number): boolean =>
+      listeners.length === 0 && bytes > EARLY_OUTPUT_BYTES;
     const stdoutLines = new LineSplitter((line) => deliver(stdoutListeners, line));
     const stderrLines = new LineSplitter((line) => {
       // The launcher's own notice is the host's business, not the child's output. It carries
@@ -276,6 +310,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     let lastOutputAt = startedAt;
     let finalArmed = false;
     let killing: Promise<unknown> | null = null;
+    let killFailed = false;
     const timers = new Set<TimerHandle>();
     let resolveExited: (exit: ProcessExit) => void = () => undefined;
     const exited = new Promise<ProcessExit>((resolve) => {
@@ -315,7 +350,24 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
               new Promise<void>((resolve) => later(resolve, lookBeforeKillMs)),
             ]);
       // Checked again after the look: a root that ended meanwhile has given its pid away.
-      killing ??= looked.then(() => (exitSeen ? false : killer.killTree(pid))).catch(() => false);
+      if (killing !== null) return;
+      killing = looked.then(() => (exitSeen ? false : killer.killTree(pid))).catch(() => false);
+      void killing.then(() => confirmKill(1));
+    };
+
+    /** A kill can fail. The root is killed again, by its handle so never a stranger, and then given up. */
+    const confirmKill = (attempts: number): void => {
+      if (exitSeen || settled) return;
+      later(() => {
+        if (exitSeen || settled) return;
+        if (attempts >= KILL_ATTEMPTS) {
+          killFailed = true;
+          settle();
+          return;
+        }
+        child.kill("SIGKILL");
+        confirmKill(attempts + 1);
+      }, killConfirmMs);
     };
 
     const track = (): void => {
@@ -345,7 +397,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       if (!stderrTruncated) stderrLines.flush();
       child.stdout?.destroy();
       child.stderr?.destroy();
-      if (child.pid !== undefined) active.delete(child.pid);
+      if (child.pid !== undefined && !killFailed) active.delete(child.pid);
       resolveExited({
         // A refused launch ran nothing; the launcher's own exit code is not the command's.
         exitCode: launchError === JOB_REFUSED_ERROR ? null : exitCode,
@@ -358,6 +410,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
         stderrTruncated,
         killReason: reason ?? "none",
         ...(launchError === undefined ? {} : { launchError }),
+        ...(killFailed ? { killFailed } : {}),
       });
     };
 
@@ -375,6 +428,8 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       exitSeen = true;
       endedAt = clock.now().getTime();
       exitCode = normaliseExitCode(code);
+      // One that was given up on may still end later.
+      if (child.pid !== undefined && killFailed) active.delete(child.pid);
       const pid = child.pid;
       const cleanup = async (): Promise<void> => {
         if (killing !== null) await killing;
@@ -405,7 +460,10 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       lastOutputAt = clock.now().getTime();
       if (settled || stdoutTruncated) return;
       stdoutBytes += Buffer.byteLength(chunk, "utf8");
-      if (limits.maxStdoutBytes !== undefined && stdoutBytes > limits.maxStdoutBytes) {
+      if (
+        (limits.maxStdoutBytes !== undefined && stdoutBytes > limits.maxStdoutBytes) ||
+        overEarlyLimit(stdoutListeners, stdoutBytes)
+      ) {
         stdoutTruncated = true;
         return;
       }
@@ -416,7 +474,10 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       lastOutputAt = clock.now().getTime();
       if (settled || stderrTruncated) return;
       stderrBytes += Buffer.byteLength(chunk, "utf8");
-      if (limits.maxStderrBytes !== undefined && stderrBytes > limits.maxStderrBytes) {
+      if (
+        (limits.maxStderrBytes !== undefined && stderrBytes > limits.maxStderrBytes) ||
+        overEarlyLimit(stderrListeners, stderrBytes)
+      ) {
         stderrTruncated = true;
         return;
       }
@@ -438,8 +499,8 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     const handle: SpawnedProcess = {
       pid: child.pid,
-      onStdoutLine: (listener) => void stdoutListeners.push(listener),
-      onStderrLine: (listener) => void stderrListeners.push(listener),
+      onStdoutLine: (listener) => listen(stdoutListeners, listener),
+      onStderrLine: (listener) => listen(stderrListeners, listener),
       markFinal: () => {
         if (finalArmed || limits.postFinalMs === undefined) return;
         finalArmed = true;
