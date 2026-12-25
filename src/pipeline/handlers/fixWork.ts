@@ -1,0 +1,258 @@
+/**
+ * What the fixer is asked to work on at one head: the open blocking findings
+ * of the internal review and of the external reviewers, under the stage
+ * policy.
+ */
+import { createHash } from "node:crypto";
+
+import type { VerdictRecord } from "../../core/types.js";
+import { currentChecks } from "../../forge/types.js";
+import type { PullRequest, ReviewThread } from "../../forge/types.js";
+import { fingerprintFinding } from "../protocol/findingIdentity.js";
+import type { Severity } from "../types.js";
+import type { Scope } from "./common.js";
+import type { ReviewStagePolicy } from "./ports.js";
+import { DECLINE_SOURCE, INTERNAL_SOURCE, newestReviewAt } from "./reviewAtHead.js";
+import { storedFindings } from "./reviewPrompt.js";
+import type { StoredFinding } from "./reviewPrompt.js";
+import { isSizeFinding } from "./shared.js";
+
+/**
+ * The record that an external finding was declined on a trusted instruction,
+ * keyed `<head>:<finding id>`. It is not a verdict: the reviewer has not
+ * agreed to anything.
+ */
+export const EXTERNAL_DECLINED_EFFECT = "fix-external-declined";
+
+/** An external reviewer states no severity; its request for changes ranks as this one. */
+const EXTERNAL_SEVERITY: Severity = "MAJOR";
+
+const SOURCES = ["thread", "comment", "review", "check"] as const;
+
+/** One finding of an external reviewer as its verdict row names it. */
+export interface ExternalRef {
+  readonly source: (typeof SOURCES)[number];
+  readonly id: string;
+  readonly path?: string;
+  readonly line?: number;
+  /** Present only where the text is not on the code host (a review by a local agent). */
+  readonly body?: string;
+}
+
+/**
+ * The findings the external reviewers have on record at `head`. Pure.
+ *
+ * Invariant: only the newest row of each reviewer at this head counts, so an
+ * approval after a request for changes withdraws it; a malformed entry is
+ * dropped, never guessed at.
+ */
+export function externalRefsAt(records: readonly VerdictRecord[], head: string): ExternalRef[] {
+  const newest = new Map<string, VerdictRecord>();
+  for (const record of records) {
+    if (record.headSha !== head) continue;
+    if (record.source === INTERNAL_SOURCE || record.source === DECLINE_SOURCE) continue;
+    const known = newest.get(record.source);
+    if (known === undefined || (record.seq ?? Infinity) >= (known.seq ?? 0)) {
+      newest.set(record.source, record);
+    }
+  }
+  const refs = new Map<string, ExternalRef>();
+  for (const record of newest.values()) {
+    if (record.verdict !== "changes") continue;
+    const raw: unknown = record.detail["findings"];
+    for (const item of Array.isArray(raw) ? (raw as readonly unknown[]) : []) {
+      if (typeof item !== "object" || item === null) continue;
+      const { source, id, path, line, body } = item as Record<string, unknown>;
+      const known = SOURCES.find((name) => name === source);
+      if (known === undefined || typeof id !== "string" || id === "") continue;
+      refs.set(`${known}:${id}`, {
+        source: known,
+        id,
+        ...(typeof path === "string" ? { path } : {}),
+        ...(typeof line === "number" ? { line } : {}),
+        ...(typeof body === "string" ? { body } : {}),
+      });
+    }
+  }
+  return [...refs.values()];
+}
+
+/**
+ * The id a disposition names an external finding by. A review thread keeps
+ * its own id, so its claim and its reply are about one thing; anything else
+ * is prefixed with its source, and hashed where the result protocol could
+ * not carry it (a check name may hold spaces). Pure.
+ */
+export function externalFindingId(ref: Pick<ExternalRef, "source" | "id">): string {
+  if (ref.source === "thread") return ref.id;
+  const id = `${ref.source}:${ref.id}`;
+  if (/^[A-Za-z0-9_:/.=+-]{1,128}$/u.test(id)) return id;
+  return `${ref.source}:${createHash("sha256").update(ref.id).digest("hex").slice(0, 16)}`;
+}
+
+/** An external finding as the code host shows it now. */
+type Live = { readonly state: "gone" } | { readonly state: "open"; readonly text: string | null };
+
+/**
+ * Reads the external findings from the code host, now. A failed read
+ * propagates: it is never "nothing is open".
+ *
+ * Invariant: `gone` is answered only for what the reviewer chain no longer
+ * counts either (a resolved or outdated thread, a comment or review that is
+ * not there, a check that does not fail), so handing the head back to the
+ * external stage cannot come straight back here.
+ */
+async function readLive(
+  scope: Scope,
+  pull: PullRequest,
+  refs: readonly ExternalRef[],
+  threads: readonly ReviewThread[],
+): Promise<(ref: ExternalRef) => Live> {
+  const { host, pr } = scope;
+  const wanted = (source: ExternalRef["source"]): boolean =>
+    refs.some((ref) => ref.source === source && ref.body === undefined);
+  const [comments, reviews, checks] = await Promise.all([
+    wanted("comment") ? host.comments.list({ kind: "pr", ...pr }) : [],
+    wanted("review") ? host.reviews.list(pr) : [],
+    wanted("check") ? host.checks.atCommit(pr.repo, pull.headSha) : [],
+  ]);
+  const gone: Live = { state: "gone" };
+  const open = (text: string): Live => ({ state: "open", text: text.trim() === "" ? null : text });
+  return (ref) => {
+    if (ref.body !== undefined) return open(ref.body);
+    switch (ref.source) {
+      case "thread": {
+        const thread = threads.find((item) => item.id === ref.id);
+        if (thread === undefined || thread.resolved || thread.outdated === true) return gone;
+        return open(thread.body);
+      }
+      case "comment": {
+        const comment = comments.find((item) => item.id === ref.id);
+        return comment === undefined ? gone : open(comment.body);
+      }
+      case "review": {
+        const review = reviews.find((item) => item.id === ref.id);
+        return review === undefined || review.state === "dismissed" ? gone : open(review.body);
+      }
+      case "check": {
+        const failing = currentChecks(checks, pull.headSha).find(
+          (run) =>
+            run.name === ref.id &&
+            (run.conclusion === "failure" || run.conclusion === "action_required"),
+        );
+        if (failing === undefined) return gone;
+        const where = failing.url === undefined ? "" : ` (${failing.url})`;
+        return open(`Check "${ref.id}" concluded ${String(failing.conclusion)}${where}.`);
+      }
+    }
+  };
+}
+
+/** The work of one fix round, and what is open besides it. */
+export interface FixWork {
+  /** Handed to the fixer; each needs a disposition. Never a size finding. */
+  readonly findings: readonly StoredFinding[];
+  /** The ids among `findings` that the internal review gave; a review thread's id is never one of them. */
+  readonly internalIds: readonly string[];
+  /** Ids that block: the round leaves the head open while one of them has no accepted answer. */
+  readonly blockingIds: readonly string[];
+  /** Blocking findings of the internal review, size findings included. */
+  readonly internalBlockingIds: readonly string[];
+  /** Blocking external findings already declined at this head, which the reviewer still raises. */
+  readonly declined: number;
+  /** Blocking external findings whose text cannot be read, so no fixer can answer them. */
+  readonly unreadable: number;
+}
+
+/** What {@link readFixWork} decides from. */
+export interface FixWorkInput {
+  readonly scope: Scope;
+  readonly pull: PullRequest;
+  readonly history: readonly VerdictRecord[];
+  readonly stages: ReviewStagePolicy;
+  /** `review.blocking_severities`: which advisory findings are worth a fix round. */
+  readonly fixSeverities: readonly Severity[];
+  readonly shadow: boolean;
+  /** True when a round at this head already answered the advisory findings. */
+  readonly answeredBefore: boolean;
+  /** Whether the external finding with this id was declined at this head. */
+  declinedAt(findingId: string): Promise<boolean>;
+}
+
+/**
+ * Collects the open findings a fix round is for.
+ *
+ * Invariants:
+ * - Every open blocking finding at the head counts, whichever `required`
+ *   stage raised it: a pass of one stage never hides what another asked for.
+ * - An `advisory` stage's findings are handed on only when the repository has
+ *   advisory findings fixed and `fixSeverities` covers them, at most once per
+ *   head, and they never block. A stage that is `off` gives none.
+ * - An external finding is read from the code host now, and a review thread
+ *   keeps its own id. One whose id an internal finding also uses is counted
+ *   as unreadable, because an answer to it would be ambiguous.
+ */
+export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
+  const { scope, pull, history, stages, shadow } = input;
+  const head = pull.headSha;
+  const wantsAdvisory = (severity: Severity): boolean =>
+    stages.advisoryFindings === "fix" &&
+    !input.answeredBefore &&
+    input.fixSeverities.includes(severity);
+
+  const internal = stages.internal === "off" ? null : newestReviewAt(history, head, shadow);
+  const internalOpen = internal?.verdict === "changes" ? storedFindings(internal) : [];
+  const required = stages.internal === "required";
+  const own = internalOpen.filter(({ severity }) =>
+    required ? severity !== "MINOR" : wantsAdvisory(severity),
+  );
+  const findings = own.filter((finding) => !isSizeFinding(finding));
+  const internalIds = findings.map((finding) => finding.id);
+  const internalBlockingIds = required ? own.map((finding) => finding.id) : [];
+  const blockingIds = [...internalBlockingIds];
+  let declined = 0;
+  let unreadable = 0;
+
+  const blocks = stages.external === "required";
+  const refs =
+    blocks || (stages.external === "advisory" && wantsAdvisory(EXTERNAL_SEVERITY))
+      ? externalRefsAt(history, head)
+      : [];
+  if (refs.length > 0) {
+    const threads = refs.some((ref) => ref.source === "thread")
+      ? await scope.host.threads.list(scope.pr)
+      : [];
+    const live = await readLive(scope, pull, refs, threads);
+    const taken = new Set(internalOpen.map((finding) => finding.id));
+    for (const ref of refs) {
+      const now = live(ref);
+      if (now.state === "gone") continue;
+      const id = externalFindingId(ref);
+      if (await input.declinedAt(id)) {
+        if (blocks) declined += 1;
+        continue;
+      }
+      if (now.text === null || taken.has(id)) {
+        if (blocks) unreadable += 1;
+        continue;
+      }
+      const title = now.text.split(/\r?\n/u, 1)[0]?.slice(0, 200).trim() ?? "";
+      const where = {
+        ...(ref.path === undefined ? {} : { file: ref.path }),
+        ...(ref.line === undefined ? {} : { line: ref.line }),
+      };
+      const named = title === "" ? `${ref.source}:${ref.id}` : title;
+      findings.push({
+        id,
+        severity: EXTERNAL_SEVERITY,
+        title: named,
+        body: now.text,
+        ...where,
+        // The same recipe as the external stage's own, so a finding that comes back is recognised.
+        fingerprint: fingerprintFinding({ title: named, ...where }, "external"),
+      });
+      if (blocks) blockingIds.push(id);
+    }
+  }
+  return { findings, internalIds, blockingIds, internalBlockingIds, declined, unreadable };
+}
