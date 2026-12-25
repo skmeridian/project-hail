@@ -327,8 +327,13 @@ describe("GitHubAppTokens", () => {
     assert.equal(GITHUB_TOKEN_PERMISSIONS.read["actions"], "read");
     for (const [use, permissions] of Object.entries(GITHUB_TOKEN_PERMISSIONS)) {
       assert.equal("workflows" in permissions, false, `${use} can never change workflow files`);
-      if (use !== "write")
-        assert.equal(Object.values(permissions).includes("write"), use === "git-push");
+      const writes = Object.entries(permissions).flatMap(([name, v]) =>
+        v === "write" ? name : [],
+      );
+      // `ci-rerun` is asked for only where an operator turned re-runs on.
+      if (use === "ci-rerun") assert.deepEqual(writes, ["actions"]);
+      else if (use !== "write") assert.deepEqual(writes, use === "git-push" ? ["contents"] : []);
+      if (use !== "ci-rerun") assert.equal(writes.includes("actions"), false);
     }
     assert.equal(Object.values(GITHUB_TOKEN_PERMISSIONS.read).includes("write"), false);
     tokens.forUse("read").invalidate({ repo });

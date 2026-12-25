@@ -1,6 +1,6 @@
 # Kubernetes manifests
 
-**Status:** target shape. The image builds and `hail --version` works; the commands these manifests run (`migrate`, `serve`, `worker`, `tick`) are not implemented yet, and their names, flags and the ingest port are placeholders. The manifests parse as YAML but have not been applied to a cluster.
+**Status:** target shape. The image builds and `hail --version` works; `migrate`, `serve` and `tick` run as shown, and `worker` has other flags than shown. The manifests parse as YAML but have not been applied to a cluster.
 
 | File                        | Kind                | Role                                                                     |
 | --------------------------- | ------------------- | ------------------------------------------------------------------------ |
