@@ -1,31 +1,42 @@
 import type { Queryable } from "./db.js";
 import { JOB_COLUMNS, rowToJob } from "./jobRow.js";
 import type { JobRow } from "./jobRow.js";
-import { JOB_KINDS, JOB_NEEDS } from "./types.js";
-import type { Job } from "./types.js";
+import { ACCOUNT_BUSY, canRun, JOB_KINDS, JOB_NEEDS } from "./types.js";
+import type { Job, JobKind } from "./types.js";
+import type { WorkerPresence } from "./workerPresence.js";
 
-/** The kinds that a worker with short capabilities never claims. Derived from the needs of each kind. */
-const NEEDING_KINDS = JOB_KINDS.filter((kind) => JOB_NEEDS[kind].length > 0);
-/** The steps of the loop among them that no other wait bounds: the gate bounds the wait for a scan. */
-const WATCHED_KINDS = NEEDING_KINDS.filter(
-  (kind) => kind !== "run.scan" && kind !== "run.cleanup-workspace",
+/**
+ * The steps that a worker with short capabilities never claims, derived from
+ * the needs of each kind, without those that another wait bounds: the gate
+ * bounds the wait for a scan.
+ */
+const WATCHED_KINDS = JOB_KINDS.filter(
+  (kind) => JOB_NEEDS[kind].length > 0 && kind !== "run.scan" && kind !== "run.cleanup-workspace",
 );
 
-/** What {@link readUnstartedSteps} found. */
-export interface UnstartedSteps {
-  /** Steps nobody ever started, due since before `cutoff` and not announced, oldest first. */
-  readonly steps: readonly Job[];
-  /** Threads for which a worker with more than short capabilities ran something since `cutoff`. */
-  readonly servedThreads: readonly string[];
+/** A step that nobody ever started, or that waits for a place in its agent's sign-in. */
+export interface UnstartedStep {
+  readonly job: Job;
+  /** Since when it could have been started: its last request, or the time it was planned for. */
+  readonly since: Date;
+  /** True when workers do take it and find its agent's sign-in in use by other runs. */
+  readonly accountBusy: boolean;
+  /** Whether a notice was already asked for because of it. */
+  readonly told: boolean;
 }
 
 /**
- * Reads the steps that need an agent or a workspace and that no worker has
- * started, and where such a worker was last seen at work.
+ * Reads the steps that need an agent or a workspace, that no worker could
+ * start and that are due since before `cutoff`: the ones not announced
+ * first, then the oldest.
  *
  * Invariants:
  * - A step that ran, was deferred or was put back is not one of these: it
  *   has a bound of its own. Its attempts, its claim or its wait reason show it.
+ *   The one exception is a step that waits for its agent's sign-in, which is
+ *   due since it was queued: nothing tells people about that wait otherwise.
+ * - A step behind another one of its own pull request is not one either: no
+ *   worker may start it before that one ends.
  * - A step merged with a newer request is due since that request, not since
  *   the first one.
  * - A notice names the step it announces by job id (`payload.waitingJobId`), so
@@ -35,26 +46,78 @@ export async function readUnstartedSteps(
   db: Queryable,
   cutoff: Date,
   limit: number,
-): Promise<UnstartedSteps> {
-  const steps = await db.query<JobRow>(
-    `SELECT ${JOB_COLUMNS} FROM job j
-     WHERE state = 'queued' AND kind = ANY($1::text[])
-       AND attempts = 0 AND claimed_at IS NULL AND wait_reason IS NULL
-       AND GREATEST(created_at, available_at) <= $2::timestamptz
-       AND NOT EXISTS (SELECT 1 FROM job told
-                       WHERE told.thread_key = j.thread_key AND told.kind = 'run.notice'
-                         AND told.payload->>'waitingJobId' = j.id::text)
-     ORDER BY id LIMIT $3`,
-    [WATCHED_KINDS, cutoff, limit],
+): Promise<readonly UnstartedStep[]> {
+  const { rows } = await db.query<
+    JobRow & Omit<UnstartedStep, "job" | "accountBusy"> & { readonly account_busy: boolean }
+  >(
+    `SELECT * FROM (
+       SELECT ${JOB_COLUMNS}, COALESCE(wait_reason = $4, false) AS account_busy,
+              CASE WHEN wait_reason = $4 THEN created_at
+                   ELSE GREATEST(created_at, available_at) END AS since,
+              EXISTS (SELECT 1 FROM job told
+                      WHERE told.thread_key = j.thread_key AND told.kind = 'run.notice'
+                        AND told.payload->>'waitingJobId' = j.id::text) AS told
+       FROM job j
+       WHERE state = 'queued' AND kind = ANY($1::text[])
+         AND (wait_reason = $4
+              OR (attempts = 0 AND claimed_at IS NULL AND wait_reason IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM job busy
+                                  WHERE busy.thread_key = j.thread_key AND busy.state = 'claimed')))
+     ) AS unstarted
+     WHERE since <= $2::timestamptz
+     ORDER BY told, since LIMIT $3`,
+    [WATCHED_KINDS, cutoff, limit, ACCOUNT_BUSY],
   );
-  if (steps.rows.length === 0) return { steps: [], servedThreads: [] };
-  const served = await db.query<{ thread_key: string }>(
-    `SELECT DISTINCT thread_key FROM job
-     WHERE kind = ANY($1::text[]) AND (state = 'claimed' OR claimed_at > $2::timestamptz)`,
-    [NEEDING_KINDS, cutoff],
+  return rows.flatMap((row) => {
+    const job = rowToJob(row);
+    const { since, told, account_busy: accountBusy } = row;
+    return job === null ? [] : [{ job, since, told, accountBusy }];
+  });
+}
+
+/** Who could take a step now. */
+export type WorkersFor =
+  /** A `loop` that can take it is running, the longest one since `since`. */
+  | { readonly is: "running"; readonly since: Date }
+  /**
+   * Such workers come as `once` or `drain` runs. `everyMs` is the time between
+   * the starts of the last two, and null when only one is on record.
+   */
+  | { readonly is: "scheduled"; readonly lastSeen: Date; readonly everyMs: number | null }
+  /** None is running. `lastSeen` is null when none is on record. */
+  | { readonly is: "missing"; readonly lastSeen: Date | null };
+
+/**
+ * Tells a busy worker, a scheduled one and a missing one apart, by the signs
+ * of life of the instance's processes. Pure.
+ *
+ * Invariants:
+ * - Only a process whose capabilities cover the step counts: a worker that
+ *   takes short jobs says nothing about an agent.
+ * - Without a running `loop`, the last process decides what is normal. A
+ *   `loop` that is gone is missing, whatever run somebody started last week.
+ * - The run before the last one is looked for on the same host first. Two
+ *   hosts that each run nightly, minutes apart, still run nightly.
+ */
+export function workersFor(kind: JobKind, processes: readonly WorkerPresence[]): WorkersFor {
+  const able = processes
+    .filter(({ capabilities }) => canRun(kind, capabilities))
+    .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
+  const loops = able.filter(({ mode, alive }) => mode === "loop" && alive);
+  const oldest = loops.at(-1);
+  if (oldest !== undefined) return { is: "running", since: oldest.startedAt };
+  const last = able.reduce<WorkerPresence | undefined>(
+    (found, one) => (found === undefined || one.lastSeenAt > found.lastSeenAt ? one : found),
+    undefined,
   );
+  if (last === undefined) return { is: "missing", lastSeen: null };
+  if (last.mode === "loop") return { is: "missing", lastSeen: last.lastSeenAt };
+  const before = able.filter((one) => one.mode !== "loop" && one.startedAt < last.startedAt);
+  const previous = before.find(({ host }) => host === last.host) ?? before[0];
   return {
-    steps: steps.rows.map(rowToJob).filter((job): job is Job => job !== null),
-    servedThreads: served.rows.map((row) => row.thread_key),
+    is: "scheduled",
+    lastSeen: last.lastSeenAt,
+    everyMs:
+      previous === undefined ? null : last.startedAt.getTime() - previous.startedAt.getTime(),
   };
 }

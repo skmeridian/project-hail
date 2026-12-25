@@ -102,7 +102,7 @@ describe("checkConfig", () => {
     for (const name of ["collector_token}", "webhook_secret}", "internal_token}"]) {
       assert.ok(!text.includes(`\${secret:${name}`), `a reference to ${name} was printed`);
     }
-    assert.match(text, /^configuration is valid\n/u);
+    assert.match(text, /^configuration loads\n/u);
     assert.match(text, /\nrepo octo-org\/gadgets:\n/u);
     assert.ok(!text.includes("\r"));
   });
@@ -174,7 +174,7 @@ describe("checkConfig", () => {
     assert.deepEqual(full.warnings, []);
     assert.deepEqual(
       full.notes.map((note) => note.path),
-      ['repos["octo-group/tools/gears"].review.external'],
+      ['repos["octo-group/tools/gears"].review.external', 'repos["octo-group/tools/gears"].forge'],
     );
   });
 });

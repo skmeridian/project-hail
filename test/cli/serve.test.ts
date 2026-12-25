@@ -74,6 +74,23 @@ describe("webhook sources from the configuration", () => {
     assert.equal(await accepts(both, "another"), false);
   });
 
+  it("refuses an empty secret, naming the setting, even when the other one is good", async () => {
+    const config = configured({ secret: now, previous_secret: before });
+    for (const [empty, setting] of [
+      [now, "secret"],
+      [before, "previous_secret"],
+    ] as const) {
+      for (const nothing of ["", " \n"]) {
+        await assert.rejects(
+          composeWebhookSources(config, {
+            read: (asked) => (asked === empty ? Promise.resolve(nothing) : read(asked)),
+          }),
+          { name: "ComposeError", message: `forges.main.webhook.${setting} is empty` },
+        );
+      }
+    }
+  });
+
   it("reads the webhook secrets and no credential of the code host", async () => {
     const asked: (string | number)[] = [];
     await composeWebhookSources(configured({ secret: now, previous_secret: before }), {

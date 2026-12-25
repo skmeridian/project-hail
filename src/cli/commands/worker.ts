@@ -125,6 +125,7 @@ export const workerCommand: Command = {
       const worker = await composeWorker(config, runtimeOf(context), {
         mode,
         capabilities: new Set(capabilities),
+        version: context.version,
         warn: context.stderr,
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),

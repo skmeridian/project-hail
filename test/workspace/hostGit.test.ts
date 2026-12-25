@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { LeaseLostError, LeaseUnreadableError } from "../../src/core/types.js";
+import { LeaseLostError, LeaseUnreadableError, RunnersPausedError } from "../../src/core/types.js";
 import { withSendCheck } from "../../src/util/sendCheck.js";
 import { applyPreservedWork, captureWork } from "../../src/workspace/capture.js";
 import type { Exec } from "../../src/workspace/exec.js";
@@ -404,10 +404,13 @@ describe("GitHost", () => {
       assert.equal(await remoteSha(topic.name), agentHead);
 
       assert.equal((await readdir(ws.agentDir)).includes("evil-ran"), false);
-      // Every host call named the host's git directory and none ran inside the agent's repository.
+      // Every host call named the host's git directory, or the copy it made of the agent's
+      // objects, and none ran inside the agent's repository.
+      const copies = path.join(ws.hostDir, "tmp", "objects-");
       assert.ok(hostCalls.length > 10);
       for (const call of hostCalls) {
-        assert.equal(call.env["GIT_DIR"], ws.gitDir);
+        const gitDir = call.env["GIT_DIR"] ?? "";
+        assert.ok(gitDir === ws.gitDir || gitDir.startsWith(copies), gitDir);
         assert.equal(call.env["GIT_CONFIG_GLOBAL"], "/dev/null");
         assert.equal(call.env["GIT_CONFIG_NOSYSTEM"], "1");
       }
@@ -714,7 +717,12 @@ describe("GitHost", () => {
     }
   });
 
-  for (const reason of [new LeaseLostError(), new LeaseUnreadableError()]) {
+  const refusals = [
+    new LeaseLostError(),
+    new LeaseUnreadableError(),
+    new RunnersPausedError("the repository's ownership changed during the job"),
+  ];
+  for (const reason of refusals) {
     it(`${reason.name} right before the push: nothing is sent and nothing is judged`, async () => {
       const topic = await freshBranch({ "src/topic.txt": "v1\n" });
       const lease = await rig.checkout(topic.name, topic.sha);

@@ -9,8 +9,8 @@ HAIL stands for **Human AI Loop**. An AI reviewer reviews a pull request, an AI 
 Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
-> **Status: pre-alpha, under active construction. Nothing is usable yet.**
-> The repository holds the contracts and a growing set of tested building blocks, and `hail worker` runs them in shadow mode only: it logs what it would write to the code host and sends nothing (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). `hail --help` lists the commands. No full loop has ever run, no write has been sent to a real code host, and no agent has been run. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
+> **Status: pre-alpha, under active construction. Only a [trial in shadow mode](docs/try-shadow-mode.md) is possible.**
+> The repository holds the contracts and a growing set of tested building blocks, and `hail worker` runs them in shadow mode only: it logs what it would write to the code host and sends nothing (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). `hail --help` lists the commands. The loop from review to merge decision has run in tests, and with real sessions of Claude Code and Codex on an invented repository, both against a simulated code host. Nothing has run against a real code host. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Where a section below goes further than shadow mode, it describes the design being implemented, not something you can run today.
 
 ## Contents
 
@@ -92,18 +92,18 @@ These are the invariants the implementation is held to. They are restated as har
 
 - Every resource the bot creates (workspaces, temporary directories, transcripts, processes, containers, branches) is registered in a ledger before it is created and released when the job ends, whether it succeeded or failed.
 - Workspaces are ephemeral per job by default.
-- A janitor (`hail gc`) reaps anything whose owner is gone, sweeps orphans, and enforces a disk budget and data retention.
+- A janitor (`hail gc`) reaps anything whose owner is gone, sweeps orphans, and enforces a disk budget and data retention. A running worker does this by itself, for its own host and the database.
 
 ## Where it runs
 
-Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); of the commands they run, `hail worker` works in shadow mode only, `hail tick` cleans the database but no disk, `hail serve` has received no real delivery, and `hail gc` is not built yet.
+Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); of the commands they run, `hail worker` works in shadow mode only, `hail tick` cleans the database but no disk, and `hail serve` has received no real delivery.
 
 | Part           | Design                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Webhook ingest | Stateless: verify, normalise, enqueue. Runs as a small HTTP server or wrapped as a serverless function (for example AWS Lambda or Azure Functions).          |
 | Workers        | Claim leased jobs from the queue and supervise agents. Three modes: loop (long-running), run-once (one job, then exit) and drain (until the queue is empty). |
 | Scheduler      | No in-process timers to lose. Periodic work is an idempotent `hail tick` job that any scheduler can trigger.                                                 |
-| Janitor        | `hail gc` releases leaked resources and enforces disk and retention budgets.                                                                                 |
+| Janitor        | `hail gc` releases leaked resources and enforces disk and retention budgets, one pass per call. `--dry-run` shows what would go.                             |
 | State          | All state lives in Postgres. Local disk is only cache and scratch space, and can be lost at any time without losing work.                                    |
 
 Linux, macOS and native Windows are all intended hosts for the worker; the unit tests run on Windows in CI from the first commit.
@@ -115,7 +115,7 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 The short version, as of 2026-12-24:
 
 - **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, and on a worker that takes agent jobs a labelled pull request is measured, reviewed, fixed and brought to the merge gate. Nothing is posted, pushed or merged: the log says what would have been. The other commands that do anything are `hail config check`, `hail migrate`, `hail poll --once`, which queues jobs by polling, `hail serve`, which queues them from webhooks, and `hail tick`, which polls and applies the database retention.
-- **No full loop has ever run end to end,** and nothing has been run against an agent CLI, model API or cloud service. No write has ever been sent to a real code host.
+- **The loop has run end to end only against a simulated code host.** Real sessions of Claude Code and Codex have gone through `hail worker` in shadow mode there, on an invented repository. Nothing has been run against a real code host, a model API called directly or a cloud service.
 - **What has the strongest evidence:** the Postgres job queue and stores (tested against a real Postgres in CI) and the process, workspace and supervisor code (tested with real child processes and real `git` on Linux and Windows).
 
 The item-by-item plan is in [docs/roadmap.md](docs/roadmap.md).
@@ -168,7 +168,7 @@ There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap
 | [docs/decisions/](docs/decisions/README.md)        | Architecture decision records: why Hail is built the way it is.                     |
 | [docs/README.md](docs/README.md)                   | The full documentation index.                                                       |
 
-These pages describe a design under construction, and say so where what they describe is not built. An installation guide will come with v0.1.
+These pages describe a design under construction, and say so where what they describe is not built. [Try Hail in shadow mode](docs/try-shadow-mode.md) is the guide for a first trial; an installation guide for live use will come with v0.1.
 
 ## How Hail compares
 
@@ -185,7 +185,7 @@ What those tools have and Hail does not: they exist, they are mature, and many n
 
 ## Quick start
 
-**Coming with v0.1.** There is nothing to install or run yet. Watch the repository or the [changelog](CHANGELOG.md) for the first usable release.
+**[Try Hail in shadow mode](docs/try-shadow-mode.md)** takes you from nothing to the first result on one machine: Hail reviews, fixes and decides, and writes nothing to GitHub. You would be among the first: it has only run against a simulated GitHub, with real sessions of Claude Code and Codex on an invented repository. There is no release and no live mode yet.
 
 ## Development
 
@@ -202,7 +202,7 @@ pnpm build            # compile to dist/
 pnpm db:up            # start Postgres 17 on localhost:54329 (dev-only credentials)
 pnpm test:db          # integration tests; skipped unless HAIL_TEST_DATABASE_URL is set
 pnpm cli --help       # run the CLI from source
-pnpm cli config check examples/minimal.yaml   # validate a configuration and print its effective settings
+pnpm cli config check examples/single-developer.yaml   # validate a configuration and print its effective settings
 HAIL_DATABASE_URL=postgres://... pnpm cli migrate   # apply pending database migrations
 HAIL_DATABASE_URL=postgres://... pnpm cli worker --mode once --config hail.config.yaml   # claim and run one job, shadow mode only
 ```

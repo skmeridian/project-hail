@@ -1,5 +1,6 @@
 import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
-import { routeRepo } from "../../config/resolve.js";
+import { workerStartProblems } from "../../config/checks/workerStart.js";
+import { issueLines } from "../../config/errors.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
@@ -20,6 +21,7 @@ import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
+import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
@@ -33,6 +35,7 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
+import { claimRoots, diskGateOf } from "./cleanup.js";
 import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
@@ -59,6 +62,8 @@ export interface ComposeWorkerOptions {
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
   readonly configDir?: string;
+  /** The version of this build, as this process states it to the others. Default: `unknown`. */
+  readonly version?: string;
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
@@ -149,21 +154,11 @@ export async function composeWorker(
   const { clock } = runtime;
   const now = (): Date => clock.now();
   const instanceId = config.routing.instance_id;
-  if (instanceId === undefined) {
-    throw new ComposeError(
-      "routing.instance_id is required to run a worker: a name that stays the same across " +
-        "restarts and differs from every other instance sharing the database",
-    );
+  const problems = workerStartProblems(config, options.capabilities.has("agent"));
+  if (problems.length > 0 || instanceId === undefined) {
+    throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }
   const served = requireServed(config);
-  const live = served.filter((slug) => routeRepo(config, slug) === "live");
-  if (live.length > 0) {
-    throw new ComposeError(
-      `this build runs shadow mode only, and ${String(live.length)} served repositories are ` +
-        "live: the worker does not yet compose everything a live run needs (see " +
-        "docs/deployment.md). Set mode: shadow on every served repository",
-    );
-  }
   await assertRootIsolation(config, options);
   warnUncheckedFixes(config, options);
 
@@ -209,6 +204,9 @@ export async function composeWorker(
     ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(closeAndThrow);
+  if (options.capabilities.has("workspace")) {
+    await claimRoots(config, db, log).catch(closeAndThrow);
+  }
   const { root: workRoot, host_root: hostRoot } = config.workspace;
   const scans = await composeScans({
     ...{ config, db, fence, forges, clock, log },
@@ -273,7 +271,14 @@ export async function composeWorker(
     leaseKeyOf: (repo: RepoRef) => identities.leaseKeyOf(repo),
   };
   const takeExpired = expiredWaitsSweep({ ...held, waits });
-  const announceUnstarted = unstartedStepsSweep({ ...held, db, jobs });
+  const presence = new PgWorkerPresenceStore(db);
+  const announceUnstarted = unstartedStepsSweep({
+    ...{ ...held, db, jobs, presence, log },
+    within: {
+      noWorkerMs: parseDuration(config.jobs.notify_no_worker_after),
+      busyMs: parseDuration(config.jobs.notify_busy_after),
+    },
+  });
 
   return {
     deps,
@@ -312,6 +317,14 @@ export async function composeWorker(
           }, retryAfterMs);
         };
         renew();
+        const excludeKinds = options.capabilities.has("workspace")
+          ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
+          : undefined;
+        const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
+        const self = {
+          ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
+          ...{ capabilities: options.capabilities, version: options.version ?? "unknown" },
+        };
         const worker = await startWorker(
           {
             store: jobs,
@@ -324,6 +337,7 @@ export async function composeWorker(
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
+            ...(excludeKinds === undefined ? {} : { excludeKinds }),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide,
@@ -339,14 +353,19 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            takeExpiredWaits: async () => (await takeExpired()) + (await announceUnstarted()),
+            takeExpiredWaits: async () =>
+              (await takeExpired()) + (await announceUnstarted(workerId)),
+            presence: {
+              announce: () => presence.announce(self),
+              leave: () => presence.leave(self),
+            },
             onJobError: (...failure) => {
               failed += 1;
               return lostNotices.onJobError(...failure);
             },
           },
           {
-            workerId: makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36)),
+            workerId,
             mode: options.mode,
             capabilities: options.capabilities,
             retryPolicy: toRetryPolicy(config),
@@ -365,7 +384,10 @@ export async function composeWorker(
           // The first request lets in-flight jobs finish; a second one interrupts them.
           worker.stop(stops > 1 ? { abortInFlight: true } : {});
         });
-        const endDueWork = workerDueWork({ config, clock, log, db, forges, mode: options.mode });
+        const endDueWork = workerDueWork({
+          ...{ config, clock, log, db, forges, mode: options.mode },
+          ...{ capabilities: options.capabilities, host: runtime.hostname },
+        });
         const summary = await worker.done.finally(() => endDueWork(stops > 0));
         return { ...summary, failed };
       } finally {
