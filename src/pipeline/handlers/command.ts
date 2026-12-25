@@ -38,8 +38,8 @@ import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
-import { GATE_WAIT_EFFECT } from "./gate.js";
-import { SCAN_ENDED_EFFECT } from "./scan.js";
+import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
+import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
@@ -185,7 +185,9 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_WAIT_EFFECT, head);
   await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
@@ -262,8 +264,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "off":
       if ((await deps.readConsent(scope.pr)).granted) return [];
-      await standDown(deps, threadKey, "consent-off");
-      return [];
+      return standDown(deps, threadKey, "consent-off", head);
   }
 }
 
@@ -286,6 +287,19 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  *   jobs stored with this job's ending.
  */
 export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
+  const left: NewJob[] = [];
+  const outcome: OutcomeWithFollowUps = await runComment(deps, ctx, left);
+  if (left.length === 0) return outcome;
+  const jobs = [...(outcome.followUps ?? []), ...left];
+  return { ...outcome, followUps: [...new Map(jobs.map((job) => [job.dedupeKey, job])).values()] };
+};
+
+/** Handles one comment. `left` receives what must run however this ends, once consent is gone. */
+async function runComment(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  left: NewJob[],
+): Promise<OutcomeWithFollowUps> {
   const scope = await scopeOf(deps, ctx, "command.ignored");
   if (isOutcome(scope)) return scope;
   const self = selfEventPreflight(() => deps.self(scope.repo.forgeId), ["comment"])(ctx);
@@ -317,7 +331,8 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     // When consent does not stand after the refresh, the thread is stood down: doing less
     // needs no further authorisation.
     if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
-      await standDown(deps, threadKey, "consent-off");
+      const head = (await deps.threads.get(threadKey))?.headSha ?? null;
+      left.push(...(await standDown(deps, threadKey, "consent-off", head)));
       withdrawn = true;
     }
   }
@@ -471,7 +486,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;
       // Withdrawn while this job ran: nothing more is done and nothing is enqueued.
-      await standDown(deps, threadKey, "no-consent");
+      left.push(...(await standDown(deps, threadKey, "no-consent", pr.headSha)));
       return ignore(ctx, "command.ignored", "no-consent", "the pull request is not opted in");
     }
     ran.push(name);
@@ -490,4 +505,4 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
       ? { kind: "ignored", summary: `refused: ${named.join(", ")}`, reason: "denied" }
       : { kind: "done", summary: `ran: ${ran.join(", ")}`, followUps: unique };
   return outcome;
-};
+}

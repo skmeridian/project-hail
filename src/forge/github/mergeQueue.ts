@@ -5,6 +5,7 @@ import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optSha, optString, reqArray, reqSha, reqString } from "./json.js";
 import { withoutUndefined } from "./json.js";
+import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullVariables } from "./pulls.js";
 
@@ -18,7 +19,7 @@ const ENTRY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id headRefOid
-      mergeQueueEntry { state enqueuedAt }
+      mergeQueueEntry { id state enqueuedAt enqueuer { ${ACTOR_FIELDS} } }
     }
   }
 }`;
@@ -88,6 +89,8 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<Me
           headSha: head,
           state: STATES[reqString(raw, "state", WHAT)] ?? "unknown",
           enqueuedAt: optString(raw, "enqueuedAt", WHAT),
+          id: optString(raw, "id", WHAT),
+          enqueuedBy: graphqlActor(raw["enqueuer"]) ?? undefined,
         })
       : null;
     return { id: reqString(pull, "id", WHAT), head, entry };

@@ -155,11 +155,13 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(s.sent(), 0);
   });
 
-  it("starts nothing while merging is stopped, and says so", async () => {
+  it("starts no second round while merging is stopped, and does not deny the first", async () => {
     const s = await dropped();
+    await s.look();
+    s.h.clock.advance(5 * MINUTE);
     s.h.world.killSwitch = true;
-    assert.match((await s.look()).notices[0] ?? "", /did not run the checks again/u);
-    assert.equal(s.sent(), 0);
+    assert.match((await s.look()).notices[0] ?? "", /again \(1x\) and they failed again/u);
+    assert.equal(s.sent(), 1);
   });
 
   it("starts nothing without consent", async () => {
@@ -205,12 +207,14 @@ describe("an eviction whose checks failed outside the code", () => {
     const requeued = await dropped();
     await requeued.look();
     requeued.h.host.setQueueState(requeued.pr.ref, "queued");
-    assert.equal((await requeued.look()).reason, "merge-queued");
+    const look = await requeued.look();
+    assert.deepEqual([look.notices, look.again], [[], true]);
     const row = await requeued.h.effects.get(
       requeued.h.threadKey(requeued.pr.ref),
       ...[MERGE_EFFECT, requeued.pr.headSha],
     );
-    assert.equal(row?.detail?.["state"], "requested");
+    // The entry is a person's. Recorded as Hail's, a hold or a stop would take it out.
+    assert.equal(row?.detail?.["state"], "evicted");
   });
 });
 

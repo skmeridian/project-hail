@@ -259,13 +259,9 @@ export async function resumeEviction(
   if (headSha !== head) return replan(run, headSha, "head-moved");
   const entry = await attempt(async () => (await scope.host.mergeQueue?.entry(scope.pr)) ?? null);
   if (!entry.ok) return again("the queue entry could not be read");
-  if (entry.value !== null) {
-    // Somebody queued it again. That entry is followed like one of Hail's own.
-    const from = entry.value.enqueuedAt ?? run.deps.clock.now().toISOString();
-    await storeMergeState(run, "queue", "requested", { enqueuedAt: from, absent: 0 });
-    await run.deps.waits.clear(run.threadKey);
-    return ended("merge-queued", "in the merge queue again", [later(run, QUEUE_POLL_MS)]);
-  }
+  // Hail never queues this head again by itself, so an entry is somebody else's. It is not recorded
+  // as Hail's, which would let Hail take it out; only what becomes of it is looked at.
+  if (entry.value !== null) return again("somebody queued the pull request again");
   return followEviction(
     run,
     typeof enqueuedAt === "string" ? enqueuedAt : "",

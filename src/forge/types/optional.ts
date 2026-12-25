@@ -88,6 +88,10 @@ export interface MergeQueueEntry {
   readonly headSha: Sha;
   readonly state: "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked" | "unknown";
   readonly enqueuedAt?: string;
+  /** The forge's id of this entry. A pull request queued again gets another one. */
+  readonly id?: string;
+  /** The account that queued it. Absent when the forge does not say or the account is gone. */
+  readonly enqueuedBy?: Actor;
 }
 
 /**

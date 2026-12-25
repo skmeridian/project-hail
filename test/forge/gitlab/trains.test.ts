@@ -38,6 +38,7 @@ describe("gitlab merge trains", () => {
       id: 1,
       status,
       created_at: "2026-01-02T00:00:00Z",
+      user: { id: 41, username: "hail-bot" },
       pipeline: { id: 9, sha: SHA_B, ref: "refs/merge-requests/7/train" },
     });
     const transport = new StubTransport()
@@ -57,6 +58,8 @@ describe("gitlab merge trains", () => {
       headSha: SHA_A,
       state: "awaiting_checks",
       enqueuedAt: "2026-01-02T00:00:00Z",
+      id: "1",
+      enqueuedBy: { login: "hail-bot", id: "41" },
     });
     assert.equal((await queue.entry(pr))?.state, "queued");
     assert.equal((await queue.entry(pr))?.state, "locked");
