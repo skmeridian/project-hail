@@ -156,9 +156,9 @@ describe("process control (Windows rules, scripted tools)", () => {
         });
       }
       return Promise.resolve(
-        script.includes("GetProcessById(4242)")
+        script.includes("-eq 4242)")
           ? { code: 0, stdout: "133801234567890000\r\n" }
-          : { code: 1, stdout: "" },
+          : { code: 0, stdout: "gone\r\n" },
       );
     };
     const control = createProcessControl({ killer: noKill, platform: "win32", exec });
@@ -167,6 +167,43 @@ describe("process control (Windows rules, scripted tools)", () => {
     ]);
     assert.deepEqual(await control.findByMarker(OTHER), []);
     assert.equal(await control.inspect(5000), null);
+  });
+
+  it("never takes a failed look for a process that is gone", async () => {
+    const row = { locator: "4242", generation: "filetime:1", marker: MARKER } as Parameters<
+      ReturnType<typeof processRemover>
+    >[0];
+    for (const answer of [
+      { code: null, stdout: "" },
+      { code: 1, stdout: "" },
+      { code: 0, stdout: "unreadable\r\n" },
+    ]) {
+      const exec: Exec = () => Promise.resolve(answer);
+      const control = createProcessControl({ killer: noKill, platform: "win32", exec });
+      await assert.rejects(control.inspect(4242), /could not be read/u);
+      await assert.rejects(processRemover(control)(row), /could not be read/u);
+      if (answer.code === 0) continue;
+      await assert.rejects(control.findByMarker(MARKER), /could not be listed/u);
+    }
+  });
+
+  it("ends a root that taskkill left, only while the id is still the same process", async () => {
+    for (const reused of [false, true]) {
+      let looks = 0;
+      const ended: number[] = [];
+      const exec: Exec = () => {
+        looks += 1;
+        return Promise.resolve({ code: 0, stdout: looks > 1 && reused ? "200\r\n" : "100\r\n" });
+      };
+      const control = createProcessControl({
+        killer: { ...noKill, killTree: () => Promise.resolve(false) },
+        platform: "win32",
+        exec,
+        endProcess: (pid) => void ended.push(pid),
+      });
+      await control.killTree(4242);
+      assert.deepEqual(ended, reused ? [] : [4242]);
+    }
   });
 });
 
