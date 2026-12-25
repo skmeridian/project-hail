@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job, JobKind, JsonObject } from "../../../src/core/types.js";
+import type { Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
 import type { PullRequest, Target } from "../../../src/forge/types.js";
 import {
   SUMMON_COMMENT_EFFECT,
@@ -71,6 +71,10 @@ interface Scene {
   summons(): string[];
 }
 
+/** A queued job as the harness takes it: enqueued again, it is the same job. */
+const again = ({ kind, dedupeKey, payload }: Job, threadKey: string): NewJob => ({
+  ...{ kind, threadKey, dedupeKey, payload },
+});
 const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind);
 
 function scene(
@@ -477,7 +481,7 @@ describe("run.external-review handler", () => {
       assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
       const [woken] = await s.h.store.list({ states: ["queued"], kinds: ["run.external-review"] });
       assert.ok(woken);
-      const { queued } = await s.h.run(woken);
+      const { queued } = await s.h.run(again(woken, s.key));
       assert.deepEqual(
         queued.filter((job) => job.kind === "run.notice"),
         [],
@@ -497,7 +501,7 @@ describe("run.external-review handler", () => {
     const queued = await s.h.store.list({ states: ["queued"] });
     assert.deepEqual(kinds(queued), ["run.notice"]);
     assert.ok(queued[0]);
-    await s.h.run(queued[0]);
+    await s.h.run(again(queued[0], s.key));
     assert.deepEqual(await s.h.waits.list(s.key), []);
     assert.deepEqual(s.summons(), []);
     assert.equal(s.h.host.peekComments(s.target).length, 1, "one notice");
