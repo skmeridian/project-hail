@@ -276,6 +276,11 @@ export interface PushRequest {
    * was checked out at; set it after `mergeRemoteHead` brought in a newer one.
    */
   readonly expectedRemoteHead?: Sha;
+  /**
+   * Reads the tip of the base branch from the remote. With it, what the run
+   * merged in from the base branch is not judged as the run's own change.
+   */
+  readonly baseTip?: () => Promise<Sha>;
   readonly signal?: AbortSignal;
 }
 

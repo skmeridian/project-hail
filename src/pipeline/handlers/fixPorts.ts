@@ -66,6 +66,8 @@ export interface FixCheckout extends Checkout {
   commitLeftovers(): Promise<boolean>;
   /** The unified diff between the starting head and the local head; empty when nothing was committed. */
   pendingDiff(): Promise<string>;
+  /** The local head: the commit id a push would send. The starting head when nothing was committed. */
+  head(): Promise<string>;
   /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing

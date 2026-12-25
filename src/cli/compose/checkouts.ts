@@ -164,20 +164,23 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
       return hostGit.baseTip(workspace, request.pull.baseBranch, auth, signal);
     };
+    /** The tip of the base branch, read once per checkout and only when something needs it. */
+    const baseTip = (): Promise<string> => (base ??= readBaseTip());
     return {
       ...directories(lease),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
+      head: () => hostGit.head(workspace, signal),
       push: async (mode) => {
         let outcome: PushOutcome;
         try {
           if (mode === "dry-run") {
             const { remoteUrl } = workspace;
-            outcome = await hostGit.checkPush(workspace, { host, remoteUrl, signal });
+            outcome = await hostGit.checkPush(workspace, { host, remoteUrl, baseTip, signal });
           } else {
             const credentials = await host.identity.pushCredentials(repo);
             const auth = { url: workspace.remoteUrl, credentials };
-            outcome = await hostGit.push(workspace, { host, auth, signal });
+            outcome = await hostGit.push(workspace, { host, auth, baseTip, signal });
           }
         } catch (error) {
           if (error instanceof PushOutcomeUnknownError) return { kind: "unknown" };
@@ -213,8 +216,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         if (landed === null) {
           return { shaOnBranch: null, testExists: null, run: { kind: "not-run" } };
         }
-        base ??= readBaseTip();
-        const tip = await base;
+        const tip = await baseTip();
         // A commit the base already has is not this pull request's work.
         const shaOnBranch =
           (await hostGit.contains(workspace, landed, sha, signal)) &&

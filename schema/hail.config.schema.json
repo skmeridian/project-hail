@@ -1053,7 +1053,13 @@
           "items": { "$ref": "#/$defs/__schema13" }
         },
         "skip_paths": { "default": [], "$ref": "#/$defs/__schema48" },
-        "distinct_from_fixer": { "default": true, "type": "boolean" },
+        "distinct_from_fixer": {
+          "default": "require",
+          "anyOf": [
+            { "type": "string", "enum": ["require", "prefer", "off"] },
+            { "type": "boolean" }
+          ]
+        },
         "max_diff_size": { "default": "256KB", "$ref": "#/$defs/__schema33" }
       },
       "additionalProperties": false
@@ -1075,6 +1081,10 @@
             "**/spec/**",
             "**/__tests__/**",
             "**/__snapshots__/**",
+            "**/fixtures/**",
+            "**/__fixtures__/**",
+            "**/testdata/**",
+            "**/test-data/**",
             "**/*.test.*",
             "**/*.spec.*",
             "**/*_test.*",
@@ -1124,6 +1134,16 @@
             "**/phpunit.xml*",
             "**/mix.exs",
             "**/Makefile",
+            "**/__mocks__/**",
+            "**/.env*",
+            ".github/workflows/**",
+            ".github/actions/**",
+            ".gitlab-ci.yml",
+            "azure-pipelines*.yml",
+            ".azure-pipelines/**",
+            "bitbucket-pipelines.yml",
+            ".circleci/**",
+            "Jenkinsfile",
             "**/justfile"
           ],
           "$ref": "#/$defs/__schema48"

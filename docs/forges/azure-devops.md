@@ -110,6 +110,7 @@ Paths are relative to `https://dev.azure.com/{organization}/{project}/_apis` (or
 | Pull request statuses         | `GET .../pullRequests/{id}/statuses`                                                             | A status pinned to an older iteration is dropped.                                                                          |
 | Policy evaluations            | `GET policy/evaluations?artifactId=vstfs:///CodeReview/CodeReviewId/{projectId}/{id}&$top&$skip` | Preview API version. Build validation, required reviewers, comment resolution and status policies all appear here.         |
 | Repository, default branch    | `GET git/repositories/{repo}`                                                                    |                                                                                                                            |
+| Immutable repository id       | `GET git/repositories/{repo}`                                                                    | `id`, a GUID, in lower case. The instance owns the repository under it.                                                    |
 | Branch head                   | `GET git/repositories/{repo}/refs?filter=heads/{branch}&$top=1000`                               | The filter is a prefix match; the exact name is picked from the answer. A full page without the name is `truncated`.       |
 
 ### What maps cleanly

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { configFor, routeRepo } from "../../config/resolve.js";
 import type { ForgeConfig, HailConfig } from "../../config/types.js";
 import type { Clock, Logger } from "../../core/types.js";
@@ -131,7 +133,8 @@ async function githubHost(
   defaultForgeId: string,
   deps: ForgeDeps,
 ): Promise<CodeHost> {
-  if (forge.webhook.secret === undefined) {
+  const { secret } = forge.webhook;
+  if (secret === undefined && forge.webhook.enabled) {
     throw new ComposeError(`forges.${forgeId}.webhook.secret is required for a GitHub forge`);
   }
   const apiUrl = forge.base_url ?? DEFAULT_API_URL;
@@ -163,7 +166,8 @@ async function githubHost(
     tokens: tokens.read,
     ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
     pushTokens: tokens.push,
-    webhookSecrets: [await deps.secrets.read(forge.webhook.secret)],
+    // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
+    webhookSecrets: [secret === undefined ? randomUUID() : await deps.secrets.read(secret)],
     selfLogins: forge.bot_login === undefined ? [] : [forge.bot_login],
     botAccount: forge.auth.type === "app" ? "app" : "user",
     clock: deps.clock,
