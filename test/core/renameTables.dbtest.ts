@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { createArtifactStore } from "../../src/core/artifacts.js";
 import { createBreakerStore } from "../../src/core/breakerStore.js";
 import type { Db, SqlParam } from "../../src/core/db.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import type { Queryable } from "../../src/core/usageStore.js";
 import { openTestDb } from "./support/testDb.js";
@@ -40,7 +41,12 @@ after(async () => {
 });
 
 const see = (repo: string, pr: number, db: Db = testDb.db) =>
-  new PgThreadStore(db).ensure(`${repo}#${String(pr)}`, repo, pr, "repo-42");
+  new PgThreadStore(db, { fence: unfenced("rename tests without an owner") }).ensure(
+    `${repo}#${String(pr)}`,
+    repo,
+    pr,
+    "repo-42",
+  );
 
 const driver = (): Queryable => ({
   query: (text, values) => testDb.db.query(text, values as readonly SqlParam[] | undefined),

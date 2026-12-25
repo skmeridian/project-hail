@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import type { SqlParam } from "../../src/core/db.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import type { Queryable, TransactionalDb } from "../../src/core/usageStore.js";
 import { createUsageLedger, exclusiveLedger } from "../../src/core/usageStore.js";
@@ -37,7 +38,12 @@ const ledgerDb = (): TransactionalDb => ({
 const ledger = () => createUsageLedger(ledgerDb());
 
 const see = (repo: string, pr: number, repoId = "repo-42") =>
-  new PgThreadStore(testDb.db).ensure(`${repo}#${String(pr)}`, repo, pr, repoId);
+  new PgThreadStore(testDb.db, { fence: unfenced("rename tests without an owner") }).ensure(
+    `${repo}#${String(pr)}`,
+    repo,
+    pr,
+    repoId,
+  );
 
 /** One settled run of a pull request. */
 async function spend(repo: string, pr: number, tokens: number): Promise<void> {
