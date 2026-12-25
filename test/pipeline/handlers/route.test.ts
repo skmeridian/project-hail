@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { assertCoverage } from "../../../src/core/coverage.js";
 import type { PrRef } from "../../../src/forge/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
-import { BOB, BOT, createHarness } from "./harness.js";
+import { ALICE, BOB, BOT, createHarness } from "./harness.js";
 import type { Harness } from "./harness.js";
 
 /** The single state of a thread, per the liveness invariant. */
@@ -93,10 +93,13 @@ describe("router", () => {
 
   it("treats a label applied by an account that may not opt in as no consent", async () => {
     const harness = createHarness();
-    const pr = harness.host.addPr({ author: "alice" });
+    const pr = harness.host.addPr({ author: ALICE });
     harness.host.editPr(pr.ref, { labels: ["bot"] }, BOB);
     const report = await harness.run(harness.jobFor("pr.labeled", pr.ref));
     assert.equal(report.job.outcome?.reason, "no-consent");
+    assert.deepEqual(report.job.outcome?.blockers, [
+      { id: "consent", detail: "granter-untrusted" },
+    ]);
     assert.deepEqual(report.queued, []);
   });
 

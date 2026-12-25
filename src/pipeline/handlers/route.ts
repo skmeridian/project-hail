@@ -55,7 +55,11 @@ const STEP_OF: Readonly<Partial<Record<JobKind, LoopState["step"]>>> = {
 };
 
 /** Ends everything that would carry a thread forward: the pull request closed or consent is gone. */
-export async function standDown(deps: HandlerDeps, threadKey: string, reason: string): Promise<void> {
+export async function standDown(
+  deps: HandlerDeps,
+  threadKey: string,
+  reason: string,
+): Promise<void> {
   await deps.waits.clear(threadKey);
   await deps.jobs.supersedeQueued(threadKey, reason, WORK_KINDS);
   await deps.optIns.close(threadKey);
