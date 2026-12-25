@@ -68,6 +68,10 @@ export function passingSnapshot(over: Partial<PrSnapshot> = {}): PrSnapshot {
   };
 }
 
+/** Invented account ids: the bot's own, and a trusted maintainer's. */
+export const BOT_ID = "9001";
+export const ALICE_ID = "1001";
+
 /** Inputs from the other modules on which every universal predicate passes. */
 export function passingInputs(over: Partial<GateInputs> = {}): GateInputs {
   return {
@@ -76,6 +80,8 @@ export function passingInputs(over: Partial<GateInputs> = {}): GateInputs {
     vulnerabilities: { head: HEAD, outcome: "clean" },
     budget: { stopped: false },
     pendingInstruction: readable(false),
+    waitingSince: null,
+    replyAuthors: { botId: BOT_ID, trustedIds: [ALICE_ID] },
     ...over,
   };
 }

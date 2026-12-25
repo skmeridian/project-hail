@@ -121,7 +121,7 @@ describe("azure devops identity", () => {
   );
 
   it("recognises the bot by id or sign-in name in any letter case", async () => {
-    assert.deepEqual(await identity.whoami(), { login: "hail-bot", isBot: true });
+    assert.deepEqual(await identity.whoami(), { login: "hail-bot", id: BOT.id, isBot: true });
     assert.equal(identity.isSelf("HAIL-BOT"), true);
     assert.equal(identity.isSelf(BOT.id.toUpperCase()), true);
     assert.equal(identity.isSelf("alice"), false);

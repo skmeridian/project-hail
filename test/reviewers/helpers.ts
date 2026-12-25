@@ -5,7 +5,60 @@ import type {
   ReviewerPolicy,
   SummonContext,
   SummonReceipt,
+  SummonRecord,
+  SummonRecordState,
 } from "../../src/reviewers/types.js";
+
+/**
+ * In-memory `SummonRecord`: what the host keeps in the effect store for one
+ * summon. `failOn` makes that call reject once, to model a lost store.
+ */
+export class MemorySummonRecord implements SummonRecord {
+  state: SummonRecordState | null = null;
+  readonly calls: string[] = [];
+  failOn: "read" | "begin" | "confirm" | null = null;
+
+  constructor(private readonly taken: readonly string[] = []) {}
+
+  private step(name: "read" | "begin" | "confirm"): void {
+    this.calls.push(name);
+    if (this.failOn === name) {
+      this.failOn = null;
+      throw new Error(`summon record ${name} failed`);
+    }
+  }
+
+  read(): Promise<SummonRecordState | null> {
+    try {
+      this.step("read");
+    } catch (err) {
+      return Promise.reject(err as Error);
+    }
+    return Promise.resolve(this.state);
+  }
+
+  begin(at: Date): Promise<void> {
+    try {
+      this.step("begin");
+    } catch (err) {
+      return Promise.reject(err as Error);
+    }
+    if (this.state === null) {
+      this.state = { state: "attempted", since: at.toISOString(), taken: this.taken };
+    }
+    return Promise.resolve();
+  }
+
+  confirm(commentId: string): Promise<void> {
+    try {
+      this.step("confirm");
+    } catch (err) {
+      return Promise.reject(err as Error);
+    }
+    this.state = { state: "posted", commentId };
+    return Promise.resolve();
+  }
+}
 
 /** Invented commits. */
 export const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
@@ -120,7 +173,9 @@ export function recordingContext(
 ): {
   context: SummonContext;
   calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[];
+  record: MemorySummonRecord;
 } {
+  const record = new MemorySummonRecord();
   const calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[] = [];
   const context: SummonContext = {
     pr: { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 },
@@ -129,18 +184,19 @@ export function recordingContext(
     now: new Date(at(0)),
     markerNamespace: "hail",
     listOwnComments: () => Promise.resolve(own),
+    summonRecord: record,
     postComment(body, options) {
       calls.push({
         kind: "comment",
         value: body,
         ...(options?.as === undefined ? {} : { as: options.as }),
       });
-      return Promise.resolve();
+      return Promise.resolve({ id: `posted-${String(calls.length)}` });
     },
     requestReview(logins) {
       calls.push({ kind: "request", value: logins.join(",") });
       return Promise.resolve();
     },
   };
-  return { context, calls };
+  return { context, calls, record };
 }

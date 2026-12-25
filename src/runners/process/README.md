@@ -4,25 +4,26 @@
 
 **Allowed dependencies:** `src/core` (types only), `src/util`, and the contracts in `src/runners/types.ts`.
 
-| File                 | What it does                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------- |
-| `nodeProcessHost.ts` | The real `ProcessHost`: spawn, stdin delivery, line delivery, watchdogs, abort, stray removal           |
-| `command.ts`         | Pure: how to start a command on Windows when it is a `.cmd`, `.bat` or `.ps1` shim                      |
-| `tree.ts`            | Process-tree kill (process group and SIGTERM then SIGKILL; `taskkill /T /F`) and the process table      |
-| `strays.ts`          | Pure: remembers descendants across looks at the process table; working-directory sweep helpers          |
-| `lineSplitter.ts`    | Pure: chunks to lines, LF and CRLF, bounded memory                                                      |
-| `windowsJob.ts`      | Windows: the launcher that runs a child inside a kill-on-close job object, without native code          |
-| `processControl.ts`  | The janitor's `ProcessControl`: a process's generation, lookup by run marker, tree kill                 |
-| `marker.ts`          | The run marker variable and its format                                                                  |
-| `tracked.ts`         | `withTrackedProcess`: the ledger row is written before the spawn and released after the tree is gone    |
-| `envPolicy.ts`       | Pure: the child environment as an allowlist, credential-starved, with per-job home, temp and cache dirs |
-| `transcript.ts`      | The human-readable record of a run: timestamped, redacted, size-capped                                  |
-| `loopGuard.ts`       | Pure: stops an agent that is alive but looping (turn cap, repeated tool call, repeated output)          |
-| `runObserver.ts`     | Follows a run's events: transcript, activity, usage, final signal, loop guard                           |
-| `cliRun.ts`          | One CLI run: plan, scratch, environment, tracked spawn, result file, and the pure ending decision       |
-| `inProcessRun.ts`    | One in-process run under the same supervision                                                           |
-| `executor.ts`        | `createAgentExecutor`: the `AgentExecutor` every pipeline handler calls                                 |
-| `scratchFs.ts`       | The file boundary of a run, and confinement of plan paths to the scratch directory                      |
+| File                 | What it does                                                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `nodeProcessHost.ts` | The real `ProcessHost`: spawn, stdin delivery, line delivery, watchdogs, abort, stray removal                                           |
+| `command.ts`         | Pure: how to start a command on Windows when it is a `.cmd`, `.bat` or `.ps1` shim                                                      |
+| `tree.ts`            | Process-tree kill (process group and SIGTERM then SIGKILL; `taskkill /T /F`) and the process table                                      |
+| `strays.ts`          | Pure: remembers descendants across looks at the process table; working-directory sweep helpers                                          |
+| `lineSplitter.ts`    | Pure: chunks to lines, LF and CRLF, bounded memory                                                                                      |
+| `windowsJob.ts`      | Windows: the launcher that runs a child inside a kill-on-close job object, without native code                                          |
+| `processControl.ts`  | The janitor's `ProcessControl`: a process's generation, lookup by run marker, tree kill                                                 |
+| `marker.ts`          | The run marker variable and its format                                                                                                  |
+| `tracked.ts`         | `withTrackedProcess`: the ledger row is written before the spawn and released after the tree is gone                                    |
+| `envPolicy.ts`       | Pure: the child environment as an allowlist, credential-starved, with per-job home, temp and cache dirs                                 |
+| `transcript.ts`      | The human-readable record of a run: timestamped, redacted, size-capped                                                                  |
+| `loopGuard.ts`       | Pure: stops an agent that is alive but looping (turn cap, repeated tool call, repeated output)                                          |
+| `runObserver.ts`     | Follows a run's events: transcript, activity, usage, final signal, loop guard                                                           |
+| `cliRun.ts`          | One CLI run: plan, scratch, environment, tracked spawn, result file, and the pure ending decision                                       |
+| `inProcessRun.ts`    | One in-process run under the same supervision                                                                                           |
+| `executor.ts`        | `createAgentExecutor`: the `AgentExecutor` every pipeline handler calls                                                                 |
+| `scratchFs.ts`       | The file boundary of a run, and confinement of plan paths to the scratch directory                                                      |
+| `hostWrite.ts`       | Host writes (transcripts, plan files) that never follow a link: real directories from a trusted root, a no-follow open, identity checks |
 
 ## Rules
 
@@ -48,8 +49,9 @@
 - **Paid work is offered back.** After a run is cut short (timeout, idle, abort, loop), after the host itself failed once the child was started, or after the provider's allowance ran out, `deps.preserveWork` is called once the process tree is gone, and its record is returned as `RunResult.preservedWork`.
 - **Usage is always present, and per-step usage events are summed.** Each `usage` event reports one step (one model call or turn); the run's usage is the sum of its events, field by field, and reported turns add up the same way for the turn cap. An adapter whose CLI prints running totals must emit differences, or one event at the end. The usage an in-process runner returns with its result is a run total and replaces the sum for the fields it carries. Anything not reported is estimated and the amount is marked `estimated`.
 - **The run's row comes first.** The caller records the agent-run row and passes its id as `runId`. The executor starts nothing unless `runs.touch(runId)` says the row is live (an error counts as "no"), records the pid and `running` on it right after the spawn, heartbeats it on activity (at most every 15 seconds), and ends it (`exited` or `killed`, exit code, failure class).
-- **The result nonce is mandatory.** A request without a well-formed `resultNonce` is refused before anything is started.
-- **The result file is read as hostile input.** Only a regular file is read: a symbolic link, a junction, a pipe or a device is refused, as is a file reached through a linked directory or replaced during the read; the read is bounded in size and time. A refused result file fails the run and is logged as `agent.result-refused`; the printed text is not used instead. Files an adapter reads back from the scratch directory (`ExitInfo.readFile`) get the same regular-file check.
+- **The result nonce is mandatory.** A request without a well-formed `resultNonce` (16 to 64 characters, so it cannot be guessed) is refused before anything is started.
+- **The result file is read as hostile input.** Only a regular file is read: a symbolic link, a junction, a pipe or a device is refused, as is a file reached through a linked directory or replaced during the read; the read is bounded in size and time. A refused result file fails the run and is logged as `agent.result-refused`; the printed text is not used instead. Files an adapter reads back from the scratch directory (`ExitInfo.readFile`) get the same regular-file check. That read always carries a byte bound.
+- **Host writes never follow a link.** A plan file under the scratch directory and every transcript append go through `writeHostFile`: each directory from the trusted root (the scratch directory, or the transcript root) down to the file must be a real directory, the file is opened without following a link (create-exclusive when new) and must be a regular file with one name, and the handle that was opened must be the file that was examined. A symbolic link, a junction, a hard link, a pipe or a linked parent directory is refused and nothing is written; an existing file is truncated only after the checks. A transcript path inside the run's scratch directory or checkout, or outside `ExecutorDeps.transcriptRoot` when one is configured, is refused before anything starts (a `launch` failure). Limit: Node has no `openat`, so a directory swapped for a link between the check and the open is caught by the checks after the open on platforms without `O_NOFOLLOW` semantics for parents, not prevented.
 - **Base environment.** Every child gets the base allowlist (`BASE_ENV_NAMES`: `PATH`, locale, `SystemRoot`, `ComSpec`, `PATHEXT`, proxy and certificate variables, and so on) when the host has them, plus home, temporary and cache variables that always point at the run's own directories. `PATH` keeps only absolute directories; an inherited proxy address loses its user and password. Variables that make git or a language runtime run code of someone else's choosing (`GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n`, `GIT_SSH_COMMAND`, `NODE_OPTIONS`, `LD_PRELOAD` and the like) are refused whoever asks: inherited, set by the adapter, or added by the host itself.
 
 ## Orphans
