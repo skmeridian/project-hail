@@ -28,7 +28,7 @@ import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
-import { EXTERNAL_DECLINED_EFFECT, readFixWork } from "./fixWork.js";
+import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
@@ -45,8 +45,8 @@ import {
   withoutConsent,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
-import { endShadowRound, runShadowFix } from "./shadowFix.js";
-import { resumeShadowedFix } from "./shadowLoop.js";
+import { runShadowFix } from "./shadowFix.js";
+import { endShadowRound, resumeShadowedFix } from "./shadowLoop.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
@@ -255,12 +255,16 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         const summary = "advisory findings, and this repository has no fixer";
         return { kind: "ignored", reason: "no-fixer", summary, followUps: [onward] };
       }
+      const objectors =
+        settings.stages.external === "required" ? objectorsAt(history, headSha) : [];
+      const from =
+        objectors.length === 0 ? "" : ` Changes were asked for by: ${objectors.join(", ")}.`;
       const notice = buildNotice({
         kind: "gate-blocked",
         ...at,
         reason: "no-fixer",
         what: "The findings at this commit are waiting for a person.",
-        why: `${String(work.blockingIds.length)} blocking finding(s) are open, and this repository has no fixer.`,
+        why: `${String(work.blockingIds.length)} blocking finding(s) are open, and this repository has no fixer.${from}`,
         actions: ["Answer the findings and push a new commit."],
       });
       return stopWith(notice, "this repository has no fixer; a person answers the findings");
