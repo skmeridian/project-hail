@@ -70,8 +70,10 @@ describe("docs/coexistence.md, beside another bot", () => {
     const settings = composed.settingsFor({ forgeId: "main", slug: SLUG });
     assert.ok(settings !== null);
     assert.deepEqual(settings.consent, { mode: "label", label: "hail" });
-    const { fix, review, retry } = settings.tags;
-    assert.deepEqual([fix, review, retry], ["hail:fix", "hail:review", "hail:retry"]);
+    const { fix, review, retry, extend, unhold } = settings.tags;
+    const words = [fix, review, retry, extend, unhold];
+    const own = ["hail:fix", "hail:review", "hail:retry", "hail:extend", "hail:unhold"];
+    assert.deepEqual(words, own);
     assert.equal(settings.holdMarker, "hail:hold-merge");
     assert.deepEqual(settings.externalReviewerIds, ["1002"]);
     assert.deepEqual(composed.stages({ forgeId: "main", slug: SLUG }), {

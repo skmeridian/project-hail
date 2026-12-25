@@ -52,22 +52,22 @@ defaults:
     fix: "hail:fix"
     review: "hail:review"
     retry: "hail:retry"
+    extend: "hail:extend"
     hold: "hail:hold-merge"
+    unhold: "hail:unhold"
   # Hail reads this reviewer's answers. In shadow mode it asks nobody.
   external_review:
     reviewers: [second-opinion]
 ```
 
 - **The label and the command words must be Hail's own.** The defaults (the label `bot`, `bot:fix`, `bot:review`, `bot:retry`, `bot:hold-merge`) are common words. If both bots know them, one label opts a pull request into both, and one comment commands both. Create the label `hail` and use it wherever a page here says `bot`.
+- **One hold stops both bots, and that is wanted.** `bot:hold` in a comment, and `bot:hold-merge` in a comment or the description, always hold for Hail as well. Only `hail:unhold` lifts a hold that a comment placed for Hail.
 - **The other bot needs an account of its own.** An account in `foreign_bots` counts as a bot, also when it is one of your maintainers. If the other bot works from **your** account, you can no longer opt in, approve or give commands from it. Give the bot its own account, or act from another account that is listed under `maintainers`.
 - **Name the reviewer that the other bot asks,** if you have one; otherwise leave `reviewers` and `external_review` out. Hail waits for its answer to the current commit and uses it, whoever asked. [reviewers.md](reviewers.md) describes the other types of reviewer.
 - **A push of the other bot is a new commit, and Hail reviews it** like any other. That costs tokens. A decision about the commit before is then `outdated`.
 - **Open review threads of the other bot count.** A merge needs every thread resolved, whoever opened it.
 
-Not possible yet:
-
-- **Some words are fixed.** In comments of trusted people, `bot:hold` and `bot:unhold` work whatever `commands` says. If the other bot knows them too, both follow them.
-- **There is no setting that only reads a reviewer in live mode.** `auto_reviews_on_push: true` comes close: Hail then never posts a request.
+**Not possible yet:** a setting that only reads a reviewer in live mode. `auto_reviews_on_push: true` comes close: Hail then never posts a request.
 
 [Comparing Hail with another bot](#comparing-hail-with-another-bot) says how to read the results.
 
