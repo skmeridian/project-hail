@@ -210,6 +210,7 @@ export interface JanitorWarning {
     | "owners-unreadable"
     | "root-unreadable"
     | "root-unmanaged"
+    | "tracked-by-other-host"
     | "expired-in-use"
     | "needed-by-live"
     | "writer-alive"

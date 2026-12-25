@@ -280,15 +280,68 @@ describe("runJanitor: safety", () => {
     };
     world.leases.set(job("42"));
     const store = Object.create(world.store) as typeof world.store;
-    // The full read (the plan) misses the row; the re-check before deleting sees it.
-    store.list = (filter?: ResourceFilter) =>
-      filter?.host === undefined ? Promise.resolve([]) : Promise.resolve([late]);
+    // The first read (the plan) misses the row; the re-check before deleting sees it.
+    let reads = 0;
+    store.list = () => Promise.resolve((reads += 1) === 1 ? [] : [late]);
 
     const report = await runJanitor(world.deps({ store }));
 
     assert.deepEqual(outcome(report), ["skipped orphan reused-name"]);
     assert.equal(report.items[0]?.detail, "registered since the scan");
     assert.equal(await exists(path.join(target, "x")), true);
+    await world.destroy();
+  });
+
+  it("keeps the workspace another host registered on a shared volume, live or not", async () => {
+    const world = await makeWorld(temp);
+    for (const [name, owner] of [
+      ["ws-live", job("50")],
+      ["ws-ended", job("51")],
+    ] as const) {
+      const locator = path.join(world.work, name);
+      await world.store.register({ kind: "workspace", locator, host: "worker-b", owner });
+      await writeFile(path.join(locator, "file.txt"), 10);
+      await age(path.join(locator, "file.txt"), DAY);
+      await age(locator, DAY);
+    }
+    world.leases.set(job("50"));
+
+    // An agent that only reads for hours writes nothing, so age alone says nothing.
+    assert.deepEqual((await runJanitor(world.deps())).items, []);
+    assert.equal(await exists(path.join(world.work, "ws-live", "file.txt")), true);
+    assert.equal(await exists(path.join(world.work, "ws-ended", "file.txt")), true);
+    await world.destroy();
+  });
+
+  it("neither lists nor deletes through a managed root that is a link", async () => {
+    const world = await makeWorld(temp);
+    const elsewhere = path.join(world.base, "elsewhere");
+    await ensureManagedRoot({ role: "work", path: elsewhere });
+    const stray = path.join(elsewhere, "precious", "doc");
+    await writeFile(stray, 10);
+    await age(stray, 30 * DAY);
+    await age(path.dirname(stray), 30 * DAY);
+    await fs.rm(world.work, { recursive: true });
+    await linkDir(elsewhere, world.work);
+    // Registered under the root as written; it exists only behind the link.
+    await world.workspace("ws-crashed", job("41"));
+    world.advance(HOUR);
+
+    const report = await runJanitor(world.deps());
+
+    assert.deepEqual(outcome(report), ["failed owner-gone ws-crashed"]);
+    assert.equal(await exists(stray), true);
+    assert.equal(await exists(path.join(elsewhere, "ws-crashed", "file.txt")), true);
+    assert.ok(report.warnings.some((warning) => warning.code === "root-unreadable"));
+    await fs.unlink(world.work);
+    await world.destroy();
+  });
+
+  it("says nothing about a missing marker in a root that is empty or not made yet", async () => {
+    const world = await makeWorld(temp);
+    await fs.rm(path.join(world.work, ROOT_MARKER));
+    await fs.rm(world.cache, { recursive: true });
+    assert.deepEqual((await runJanitor(world.deps())).warnings, []);
     await world.destroy();
   });
 

@@ -92,19 +92,19 @@ These are the invariants the implementation is held to. They are restated as har
 
 - Every resource the bot creates (workspaces, temporary directories, transcripts, processes, containers, branches) is registered in a ledger before it is created and released when the job ends, whether it succeeded or failed.
 - Workspaces are ephemeral per job by default.
-- A janitor (`hail gc`) reaps anything whose owner is gone, sweeps orphans, and enforces a disk budget and data retention.
+- A janitor is to reap anything whose owner is gone, sweep orphans, and enforce a disk budget and data retention. It is written and tested, but nothing runs it yet: today `hail gc --dry-run` only reports what it would remove.
 
 ## Where it runs
 
-Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); the worker, `hail tick` and `hail gc` commands they run are not built yet.
+Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); of the commands they run, `hail serve` and `hail tick` are not built, `hail gc` only reports, and `hail worker` runs in shadow mode only.
 
-| Part           | Design                                                                                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Webhook ingest | Stateless: verify, normalise, enqueue. Runs as a small HTTP server or wrapped as a serverless function (for example AWS Lambda or Azure Functions).          |
-| Workers        | Claim leased jobs from the queue and supervise agents. Three modes: loop (long-running), run-once (one job, then exit) and drain (until the queue is empty). |
-| Scheduler      | No in-process timers to lose. Periodic work is an idempotent `hail tick` job that any scheduler can trigger.                                                 |
-| Janitor        | `hail gc` releases leaked resources and enforces disk and retention budgets.                                                                                 |
-| State          | All state lives in Postgres. Local disk is only cache and scratch space, and can be lost at any time without losing work.                                    |
+| Part           | Design                                                                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Webhook ingest | Stateless: verify, normalise, enqueue. Runs as a small HTTP server or wrapped as a serverless function (for example AWS Lambda or Azure Functions).           |
+| Workers        | Claim leased jobs from the queue and supervise agents. Three modes: loop (long-running), run-once (one job, then exit) and drain (until the queue is empty).  |
+| Scheduler      | No in-process timers to lose. Periodic work is to be an idempotent `hail tick` job that any scheduler can trigger (not built yet; `hail poll --once` exists). |
+| Janitor        | `hail gc` is to release leaked resources and enforce disk and retention budgets. Only `hail gc --dry-run`, the report, exists.                                |
+| State          | All state lives in Postgres. Local disk is only cache and scratch space, and can be lost at any time without losing work.                                     |
 
 Linux, macOS and native Windows are all intended hosts for the worker; the unit tests run on Windows in CI from the first commit.
 

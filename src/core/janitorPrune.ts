@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { isInside, isInsideOrEqual } from "../util/fsRemove.js";
 import type { Planning } from "./janitorPlanning.js";
-import { evictOldest } from "./janitorPlanning.js";
+import { evictOldest, pathLocators } from "./janitorPlanning.js";
 import type { PruneLimits, RootEntry, RootListing, StoreLimits } from "./janitorTypes.js";
 import { ROOT_MARKER } from "./janitorTypes.js";
 import type { ResourceRecord } from "./resources.js";
@@ -73,11 +73,12 @@ function pruneCategory(now: number, items: readonly Prunable[], limits: PruneLim
   }
 }
 
+/**
+ * Every path a live row of ANY host names. Workers on several hosts may share
+ * one volume, and this host cannot tell a shared path from its own.
+ */
 function trackedPaths(plan: Planning): string[] {
-  // An intent has no locator yet; an empty path must never be compared.
-  return plan.local
-    .filter((row) => PATH_KINDS.has(row.kind) && row.locator !== "")
-    .map((row) => row.locator);
+  return pathLocators([...plan.local, ...plan.remote]);
 }
 
 /** A listing the janitor may delete untracked things from; warns once if not. */
@@ -87,6 +88,8 @@ export function sweepable(plan: Planning, listing: RootListing): boolean {
     return false;
   }
   if (!listing.managed) {
+    // Nothing is left alone in a root that is empty or not made yet.
+    if (listing.entries.length === 0) return false;
     plan.warn(
       "root-unmanaged",
       `${listing.role} root ${listing.path} has no ${ROOT_MARKER} marker; untracked entries are left alone`,
@@ -154,12 +157,23 @@ export function pruneFiles(plan: Planning, sweepableRoots: readonly RootListing[
 
 export function sweepOrphans(plan: Planning, sweepableRoots: readonly RootListing[]): void {
   const tracked = trackedPaths(plan);
+  const local = pathLocators(plan.local);
+  const remote = pathLocators(plan.remote);
+  const old = (entry: RootEntry): boolean =>
+    plan.now - entry.newestMtimeMs >= plan.input.policy.orphanGraceMs;
   for (const listing of sweepableRoots) {
     if (listing.role === "transcripts" || listing.role === "logs") continue;
+    for (const entry of untracked(listing, local)) {
+      if (!old(entry) || !remote.some((locator) => isInsideOrEqual(locator, entry.path))) continue;
+      plan.warn(
+        "tracked-by-other-host",
+        `${entry.path} is registered by another host; it is kept in case both share this volume`,
+      );
+    }
     for (const entry of untracked(listing, tracked)) {
       // An entry we could not read fully may hide a recent write: leave it.
       if (!entry.complete) continue;
-      if (plan.now - entry.newestMtimeMs < plan.input.policy.orphanGraceMs) continue;
+      if (!old(entry)) continue;
       // Listed twice (as a child of a swept parent)? The parent covers it.
       if (plan.pathActions.some((action) => isInsideOrEqual(action.path, entry.path))) continue;
       plan.pathActions.push({

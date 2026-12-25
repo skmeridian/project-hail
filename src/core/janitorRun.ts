@@ -15,7 +15,7 @@ import { measureTree, readDiskSpace } from "../util/diskSpace.js";
 import { isInside, isInsideOrEqual, removeTree } from "../util/fsRemove.js";
 import { evaluateDisk, planJanitor } from "./janitor.js";
 import type { ManagedRoot } from "./janitorScan.js";
-import { assertUsableRoots, localPathLocators, measureResources, scanRoot } from "./janitorScan.js";
+import { assertUsableRoots, isLinkedRoot, measureResources, scanRoot } from "./janitorScan.js";
 import type {
   DiskVerdict,
   JanitorAction,
@@ -24,7 +24,7 @@ import type {
   OwnerLiveness,
 } from "./janitorTypes.js";
 import type { CleanupLog, Removers } from "./resourceTracking.js";
-import { isRunningKind, mayWriteTo } from "./janitorPlanning.js";
+import { isRunningKind, mayWriteTo, pathLocators } from "./janitorPlanning.js";
 import { pathRemovers, releaseResource } from "./resourceTracking.js";
 import type { OwnerRef, ResourceRecord, ResourceStore } from "./resources.js";
 import { LEASED_OWNER_KINDS, PATH_KINDS, ownerKey } from "./resources.js";
@@ -177,7 +177,8 @@ async function removeUntracked(
   action: Extract<JanitorAction, { type: "remove-path" }>,
   scannedMtimeMs: number | undefined,
 ): Promise<Outcome> {
-  const live = await deps.store.list({ host: deps.host });
+  // Every host's rows: another worker may use the same volume.
+  const live = await deps.store.list();
   const claimed = live.some(
     (row) =>
       PATH_KINDS.has(row.kind) &&
@@ -283,14 +284,10 @@ export async function runJanitor(
   const dryRun = options.dryRun === true;
   const readDisk = deps.readDisk ?? readDiskSpace;
   const diskPath = (deps.roots.find((root) => root.role === "work") ?? deps.roots[0])?.path;
+  const removable: string[] = [];
+  for (const root of deps.roots) if (!(await isLinkedRoot(root.path))) removable.push(root.path);
   // Path kinds always use the confined remover; it cannot be overridden.
-  const removers = {
-    ...deps.removers,
-    ...pathRemovers(
-      deps.roots.map((root) => root.path),
-      deps.host,
-    ),
-  };
+  const removers = { ...deps.removers, ...pathRemovers(removable, deps.host) };
 
   if (!dryRun) {
     await deps.store.heartbeatHost(deps.host);
@@ -299,7 +296,7 @@ export async function runJanitor(
   const resources = await deps.store.list();
   const owners = await readLiveness(deps, resources);
   const hosts = await deps.store.listHosts();
-  const tracked = localPathLocators(resources, deps.host);
+  const tracked = pathLocators(resources);
   const listings = [];
   for (const root of deps.roots) listings.push(await scanRoot(root, tracked));
   const measured = await measureResources(resources, deps.host, listings);

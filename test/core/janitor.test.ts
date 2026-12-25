@@ -427,7 +427,7 @@ describe("planJanitor: orphan sweep", () => {
     assert.deepEqual(plan.actions, []);
   });
 
-  it("does not treat another host's row as covering a local path", () => {
+  it("keeps a path another host registered, and says so: both may share the volume", () => {
     const theirs = row({ id: "1", host: "worker-b", locator: path.join(WORK, "ws-x") });
     const plan = planJanitor(
       input({
@@ -436,7 +436,11 @@ describe("planJanitor: orphan sweep", () => {
         roots: [listing("work", [entry(path.join(WORK, "ws-x"))])],
       }),
     );
-    assert.deepEqual(removals(plan), ["ws-x:orphan"]);
+    assert.deepEqual(plan.actions, []);
+    assert.deepEqual(
+      plan.warnings.map((warning) => warning.code),
+      ["tracked-by-other-host"],
+    );
   });
 
   it("refuses to sweep a root without the marker file", () => {

@@ -2,7 +2,7 @@
 
 Project Hail creates things outside its database while it works: checkouts, temporary directories, transcripts, child processes, branches. A bot that forgets them fills the disk. Hail's rule is that nothing is created without a record, and that one component, the janitor, can always remove everything.
 
-**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. The `hail gc` command and the `hail tick` task that call them are wiring in `src/cli` and are not in the tree yet; this page describes the behaviour they will expose.
+**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. `hail gc --dry-run` runs them as a report. **Nothing removes anything yet:** `hail gc` without `--dry-run`, the `hail tick` task and the cleaning at worker start are not in the tree. Hail also does not write the `.hail-root` marker yet, so the report lists only what the ledger names and says `root-unmanaged` for a directory that holds anything else.
 
 ## The three rules
 
@@ -70,7 +70,8 @@ Processes and containers are always stopped before any file is removed, whatever
 - **It never mistakes a reused path or process id for its own.** A directory is removed only if its `.hail-resource` file still holds the registered generation, a file only if it is the same file, a process only if its start time matches. A process id with nothing to verify it by is never killed. When the check fails the thing is left alone and the row is closed with a note.
 - **It never follows a link.** A symbolic link or junction is unlinked and its destination is left alone, so a link from a checkout into a shared store cannot wipe the store. A path that reaches outside a root through a link is refused.
 - **It does not trust a directory to stay what it was.** A live process can replace a directory with a link while the walk is inside it. Every directory is opened without following a link where the platform can, compared with the directory that was examined, and after it is listed its resolved path is verified again to be unchanged and inside the root. A listing that fails the check is discarded and the whole removal stops with an `ESWAPPED` failure. On Linux entries are then addressed through the opened directory itself, so a later swap cannot redirect a delete. On Windows and macOS Node offers no such addressing: the path is re-verified before every entry, which leaves a window of one system call. That window is closed by the order above, not by the walk.
-- **It never deletes another machine's path.** The path remover itself refuses a row registered on a different host, whoever calls it.
+- **It never deletes another machine's path.** The path remover itself refuses a row registered on a different host, whoever calls it. An entry on this disk that another host's row names is kept as well, live or not, because workers on several hosts may share one volume and this host cannot tell. When it is older than the orphan grace period the report says so (`tracked-by-other-host`).
+- **It never works through a linked root.** When one of the directories it cleans is itself a symbolic link or a junction, nothing in it is listed or deleted, and the report says `root-unreadable`. (A link above it, such as a configured root on another disk, is resolved once at start.)
 - **It never sweeps a directory it was not given.** Untracked entries are only removed from a directory that carries the marker file `.hail-root`, which Hail writes only into a directory that was empty or new. A mistyped root that points at a directory holding other files is refused at start-up and is never swept.
 - **It never acts on stale facts.** The ledger is read before the leases. A release is skipped if the row changed since the plan was made. An untracked path is re-checked against the ledger and for new writes immediately before it is deleted.
 - **It never hides a failure.** A removal that fails stays in the ledger as `releasing` with its error and attempt count, is logged as `gc.failed`, and is retried.
@@ -89,15 +90,24 @@ Deleting old deliveries also forgets their ids. Keep the delivery limit at least
 
 ## Running it
 
-The janitor is idempotent and safe to run late, twice, or on several machines at once. It is meant to run when a worker starts, periodically from an external timer, and on demand. A dry run performs every read, changes nothing (not even a heartbeat) and prints each planned removal with its reason and byte count:
+The janitor is idempotent and safe to run late, twice, or on several machines at once. It is meant to run when a worker starts, periodically, and on demand.
+
+`hail gc --dry-run` is what exists today. It performs every read, changes nothing (not even a heartbeat) and prints each planned removal with its reason and byte count:
 
 ```text
 hail gc (dry run: nothing was changed) on worker-a
-  would remove: workspace /var/lib/hail/work/ws-41 (owner-gone, 412.0 MiB)
-  would remove: untracked work entry /var/lib/hail/work/tmp-old (orphan, 3.1 MiB)
+  would remove: workspace /var/lib/hail/work/jobs/j-41 (owner-gone, 412.0 MiB)
+  would remove: untracked work entry /var/lib/hail/work/jobs/j-old (orphan, 3.1 MiB)
+  database: would delete 120 rows from delivery
 total: dry run: 2 removals planned, 415.1 MiB
 disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 ```
+
+- **Where it looks.** Only in the directories Hail makes itself: `jobs`, `threads` and `deps` in `workspace.root`, and `jobs`, `threads`, `runs` and `cache` in `workspace.host_root`. Anything else you keep directly in a root is never listed. Run it on the host whose disk it is about, with that host's name and configuration. On a host where neither root is configured it looks only at the database.
+- **What it needs.** `HAIL_DATABASE_URL` and the configuration file. It calls no code host and reads none of its credentials.
+- **Output.** The report goes to standard output, structured log lines to standard error.
+- **Exit code.** 0 when everything could be read, whatever was found. 1 when it could not start, or when a table, the leases or a directory could not be read; the report then says which (`[failed]`, `owners-unreadable`, `root-unreadable`). 2 for a wrong option.
+- **What it leaves out.** Only a real pass may end the run of a host that has gone, so what such a run owns is not in the report yet.
 
 ## Log events
 

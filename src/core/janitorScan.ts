@@ -178,11 +178,26 @@ async function listFiles(directory: string, entries: RootEntry[]): Promise<numbe
 }
 
 /**
+ * True when a root is itself a symbolic link or a junction. Every check of
+ * the removal resolves the root first, so a linked root would confine a
+ * delete to wherever the link points. Such a root is neither listed nor
+ * deleted from. A link above the root is the operator's own layout.
+ */
+export async function isLinkedRoot(root: string): Promise<boolean> {
+  try {
+    return (await nodeFs.lstat(root)).isSymbolicLink();
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    return true; // cannot tell: not a directory to delete from
+  }
+}
+
+/**
  * Scans one managed root. A root that does not exist yet is an empty,
- * readable, unmarked root; a root that cannot be listed is `readable: false`
- * and the janitor will not sweep it.
+ * readable, unmarked root; a root that cannot be listed, or that is a link,
+ * is `readable: false` and the janitor will not sweep it.
  *
- * @param trackedLocators locators of this host's live path resources.
+ * @param trackedLocators locators of the live path resources of every host.
  */
 export async function scanRoot(
   root: ManagedRoot,
@@ -190,6 +205,9 @@ export async function scanRoot(
 ): Promise<RootListing> {
   const entries: RootEntry[] = [];
   const base = { role: root.role, path: root.path };
+  if (await isLinkedRoot(root.path)) {
+    return { ...base, readable: false, managed: false, totalBytes: 0, entries: [] };
+  }
   try {
     const totalBytes =
       root.role === "transcripts" || root.role === "logs"
@@ -202,19 +220,6 @@ export async function scanRoot(
     }
     return { ...base, readable: false, managed: false, totalBytes: 0, entries: [] };
   }
-}
-
-/** Locators of this host's live path resources. */
-export function localPathLocators(resources: readonly ResourceRecord[], host: string): string[] {
-  return resources
-    .filter(
-      (row) =>
-        row.host === host &&
-        row.state !== "released" &&
-        PATH_KINDS.has(row.kind) &&
-        row.locator !== "",
-    )
-    .map((row) => row.locator);
 }
 
 /**

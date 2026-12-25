@@ -15,6 +15,7 @@ import {
 import type { CliContext, Command } from "./commands.js";
 import { breakerClearCommand, breakerListCommand } from "./commands/breaker.js";
 import { configCheckCommand } from "./commands/configCheck.js";
+import { gcCommand } from "./commands/gc.js";
 import {
   killSwitchOffCommand,
   killSwitchOnCommand,
@@ -32,6 +33,7 @@ export const COMMANDS: readonly Command[] = [
   configCheckCommand,
   migrateCommand,
   pollCommand,
+  gcCommand,
   breakerListCommand,
   breakerClearCommand,
   killSwitchStatusCommand,

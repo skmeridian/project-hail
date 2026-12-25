@@ -109,7 +109,7 @@ The record of everything Hail creates outside the database: workspaces, temporar
 
 ### Janitor
 
-`hail gc`. It removes every ledger resource whose owner is gone or whose time has passed, sweeps the work directory for anything that is not in the ledger, and enforces the disk budget and data retention. A resource the janitor cannot find or remove is a bug in the code that created it.
+`hail gc`. It removes every ledger resource whose owner is gone or whose time has passed, sweeps the work directory for anything that is not in the ledger, and enforces the disk budget and data retention. A resource the janitor cannot find or remove is a bug in the code that created it. Today only the report exists (`hail gc --dry-run`); nothing is removed yet.
 
 ### Budget
 
@@ -117,4 +117,4 @@ A configured limit on what Hail may spend: tokens, cost, agent runs, rounds or t
 
 ### Tick
 
-`hail tick`. Periodic work (reconciling after lost webhooks, reaping expired leases, running the janitor) is an idempotent job that any external scheduler can trigger. It is safe to run late, twice or concurrently.
+`hail tick`. Periodic work (reconciling after lost webhooks, reaping expired leases, running the janitor) is an idempotent job that any external scheduler can trigger. It is safe to run late, twice or concurrently. The command does not exist yet.

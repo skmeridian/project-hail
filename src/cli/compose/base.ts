@@ -7,6 +7,7 @@ import { composeForges } from "./forges.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
+import type { ComposedSecrets } from "./secrets.js";
 import { assertSchemaCurrent, servedRepos } from "./startChecks.js";
 
 /** Environment variable holding the Postgres connection string. Its value is a credential and is never printed. */
@@ -34,22 +35,15 @@ export function requireServed(config: HailConfig): string[] {
   return served;
 }
 
-/**
- * Builds what the worker and the scheduled commands share: secrets, the
- * logger, the guarded code hosts and a database whose schema was checked.
- *
- * Invariants:
- * - The database URL and every declared secret are registered for redaction
- *   before the first log line that could carry one is written.
- * - It refuses rather than degrade, and leaves no connection open when it does.
- *
- * @throws {ComposeError} with a message that names settings and never a value.
- */
-export async function composeBase(
-  config: HailConfig,
-  runtime: HostRuntime,
-  options: { readonly schema?: string } = {},
-): Promise<ProcessBase> {
+/** Secrets and the logger that redacts them, before anything is connected. */
+interface LogBase {
+  readonly url: string;
+  readonly secrets: ComposedSecrets;
+  readonly log: Logger;
+}
+
+/** The database URL and every declared secret are registered for redaction before the first log line. */
+function openLog(config: HailConfig, runtime: HostRuntime): LogBase {
   const { clock } = runtime;
   const url = runtime.env[ENV_DATABASE_URL];
   if (url === undefined || url.trim() === "") {
@@ -67,7 +61,15 @@ export async function composeBase(
     sinks: [{ write: (line) => runtime.logLine(secrets.registry.scrub(line)) }],
     ...(instanceId === undefined ? {} : { base: { instance_id: instanceId } }),
   });
-  const forges = await composeForges(config, { secrets, fetch: runtime.fetch, clock, log });
+  return { url, secrets, log };
+}
+
+/** Opens the database and checks its schema. Leaves no connection open when it refuses. */
+async function openDatabase(
+  { url, log }: LogBase,
+  runtime: HostRuntime,
+  options: { readonly schema?: string },
+): Promise<Db> {
   const db = runtime.connectDb({
     connectionString: url,
     ...(options.schema === undefined ? {} : { schema: options.schema }),
@@ -76,6 +78,45 @@ export async function composeBase(
     },
   });
   await assertSchemaCurrent(db, runtime);
+  return db;
+}
+
+/**
+ * Builds the logger and the schema-checked database, for a command that
+ * never calls a code host and so needs none of its credentials.
+ *
+ * @throws {ComposeError} with a message that names settings and never a value.
+ */
+export async function composeStore(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): Promise<Pick<ProcessBase, "log" | "db">> {
+  const base = openLog(config, runtime);
+  return { log: base.log, db: await openDatabase(base, runtime, options) };
+}
+
+/**
+ * Builds what the worker and the scheduled commands share: secrets, the
+ * logger, the guarded code hosts and a database whose schema was checked.
+ *
+ * Invariants:
+ * - The database URL and every declared secret are registered for redaction
+ *   before the first log line that could carry one is written.
+ * - It refuses rather than degrade, and leaves no connection open when it does.
+ *
+ * @throws {ComposeError} with a message that names settings and never a value.
+ */
+export async function composeBase(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): Promise<ProcessBase> {
+  const base = openLog(config, runtime);
+  const { secrets, log } = base;
+  const { fetch, clock } = runtime;
+  const forges = await composeForges(config, { secrets, fetch, clock, log });
+  const db = await openDatabase(base, runtime, options);
   return {
     ...{ log, forges, db },
     protect: (value) => {
