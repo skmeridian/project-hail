@@ -9,6 +9,8 @@ import {
   githubApiHeaders,
 } from "../../forge/github/auth.js";
 import { DEFAULT_API_URL, createGitHubCodeHost } from "../../forge/github/index.js";
+import { MemoryEtagCache } from "../../forge/etagCache.js";
+import type { EtagCache } from "../../forge/etagCache.js";
 import { FetchTransport } from "../../forge/transport.js";
 import type { FetchFn } from "../../forge/transport.js";
 import type { CodeHost, ForgeRegistry, RepoRef, TokenProvider } from "../../forge/types.js";
@@ -64,6 +66,14 @@ interface GitHubTokenSet {
   readonly fetch?: TokenProvider;
   readonly push: TokenProvider;
 }
+
+/**
+ * Bounds of the conditional-request cache of one forge: at most 64 million
+ * characters. A page of 100 pull requests is about 2 million. An unchanged
+ * answer usually costs nothing of the hourly limit; a lost entry costs one
+ * request.
+ */
+const READ_CACHE = { maxEntries: 16, maxEntryBytes: 4_000_000 };
 
 async function githubTokens(
   forgeId: string,
@@ -129,13 +139,14 @@ async function githubHost(
   }
   const apiUrl = forge.base_url ?? DEFAULT_API_URL;
   const tokens = await githubTokens(forgeId, forge, apiUrl, deps);
-  const transport = (provider: TokenProvider): FetchTransport =>
+  const transport = (provider: TokenProvider, etagCache?: EtagCache): FetchTransport =>
     new FetchTransport({
       baseUrl: apiUrl,
       fetch: deps.fetch,
       clock: deps.clock,
       tokens: provider,
       defaultHeaders: githubApiHeaders(),
+      ...(etagCache === undefined ? {} : { etagCache }),
     });
   const selfHosted =
     forge.base_url === undefined
@@ -149,7 +160,9 @@ async function githubHost(
     forgeId,
     defaultForgeId,
     transport: transport(tokens.write),
-    readTransport: transport(tokens.read),
+    // A cache key names the identity but not the token, so a cache belongs to one transport of one
+    // forge: what one credential read is never served to another.
+    readTransport: transport(tokens.read, new MemoryEtagCache(READ_CACHE)),
     tokens: tokens.read,
     ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
     pushTokens: tokens.push,
