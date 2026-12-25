@@ -1,0 +1,4 @@
+{
+  "title": "Observability",
+  "intro": "Nothing in Hail records a metric or starts a span yet, no command serves the scrape endpoint, and no configuration key selects an exporter. The exporters produce the documented formats in tests; none has sent to a real backend. To raise an exporter, point it at a real collector, agent or scraper, confirm the data arrives intact, and record the backend, its version and the date in `docs/observability.md`."
+}

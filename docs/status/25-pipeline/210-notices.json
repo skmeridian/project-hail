@@ -1,0 +1,8 @@
+{
+  "item": "Notices",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/pipeline/notices/notices.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
+  "limits": "Text and rules only; see the notice handler above."
+}

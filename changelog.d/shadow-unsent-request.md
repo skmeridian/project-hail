@@ -1,0 +1,1 @@
+Changed: **Behaviour change:** In shadow mode a request to an external reviewer that was held back no longer counts as sent. Hail says whom it would have asked, uses an answer that somebody else asked for, and goes on listening after the notice at the limit.

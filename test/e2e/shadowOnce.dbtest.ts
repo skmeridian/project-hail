@@ -14,7 +14,7 @@ import { OwnershipLostError, unfenced } from "../../src/core/ownershipFence.js";
 import { PgHoldStore } from "../../src/core/holds.js";
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgJobStore } from "../../src/core/queue.js";
-import { TransientError } from "../../src/core/types.js";
+import { RunnersPausedError, TransientError } from "../../src/core/types.js";
 import { readMigrations } from "../../src/core/migrate.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
@@ -87,6 +87,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     [`GET ${REPO_URL}/pulls/9`]: pullJson({ number: 9, user: ALICE }),
     [`GET ${REPO_URL}/pulls/10`]: pullJson({ number: 10, user: ALICE }),
     [`GET ${REPO_URL}/pulls/12`]: pullJson({ number: 12, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/13`]: pullJson({ number: 13, user: ALICE }),
     [`GET ${REPO_URL}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: BASE } },
   });
   const lines: string[] = [];
@@ -102,19 +103,20 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   const events = (): LogLine[] => lines.map((line) => JSON.parse(line) as LogLine);
   const compose = (
     schema = scratch.schema,
-    changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop">> = {},
+    changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop" | "fetch">> = {},
+    settings = config,
   ): Promise<ComposedWorker> => {
-    const { onStop, ...options } = changes;
+    const { onStop, fetch = network.fetch, ...options } = changes;
     const { runtime } = testRuntime({
       env: { ...ENV, HAIL_DATABASE_URL: testDatabaseUrl() },
-      fetch: network.fetch,
+      fetch,
       clock: systemClock,
       connectDb,
       readMigrations: () => readMigrations(),
       logLine: (line) => lines.push(line),
       ...(onStop === undefined ? {} : { onStop }),
     });
-    return composeWorker(config, runtime, {
+    return composeWorker(settings, runtime, {
       mode: "once",
       capabilities: new Set(),
       schema,
@@ -337,6 +339,43 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.equal((await jobs()).length, 1, "and it still gets no notice of its own");
   });
 
+  it("leaves a notice to the instance that took the repository over before it was posted", async () => {
+    await scratch.db.query("DELETE FROM job; DELETE FROM effect");
+    const setup = await compose();
+    try {
+      await queueOf(setup).enqueue({
+        kind: "run.notice",
+        threadKey: THREAD,
+        dedupeKey: `${THREAD}:run.notice:taken`,
+        payload: { notice: "job-failed", reason: "invented", headSha: HEAD },
+      });
+    } finally {
+      await setup.close();
+    }
+    lines.length = 0;
+    // Another instance takes the lease over while this one reads the pull request.
+    const taking: typeof network.fetch = async (url, init) => {
+      if (url === PULL_URL) {
+        await scratch.db.query(
+          "UPDATE repo_ownership SET instance_id = 'hail-other', epoch = epoch + 1",
+        );
+      }
+      return network.fetch(url, init);
+    };
+    const first = await (await compose(scratch.schema, { fetch: taking })).run();
+    assert.deepEqual([first.claimed, first.failed], [1, 0]);
+    const waiting = only(await jobs(), "run.notice");
+    assert.deepEqual([waiting.state, waiting.attempts], ["queued", 0]);
+    const would = () => events().filter((line) => line.event === "effect.would").length;
+    assert.equal(would(), 0);
+
+    // The repository changes hands again: whoever holds it now tells people, once.
+    await scratch.db.query("DELETE FROM repo_ownership; UPDATE job SET available_at = now()");
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.equal(only(await jobs(), "run.notice").outcome?.reason, "shadowed");
+    assert.equal(would(), 1);
+  });
+
   /**
    * A loop-mode worker that gets `requests` stop requests while a job for a
    * new pull request is inside the loop governor, which then answers or, as
@@ -405,6 +444,42 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     },
   );
 
+  it("does the scheduled work that is due, at the end of a run and beside the jobs of a loop", async () => {
+    const oldDelivery = () =>
+      scratch.db.query(
+        "INSERT INTO delivery (delivery_guid, event, received_at) VALUES ('old', 'push', now() - interval '60 days')",
+      );
+    const old = async () =>
+      (await scratch.db.query("SELECT 1 FROM delivery WHERE delivery_guid = 'old'")).rows.length;
+    const begun = () =>
+      events().filter(({ event, task }) => event === "tick.done" && task === "retention");
+    await scratch.db.query("TRUNCATE scheduled_task");
+    await oldDelivery();
+    lines.splice(0);
+    await once();
+    assert.equal(await old(), 0, "run-once cleans the database at its end");
+    await oldDelivery();
+    await once();
+    assert.equal(await old(), 1, "and the next one finds that it is not due");
+    assert.equal(begun().length, 1);
+
+    await scratch.db.query("UPDATE scheduled_task SET started_at = now() - interval '2 hours'");
+    let requestStop = (): void => assert.fail("the worker listens for no stop request");
+    const loop = await compose(scratch.schema, {
+      mode: "loop",
+      onStop: (listener) => {
+        requestStop = listener;
+        return () => undefined;
+      },
+    });
+    const ended = loop.run();
+    while (begun().length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await old(), 0);
+    requestStop();
+    await ended;
+    assert.equal(begun().length, 2);
+  });
+
   it("plans a review on a worker with short capabilities, with the real loop governor", async () => {
     await scratch.db.query("DELETE FROM job");
     const threadKey = "octo-org/widgets#12";
@@ -441,6 +516,65 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.equal(only(all, "pr.opened").state, "done");
     assert.equal(only(all, "run.internal-review").state, "queued", "left for a worker with agents");
     assert.equal(all.length, 2);
+  });
+
+  it("hands a check event about a commit to the pull request whose loop is under way there", async () => {
+    const worker = await compose();
+    try {
+      await queueOf(worker).enqueue({
+        kind: "check_suite",
+        threadKey: "octo-org/widgets",
+        dedupeKey: `octo-org/widgets:check_suite:${HEAD}`,
+        payload: { headSha: HEAD },
+      });
+    } finally {
+      await worker.close();
+    }
+    // The event about the repository, then the one about the pull request, each under the lease.
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    const handed = (await jobs()).filter((job) => job.kind === "check_suite");
+    assert.deepEqual(handed.map((job) => [job.threadKey, job.state, job.outcome?.reason]).sort(), [
+      ["octo-org/widgets#12", "done", "job"],
+      ["octo-org/widgets", "done", "checks-reported"],
+    ]);
+  });
+
+  it("defers a job as often as jobs.max_deferrals says, then stops it with one notice", async () => {
+    assert.equal(config.jobs.max_deferrals, 200);
+    const threadKey = "octo-org/widgets#13";
+    /** One run that finds the agents paused, for a job that was deferred `requeues` times before. */
+    const pausedAfter = async (requeues: number): Promise<{ failed: number; all: Job[] }> => {
+      await scratch.db.query("DELETE FROM job");
+      const worker = await compose(scratch.schema, {
+        loopGovernor: () => Promise.reject(new RunnersPausedError("invented pause")),
+      });
+      await queueOf(worker).enqueue({
+        kind: "pr.opened",
+        threadKey,
+        dedupeKey: `${threadKey}:pr.opened`,
+        payload: {},
+      });
+      await scratch.db.query("UPDATE job SET requeues = $1", [requeues]);
+      const { failed } = await worker.run();
+      return { failed, all: await jobs() };
+    };
+
+    const before = await pausedAfter(199);
+    assert.equal(before.failed, 0);
+    assert.deepEqual(
+      before.all.map(({ kind, state }) => [kind, state]),
+      [["pr.opened", "queued"]],
+    );
+
+    const at = await pausedAfter(200);
+    assert.equal(at.failed, 1, "the run says that a job failed");
+    const stopped = only(at.all, "pr.opened");
+    assert.equal(stopped.state, "failed");
+    assert.equal(stopped.outcome?.reason, "requeue-limit");
+    const notice = only(at.all, "run.notice");
+    assert.equal(notice.state, "queued");
+    assert.equal(notice.payload["failedJobId"], stopped.id);
   });
 
   it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {

@@ -1,0 +1,8 @@
+{
+  "item": "Azure DevOps: consent modes",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/azure-devops.md", "test/forge/azure-devops/trustFields.test.ts"],
+  "limits": "`label` consent cannot be used: nothing says who applied a label, and startup refuses it. `reviewer` and `command` are the documented choices; neither exercised on an organization."
+}

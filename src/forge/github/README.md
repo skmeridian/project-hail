@@ -35,7 +35,7 @@
 | `threads.ts`        | Review threads: complete list, reply that is confirmed published, resolve                                  |
 | `ci.ts`             | GitHub Actions, read-only: workflow runs, and the end of the logs of failed jobs                           |
 | `ciReruns.ts`       | GitHub Actions, the one write: starting a workflow run again, with a credential of its own; off by default |
-| `mergeQueue.ts`     | Merge queue: enabled, entry, head-guarded enqueue, dequeue                                                 |
+| `mergeQueue.ts`     | Merge queue: enabled, entry, head-guarded enqueue, dequeue, last removal                                   |
 | `branchSync.ts`     | Update a pull request branch from its base, with the expected head                                         |
 | `editHistory.ts`    | Last editors of body and title; when and by whom a label was last applied                                  |
 | `pacing.ts`         | Serial, spaced writes per identity and back-off after a secondary rate limit                               |
