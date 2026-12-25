@@ -44,7 +44,14 @@ function gate(answer: RequiredChecks | Error | null, checks: Raw = { allow_no_ch
     get: () => ({ capabilities: capabilities(), checks: answer === null ? {} : { requiredFor } }),
   } as unknown as ForgeRegistry;
   const config = parseConfig(minimal({ repos: { "octo-org/widgets": { checks } } }));
-  const step = composeGateStep({ config, forges, db: {} as Db, clock: new FakeClock(), log });
+  const step = composeGateStep({
+    config,
+    forges,
+    db: {} as Db,
+    clock: new FakeClock(),
+    log,
+    runtimeConfig: { get: () => Promise.reject(new Error("no test here asks for it")) },
+  });
   const read = (...runs: CheckRun[]): Promise<ChecksInput> =>
     step.facts.checks(pull(), { ok: true, value: runs });
   return { read, log, asked };
