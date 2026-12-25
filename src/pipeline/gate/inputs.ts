@@ -16,6 +16,14 @@ export interface ChecksInput {
    * which is not success. `unreadable`: could not be determined.
    */
   readonly verdict: "green" | "pending" | "red" | "missing" | "unreadable";
+  /**
+   * The checks module's stable reason code. The gate reads one value:
+   * `required-unbound` on a `missing` verdict means a required check names
+   * no producer, which no amount of waiting can fix.
+   */
+  readonly reason?: string;
+  /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
+  readonly transient?: boolean;
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */
@@ -50,6 +58,13 @@ export interface GateInputs {
    * from the snapshot.
    */
   readonly waitingSince?: { readonly reason: string; readonly since: Date } | null;
+  /**
+   * When the current head was first seen. A park waits for an event about
+   * this head (its checks, its reviewers, its mergeability), so its limit is
+   * measured from here when no wait is on record: evaluating the same head
+   * again never moves the expiry. Null or absent: measured from the snapshot.
+   */
+  readonly headSince?: Date | null;
 }
 
 /** Gate settings. Every option can only make the gate stricter than its default. */
@@ -58,10 +73,11 @@ export interface GateConfig {
   readonly requireUpToDate: boolean;
   /**
    * Who brings a head that is behind its base up to date, when that is
-   * required. `merge-base` (the default): the host merges the base in.
-   * `require-human` and `never`: a person must.
+   * required. `merge-base`: the host merges the base in. `require-human`
+   * and `never`: a person must. There is no implied value: the host pushes
+   * to a branch only when configuration says so in as many words.
    */
-  readonly sync?: "merge-base" | "require-human" | "never";
+  readonly sync: "merge-base" | "require-human" | "never";
   /** True: a red required check goes back to the fixer instead of stopping with a notice. */
   readonly fixOnRedChecks: boolean;
   /**
@@ -79,6 +95,11 @@ export interface GateConfig {
   readonly parkExpiryMs?: number;
   /** How long a `wait` may be repeated before it becomes a refusal with a notice. Default {@link DEFAULT_WAIT_EXPIRY_MS}. */
   readonly waitExpiryMs?: number;
+  /**
+   * Limits for particular blocker reasons (for example `checks-pending`), in
+   * milliseconds, used instead of the two general limits above.
+   */
+  readonly expiryMs?: Readonly<Record<string, number>>;
 }
 
 /** Default limit of a `park`: one day. */
@@ -86,8 +107,12 @@ export const DEFAULT_PARK_EXPIRY_MS = 24 * 60 * 60_000;
 /** Default limit of a repeated `wait`: one hour. */
 export const DEFAULT_WAIT_EXPIRY_MS = 60 * 60_000;
 
-/** Default gate settings. */
-export const DEFAULT_GATE_CONFIG: GateConfig = { requireUpToDate: false, fixOnRedChecks: true };
+/** Default gate settings. The host updates no branch by default (`sync: "require-human"`). */
+export const DEFAULT_GATE_CONFIG: GateConfig = {
+  requireUpToDate: false,
+  sync: "require-human",
+  fixOnRedChecks: true,
+};
 
 /** What a gate predicate is evaluated with: settings and the other modules' results. */
 export interface GateContext {

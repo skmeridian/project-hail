@@ -94,14 +94,6 @@ export type GateResult =
   | { readonly kind: "blocked"; readonly blockers: readonly Blocker[] };
 
 /**
- * THE merge-eligibility predicate: one pure function from a snapshot to a
- * gate result. The gate, reconcile, routing and re-drive all call the same
- * instance, so they can never disagree about whether a pull request may
- * merge. No module re-implements part of this decision.
- */
-export type MergeEligibility = (snapshot: PrSnapshot) => GateResult;
-
-/**
  * Why the host refused to push what an agent produced. Checked before every
  * push; each is a stop routed to a human, never something an agent may override.
  */

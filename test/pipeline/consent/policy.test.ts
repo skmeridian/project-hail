@@ -42,6 +42,13 @@ describe("checkConsentPolicy", () => {
   it("refuses unusable names and patterns", () => {
     const caps = capabilities();
     assert.equal(checkConsentPolicy({ mode: "label", label: " " }, caps).length, 1);
+    const labelPolicy = { mode: "label", label: "bot" } as const;
+    assert.deepEqual(checkConsentPolicy(labelPolicy, caps, { labelAppliedBy: true }), []);
+    assert.match(
+      checkConsentPolicy(labelPolicy, caps, { labelAppliedBy: false }).join(" "),
+      /who applied a label/u,
+    );
+    assert.deepEqual(checkConsentPolicy({ mode: "reviewer" }, caps, { labelAppliedBy: false }), []);
     assert.equal(checkConsentPolicy({ mode: "branch", pattern: "" }, caps).length, 1);
     assert.equal(checkConsentPolicy({ mode: "command", on: "go", off: "go" }, caps).length, 1);
     assert.equal(checkConsentPolicy({ mode: "command", on: "", off: "a b" }, caps).length, 2);

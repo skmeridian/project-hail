@@ -1,12 +1,5 @@
 import type { JobKind } from "../../core/types.js";
-import type {
-  Blocker,
-  GatePredicate,
-  GateResult,
-  MergeEligibility,
-  PrSnapshot,
-  StopKind,
-} from "../types.js";
+import type { Blocker, GatePredicate, GateResult, PrSnapshot, StopKind } from "../types.js";
 import { DEFAULT_GATE_CONFIG, DEFAULT_PARK_EXPIRY_MS, DEFAULT_WAIT_EXPIRY_MS } from "./inputs.js";
 import type { GateContext, GateInputs } from "./inputs.js";
 import { UNIVERSAL_PREDICATES } from "./predicates.js";
@@ -46,6 +39,22 @@ function unreadableBlocker(
     return !read.ok && read.why === "rate-limited";
   });
   const names = missing.join(", ");
+  // The contract's `Readable` has no transient member yet; a gatherer that can tell one (see
+  // `Read` in the checks module) may still report it, and it is honoured here.
+  const transient = missing.every((field) => {
+    const read = snapshot[field];
+    const why: string = read.ok ? "" : read.why;
+    return why === "transient";
+  });
+  if (transient) {
+    // A timeout or a server error passes by itself: retry, say nothing. The worker bounds the retries.
+    return {
+      predicate: predicate.id,
+      reason: "read-transient",
+      message: `Could not read ${names} just now.`,
+      stop: "retry",
+    };
+  }
   if (rateLimited) {
     // A rate limit is "not now": it is never an answer in either direction.
     return {
@@ -65,10 +74,15 @@ function unreadableBlocker(
   };
 }
 
+/** `wait` reasons that await something the code host computes for the head, not a read that failed. */
+const HEAD_BOUND_WAITS: ReadonlySet<string> = new Set(["mergeability-unknown"]);
+
 /**
  * Bounds a quiet stop. A `park` or `wait` blocker gets the time at which it
  * stops being quiet: the configured limit after the wait on record for the
- * same reason began, or after this snapshot when none is on record. A
+ * same reason began; with none on record, after the head was first seen for
+ * a stop that awaits an event about the head, and after this snapshot
+ * otherwise. A
  * blocker evaluated at or past that time is returned as a `refuse` with the
  * reason `<reason>-expired`, which posts one notice (once per reason and
  * head). Other stops are returned unchanged.
@@ -78,15 +92,21 @@ function unreadableBlocker(
  */
 export function boundStop(blocker: Blocker, snapshot: PrSnapshot, context: GateContext): Blocker {
   if (blocker.stop !== "park" && blocker.stop !== "wait") return blocker;
-  const limit =
+  const general =
     blocker.stop === "park"
       ? (context.config.parkExpiryMs ?? DEFAULT_PARK_EXPIRY_MS)
       : (context.config.waitExpiryMs ?? DEFAULT_WAIT_EXPIRY_MS);
+  const own = context.config.expiryMs?.[blocker.reason];
+  const limit = own !== undefined && Number.isFinite(own) ? own : general;
   const waiting = context.inputs.waitingSince;
   const taken = snapshot.takenAt.getTime();
   const recorded = waiting?.reason === blocker.reason ? waiting.since.getTime() : Number.NaN;
+  // What is awaited is an event about this head, so the head's age bounds it; a failed read is bounded from now.
+  const aboutHead = blocker.stop === "park" || HEAD_BOUND_WAITS.has(blocker.reason);
+  const seen = aboutHead ? (context.inputs.headSince?.getTime() ?? Number.NaN) : Number.NaN;
+  const start = Number.isNaN(recorded) ? seen : recorded;
   // A start that is missing, unusable or in the future counts from now.
-  const since = Number.isNaN(recorded) || recorded > taken ? taken : recorded;
+  const since = Number.isNaN(start) || start > taken ? taken : start;
   const expiresAt = new Date(since + Math.max(0, limit));
   if (taken < expiresAt.getTime()) return { ...blocker, expiresAt };
   return {
@@ -154,14 +174,14 @@ export function evaluateGate(
 }
 
 /**
- * Builds the {@link MergeEligibility} function for one decision: the
- * universal predicates (or a composed list that extends them) bound to the
- * other modules' results for the snapshot's head.
+ * Builds the gate function for one decision: the universal predicates (or a
+ * composed list that extends them) bound to the other modules' results for
+ * the snapshot's head.
  *
- * The contract asks for one eligibility rule shared by the gate, reconcile,
- * routing and re-drive. This is the form of that rule over `GatePredicate`s;
- * callers must share one instance per decision and not assemble their own
- * predicate lists.
+ * This is the merge-eligibility rule. The merge step does not keep a second
+ * one: `mergeEligibility` (exported from `src/pipeline/types.ts`) takes this
+ * function's result on freshly read facts (`readEligibility`) and adds only
+ * what the merge alone knows.
  *
  * @param inputs The other modules' results for the head the snapshot will show.
  * @param predicates Defaults to {@link UNIVERSAL_PREDICATES}.
@@ -170,7 +190,7 @@ export function universalGate(
   inputs: GateInputs,
   config: GateContext["config"] = DEFAULT_GATE_CONFIG,
   predicates: readonly AnyPredicate[] = UNIVERSAL_PREDICATES,
-): MergeEligibility {
+): (snapshot: PrSnapshot) => GateResult {
   return (snapshot) => evaluateGate(predicates, snapshot, { config, inputs });
 }
 
@@ -257,7 +277,9 @@ export type GateDecision =
 /**
  * Maps a gate result to the stop taxonomy. The first blocker decides.
  *
- * Invariant: only `refuse` posts a notice. `skip`, `wait`, `retry`, `park`
+ * Invariant: in the gate, only `refuse` posts a notice (the general rule by
+ * stop kind is invariant 7 in `AGENTS.md`; the gate's predicates park and
+ * wait only for machine events). `skip`, `wait`, `retry`, `park`
  * and `route` are not ends: something else is already due to happen (an
  * event, a timer, another job), so saying anything would be noise. A
  * `route` blocker without a target is a programming error and is refused

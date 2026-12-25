@@ -12,6 +12,10 @@
  *   `paused`, which re-queues the job without spending an attempt.
  * - The excluded runner (the author of the change under review, say) is
  *   never chosen.
+ * - A runner that reads configuration from the repository checkout is never
+ *   chosen for a pull request whose content is not trusted, not as first
+ *   choice and not as failover. Not knowing whether it is trusted counts as
+ *   untrusted.
  */
 import { satisfiesEnforcement } from "./types.js";
 import type { BreakerStore } from "../core/types.js";
@@ -51,8 +55,9 @@ function retryTime(breaker: Breaker): Date | null {
  *
  * 1. Candidates are the first-choice order, then the failover list, without
  *    duplicates and without the excluded runner.
- * 2. Candidates the role cannot use are dropped: not offering the profile, or
- *    enforcing it below `minEnforcement`. None left: `halt`.
+ * 2. Candidates the role cannot use are dropped: not offering the profile,
+ *    enforcing it below `minEnforcement`, or needing trusted repository
+ *    configuration on a pull request that is not trusted. None left: `halt`.
  * 3. A breaker wider than one runner (global, repository, thread) pauses all: `paused`.
  * 4. The first remaining candidate that is not paused runs. Among first
  *    choices only the leading usable one is considered; a pause moves on to
@@ -68,7 +73,9 @@ function retryTime(breaker: Breaker): Date | null {
 export function assign(input: AssignmentInput): AssignmentDecision {
   const { assignment, breakers, enforcement } = input;
   const role = assignment.role;
-  const usable = (runner: string): boolean => {
+  const needsTrust = (runner: string): boolean =>
+    input.requiresTrustedRepoConfig?.[runner] === true && input.repoConfigTrusted !== true;
+  const enforced = (runner: string): boolean => {
     const offered = enforcement[runner];
     if (offered === undefined) return false;
     return (
@@ -76,6 +83,7 @@ export function assign(input: AssignmentInput): AssignmentDecision {
       satisfiesEnforcement(offered, assignment.minEnforcement)
     );
   };
+  const usable = (runner: string): boolean => enforced(runner) && !needsTrust(runner);
   const allowed = (runner: string): boolean => runner !== input.exclude;
 
   const preferred = preferenceOrder(assignment, input.round);
@@ -90,6 +98,19 @@ export function assign(input: AssignmentInput): AssignmentDecision {
     return { kind: "halt", reason: `No runner is configured for role "${role}".` };
   }
   if (candidates.length === 0) {
+    const untrusted = [...new Set([...preferred, ...assignment.failover])].filter(
+      (runner) => allowed(runner) && enforced(runner) && needsTrust(runner),
+    );
+    if (untrusted.length > 0) {
+      return {
+        kind: "halt",
+        reason:
+          `No runner for role "${role}" may be used on this pull request: ` +
+          `${untrusted.map((runner) => `"${runner}"`).join(", ")} would read configuration from the ` +
+          "repository checkout, and the pull request's content is not trusted (a fork or an author " +
+          "who is not on the allowlist).",
+      };
+    }
     const need =
       assignment.minEnforcement === undefined
         ? `offers the "${assignment.profile}" profile`

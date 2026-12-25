@@ -96,7 +96,46 @@ describe("runJanitor: processes, branches and other non-path kinds", () => {
     const report = await runJanitor(
       world.deps({ removers: { process: () => Promise.reject(new Error("no such tool")) } }),
     );
-    assert.deepEqual(outcome(report), ["done owner-gone ws", "failed owner-gone 1"]);
+    // The process may still be writing: its workspace is not deleted under it.
+    assert.deepEqual(outcome(report), ["failed owner-gone 1", "skipped owner-gone ws"]);
+    await world.destroy();
+  });
+
+  it("does not delete a path whose process could not be stopped, and does the rest", async () => {
+    const world = await makeWorld(temp);
+    const ws = await world.workspace("ws", job("41"));
+    const other = await world.workspace("other", job("77"));
+    await world.store.register({ kind: "process", locator: "4242", host: HOST, owner: job("41") });
+    world.advance(HOUR);
+    let alive = true;
+    const killer: ResourceRemover = () =>
+      Promise.resolve(alive ? { removed: false, error: "still running" } : { removed: true });
+
+    const first = await runJanitor(world.deps({ removers: { process: killer } }));
+
+    assert.deepEqual(outcome(first), [
+      "done owner-gone other",
+      "failed owner-gone 4242",
+      "skipped owner-gone ws",
+    ]);
+    assert.equal(
+      first.items.find((item) => item.status === "skipped")?.detail,
+      "its process could not be stopped",
+    );
+    assert.equal(await exists(ws.locator), true);
+    assert.equal(await exists(other.locator), false);
+    assert.equal((await world.store.get(ws.id))?.state, "active");
+
+    // While the kill is backing off the workspace still waits; once the
+    // process is confirmed gone, the workspace follows.
+    const waiting = await runJanitor(world.deps({ removers: { process: killer } }));
+    assert.deepEqual(outcome(waiting), []);
+    assert.equal(await exists(ws.locator), true);
+    alive = false;
+    world.advance(DAY);
+    const last = await runJanitor(world.deps({ removers: { process: killer } }));
+    assert.deepEqual(outcome(last), ["done expired ws", "done retry-release 4242"]);
+    assert.equal(await exists(ws.locator), false);
     await world.destroy();
   });
 

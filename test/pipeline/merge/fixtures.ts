@@ -1,13 +1,14 @@
-import { DEFAULT_GATE_CONFIG, universalGate } from "../../../src/pipeline/gate/index.js";
-import type { ChecksInput } from "../../../src/pipeline/gate/index.js";
-import { gateConfigForMerge } from "../../../src/pipeline/merge/index.js";
+import type { ChecksInput, GateInputs } from "../../../src/pipeline/gate/index.js";
+import { gateForMerge, readEligibility } from "../../../src/pipeline/merge/index.js";
 import type {
+  Eligibility,
   MergeCapabilities,
   MergeConfig,
   MergeFacts,
   MergePrFacts,
 } from "../../../src/pipeline/merge/index.js";
 import type { GateResult, PrSnapshot, Readable } from "../../../src/pipeline/types.js";
+import type { ReviewThread } from "../../../src/forge/types/domain.js";
 import { passingInputs, passingSnapshot } from "../gate/fixtures.js";
 
 /** Invented values. */
@@ -35,6 +36,21 @@ export function checks(verdict: ChecksInput["verdict"], head: string = HEAD): Ch
   return { verdict, head };
 }
 
+/** One real review thread: resolved and answered unless a test says otherwise. */
+export function thread(over: Partial<ReviewThread> = {}): ReviewThread {
+  return {
+    id: "T1",
+    resolved: true,
+    path: "src/widgets/cache.ts",
+    line: 1,
+    author: { login: "bob" },
+    body: "Please look at this.",
+    createdAt: null,
+    replies: [{ author: { login: "alice" }, body: "Done.", published: true }],
+    ...over,
+  };
+}
+
 type Snapshot<K extends keyof PrSnapshot> = PrSnapshot[K];
 
 /**
@@ -52,7 +68,8 @@ export interface Scenario extends Omit<MergeFacts, "eligibility" | "pr"> {
     readonly headSha: string;
   } | null>;
   readonly external: Snapshot<"externalVerdict">;
-  readonly unresolvedThreads: Readable<number>;
+  /** The review threads themselves, as the forge returns them. */
+  readonly threads: Snapshot<"threads">;
   readonly checks: ChecksInput;
   readonly security: Readable<{
     readonly headSha: string;
@@ -73,7 +90,7 @@ export const GOOD: Scenario = {
   holds: ok([]),
   review: ok({ verdict: "pass", headSha: HEAD }),
   external: ok(null),
-  unresolvedThreads: ok(0),
+  threads: ok([thread()]),
   checks: checks("green"),
   security: ok({ headSha: HEAD, secretsClean: true, vulnsWithinPolicy: true }),
   mergeability: ok({ conflicts: "none", behindBase: false }),
@@ -88,8 +105,8 @@ function map<T, U>(read: Readable<T>, f: (value: T) => U): Readable<U> {
   return read.ok ? ok(f(read.value)) : read;
 }
 
-/** The gate's answer for a scenario: the real `universalGate`, configured from the merge policy. */
-export function gateResult(s: Scenario, config: MergeConfig): GateResult {
+/** What the gate reads for a scenario: a snapshot taken at {@link NOW} and the other modules' results. */
+export function gateFacts(s: Scenario): { snapshot: PrSnapshot; inputs: GateInputs } {
   const base = passingSnapshot();
   if (!base.pr.ok || !base.bodyTrust.ok || !base.internalVerdict.ok) throw new Error("fixture");
   const basePr = base.pr.value;
@@ -104,6 +121,7 @@ export function gateResult(s: Scenario, config: MergeConfig): GateResult {
         }
       : { head: HEAD, outcome: "unreadable" as const };
   const snapshot = passingSnapshot({
+    takenAt: NOW,
     pr: map(s.pr, (pr) => ({
       ...basePr,
       state: pr.state,
@@ -119,18 +137,7 @@ export function gateResult(s: Scenario, config: MergeConfig): GateResult {
       review === null ? null : { ...baseVerdict, verdict: review.verdict, headSha: review.headSha },
     ),
     externalVerdict: s.external,
-    threads: map(s.unresolvedThreads, (count) =>
-      Array.from({ length: count }, (_, i) => ({
-        id: `T${String(i)}`,
-        resolved: false,
-        path: "src/widgets/cache.ts",
-        line: 1,
-        author: { login: "bob" },
-        body: "Please look at this.",
-        createdAt: null,
-        replies: [{ author: { login: "alice" }, body: "Done.", published: true }],
-      })),
-    ),
+    threads: s.threads,
     mergeability: s.mergeability,
   });
   const inputs = passingInputs({
@@ -138,11 +145,20 @@ export function gateResult(s: Scenario, config: MergeConfig): GateResult {
     secrets: scan((v) => v.secretsClean),
     vulnerabilities: scan((v) => v.vulnsWithinPolicy),
     budget: s.budget,
+    headSince: s.headSince,
   });
-  // A scenario that says something about the external verdict has a reviewer chain configured.
-  const chain = !(s.external.ok && s.external.value === null);
-  const gateConfig = { ...DEFAULT_GATE_CONFIG, externalReviewRequired: chain };
-  return universalGate(inputs, gateConfigForMerge(config, gateConfig))(snapshot);
+  return { snapshot, inputs };
+}
+
+/** The gate's own answer for a scenario: the real gate, built from the merge policy, asked for the expected head. */
+export function eligibilityFor(s: Scenario, config: MergeConfig): Eligibility {
+  const { snapshot, inputs } = gateFacts(s);
+  return readEligibility(gateForMerge(config), snapshot, inputs, s.expectedHead);
+}
+
+/** {@link eligibilityFor}, as the bare gate result. */
+export function gateResult(s: Scenario, config: MergeConfig): GateResult {
+  return eligibilityFor(s, config).result;
 }
 
 /** The facts `planMerge` receives for a scenario: the merge-specific ones and the gate's result. */
@@ -150,7 +166,7 @@ export function factsFor(s: Scenario, config: MergeConfig): MergeFacts {
   return {
     threadKey: s.threadKey,
     expectedHead: s.expectedHead,
-    eligibility: gateResult(s, config),
+    eligibility: eligibilityFor(s, config),
     killSwitch: s.killSwitch,
     pr: s.pr,
     headSince: s.headSince,
@@ -173,7 +189,16 @@ export const CONFIG: MergeConfig = {
   freezes: [],
   mergeabilityWaitMs: 10 * 60_000,
   queueStuckAfterMs: 60 * 60_000,
+  checksWaitMs: 30 * 60_000,
+  externalWaitMs: 2 * 60 * 60_000,
+  externalReviewRequired: false,
 };
+
+/** {@link CONFIG} for a repository with an external reviewer chain. */
+export const WITH_EXTERNAL: Partial<MergeConfig> = { externalReviewRequired: true };
+export const TRANSIENT = { ok: false, why: "transient" } as const;
+/** {@link TRANSIENT} for a snapshot field, whose contract type has no transient member yet. */
+export const SNAPSHOT_TRANSIENT = TRANSIENT as unknown as Readable<never>;
 
 export const CAPS: MergeCapabilities = {
   strategies: ["squash", "merge", "rebase"],

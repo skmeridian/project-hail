@@ -30,6 +30,20 @@ function block(
   return { predicate, reason, message, stop };
 }
 
+/**
+ * The blocker for a value read inside `check` that could not be read: a
+ * transient failure is retried quietly, anything else waits (with an expiry).
+ */
+function unread(predicate: string, read: { readonly why: string }, message: string): StrictBlocker {
+  if (read.why === "transient") return block(predicate, "read-transient", message, "retry");
+  return block(
+    predicate,
+    read.why === "rate-limited" ? "rate-limited" : "unreadable",
+    message,
+    "wait",
+  );
+}
+
 function route(
   predicate: string,
   reason: string,
@@ -82,6 +96,7 @@ export const openAndReady: Predicate = {
     if (pr.state !== "open") {
       return block("open", "not-open", "The pull request is closed or already merged.", "skip");
     }
+    // A park: it waits for "ready for review", and like every park it has an expiry.
     return pr.draft ? block("open", "draft", "The pull request is a draft.", "park") : "pass";
   },
   onUnreadable: "wait",
@@ -175,12 +190,7 @@ export const externalReview: Predicate = {
     const head = need(snapshot.pr).headSha;
     const read = snapshot.externalVerdict;
     if (!read.ok) {
-      return block(
-        "external-review",
-        read.why === "rate-limited" ? "rate-limited" : "unreadable",
-        "Could not read the external reviewers' answer.",
-        "wait",
-      );
+      return unread("external-review", read, "Could not read the external reviewers' answer.");
     }
     const verdict = read.value;
     if (verdict === null) {
@@ -280,11 +290,10 @@ export const noPendingInstruction: Predicate = {
   check: (_snapshot, context) => {
     const pending = context.inputs.pendingInstruction;
     if (!pending.ok) {
-      return block(
+      return unread(
         "pending-instruction",
-        pending.why === "rate-limited" ? "rate-limited" : "unreadable",
+        pending,
         "Could not determine whether an instruction is pending.",
-        "wait",
       );
     }
     return pending.value
@@ -303,8 +312,9 @@ export const noPendingInstruction: Predicate = {
 
 /**
  * Required checks are green for exactly this head. Pending parks until a
- * check event; a missing required check is not success; a verdict for
- * another commit is treated as not yet known.
+ * check event; a missing required check is not success, and one that names
+ * no producer can never be satisfied, so it refuses at once. A verdict for
+ * another commit, or one that failed transiently, is retried quietly.
  */
 export const checksGreen: Predicate = {
   id: "checks-green",
@@ -312,20 +322,40 @@ export const checksGreen: Predicate = {
   check: (snapshot, context) => {
     const checks = context.inputs.checks;
     const id = "checks-green";
-    if (checks.head !== need(snapshot.pr).headSha || checks.verdict === "unreadable") {
-      return block(
-        id,
-        "checks-unreadable",
-        "The state of the required checks is not known.",
-        "wait",
-      );
+    if (checks.head !== need(snapshot.pr).headSha) {
+      // A verdict for another commit says nothing about this one; the verdict for this one is on its way.
+      return block(id, "checks-wrong-head", "The checks verdict is for another commit.", "retry");
     }
     switch (checks.verdict) {
+      case "unreadable":
+        // A timeout or a server error passes by itself: retry, say nothing. A lasting failure waits, with an expiry.
+        return checks.transient === true
+          ? block(
+              id,
+              "checks-transient",
+              "The required checks could not be read just now.",
+              "retry",
+            )
+          : block(
+              id,
+              "checks-unreadable",
+              "The state of the required checks is not known.",
+              "wait",
+            );
       case "green":
         return "pass";
       case "pending":
         return block(id, "checks-pending", "Required checks are still running.", "park");
       case "missing":
+        if (checks.reason === "required-unbound") {
+          // Waiting cannot fix this: it is a configuration problem, so a person is told now.
+          return block(
+            id,
+            "required-unbound",
+            "A required check does not name the system that must produce it, so no result can be accepted for it.",
+            "refuse",
+          );
+        }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":
         return context.config.fixOnRedChecks
@@ -349,7 +379,11 @@ function scanPredicate(
     inputs: ["pr"],
     check: (snapshot, context) => {
       const scan = pick(context);
-      if (scan.head !== need(snapshot.pr).headSha || scan.outcome === "unreadable") {
+      if (scan.head !== need(snapshot.pr).headSha) {
+        // The scan of another commit says nothing; the scan of this one is on its way.
+        return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
+      }
+      if (scan.outcome === "unreadable") {
         // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.
         return block(
           id,
@@ -413,7 +447,7 @@ export const mergeable: Predicate = {
     // The strategy's own need for an up-to-date branch is already folded into `requireUpToDate`.
     const drift = decideBaseDrift({
       behindBase: state.behindBase,
-      policy: context.config.sync ?? "merge-base",
+      policy: context.config.sync,
       requireUpToDate: context.config.requireUpToDate,
       strategy: "merge",
       at: "gate",
@@ -433,7 +467,8 @@ export const mergeable: Predicate = {
           "mergeable",
           "base-drift-unknown",
           "Hail could not establish whether the branch contains the latest base commit, and the merge needs it to.",
-          "refuse",
+          // Not a verdict: the code host has not said yet. A bounded wait, then a person is told.
+          "wait",
         );
       case "leave":
       case "require-human":

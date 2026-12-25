@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  DEFAULT_GATE_CONFIG,
   UNIVERSAL_PREDICATES,
   decideStop,
   evaluateGate,
@@ -191,7 +192,7 @@ describe("universalGate", () => {
       "a secret scan of another commit",
       {},
       { secrets: { head: OTHER, outcome: "clean" } },
-      "wait:secrets-clean-unreadable",
+      "retry:secrets-clean-stale",
     ],
     [
       "a blocked vulnerability check",
@@ -203,7 +204,7 @@ describe("universalGate", () => {
       "a stale vulnerability check",
       {},
       { vulnerabilities: { head: OTHER, outcome: "clean" } },
-      "wait:vulns-within-policy-unreadable",
+      "retry:vulns-within-policy-stale",
     ],
     ["pending checks", {}, { checks: { head: HEAD, verdict: "pending" } }, "park:checks-pending"],
     [
@@ -223,7 +224,19 @@ describe("universalGate", () => {
       "green checks for another commit",
       {},
       { checks: { head: OTHER, verdict: "green" } },
-      "wait:checks-unreadable",
+      "retry:checks-wrong-head",
+    ],
+    [
+      "checks that could not be read just now",
+      {},
+      { checks: { head: HEAD, verdict: "unreadable", transient: true } },
+      "retry:checks-transient",
+    ],
+    [
+      "a required check that names no producer",
+      {},
+      { checks: { head: HEAD, verdict: "missing", reason: "required-unbound" } },
+      "refuse:required-unbound",
     ],
     [
       "a conflict",
@@ -273,9 +286,15 @@ describe("universalGate", () => {
     const behind = { mergeability: readable({ conflicts: "none", behindBase: true } as const) };
     assert.equal(gate(behind), "merge");
     assert.equal(
-      gate(behind, {}, { requireUpToDate: true }),
+      gate(behind, {}, { requireUpToDate: true, sync: "merge-base" }),
       "route:run.update-branch:behind-base",
     );
+  });
+
+  it("updates no branch unless the sync policy says merge-base in as many words", () => {
+    const behind = { mergeability: readable({ conflicts: "none", behindBase: true } as const) };
+    assert.equal(DEFAULT_GATE_CONFIG.sync, "require-human");
+    assert.equal(gate(behind, {}, { requireUpToDate: true }), "refuse:behind-base-human");
   });
 
   it("hands a branch behind its base to a person when the sync policy says so", () => {
@@ -289,7 +308,21 @@ describe("universalGate", () => {
   it("never reads unknown base drift as up to date when being up to date is required", () => {
     const unknown = { mergeability: readable({ conflicts: "none" } as const) };
     assert.equal(gate(unknown), "merge");
-    assert.equal(gate(unknown, {}, { requireUpToDate: true }), "refuse:base-drift-unknown");
+    // Not a verdict on the change: a wait, which the evaluator bounds like every other.
+    for (const sync of ["merge-base", "require-human", "never"] as const) {
+      assert.equal(gate(unknown, {}, { requireUpToDate: true, sync }), "wait:base-drift-unknown");
+    }
+  });
+
+  it("retries a transient read quietly instead of waiting or refusing", () => {
+    const transient = { ok: false, why: "transient" } as unknown as ReturnType<typeof unreadable>;
+    assert.equal(gate({ mergeability: transient }), "retry:read-transient");
+    assert.equal(gate({ threads: transient }), "retry:read-transient");
+    assert.equal(
+      gate({ externalVerdict: transient }, {}, { externalReviewRequired: true }),
+      "retry:read-transient",
+    );
+    assert.equal(gate({}, { pendingInstruction: transient }), "retry:read-transient");
   });
 });
 
@@ -377,14 +410,31 @@ describe("quiet stops are bounded", () => {
       outcome(at(T(5000), { ...pending, waitingSince: other }, { parkExpiryMs: 500 })),
       "park:checks-pending",
     );
+    // With no wait on record, a park is measured from when the head was first seen.
+    const seen = at(T(5000), { ...pending, headSince: T(4000) }, { parkExpiryMs: 2000 });
+    assert.ok(seen.kind === "blocked");
+    assert.deepEqual(seen.blockers[0]?.expiresAt, T(6000));
+    assert.equal(
+      outcome(at(T(5000), { ...pending, headSince: T(1000) }, { parkExpiryMs: 2000 })),
+      "refuse:checks-pending-expired",
+    );
+    // A limit for the reason itself replaces the general one.
+    const own = { parkExpiryMs: 500, expiryMs: { "checks-pending": 3000 } };
+    assert.equal(outcome(at(T(2000), { ...pending, headSince: T(0) }, own)), "park:checks-pending");
+    // A failed read is not about the head: an old head does not expire it at once.
+    const unread = { checks: { head: HEAD, verdict: "unreadable" } } as const;
+    assert.equal(
+      outcome(at(T(9_000_000), { ...unread, headSince: T(0) }, { waitExpiryMs: 1000 })),
+      "wait:checks-unreadable",
+    );
     const future = { reason: "checks-pending", since: T(9000) };
     const result = at(T(5000), { ...pending, waitingSince: future }, { parkExpiryMs: 500 });
     assert.ok(result.kind === "blocked");
     assert.deepEqual(result.blockers[0]?.expiresAt, T(5500));
   });
 
-  it("bounds an unreadable or stale security scan as a wait, then refuses", () => {
-    const stale = { secrets: { head: OTHER, outcome: "clean" } } as const;
+  it("bounds an unreadable security scan as a wait, then refuses", () => {
+    const stale = { secrets: { head: HEAD, outcome: "unreadable" } } as const;
     assert.equal(outcome(at(T(1000), stale)), "wait:secrets-clean-unreadable");
     const waitingSince = { reason: "secrets-clean-unreadable", since: T(0) };
     assert.equal(

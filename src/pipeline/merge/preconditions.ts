@@ -3,6 +3,7 @@ import {
   killSwitch,
   pullRequest,
   queue,
+  settled,
   strategy,
   window,
 } from "./conditionsForge.js";
@@ -16,13 +17,14 @@ export type { MergePrecondition, PreconditionContext } from "./refusal.js";
  * The conditions of a merge, in the order they are checked. The first one
  * that does not hold decides.
  *
- * The gate's answer comes first: whether the pull request may merge is
- * decided there and only there, so without consent nothing happens here, not
- * even a notice. What follows is what only the merge knows: that the pull
+ * A pull request that is already merged or closed ends quietly first. Then
+ * the gate's answer: whether the pull request may merge is decided there and
+ * only there, so without consent nothing happens here, not even a notice. What follows is what only the merge knows: that the pull
  * request is still the one the gate looked at, the operator's stop, merge
  * windows, the strategy and mode, the merge queue, and a request already made.
  */
 export const MERGE_PRECONDITIONS: readonly MergePrecondition[] = [
+  settled,
   eligible,
   pullRequest,
   killSwitch,
@@ -37,12 +39,15 @@ export const MERGE_PRECONDITIONS: readonly MergePrecondition[] = [
  * for the expected head and every merge-specific condition holds, otherwise
  * the first refusal.
  *
+ * This is the function the pipeline contract exports (`src/pipeline/types.ts`)
+ * for gate, merge, reconcile and re-drive to ask.
+ *
  * Invariants: eligibility is never computed here; it is `facts.eligibility`,
- * the result of the one rule (`universalGate`) on a fresh snapshot. A blocked
+ * the gate's own answer on a fresh snapshot (`readEligibility`). A blocked
  * gate result is always a refusal, and a fact that could not be read is a
  * refusal, never a pass.
  */
-export function mergeRefusal(ctx: PreconditionContext): MergeRefusal | null {
+export function mergeEligibility(ctx: PreconditionContext): MergeRefusal | null {
   for (const precondition of MERGE_PRECONDITIONS) {
     const result = precondition.check(ctx);
     if (result !== null) return result;

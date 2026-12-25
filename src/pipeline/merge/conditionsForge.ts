@@ -10,6 +10,26 @@ import type { MergeRefusal } from "./types.js";
 import { evaluateMergeWindow } from "./window.js";
 
 /**
+ * A pull request that is already merged or closed needs no decision. Checked
+ * before the gate's answer so the result for a finished pull request is
+ * "already merged", not "no consent" (the opt-in is often removed at merge).
+ * It only ever ends quietly; a pull request that cannot be read is left to
+ * the conditions that follow.
+ */
+export const settled: MergePrecondition = {
+  id: "settled",
+  check(ctx) {
+    const read = ctx.facts.pr;
+    if (!read.ok) return null;
+    if (read.value.state === "merged") {
+      return refusal(ctx, "pull-request", "already-merged", "skip");
+    }
+    if (read.value.state === "closed") return refusal(ctx, "pull-request", "closed", "skip");
+    return null;
+  },
+};
+
+/**
  * The pull request this plan is for is still open at the expected head. The
  * plan is built from these facts (branch names, fork flag), so they are
  * bound to the head the gate passed for.

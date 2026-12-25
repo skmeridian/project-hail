@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createRunnerRegistry, enforcementTable } from "../../../src/runners/registry.js";
+import { assign } from "../../../src/runners/assignment.js";
+import {
+  createRunnerRegistry,
+  enforcementTable,
+  trustedRepoConfigTable,
+} from "../../../src/runners/registry.js";
 import type { InProcessRunner } from "../../../src/runners/types.js";
 import { exampleSpec } from "../spec/example.js";
 
@@ -15,6 +20,54 @@ const direct: InProcessRunner = {
   run: () => Promise.resolve({ finalMessage: "" }),
   classify: () => ({ class: "failed" }),
 };
+
+describe("trustedRepoConfigTable", () => {
+  const registry = createRunnerRegistry([
+    { id: "open-sub", adapter: "aider" },
+    { id: "open-key", adapter: "aider" },
+    { id: "open-unknown", adapter: "aider" },
+    { id: "reviewer", adapter: "claude-code" },
+  ]);
+  const modes: Record<string, "subscription" | "api-key"> = {
+    "open-sub": "subscription",
+    "open-key": "api-key",
+    reviewer: "subscription",
+  };
+  const table = trustedRepoConfigTable(registry, (id) => modes[id]);
+
+  it("flags aider in subscription mode, and an unknown mode as if it were", () => {
+    assert.deepEqual(table, {
+      "open-sub": true,
+      "open-key": false,
+      "open-unknown": true,
+      reviewer: false,
+    });
+  });
+
+  it("makes assignment refuse aider subscription mode for an untrusted pull request", () => {
+    const input = {
+      assignment: {
+        role: "fix",
+        profile: "workspace-write" as const,
+        runners: ["open-sub"],
+        failover: ["open-key"],
+      },
+      round: 1,
+      breakers: [],
+      enforcement: enforcementTable(registry, "workspace-write"),
+      requiresTrustedRepoConfig: table,
+    };
+    assert.deepEqual(assign({ ...input, repoConfigTrusted: false }), {
+      kind: "run",
+      runnerId: "open-key",
+      failoverFrom: "open-sub",
+    });
+    assert.deepEqual(assign({ ...input, repoConfigTrusted: true }), {
+      kind: "run",
+      runnerId: "open-sub",
+    });
+  });
+});
 
 describe("createRunnerRegistry", () => {
   it("builds runners from bundled adapters, inline specs and ready-made runners", () => {

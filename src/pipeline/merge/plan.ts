@@ -1,6 +1,6 @@
 import { matchesAny } from "../checks/glob.js";
 import { renderCommitMessage } from "./commitMessage.js";
-import { mergeRefusal } from "./preconditions.js";
+import { mergeEligibility } from "./preconditions.js";
 import type {
   BranchDeletion,
   MergeCapabilities,
@@ -59,7 +59,7 @@ export function planMerge(
   now: Date,
 ): MergeDecision {
   const ctx = { facts, config, capabilities, now };
-  const refused = mergeRefusal(ctx);
+  const refused = mergeEligibility(ctx);
   if (refused !== null) return refused;
   // The preconditions established that the pull request is readable; this keeps the types honest.
   if (!facts.pr.ok) throw new TypeError("merge planned without a readable pull request");
