@@ -164,6 +164,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       const handle = createWebhookHandler({
+        serves: () => true,
         sourceFor: (forgeId) =>
           worker.forges.ids().includes(forgeId) ? worker.forges.get(forgeId).webhooks : undefined,
         store: worker.jobs,
@@ -443,6 +444,42 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       assert.equal(spent.rows.length, 1);
     },
   );
+
+  it("does the scheduled work that is due, at the end of a run and beside the jobs of a loop", async () => {
+    const oldDelivery = () =>
+      scratch.db.query(
+        "INSERT INTO delivery (delivery_guid, event, received_at) VALUES ('old', 'push', now() - interval '60 days')",
+      );
+    const old = async () =>
+      (await scratch.db.query("SELECT 1 FROM delivery WHERE delivery_guid = 'old'")).rows.length;
+    const begun = () =>
+      events().filter(({ event, task }) => event === "tick.done" && task === "retention");
+    await scratch.db.query("TRUNCATE scheduled_task");
+    await oldDelivery();
+    lines.splice(0);
+    await once();
+    assert.equal(await old(), 0, "run-once cleans the database at its end");
+    await oldDelivery();
+    await once();
+    assert.equal(await old(), 1, "and the next one finds that it is not due");
+    assert.equal(begun().length, 1);
+
+    await scratch.db.query("UPDATE scheduled_task SET started_at = now() - interval '2 hours'");
+    let requestStop = (): void => assert.fail("the worker listens for no stop request");
+    const loop = await compose(scratch.schema, {
+      mode: "loop",
+      onStop: (listener) => {
+        requestStop = listener;
+        return () => undefined;
+      },
+    });
+    const ended = loop.run();
+    while (begun().length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await old(), 0);
+    requestStop();
+    await ended;
+    assert.equal(begun().length, 2);
+  });
 
   it("plans a review on a worker with short capabilities, with the real loop governor", async () => {
     await scratch.db.query("DELETE FROM job");

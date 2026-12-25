@@ -1,4 +1,4 @@
-# STATUS: target shape; `hail worker` is not implemented yet. See README.md.
+# STATUS: never run on a cluster; `hail worker` runs in shadow mode only. See README.md.
 # Agent jobs (review, fix, conflict resolution) need a workspace and the agent
 # CLIs. Use an image built FROM the Hail image that adds the CLIs you configured.
 apiVersion: apps/v1
@@ -34,7 +34,7 @@ spec:
       containers:
         - name: worker
           image: registry.example.org/hail:0.0.0
-          args: ["worker", "--loop", "--capabilities", "agent"]
+          args: ["worker", "--mode", "loop", "--capabilities", "agent"]
           envFrom:
             - secretRef:
                 name: hail-env

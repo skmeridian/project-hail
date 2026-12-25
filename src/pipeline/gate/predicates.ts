@@ -1,38 +1,17 @@
 import type { JobKind } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
-import type { Blocker, InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
+import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
+import { block, inlineName, need, unread } from "./predicateKit.js";
+import type { Predicate } from "./predicateKit.js";
 
-/**
- * A gate predicate over the snapshot and the other modules' results. Every
- * universal predicate guards an invariant, so none can be written to pass on
- * an unreadable input.
- */
-export type Predicate = InvariantPredicate<GateContext>;
-
-/**
- * Reads a snapshot field inside a predicate's `check`. The evaluator calls
- * `check` only when every declared input is readable, so reaching the throw
- * means a predicate read a field it did not declare.
- */
-function need<T>(field: Readable<T>): T {
-  if (!field.ok) throw new TypeError("gate predicate read an input it did not declare");
-  return field.value;
-}
-
-function block(
-  predicate: string,
-  reason: string,
-  message: string,
-  stop: Exclude<StopKind, "route">,
-): StrictBlocker {
-  return { predicate, reason, message, stop };
-}
+export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
 
@@ -50,27 +29,6 @@ function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): stri
   });
   const more = threads.length - places.length;
   return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
-}
-
-/**
- * The blocker for a value read inside `check` that could not be read: a
- * transient failure is retried quietly, anything else waits (with an expiry).
- */
-function unread(
-  predicate: string,
-  read: { readonly why: string; readonly retryAt?: Date },
-  message: string,
-): StrictBlocker {
-  if (read.why === "transient") return block(predicate, "read-transient", message, "retry");
-  if (read.why === "rate-limited" && read.retryAt !== undefined) {
-    return { ...block(predicate, "rate-limited", message, "wait"), retryAt: read.retryAt };
-  }
-  return block(
-    predicate,
-    read.why === "rate-limited" ? "rate-limited" : "unreadable",
-    message,
-    "wait",
-  );
 }
 
 function route(
@@ -388,7 +346,7 @@ export const threadsResolved: Predicate = {
       return block(
         "threads-resolved",
         "threads-unresolved",
-        `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}. Read each one on the code host, then resolve it there. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.`,
+        `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}. Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.`,
         "refuse",
       );
     }
@@ -439,14 +397,25 @@ export const noPendingInstruction: Predicate = {
   recheckAtMerge: true,
 };
 
-/** The notice about rules of the code host that could not be read. Pure. */
-function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
-  const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
-  return (
-    `The checks the code host requires could not all be read${which === "" ? "" : `: ${which}`}. ` +
-    "Hail does not merge, because the bot account may be able to bypass the rules it cannot see. " +
-    "Give the bot account that read permission. Naming the checks in checks.required does not lift this."
-  );
+/** The notice about rules of the code host that Hail read and cannot evaluate. Pure. */
+function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string {
+  const names = (kind: string): string => {
+    const all = rules.filter((rule) => rule.kind === kind).map((rule) => inlineName(rule.name));
+    const more = all.length > 5 ? ` and ${String(all.length - 5)} more` : "";
+    return `${all.slice(0, 5).join(", ")}${more}`;
+  };
+  const has = (kind: string): boolean => rules.some((rule) => rule.kind === kind);
+  return [
+    ...(has("workflow")
+      ? [
+          `A ruleset of the code host requires a workflow: ${names("workflow")}. Hail does not evaluate required workflows yet.`,
+        ]
+      : []),
+    ...(has("unknown")
+      ? [`The code host has a type of rule that Hail does not know: ${names("unknown")}.`]
+      : []),
+    "Hail does not merge, because it cannot tell whether the rule is met. A person can merge this pull request.",
+  ].join(" ");
 }
 
 /**
@@ -504,7 +473,10 @@ export const checksGreen: Predicate = {
           );
         }
         if (checks.reason === "required-unread") {
-          return block(id, "required-unread", unreadRulesText(checks.unread ?? []), "refuse");
+          return unreadRules(id, checks.unread ?? []);
+        }
+        if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
+          return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
         }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":
@@ -587,9 +559,13 @@ function scanPredicate(
           "wait",
         );
       }
-      return scan.outcome === "clean" || scan.outcome === "not-scanned"
-        ? "pass"
-        : block(id, blockedReason, blockedMessage, "refuse");
+      if (scan.outcome === "clean" || scan.outcome === "not-scanned") return "pass";
+      const found = scan.found ?? [];
+      const message =
+        found.length === 0
+          ? blockedMessage
+          : [`The ${name} stops this pull request:`, ...found].join("\n");
+      return block(id, blockedReason, message, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",
@@ -728,5 +704,6 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   secretsClean,
   vulnsWithinPolicy,
   checksGreen,
+  hostRules,
   mergeable,
 ];

@@ -6,6 +6,7 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import type {
+  ReplaceOnly,
   ShadowDecision,
   ShadowNotice,
   ShadowReason,
@@ -25,12 +26,16 @@ export interface DecisionTarget {
   readonly threadKey: string;
   /** The head on the code host. */
   readonly head: string;
+  /** The commit that is judged, when it is not the head: a stored fix built on it. */
+  readonly commit?: string;
 }
 
 /** A decision without what {@link recordDecision} knows by itself. */
 export type Judgement = Pick<ShadowDecision, "outcome"> &
-  Partial<Omit<ShadowDecision, "threadKey" | "headSha" | "outcome" | "notice">> & {
+  Partial<Omit<ShadowDecision, "threadKey" | "headSha" | "commitSha" | "outcome" | "notice">> & {
     readonly notice?: Notice | null;
+    /** Only takes the place of an older answer at the head, which no longer holds. */
+    readonly onlyReplace?: ReplaceOnly;
   };
 
 /** A fact could not be read just now. The job is retried; until then nothing is decided. */
@@ -52,6 +57,9 @@ export class UndecidedError extends TransientError {
  * does the reason of a notice that no blocker names (a limit of the loop, a
  * wait that lasted too long). Pure.
  *
+ * A notice that only announces a wait (people have to approve again after
+ * Hail's own push) has the reason of that wait, which stays an open condition.
+ *
  * Invariant: `would-merge` only without any blocker and any notice.
  */
 export function judge(
@@ -61,7 +69,7 @@ export function judge(
   const quiet = ({ stop }: Blocker): boolean => stop === "park" || stop === "wait";
   const code = ({ predicate, reason }: Blocker): ShadowReason => ({ condition: predicate, reason });
   const because = blockers.filter((blocker) => !quiet(blocker)).map(code);
-  if (notice !== null && !because.some(({ reason }) => reason === notice.reason)) {
+  if (notice !== null && !blockers.some(({ reason }) => reason === notice.reason)) {
     because.push({ condition: "stop", reason: notice.reason });
   }
   const onlyIf = blockers.filter(quiet).map(code);
@@ -121,7 +129,7 @@ export async function recordDecision(at: DecisionTarget, judged: Judgement): Pro
   const { deps, ctx, scope, threadKey, head } = at;
   if (writeModeOf(scope.host, scope.repo) !== "shadow") return;
   const decision: ShadowDecision = {
-    ...{ threadKey, headSha: head, commitSha: judged.commitSha ?? head },
+    ...{ threadKey, headSha: head, commitSha: at.commit ?? head },
     outcome: judged.outcome,
     because: judged.because ?? [],
     onlyIf: withReviewers(at, judged.onlyIf ?? []),
@@ -129,7 +137,9 @@ export async function recordDecision(at: DecisionTarget, judged: Judgement): Pro
     resolvedByFix: judged.resolvedByFix ?? 0,
     notice: judged.notice == null ? null : unposted(judged.notice),
   };
-  if (!(await deps.shadowDecisions.record(decision, deps.clock.now()))) return;
+  // By the database's clock. A job that was given to another worker was taken up before that one.
+  const takenUp = ctx.job.claimedAt ?? deps.clock.now();
+  if (!(await deps.shadowDecisions.record(decision, takenUp, judged.onlyReplace))) return;
   const codes = (list: readonly ShadowReason[]): string[] =>
     list.map(({ condition, reason }) => `${condition}:${reason}`);
   ctx.log.event("shadow.gate-decided", {
@@ -161,6 +171,8 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
+  // The pull request waits and goes on by itself.
+  "runner-paused": null,
 };
 
 /** Stops that only shadow mode knows. A live run would have pushed the commit and gone on. */
@@ -186,6 +198,8 @@ function kept(notice: Notice, commandTags: readonly string[]): Notice {
  * Invariants:
  * - A row that already holds this notice stays: the gate and the merge know
  *   every reason, the notice only the first.
+ * - A gate notice that announces a wait does not turn that open condition
+ *   into a reason against the merge, however late the notice job runs.
  * - Reasons that a failed read left behind stay beside the notice of the
  *   failure they led to.
  */
@@ -196,10 +210,11 @@ export async function recordStop(at: DecisionTarget, notice: Notice): Promise<vo
   if (outcome === null || writeModeOf(scope.host, scope.repo) !== "shadow") return;
   const known = await deps.shadowDecisions.read(threadKey, head);
   if (known?.notice?.kind === kind && known.notice.reason === reason) return;
+  if (kind === "gate-blocked" && known?.onlyIf.some((open) => open.reason === reason)) return;
   const explained =
     outcome === "undecided" && known?.outcome === "undecided" && known.notice === null;
   await recordDecision(
-    { ...at, head },
+    { ...at, head, ...(known === null ? {} : { commit: known.commitSha }) },
     {
       outcome,
       because: explained ? known.because : [{ condition: notice.step ?? "stop", reason }],

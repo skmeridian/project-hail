@@ -15,12 +15,14 @@ import { namedFix } from "../gate/predicates.js";
 import type { ChecksInput, GateInputs } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
-import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
+import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
+import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
+import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
@@ -101,6 +103,11 @@ export interface GateFactSources {
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
   /** Trust of the pull request body by its last editor, with its `Spec:` lines. The gate reads the holds itself. */
   body(pr: PullRequest): Promise<Omit<BodyTrust, "holds">>;
+  /**
+   * Whether anything configured for the repository can ask for a human
+   * approval. False saves reading the roles of approvers. Absent: true.
+   */
+  asksForApproval?(repo: RepoRef): boolean;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
   /**
@@ -117,6 +124,14 @@ export interface GateFactSources {
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
   /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
   titleTrusted?(pr: PullRequest): Promise<boolean>;
+  /**
+   * The checks that failed on a commit a merge queue built, which is not the
+   * head of a pull request. Throws when they cannot be read, or none reported
+   * there. Absent: nobody can say, and the notice of an eviction says so.
+   */
+  queueChecks?(repo: RepoRef, commit: string, baseBranch: string): Promise<readonly FailingCheck[]>;
+  /** How the output of such a check is read. Absent: only the names are known. */
+  checkLog?(repo: RepoRef): CheckLogSettings;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
 }
@@ -171,7 +186,7 @@ function noScans(head: string): ScanFacts {
   return { secrets: scan, vulnerabilities: scan, ask: null };
 }
 
-function failed<T>(read: Readable<unknown>): Readable<T> {
+function failed(read: Readable<unknown>): Unread {
   if (read.ok) throw new TypeError("a readable value is not a failed read");
   return read;
 }
@@ -250,7 +265,8 @@ export async function readGateFacts(
   ]);
   const consent = toReadableConsent(decision);
   const botId = deps.self(repo.forgeId).accountIds.find((id) => id !== "") ?? null;
-  const replyAuthors = { botId, trustedIds: deps.facts.trustedIds(repo) };
+  const selfIds = deps.self(repo.forgeId).accountIds.filter((id) => id !== "");
+  const replyAuthors = { botId, selfIds, trustedIds: deps.facts.trustedIds(repo) };
   const budget = await attempt(() => deps.facts.budget(threadKey));
   const budgetInput = { stopped: !budget.ok || budget.value.stopped };
   const budgets: Readable<readonly BudgetStatus[]> = budget.ok
@@ -258,7 +274,7 @@ export async function readGateFacts(
     : failed(budget);
 
   if (!pr.ok) {
-    const none = failed<never>(pr);
+    const none = failed(pr);
     const scans = noScans("");
     return {
       snapshot: {
@@ -270,6 +286,7 @@ export async function readGateFacts(
         consent,
         bodyTrust: none,
         approval: none,
+        approverRoles: none,
         mergeability: none,
         checks: none,
         threads: none,
@@ -279,7 +296,10 @@ export async function readGateFacts(
         budgets,
       },
       inputs: {
-        checks: { head: "", verdict: "unreadable" },
+        checks: {
+          ...{ head: "", verdict: "unreadable" },
+          hostRules: { state: "unread", cause: none },
+        },
         secrets: scans.secrets,
         vulnerabilities: scans.vulnerabilities,
         budget: budgetInput,
@@ -336,6 +356,9 @@ export async function readGateFacts(
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
   });
 
+  const asked = deps.facts.asksForApproval?.(repo) ?? true;
+  const roles = asked ? await approverRoles(deps, scope, pull, approval) : ROLES_NOT_ASKED;
+
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
@@ -379,6 +402,7 @@ export async function readGateFacts(
       consent,
       bodyTrust,
       approval,
+      approverRoles: roles,
       mergeability,
       checks,
       threads,

@@ -101,11 +101,11 @@ Native Windows is a supported host for the worker by design, and the unit tests 
 
 ### Will it fill my disk?
 
-Preventing that is a core requirement, because the earlier system did. Everything Hail creates is registered in a ledger before it is created and released when the job ends. Workspaces last for one job by default. `hail gc` removes leftovers from crashes and enforces a disk budget and data retention.
+Preventing that is a core requirement, because the earlier system did. Everything Hail creates is registered in a ledger before it is created and released when the job ends. Workspaces last for one job by default. `hail gc` removes leftovers from crashes and enforces a disk budget and data retention. A worker does this for its own host by itself, when it starts and every 15 minutes.
 
 ### What if my code host cannot reach my network with webhooks?
 
-A polling mode is planned: a scheduled `hail tick` lists recently updated pull requests and produces the same events a webhook would.
+Set `forges.<id>.polling.enabled`. A running worker then lists recently updated pull requests and queues the same jobs a webhook would. It has not been run against a real code host yet.
 
 ## Safety
 
