@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { platform } from "node:os";
 import path from "node:path";
 
 import type { ConfigEnv } from "../../config/load.js";
@@ -34,7 +35,8 @@ import { GitWorkspaceManager } from "../../workspace/manager.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import { writeScanTree } from "../../workspace/scanTrees.js";
 import type { CommitIdentity, PushPolicy, Workspace } from "../../workspace/types.js";
-import { createAuditRunner, isHostProgram } from "./auditRunner.js";
+import { findAuditProgram, isHostProgram } from "./auditProgram.js";
+import { createAuditRunner } from "./auditRunner.js";
 import type { AuditProcessDeps } from "./auditRunner.js";
 import { scanHead } from "./headScans.js";
 import type { HeadScanRequest, HeadScans, ScanCheckout } from "./headScans.js";
@@ -122,6 +124,7 @@ type Checkouts = (
 async function composeScanCheckouts(
   input: ComposeScansInput,
   roots: NonNullable<ComposeScansInput["roots"]>,
+  commands: readonly string[],
 ): Promise<Checkouts> {
   const { clock, log, tracker, forges, env, identity, hostname } = input;
   const git = new GitRunner({ exec: input.boundaries?.exec ?? new NodeExec(), hostEnv: env });
@@ -134,6 +137,14 @@ async function composeScanCheckouts(
   // A checkout of its own for every scan: no agent has ever run in it.
   const workspaces = new GitWorkspaceManager({ ...parts, cache, policy: { mode: "ephemeral" } });
   const hostGit = new GitHost({ git, log, identity, lockfiles: [], pushPolicy: NOTHING_LEAVES });
+  // Found once, before any pull request is checked out, and never inside a checkout.
+  const programs = new Map<string, string>();
+  for (const command of new Set(commands)) {
+    const untrusted = [layout.root, layout.hostRoot];
+    const file = findAuditProgram(command, { env, platform: platform(), untrusted });
+    if (file === null) log.event("scan.program-missing", { program: command });
+    else programs.set(command, file);
+  }
   const killer = createTreeKiller();
   const processes: AuditProcessDeps = {
     host:
@@ -145,7 +156,8 @@ async function composeScanCheckouts(
     log,
     now: () => clock.now().getTime(),
     hostEnv: env,
-    platform: process.platform,
+    platform: platform(),
+    programs,
   };
 
   const treesOf = async (
@@ -236,8 +248,11 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
   const { config, clock, log, forges } = input;
   const bySlug = settingsBySlug(config);
   const store = input.boundaries?.store ?? new PgScanResultStore(input.db, { fence: input.fence });
+  const commands = [...bySlug.values()].flatMap((settings) =>
+    settings.commands.map((spec) => spec.command[0] ?? ""),
+  );
   const checkouts =
-    input.roots === undefined ? null : await composeScanCheckouts(input, input.roots);
+    input.roots === undefined ? null : await composeScanCheckouts(input, input.roots, commands);
   return (pull, job) => {
     const { repo, number } = pull.ref;
     const found = configFor(config, repo.slug);

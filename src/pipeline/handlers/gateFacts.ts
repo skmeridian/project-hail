@@ -20,6 +20,7 @@ import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
+import type { HandlerDeps } from "./deps.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 
@@ -106,8 +107,25 @@ export interface GateFactSources {
   ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
   /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
+  /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
+  titleTrusted?(pr: PullRequest): Promise<boolean>;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
+}
+
+/**
+ * The external-review, gate and merge dependencies of the handler bundle,
+ * which carries them as its `mergeStep` member. The verdict log is not among
+ * them: there is one, `agentStep.verdicts`.
+ */
+export type MergeStepPorts = Pick<
+  GateDeps,
+  "externalReview" | "agentReviews" | "gateFor" | "facts"
+>;
+
+/** The bundle the stage handlers take, from the one every handler is built from. */
+export function gateDepsOf(deps: HandlerDeps): GateDeps {
+  return { ...deps, ...deps.mergeStep, verdicts: deps.agentStep.verdicts };
 }
 
 /** The stage bundle plus what the gate and the merge decide from. */
@@ -204,11 +222,15 @@ export interface GateFacts {
  * - A scan can take minutes, so it comes before every other read, and the
  *   pull request and consent are read again after a slow one: a push, a hold
  *   or a withdrawn consent during the scan is seen.
+ * - With `earlier`, facts read before in the same job, only what cannot
+ *   change for one commit (its files, commits, scans) and the rule waivers are
+ *   taken over, and only while the head is the same. All else is read again.
  */
 export async function readGateFacts(
   deps: GateDeps,
   scope: Scope,
   threadKey: string,
+  earlier?: GateFacts,
 ): Promise<GateFacts> {
   const { host, pr: ref, repo } = scope;
   const readBasics = () =>
@@ -216,10 +238,12 @@ export async function readGateFacts(
   let takenAt = deps.clock.now();
   let [pr, decision] = await readBasics();
   const { id: jobId, signal } = scope.job;
-  const scans =
-    pr.ok && decision.granted
-      ? await deps.facts.scans(pr.value, { threadKey, jobId, signal })
-      : null;
+  const scan = async (): Promise<Pick<GateInputs, "secrets" | "vulnerabilities"> | null> => {
+    if (!pr.ok || !decision.granted) return null;
+    if (earlier?.rules.head === pr.value.headSha) return earlier.inputs;
+    return deps.facts.scans(pr.value, { threadKey, jobId, signal });
+  };
+  const scans = await scan();
   if (deps.clock.now().getTime() - takenAt.getTime() > FRESH_MS) {
     takenAt = deps.clock.now();
     [pr, decision] = await readBasics();
@@ -269,6 +293,7 @@ export async function readGateFacts(
 
   const pull = pr.value;
   const head = pull.headSha;
+  const kept = earlier?.rules.head === head ? earlier : undefined;
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const since = await headSince(deps, scope, threadKey, head);
@@ -309,13 +334,18 @@ export async function readGateFacts(
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
-  const [files, commits, waivers] = await Promise.all([
-    attempt(() => host.prs.files(ref)),
-    wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
-    wired(
-      sources.ruleWaivers && (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
-    ),
-  ]);
+  const readRules = async (): Promise<GateRuleFacts> => {
+    const [files, commits, waivers] = await Promise.all([
+      attempt(() => host.prs.files(ref)),
+      wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
+      wired(
+        sources.ruleWaivers &&
+          (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
+      ),
+    ]);
+    return { head, files, commits, waivers };
+  };
+  const rules = kept?.rules ?? (await readRules());
 
   const [checksInput, pendingInstruction, verifiedFixes] = await Promise.all([
     deps.facts.checks(pull, checks),
@@ -359,6 +389,6 @@ export async function readGateFacts(
       replyAuthors: { ...replyAuthors, ...(verifiedFixes === undefined ? {} : { verifiedFixes }) },
       headSince: since,
     },
-    rules: { head, files, commits, waivers },
+    rules,
   };
 }

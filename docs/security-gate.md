@@ -164,6 +164,7 @@ What an audit command gets:
 - **An allowlisted environment without credentials,** with its own home, temporary and cache directories. A private registry that needs a token cannot be asked; such a check is `unreadable`.
 - **Files without links and submodules.** A lockfile or manifest that is a link makes the check `unreadable`, because the tool would not see it.
 - **Settings from the base branch only:** `.npmrc`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`, `.yarnrc.yml`, `osv-scanner.toml`, `.cargo/config.toml`, `.cargo/audit.toml` and similar files, the `packageManager`, `devEngines` and `pnpm` keys of `package.json`, and whatever `config_files` names. Ignore files such as `.gitignore` are left out.
+- **A program from the host, never from the pull request.** The worker looks each program up once, at start, through the absolute entries of `PATH`, and starts it by its full path. A program under `workspace.root` or `workspace.host_root` is refused, and so is every program while `PATH` leads there. One that is not found is logged as `scan.program-missing`, and its check is `unreadable` until the worker is started again with the program installed.
 - **A time limit** (`timeout`), after which the whole process tree is killed.
 
 **What an operator installs:** each program named in `run`, on the `PATH` of every worker that can check code out, and network access from there to the advisory service the program asks. Git 2.35 or later is needed for the secret scan. Hail installs nothing.

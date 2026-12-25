@@ -174,7 +174,7 @@ describe("PgThreadStore: a cycle write whose answer was lost", () => {
 });
 
 describe("PgThreadStore: a renamed repository", () => {
-  it("moves the thread's waits, holds, effects, budgets and queued jobs with it", async () => {
+  it("moves the thread's waits, holds, effects, budgets and jobs with it", async () => {
     await reset();
     const threads = new PgThreadStore(testDb.db, { fence });
     const waits = new PgWaitStore(testDb.db, { fence });
@@ -212,10 +212,13 @@ describe("PgThreadStore: a renamed repository", () => {
     assert.equal(effects.rowCount, 1);
     assert.deepEqual(
       (await jobs.list({ threadKey: newKey })).map((entry) => [entry.kind, entry.state]),
-      [["run.merge", "queued"]],
+      [
+        ["run.merge", "queued"],
+        ["run.fixer", "queued"],
+      ],
     );
-    // The job that is running finishes under the key it was claimed with.
-    assert.equal(await jobs.finish(claimed.lease, { kind: "done", summary: "ok" }), true);
+    // The job that was running decided under the old key: it runs again under the new one.
+    assert.equal(await jobs.finish(claimed.lease, { kind: "done", summary: "ok" }), false);
   });
 
   it("creates one thread when several workers first see a pull request at once", async () => {
