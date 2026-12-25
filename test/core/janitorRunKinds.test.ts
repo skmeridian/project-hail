@@ -241,6 +241,18 @@ describe("runJanitor: pruning, stores and the disk budget", () => {
     await world.destroy();
   });
 
+  it("removes the directory of a pull request some time after its last log", async () => {
+    const world = await makeWorld(temp);
+    const dir = path.join(world.transcripts, "pr-7");
+    await writeFile(path.join(dir, "run.log"), 300);
+    await age(path.join(dir, "run.log"), 20 * DAY);
+    assert.deepEqual(outcome(await runJanitor(world.deps())), ["done prune-age run.log"]);
+    world.advance(4 * DAY);
+    assert.deepEqual(outcome(await runJanitor(world.deps())), ["done prune-age pr-7"]);
+    assert.equal(await exists(dir), false);
+    await world.destroy();
+  });
+
   it("removes a finished transcript that escaped its size cap", async () => {
     const world = await makeWorld(temp);
     await writeFile(path.join(world.transcripts, "runaway.jsonl"), 5000);
