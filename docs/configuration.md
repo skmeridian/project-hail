@@ -731,7 +731,7 @@ rules:
 | `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                |
 | `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                               |
 
-A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the account or app that must have reported the check; without it, anything able to post a status under that name could satisfy the requirement.
+A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the id of the app or account that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>`. Anything able to post a status can choose its name, so a check without a `source`, or with a name in its place, is never satisfied and blocks every merge. `hail config check` warns about both.
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
 

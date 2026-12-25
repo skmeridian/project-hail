@@ -1,7 +1,13 @@
 import type { RepoConfig } from "../../config/types.js";
 import type { CheckRun } from "../../forge/types.js";
-import { byNameOrder, checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
+import {
+  byNameOrder,
+  checksVerdict,
+  matchesGlob,
+  resolveRequired,
+} from "../../pipeline/checks/index.js";
 import type { ChecksVerdict } from "../../pipeline/checks/index.js";
+import type { UnboundCheck } from "../../pipeline/gate/index.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
 
@@ -46,4 +52,23 @@ export function requiredChecksOf(
     : null;
   const required = resolveRequired({ forgeRequired, reported, config: settings });
   return awaitUnreported(checksVerdict(runs, required, headSha, settings));
+}
+
+/**
+ * The checks that name no producer, with the ids that reported a result
+ * under the name at `head`, each id once. Pure. A pattern is matched as the
+ * requirement itself is.
+ */
+export function unboundChecks(
+  absent: ChecksVerdict["absent"],
+  runs: Readable<readonly CheckRun[]>,
+  head: string,
+): UnboundCheck[] {
+  const here = runs.ok ? runs.value.filter((run) => run.headSha === head) : [];
+  return absent
+    .filter((check) => check.detail === "unbound")
+    .map(({ name }) => {
+      const ids = here.filter((run) => matchesGlob(name, run.name)).map((run) => run.sourceId);
+      return { name, reportedBy: [...new Set(ids.filter((id) => id !== undefined))].sort() };
+    });
 }

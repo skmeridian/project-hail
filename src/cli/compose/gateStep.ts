@@ -17,7 +17,7 @@ import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { toTrustPolicy } from "./access.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { requiredChecksOf } from "./requiredChecks.js";
+import { requiredChecksOf, unboundChecks } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -80,8 +80,13 @@ export function checksInputOf(
   pull: PullRequest,
   runs: Readable<readonly CheckRun[]>,
 ): ChecksInput {
-  const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs);
-  return { head, verdict, reason, ...(transient === true ? { transient } : {}) };
+  const { head, verdict, reason, transient, absent } = requiredChecksOf(repo, pull.headSha, runs);
+  const unbound = reason === "required-unbound" ? unboundChecks(absent, runs, head) : null;
+  return {
+    ...{ head, verdict, reason },
+    ...(unbound === null ? {} : { unbound }),
+    ...(transient === true ? { transient } : {}),
+  };
 }
 
 /**
