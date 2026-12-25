@@ -44,7 +44,7 @@ describe("the requests kept for finishing what was begun", () => {
       await assert.rejects(reserve.beforeJob(job(kind)), untilReset, kind);
     }
     await assert.rejects(reserve.beforePoll(repo), untilReset);
-    for (const kind of ["run.merge", "run.notice", "run.scan", "comment.created"] as const) {
+    for (const kind of ["run.merge", "run.notice", "run.scan", "comment"] as const) {
       await reserve.beforeJob(job(kind));
     }
     assert.deepEqual(
