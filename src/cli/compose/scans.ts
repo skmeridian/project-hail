@@ -238,7 +238,8 @@ async function composeScanCheckouts(
       const runner = createAuditRunner(processes, { owner, scratchDir, gitSafety, signal });
       const checkout: ScanCheckout = {
         base,
-        history: () => readHistory(git, local, base, workspace.headSha),
+        // Without the commit messages: they are public already, and nobody can change one without a new history.
+        history: () => readHistory(git, local, base, workspace.headSha, "diffs"),
         trees: () => treesOf(workspace, base, settings, signal),
         sameInputSince: (from) =>
           sameScanInput(git, local, { from, to: base, head: workspace.headSha }, (file) =>
@@ -303,8 +304,9 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
 
 /**
  * The check of what Hail is about to push, for the fix role
- * (`FixSettings.scanPush`): `text` is the pending work commit by commit, and
- * the rules and allowances are those of the operator's configuration.
+ * (`FixSettings.scanPush`): `text` is the pending work commit by commit, with
+ * the commit objects. The names of new files are scanned too. The rules and
+ * allowances are those of the operator's configuration.
  *
  * Invariant: it cannot be switched off; `scan_pull_requests` does not touch it.
  *
@@ -314,5 +316,5 @@ export function scanPushFor(
   section: Parameters<typeof securitySettingsFromConfig>[0],
 ): (text: string) => PushDecision {
   const { secrets } = securitySettingsFromConfig(section);
-  return (text) => decidePush(scanDiff(text, secrets));
+  return (text) => decidePush(scanDiff(text, secrets, { fileNames: true }));
 }

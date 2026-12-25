@@ -80,6 +80,9 @@ function selectByLeaseAndExpiry(plan: Planning): void {
       if (plan.now - row.updatedAt.getTime() >= wait) plan.selected.set(row.id, "retry-release");
       continue;
     }
+    // A log is kept after its run on purpose, above all when the worker died: only its own limits
+    // (`pruneFiles`) end it.
+    if (row.kind === "transcript") continue;
     const expired = row.expiresAt.getTime() <= plan.now;
     if (plan.inUse(row)) {
       if (expired) {

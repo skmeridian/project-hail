@@ -172,6 +172,11 @@ export interface AccountPlace {
    * another host uses the same sign-in.
    */
   readonly everyHost: boolean;
+  /**
+   * How long a run may go without a sign of its worker and still count
+   * (`jobs.lease`). After that its worker is gone and the place is free.
+   */
+  readonly leaseMs: number;
 }
 
 /** Fields a supervisor may update while a run is alive. */
