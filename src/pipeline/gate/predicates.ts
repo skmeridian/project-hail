@@ -508,7 +508,7 @@ export const checksGreen: Predicate = {
 /** Ends the reason of a wait for a scan that has no result yet. */
 const SCAN_PENDING = "-pending";
 
-/** Whether a gate stop waits for the result of a security scan. */
+/** Whether a gate stop waits for the scan job, which wakes the gate. */
 export function awaitsScan(blocker: Blocker): boolean {
   const { predicate, reason } = blocker;
   return (
@@ -517,22 +517,31 @@ export function awaitsScan(blocker: Blocker): boolean {
   );
 }
 
+/** Ends the reason of a wait for a scan whose outcome could not be read. */
+const SCAN_UNREADABLE = "-unreadable";
 /** Ends the reason of a stop because a scan failed for good. */
 const SCAN_FAILED = "-failed";
 
+const scanReasons = (endings: readonly string[]): readonly string[] =>
+  [secretsClean.id, vulnsWithinPolicy.id].flatMap((id) => endings.map((end) => `${id}${end}`));
+
+/** Whether a gate stop waits for a result of either security scan, for whatever reason there is none. */
+export function lacksScan({ reason }: Blocker): boolean {
+  return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
+}
+
 /**
- * For a stop because a scan failed for good: the reasons under which the gate
- * may have ended its wait for the scans earlier. Empty for any other stop.
+ * The reasons of every stop that says a security scan did not finish: one
+ * notice tells all of them. Empty when `blocker` is not such a stop.
  */
-export function scanFailure({ predicate, reason }: Blocker): readonly string[] {
-  const ids = [secretsClean.id, vulnsWithinPolicy.id];
-  return ids.includes(predicate) && reason === `${predicate}${SCAN_FAILED}`
-    ? ids.map((id) => `${id}${SCAN_PENDING}-expired`)
-    : [];
+export function unfinishedScan({ reason }: Blocker): readonly string[] {
+  const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
+  return all.includes(reason) ? all : [];
 }
 
 function scanPredicate(
   id: string,
+  name: string,
   pick: (context: GateContext) => ScanInput,
   blockedReason: string,
   blockedMessage: string,
@@ -548,20 +557,20 @@ function scanPredicate(
       }
       if (scan.outcome === "pending") {
         const why = scan.tried
-          ? "A security scan of the current commit did not complete and is tried again."
-          : "There is no result of the security scan of the current commit: no worker with a workspace has completed it. Check that one is running (`hail worker --capabilities agent`).";
+          ? `The ${name} of the current commit did not complete and is tried again.`
+          : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
         return block(id, `${id}${SCAN_PENDING}`, why, "wait");
       }
       if (scan.outcome === "unreadable" && scan.tried === true) {
-        const why = "A security scan of the current commit failed every time it was tried.";
+        const why = `The ${name} of the current commit failed every time it was tried.`;
         return block(id, `${id}${SCAN_FAILED}`, why, "refuse");
       }
       if (scan.outcome === "unreadable") {
         // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.
         return block(
           id,
-          `${id}-unreadable`,
-          "A security scan of the current commit did not complete.",
+          `${id}${SCAN_UNREADABLE}`,
+          `The ${name} of the current commit did not complete.`,
           "wait",
         );
       }
@@ -578,6 +587,7 @@ function scanPredicate(
 /** The secret scan of exactly this head is clean, or switched off. A failed or stale scan is a bounded wait, never a pass. */
 export const secretsClean: Predicate = scanPredicate(
   "secrets-clean",
+  "secret scan",
   (context) => context.inputs.secrets,
   "secrets-found",
   "The secret scan found a credential in the pull request.",
@@ -586,6 +596,7 @@ export const secretsClean: Predicate = scanPredicate(
 /** The vulnerability check of exactly this head is within policy. A failed or stale check is a bounded wait, never a pass. */
 export const vulnsWithinPolicy: Predicate = scanPredicate(
   "vulns-within-policy",
+  "vulnerability check",
   (context) => context.inputs.vulnerabilities,
   "vulns-blocked",
   "The pull request introduces a vulnerability above the allowed severity.",

@@ -455,7 +455,7 @@ describe("hail worker with an agent, in shadow mode", () => {
 
       // Move the start of the wait past any limit and look again.
       await scratch.db.query(
-        `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'gate-wait'`,
+        `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'scan-wait'`,
       );
       await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
       const { text } = await hail("worker", "--mode", "drain");

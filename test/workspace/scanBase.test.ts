@@ -5,7 +5,7 @@ import { after, before, describe, it } from "node:test";
 
 import { sameScanInput } from "../../src/workspace/scanBase.js";
 import type { TempRoot } from "./support/harness.js";
-import { commitFiles, makeTempRoot } from "./support/harness.js";
+import { TEST_IDENTITY, commitFiles, makeTempRoot } from "./support/harness.js";
 
 describe("sameScanInput", () => {
   let root: TempRoot;
@@ -27,6 +27,11 @@ describe("sameScanInput", () => {
   });
 
   const git = (...args: string[]) => root.git.run(args, { cwd: repo });
+  const merge = (other: string) =>
+    root.git.run(["merge", "--quiet", "--no-ff", "-m", "merge", other], {
+      cwd: repo,
+      identity: TEST_IDENTITY,
+    });
   /** A new tip of the base: the start and one commit with these files. */
   const baseWith = async (files: Record<string, string>): Promise<string> => {
     await git("switch", "--quiet", "--detach", start);
@@ -61,7 +66,21 @@ describe("sameScanInput", () => {
   it("does not hold for the audit when the head was branched from another commit", async () => {
     const to = await baseWith({ "src/c.ts": "three\n" });
     const later = await commitFiles(root.git, repo, { "src/a.ts": "one\n" }, "from the new tip");
-    assert.deepEqual(await same(start, to, later), { secrets: true, vulnerabilities: false });
+    assert.deepEqual(await same(start, to, later), { secrets: false, vulnerabilities: false });
+  });
+
+  it("does not hold when the head and the base got another merge base beside the old one", async () => {
+    // The head merged one line of the base and the base then merged an earlier commit of the head.
+    const left = await baseWith({ "src/left.ts": "left\n" });
+    await git("switch", "--quiet", "--detach", head);
+    await merge(left);
+    const crossed = await root.git.text(["rev-parse", "HEAD"], { cwd: repo });
+    await git("switch", "--quiet", "--detach", left);
+    await merge(head);
+    const to = await root.git.text(["rev-parse", "HEAD"], { cwd: repo });
+    const all = await root.git.text(["merge-base", "--all", to, crossed], { cwd: repo });
+    assert.equal(all.split(/\s+/u).length, 2);
+    assert.deepEqual(await same(left, to, crossed), { secrets: false, vulnerabilities: false });
   });
 
   it("never holds for a base that was rewritten or moved back, or that is gone", async () => {

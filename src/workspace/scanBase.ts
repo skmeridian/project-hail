@@ -1,4 +1,5 @@
 import type { GitRunner, GitRunOptions } from "./git.js";
+import { splitOutput } from "./git.js";
 import { assertFullSha } from "./refs.js";
 import { isScannerConfig, listTree } from "./scanTrees.js";
 
@@ -14,14 +15,16 @@ export interface MovedBase {
  * against `from` was not given, so that its clean result still holds.
  *
  * Invariants:
- * - Never true for a base that did anything but move forward.
+ * - Never true for a base that did anything but move forward, nor when the
+ *   head and the base have other merge bases than before (there can be
+ *   several).
  * - `secrets`: the commits scanned are those the head has and the base does
- *   not. When the base moves forward they stay the same or become fewer, and
- *   each is shown on its own, whatever the base is.
- * - `vulnerabilities`: the tools see the files of the head and of the commit
- *   it was branched from, with the scanner settings of the base. So that commit
- *   has to be the same, and every file of the base that can hold such a
- *   setting, each `package.json` included.
+ *   not. The merge bases decide which these are, and each is shown on its
+ *   own, whatever the base is.
+ * - `vulnerabilities`: the tools see the files of the head and of the merge
+ *   base, with the scanner settings of the base. So every file of the base
+ *   that can hold such a setting has to be the same too, each `package.json`
+ *   included.
  *
  * @param isConfigFile what configures a scanner by the operator's word
  * @throws when git cannot tell, for example because `from` is gone
@@ -33,8 +36,15 @@ export async function sameScanInput(
   isConfigFile: (file: string) => boolean,
 ): Promise<{ readonly secrets: boolean; readonly vulnerabilities: boolean }> {
   for (const sha of [from, to, head]) assertFullSha(sha, "a scanned commit");
-  const branchPoint = (base: string, other: string) => git.text(["merge-base", base, other], local);
-  if ((await branchPoint(from, to)) !== from) return { secrets: false, vulnerabilities: false };
+  // Fails when there is none, so unrelated histories never count as equal.
+  const mergeBases = async (one: string, other: string): Promise<string> => {
+    const { stdout } = await git.run(["merge-base", "--all", one, other], local);
+    return splitOutput(stdout, "line").sort().join(" ");
+  };
+  const same =
+    (await mergeBases(from, to)) === from &&
+    (await mergeBases(from, head)) === (await mergeBases(to, head));
+  if (!same) return { secrets: false, vulnerabilities: false };
   const settings = async (sha: string): Promise<string> =>
     JSON.stringify(
       (await listTree(git, local, sha)).filter(
@@ -42,8 +52,5 @@ export async function sameScanInput(
           isScannerConfig(path) || isConfigFile(path) || /(?:^|\/)package\.json$/iu.test(path),
       ),
     );
-  const vulnerabilities =
-    (await branchPoint(from, head)) === (await branchPoint(to, head)) &&
-    (await settings(from)) === (await settings(to));
-  return { secrets: true, vulnerabilities };
+  return { secrets: true, vulnerabilities: (await settings(from)) === (await settings(to)) };
 }
