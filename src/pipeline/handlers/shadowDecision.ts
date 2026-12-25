@@ -57,6 +57,9 @@ export class UndecidedError extends TransientError {
  * does the reason of a notice that no blocker names (a limit of the loop, a
  * wait that lasted too long). Pure.
  *
+ * A notice that only announces a wait (people have to approve again after
+ * Hail's own push) has the reason of that wait, which stays an open condition.
+ *
  * Invariant: `would-merge` only without any blocker and any notice.
  */
 export function judge(
@@ -66,7 +69,7 @@ export function judge(
   const quiet = ({ stop }: Blocker): boolean => stop === "park" || stop === "wait";
   const code = ({ predicate, reason }: Blocker): ShadowReason => ({ condition: predicate, reason });
   const because = blockers.filter((blocker) => !quiet(blocker)).map(code);
-  if (notice !== null && !because.some(({ reason }) => reason === notice.reason)) {
+  if (notice !== null && !blockers.some(({ reason }) => reason === notice.reason)) {
     because.push({ condition: "stop", reason: notice.reason });
   }
   const onlyIf = blockers.filter(quiet).map(code);
@@ -193,6 +196,8 @@ function kept(notice: Notice, commandTags: readonly string[]): Notice {
  * Invariants:
  * - A row that already holds this notice stays: the gate and the merge know
  *   every reason, the notice only the first.
+ * - A gate notice that announces a wait does not turn that open condition
+ *   into a reason against the merge, however late the notice job runs.
  * - Reasons that a failed read left behind stay beside the notice of the
  *   failure they led to.
  */
@@ -203,6 +208,7 @@ export async function recordStop(at: DecisionTarget, notice: Notice): Promise<vo
   if (outcome === null || writeModeOf(scope.host, scope.repo) !== "shadow") return;
   const known = await deps.shadowDecisions.read(threadKey, head);
   if (known?.notice?.kind === kind && known.notice.reason === reason) return;
+  if (kind === "gate-blocked" && known?.onlyIf.some((open) => open.reason === reason)) return;
   const explained =
     outcome === "undecided" && known?.outcome === "undecided" && known.notice === null;
   await recordDecision(
