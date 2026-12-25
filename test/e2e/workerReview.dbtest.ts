@@ -8,17 +8,12 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runtimeOf } from "../../src/cli/commands/worker.js";
-import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
-import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
 import { readMigrations } from "../../src/core/migrate.js";
-import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
 import { signGitHubBody } from "../../src/forge/github/signature.js";
-import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
@@ -264,54 +259,68 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.deepEqual(github.unknown, []);
     assert.ok(!text.includes(CREDENTIAL));
   };
-  /** The code host reports the newest comment by webhook: signed, and taken in by the real handler. */
+  /** Runs `hail serve` on a free port, without the credential of the bot, until `use` is done. Returns its output. */
+  const withServer = async (use: (url: string) => Promise<void>): Promise<string> => {
+    const { context, out, err } = contextOf();
+    let stop = (): void => undefined;
+    const asked = new Promise<void>((resolve) => {
+      stop = resolve;
+    });
+    const argv = ["serve", "--port", "0", "--config", configFile, "--schema", scratch.schema];
+    const serving = runCli(argv, {
+      ...context,
+      env: { ...context.env, HAIL_BOT_CREDENTIAL: undefined },
+      onStop: (listener) => {
+        void asked.then(listener);
+        return () => undefined;
+      },
+    });
+    const listening = () => eventsOf(out()).find((line) => line["event"] === "server.listening");
+    try {
+      while (listening() === undefined) {
+        const ended = await Promise.race([serving, systemClock.sleep(20)]);
+        assert.equal(ended, undefined, err());
+      }
+      await use(`http://127.0.0.1:${String(listening()?.["port"])}`);
+    } finally {
+      stop();
+      assert.equal(await serving, 0, err());
+    }
+    return out() + err();
+  };
+  const send = async (
+    url: string,
+    event: string,
+    body: string,
+    { id = "delivery-1", signedWith = WEBHOOK_SECRET } = {},
+  ): Promise<[number, string]> => {
+    const signature = signGitHubBody(new TextEncoder().encode(body), signedWith);
+    const headers = {
+      ...{ "content-type": "application/json", "x-github-event": event },
+      ...{ "x-github-delivery": id, "x-hub-signature-256": signature },
+    };
+    const answer = await fetch(`${url}/webhook/main`, { method: "POST", headers, body });
+    return [answer.status, ((await answer.json()) as { status: string }).status];
+  };
+  /** The code host reports the newest comment by webhook, to a `hail serve` of its own. */
   const deliverComment = async (): Promise<void> => {
     const comment = comments.at(-1);
     assert.ok(comment);
-    const { context } = contextOf();
-    const { config } = await loadConfig({
-      ...{ env: context.env, files: context.files, path: configFile },
-    });
-    const worker = await composeWorker(config, runtimeOf(context), {
-      ...{ mode: "once", capabilities: new Set(), warn: () => undefined },
-      ...{ configDir: root.dir, schema: scratch.schema },
-    });
-    try {
-      const handle = createWebhookHandler({
-        sourceFor: (forgeId) =>
-          worker.forges.ids().includes(forgeId) ? worker.forges.get(forgeId).webhooks : undefined,
-        store: worker.jobs,
-        processedEvents: createProcessedEventStore({
-          query: (text, values) => worker.db.query(text, values as string[] | undefined),
-        }),
-        ...{ log: worker.log, clock: systemClock, maxBodyBytes: 1_000_000 },
+    const { databaseId, author, createdAt, updatedAt } = comment;
+    const user = { login: author.login, id: author.databaseId, type: author.__typename };
+    const times = { created_at: createdAt, updated_at: updatedAt };
+    const body = JSON.stringify(
+      issueCommentBody("created", {
+        comment: { id: databaseId, body: comment.body, user, ...times },
+        sender: user,
+      }),
+    );
+    await withServer(async (url) => {
+      const answer = await send(url, "issue_comment", body, {
+        id: `comment-${String(databaseId)}`,
       });
-      const { databaseId, body, author, createdAt, updatedAt } = comment;
-      const user = { login: author.login, id: author.databaseId, type: author.__typename };
-      const rawBody = new TextEncoder().encode(
-        JSON.stringify(
-          issueCommentBody("created", {
-            comment: {
-              ...{ id: databaseId, body, user },
-              ...{ created_at: createdAt, updated_at: updatedAt },
-            },
-            sender: user,
-          }),
-        ),
-      );
-      const response = await handle({
-        ...{ method: "POST", path: "/webhook/main", rawBody },
-        headers: {
-          "x-github-event": "issue_comment",
-          "x-github-delivery": `00000000-0000-4000-8000-000000000${String(databaseId)}`,
-          "x-hub-signature-256": signGitHubBody(rawBody, WEBHOOK_SECRET),
-          "content-type": "application/json",
-        },
-      });
-      assert.equal(response.status, 202, response.body);
-    } finally {
-      await worker.close();
-    }
+      assert.deepEqual(answer, [202, "accepted"]);
+    });
   };
 
   it("refuses to start when an agent cannot be run, naming the agent", async () => {
@@ -367,63 +376,25 @@ describe("hail worker with an agent, in shadow mode", () => {
   });
 
   it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
-    const good = await readFile(configFile, "utf8");
-    const secret = "invented-webhook-secret-value";
-    const { context, out, err } = contextOf();
-    let stop = (): void => undefined;
-    const asked = new Promise<void>((resolve) => {
-      stop = resolve;
-    });
-    try {
-      const webhook = `"webhook":{"enabled":true,"secret":"\${env:HAIL_WEBHOOK_SECRET}"}`;
-      const receiving = good.replace('"webhook":{"enabled":false}', webhook);
-      assert.notEqual(receiving, good);
-      await writeFile(configFile, receiving);
-      const argv = ["serve", "--port", "0", "--config", configFile, "--schema", scratch.schema];
-      const serving = runCli(argv, {
-        ...context,
-        env: { ...context.env, HAIL_BOT_CREDENTIAL: undefined, HAIL_WEBHOOK_SECRET: secret },
-        onStop: (listener) => {
-          void asked.then(listener);
-          return () => undefined;
-        },
-      });
-      const listening = () => eventsOf(out()).find((line) => line["event"] === "server.listening");
-      while (listening() === undefined) {
-        const ended = await Promise.race([serving, systemClock.sleep(20)]);
-        assert.equal(ended, undefined, err());
-      }
-      const url = `http://127.0.0.1:${String(listening()?.["port"])}`;
-      const send = async (body: string, signedWith: string, id = "delivery-1") => {
-        const signature = signGitHubBody(new TextEncoder().encode(body), signedWith);
-        const headers = {
-          ...{ "content-type": "application/json", "x-github-event": "pull_request" },
-          ...{ "x-github-delivery": id, "x-hub-signature-256": signature },
-        };
-        const answer = await fetch(`${url}/webhook/main`, { method: "POST", headers, body });
-        return [answer.status, ((await answer.json()) as { status: string }).status];
-      };
+    const served = await withServer(async (url) => {
       const opened = JSON.stringify({
         ...{ action: "opened", number: 7, pull_request: pull },
         ...{ repository: { full_name: SLUG }, sender: { login: "alice", id: 101 } },
       });
       // Not JSON: an answer other than 401 would mean that it was parsed.
-      assert.deepEqual(await send("not json", "another-invented-value"), [401, "rejected"]);
-      assert.deepEqual(await send("not json", secret), [400, "rejected"]);
+      const forged = { signedWith: "another-invented-value" };
+      assert.deepEqual(await send(url, "pull_request", "not json", forged), [401, "rejected"]);
+      assert.deepEqual(await send(url, "pull_request", "not json"), [400, "rejected"]);
       assert.deepEqual(await jobs(), []);
-      assert.deepEqual(await send(opened, secret), [202, "accepted"]);
-      assert.deepEqual(await send(opened, secret), [200, "duplicate"]);
+      assert.deepEqual(await send(url, "pull_request", opened), [202, "accepted"]);
+      assert.deepEqual(await send(url, "pull_request", opened), [200, "duplicate"]);
       assert.equal((await fetch(`${url}/health`)).status, 200);
-      stop();
-      assert.equal(await serving, 0, err());
-      const text = out() + err();
-      assert.match(text, /"event":"server\.closed"/u);
-      for (const hidden of [secret, "not json", "alice"]) assert.ok(!text.includes(hidden), hidden);
-      assert.deepEqual(github.seen, [], "it asks the code host nothing");
-    } finally {
-      stop();
-      await writeFile(configFile, good);
+    });
+    assert.match(served, /"event":"server\.closed"/u);
+    for (const hidden of [WEBHOOK_SECRET, "not json", "alice"]) {
+      assert.ok(!served.includes(hidden), hidden);
     }
+    assert.deepEqual(github.seen, [], "it asks the code host nothing");
     const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
     assert.deepEqual(
       await jobs(),
