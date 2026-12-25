@@ -439,11 +439,11 @@ An event for a repository that is not listed under `repos`, or is listed but not
 
 A map from a repository's path on its forge (`owner/name`, a nested `group/sub/project`, `org/project/repo`) to its entry. At least one is required. **Hail acts only on repositories listed here.**
 
-| Key       | Default         | Meaning                                                                                                                                                                       |
-| --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                  |
-| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                            |
-| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge. `off`: ignore the repository without deleting the entry. |
+| Key       | Default         | Meaning                                                                                                                                                                                                                                                                                                                                 |
+| --------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forge`   | `default_forge` | The id of the forge the repository lives on.                                                                                                                                                                                                                                                                                            |
+| `enabled` | `true`          | Shorthand: `false` is `mode: off`.                                                                                                                                                                                                                                                                                                      |
+| `mode`    | `live`          | `live`: act. `shadow`: take in events, decide, and log every effect Hail would take, but write nothing to the forge, except to take its own entry out of a merge queue. `off`: ignore the repository without deleting the entry. In `queue` mode set `shadow` first and `off` later, see [the merge queue](merging.md#the-merge-queue). |
 
 Every section listed under `defaults` below may also appear in a repository entry, where it overrides the default for that repository:
 

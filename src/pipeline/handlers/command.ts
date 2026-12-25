@@ -263,8 +263,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "off":
       if ((await deps.readConsent(scope.pr)).granted) return [];
-      await standDown(deps, threadKey, "consent-off");
-      return [];
+      return standDown(deps, threadKey, "consent-off", head);
   }
 }
 
@@ -287,6 +286,19 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  *   jobs stored with this job's ending.
  */
 export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
+  const left: NewJob[] = [];
+  const outcome: OutcomeWithFollowUps = await runComment(deps, ctx, left);
+  if (left.length === 0) return outcome;
+  const jobs = [...(outcome.followUps ?? []), ...left];
+  return { ...outcome, followUps: [...new Map(jobs.map((job) => [job.dedupeKey, job])).values()] };
+};
+
+/** Handles one comment. `left` receives what must run however this ends, once consent is gone. */
+async function runComment(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  left: NewJob[],
+): Promise<OutcomeWithFollowUps> {
   const scope = await scopeOf(deps, ctx, "command.ignored");
   if (isOutcome(scope)) return scope;
   const self = selfEventPreflight(() => deps.self(scope.repo.forgeId), ["comment"])(ctx);
@@ -325,7 +337,8 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     // When consent does not stand after the refresh, the thread is stood down: doing less
     // needs no further authorisation.
     if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
-      await standDown(deps, threadKey, "consent-off");
+      const head = (await deps.threads.get(threadKey))?.headSha ?? null;
+      left.push(...(await standDown(deps, threadKey, "consent-off", head)));
       withdrawn = true;
     }
   }
@@ -484,7 +497,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;
       // Withdrawn while this job ran: nothing more is done and nothing is enqueued.
-      await standDown(deps, threadKey, "no-consent");
+      left.push(...(await standDown(deps, threadKey, "no-consent", pr.headSha)));
       return ignore(ctx, "command.ignored", "no-consent", "the pull request is not opted in");
     }
     ran.push(name);
@@ -502,4 +515,4 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     return look({ kind: "ignored", summary: `refused: ${named.join(", ")}`, reason: "denied" });
   }
   return { kind: "done", summary: `ran: ${ran.join(", ")}`, followUps: unique };
-};
+}
