@@ -43,6 +43,8 @@ export function summonsUsed(receipts: readonly SummonReceipt[], head: Sha): numb
 export function decideSummon(state: SummonState): SummonDecision {
   const { policy, verdict, silent } = state;
   if (verdict.kind === "approved" || verdict.kind === "changes") return { action: "settled" };
+  // Asking again cannot make an unavailable review available; a person has to change the set-up.
+  if (verdict.kind === "unavailable") return { action: "exhausted", reason: verdict.reason };
   if (verdict.kind === "declined" && !verdict.retryable) {
     return { action: "exhausted", reason: verdict.reason };
   }

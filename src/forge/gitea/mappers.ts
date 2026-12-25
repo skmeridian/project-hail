@@ -25,7 +25,9 @@ export function hasDraftPrefix(title: string): boolean {
 }
 
 /**
- * An account. Forgejo marks automation with `is_bot`, Gitea with
+ * An account. `id` is the numeric user id, which survives a rename; an
+ * object without a positive id yields an actor without one, and such an
+ * actor holds no role. Forgejo marks automation with `is_bot`, Gitea with
  * `type: "Bot"`; when neither field is present the flag stays undefined
  * rather than claiming the account is human.
  */
@@ -33,10 +35,12 @@ export function toActor(value: unknown, what: string): Actor {
   const wire = asWire(value, what);
   const login = optStr(wire, "login") ?? optStr(wire, "username");
   if (login === undefined || login === "") throw unexpected(`${what} has no login`);
+  const rawId = optInt(wire, "id");
+  const id = rawId !== undefined && rawId > 0 ? { id: String(rawId) } : {};
   const isBot = optBool(wire, "is_bot");
-  if (isBot !== undefined) return { login, isBot };
+  if (isBot !== undefined) return { login, ...id, isBot };
   const type = optStr(wire, "type");
-  return type === undefined ? { login } : { login, isBot: type === "Bot" };
+  return type === undefined ? { login, ...id } : { login, ...id, isBot: type === "Bot" };
 }
 
 function optActor(wire: Wire, key: string): Actor | null {
@@ -125,7 +129,11 @@ export function toMergeability(value: unknown): Mergeability {
   return { conflicts: "unknown", raw };
 }
 
-/** Maps the documented `Comment` object. */
+/**
+ * Maps the documented `Comment` object. The reference has no edit flag and
+ * names no editor, only `updated_at`; a comment without it is in an unknown
+ * edit state and is never a command.
+ */
 export function toComment(value: unknown): Comment {
   const what = "comment";
   const wire = asWire(value, what);
@@ -200,8 +208,17 @@ export const STATUS_SOURCE = "commit-status";
  * Maps one documented `CommitStatus` to a check. A state the reference does
  * not list becomes `unknown`, which is never treated as success. The status
  * id is returned beside it so the newest status of a context can be chosen.
+ *
+ * `headSha` is the commit the forge itself named for the answer (see
+ * `createCheckReads`); without one the check carries none and is never
+ * current. `sourceId` is the account that created the status
+ * (`user:<id>`), absent when the status names no creator with an id.
  */
-export function toCheckRun(value: unknown, instance: string): { id: number; run: CheckRun } {
+export function toCheckRun(
+  value: unknown,
+  instance: string,
+  headSha?: string,
+): { id: number; run: CheckRun } {
   const what = "commit status";
   const wire = asWire(value, what);
   const name = str(wire, "context", what);
@@ -215,10 +232,15 @@ export function toCheckRun(value: unknown, instance: string): { id: number; run:
         ? `${instance}${target}`
         : target;
   const id = optInt(wire, "id") ?? 0;
+  const creator = optInt(optWire(wire, "creator") ?? {}, "id");
+  const createdAt = optStr(wire, "created_at");
   const base = {
     name,
     source: STATUS_SOURCE,
     ...(url === undefined ? {} : { url }),
+    ...(headSha === undefined ? {} : { headSha }),
+    ...(createdAt === undefined ? {} : { createdAt }),
+    ...(creator === undefined || creator <= 0 ? {} : { sourceId: `user:${String(creator)}` }),
   };
   if (state === "pending") return { id, run: { ...base, status: "queued" } };
   if (state === "running") return { id, run: { ...base, status: "in_progress" } };

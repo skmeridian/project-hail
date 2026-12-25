@@ -23,6 +23,7 @@ export function createFakeBudgetLedger(
   rules: readonly BudgetRule[],
   now: () => Date,
   reservationTtlMs?: number,
+  unpricedCostUsd: number | null = null,
 ): { budget: HailBudgetLedger; usage: FakeUsageLedger } {
   const usage = new FakeUsageLedger();
   const budget = createBudgetLedger({
@@ -30,6 +31,7 @@ export function createFakeBudgetLedger(
     ledger: usage,
     exclusive: serialExclusive(usage),
     now,
+    unpricedCostUsd,
     ...(reservationTtlMs === undefined ? {} : { reservationTtlMs }),
   });
   return { budget, usage };

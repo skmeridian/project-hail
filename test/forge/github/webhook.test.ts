@@ -88,6 +88,7 @@ describe("GitHub webhook source: pull_request", () => {
       headBranch: "feature/widget",
       baseBranch: "main",
       author: "bob",
+      authorId: "102",
     });
   });
 
@@ -143,16 +144,32 @@ describe("GitHub webhook source: comments and reviews", () => {
       pr: 7,
       commentId: "9001",
       author: "alice",
+      authorId: "101",
       body: "bot:review\r\nplease",
     });
   });
 
   it("keeps an edited comment on the same key and attributes it to the comment author", () => {
-    const body = issueCommentBody("edited", { sender: { login: "bob" } });
+    const body = issueCommentBody("edited", { sender: { login: "bob", id: 102 } });
     const event = parsed("issue_comment", body);
     assert.equal(event.dedupeKey, "octo-org/widgets#7:comment:9001");
     assert.equal(event.action, "edited");
     assert.equal(event.payload.author, "alice");
+    assert.equal(event.payload.authorId, "101");
+  });
+
+  it("carries the stable account id next to the login, both from the same account", () => {
+    // The comment's author was deleted: the sender is the hint, login and id together.
+    const orphan = issueCommentBody("created", { comment: { id: 9001, user: null, body: "x" } });
+    const event = parsed("issue_comment", orphan);
+    assert.equal(event.payload.author, "alice");
+    assert.equal(event.payload.authorId, "101");
+    // A payload without an id yields no id rather than someone else's.
+    const noId = issueCommentBody("created", {
+      comment: { id: 9001, user: { login: "carol" }, body: "x" },
+    });
+    assert.equal(parsed("issue_comment", noId).payload.author, "carol");
+    assert.equal(parsed("issue_comment", noId).payload.authorId, undefined);
   });
 
   it("ignores comments on plain issues and deleted comments", () => {
@@ -170,6 +187,7 @@ describe("GitHub webhook source: comments and reviews", () => {
       reviewId: "4242",
       reviewState: "changes_requested",
       author: "bob",
+      authorId: "102",
       body: "",
       headSha: HEAD,
       sha: OTHER,
@@ -187,7 +205,12 @@ describe("GitHub webhook source: repository-level events", () => {
     assert.equal(event.threadKey, null);
     assert.equal(event.concurrencyKey, "octo-org/widgets");
     assert.equal(event.dedupeKey, "octo-org/widgets:push:refs/heads/main");
-    assert.deepEqual(event.payload, { ref: "refs/heads/main", sha: HEAD, author: "alice" });
+    assert.deepEqual(event.payload, {
+      ref: "refs/heads/main",
+      sha: HEAD,
+      author: "alice",
+      authorId: "101",
+    });
     assert.equal(parsed("push", pushBody("refs/heads/gone", ZERO)).payload.sha, ZERO);
   });
 

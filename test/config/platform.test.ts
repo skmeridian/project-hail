@@ -20,6 +20,7 @@ function withSecrets(secrets: Raw, patch: Raw = {}): Raw {
       main: {
         kind: "github",
         auth: { type: "app", app_id: 1001, private_key: "${secret:app_key}" },
+        bot_id: "4000",
         webhook: { secret: "${env:HAIL_WEBHOOK_SECRET}" },
       },
     },
@@ -236,6 +237,15 @@ describe("authz", () => {
       { ...base, forges: { main: { ...forges["main"], bot_id: "hail-bot" } } },
       "forges.main.bot_id",
       /not a login/u,
+    );
+    // The bot's account id is required: a login alone cannot identify the bot.
+    const withoutId = Object.fromEntries(
+      Object.entries(forges["main"] ?? {}).filter(([key]) => key !== "bot_id"),
+    );
+    assertIssue(
+      { ...base, forges: { main: { ...withoutId, bot_login: "hail-bot[bot]" } } },
+      "forges.main.bot_id",
+      /./u,
     );
   });
 

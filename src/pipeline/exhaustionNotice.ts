@@ -72,6 +72,9 @@ export function describeExhaustion(
   } else {
     what = `Runner "${event.runner}" reported ${event.reason}.`;
   }
+  if (decision.action.kind === "failover") {
+    what += ` Work continues on runner "${decision.action.toRunner}".`;
+  }
   const why = facts.workPreserved
     ? "Unfinished changes from the interrupted run were saved and will be offered to the next run. Pushed commits and posted reviews are unaffected."
     : "No unsaved work was in progress. Pushed commits and posted reviews are unaffected.";

@@ -5,10 +5,14 @@
 # that names the commit it read. Findings arrive as review threads.
 kind: comment-summoned
 id: hosted-comment-bot
-actors: ["review-helper[bot]"]
+# The account's stable id decides. The login is a note for readers and is never compared.
+actors:
+  - { id: "900002", login: "review-helper[bot]", bot: true }
 summon:
-  # Posted exactly as written. Many products read everything after the
-  # command as an instruction, so add nothing else.
+  # Posted as written, followed on a separate line by one hidden marker (an
+  # HTML comment naming the head commit and the attempt) that keeps the
+  # request from being posted twice. Add nothing else: many products read
+  # everything after the command as an instruction.
   comment: "/review-helper review"
 approved:
   in: [comment, review]

@@ -8,7 +8,10 @@
  * estimated cost as well as the tokens, so the same is true of a cost limit.
  * Spend is never dropped silently: a reservation that expires keeps counting
  * as estimated spend, a late settle still lands, and a settle that finds no
- * reservation is reported. The decision itself is the pure budget policy;
+ * reservation is reported. A run nobody can price holds the unpriced ceiling
+ * and, when its runner reports no cost, settles at what it held (marked
+ * estimated), so it cannot evade a cost limit. A reservation released after
+ * it expired stops counting. The decision itself is the pure budget policy;
  * this file only supplies it with consistent numbers.
  */
 import type {
@@ -73,14 +76,29 @@ export interface BudgetLedgerOptions {
   readonly exclusive: ExclusiveLedger;
   readonly now: () => Date;
   readonly reservationTtlMs?: number;
+  /**
+   * The cost, in US dollars, held for a run whose estimate carries no price
+   * (configuration `budgets.unpriced_reservation_usd`). Such a run is checked
+   * against cost limits with this amount and, when its runner reports no
+   * cost either, settles at it. `null` holds nothing for unpriced runs and is
+   * only safe where no cost limit is configured; it must be chosen, so it
+   * cannot be forgotten.
+   */
+  readonly unpricedCostUsd: number | null;
   /** Receives `budget.settle.failed` when actual usage could not be recorded. */
   readonly log?: Logger;
 }
 
-function estimateOf(amount: UsageAmount, subject: RunSubject): RunEstimate {
+function estimateOf(
+  amount: UsageAmount,
+  subject: RunSubject,
+  unpricedCostUsd: number | null,
+): RunEstimate {
+  // No usable price on the estimate: hold the unpriced ceiling instead of nothing.
+  const cost = reservedCost(amount.costUsd) ?? reservedCost(unpricedCostUsd ?? undefined);
   return {
     tokens: amount.inputTokens + amount.outputTokens,
-    ...(amount.costUsd === undefined ? {} : { costUsd: amount.costUsd }),
+    ...(cost === null ? {} : { costUsd: cost }),
     ...(subject.startsRound === undefined ? {} : { startsRound: subject.startsRound }),
   };
 }
@@ -107,7 +125,7 @@ function reservationOf(entry: LedgerEntry): BudgetReservation {
  * mistaken for "no budget".
  */
 export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedger {
-  const { rules, ledger, exclusive, now } = options;
+  const { rules, ledger, exclusive, now, unpricedCostUsd } = options;
   const ttl = options.reservationTtlMs ?? DEFAULT_RESERVATION_TTL_MS;
   createBudgetPolicy(rules, ledger); // validates the rules once, up front
 
@@ -128,7 +146,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
           runner,
           ...(rounds === undefined ? {} : { rounds }),
         };
-        const run = estimateOf(estimate, subject);
+        const run = estimateOf(estimate, subject, unpricedCostUsd);
         const cost = reservedCost(run.costUsd);
         const decision = await createBudgetPolicy(rules, locked).check(target, run, at);
         const refused = decision.kind === "stop" ? decision.exhausted[0] : undefined;
@@ -167,6 +185,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
         usage: actual,
         durationMs: details?.durationMs ?? 0,
         model: details?.model ?? null,
+        ...(unpricedCostUsd === null ? {} : { unpricedCostUsd }),
       };
       if (await ledger.settle(reservationId, settlement, now())) return true;
       // Nothing was written. A repeat of an earlier settle is harmless; no

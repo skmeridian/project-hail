@@ -1,0 +1,1 @@
+Added: Supply-chain rules enforced mechanically: `scripts/check-supply-chain.mjs` and the `supply-chain` CI job check pinned actions and images, the lockfile, package settings and install commands. Documented in `docs/supply-chain.md`.

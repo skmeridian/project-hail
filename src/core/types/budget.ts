@@ -103,14 +103,20 @@ export interface BudgetLedger {
   reserve(subject: BudgetSubject, estimate: UsageAmount): Promise<BudgetReserveResult>;
   /**
    * Replaces the reservation with the actual usage, also after the
-   * reservation expired. Idempotent; the first settle wins.
+   * reservation expired. Idempotent; the first settle wins. When `actual`
+   * carries no cost, the cost the reservation held stays on record, marked
+   * estimated: an unpriced run never settles at zero dollars.
    *
    * @returns true when the run's usage is on record (from this call or an
    * earlier settle); false when there was no reservation to settle, so the
    * actual usage was NOT recorded. A caller must treat false as a fault.
    */
   settle(reservationId: string, actual: UsageAmount): Promise<boolean>;
-  /** Drops a reservation for a run that never started. Idempotent. */
+  /**
+   * Drops a reservation for a run that never started, also after the
+   * reservation expired: its held estimate stops counting. Idempotent; a
+   * settled run is never dropped.
+   */
   release(reservationId: string): Promise<void>;
   /** Current spend against every limit covering `subject`. */
   status(subject: Omit<BudgetSubject, "runId">): Promise<BudgetStatus[]>;
