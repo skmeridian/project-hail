@@ -301,7 +301,7 @@ Most hosted reviewers can be described by data: which accounts they post as, how
 | Field                             | Meaning                                                                                                                                                                            |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `actors`                          | Accounts whose activity is the reviewer's: `{ id, login?, bot? }`. See [Reviewer accounts](#reviewer-accounts).                                                                    |
-| `summon.comment`                  | Comment posted to ask for a review, as written, followed on its own line by one hidden summon marker.                                                                              |
+| `summon.comment`                  | Comment posted to ask for a review, as written except that `{head}` becomes the commit id, followed on its own line by one hidden summon marker.                                   |
 | `summon.requestReview`            | Accounts to request a review from, where the forge supports it.                                                                                                                    |
 | `approved.in`                     | Where an approval may appear: `comment`, `review` or both. With `approved: none` the reviewer never approves, and an answer without findings is a decline that is not asked again. |
 | `approved.match`                  | Pattern that means all-clear.                                                                                                                                                      |
@@ -333,7 +333,7 @@ A reviewer is silent when its silence window (`silenceMinutes`) has passed since
 
 #### Reviewer accounts
 
-A reviewer's accounts are identified by the code host's **stable account id**, written as a quoted string (digits or a UUID), plus whether the account is a bot: `{ id: "900002", login: "review-helper[bot]", bot: true }`. The `login` is a note for people and is never compared. `bot` defaults to `false`.
+A reviewer's accounts are identified by the code host's **stable account id**, written as a quoted string (digits or a UUID), plus whether the account is a bot: `{ id: "900002", login: "review-helper[bot]", bot: true }`. The `login` is a note for people and is never compared. `bot` defaults to `false` in such a definition. The `accounts` of a Hail configuration file do not say it, so there the id alone decides.
 
 - An actor is the reviewer's only when the code host reports the same id and the same kind of account. An actor without an id matches nobody.
 - A bot entry matches only an account the code host marks as a bot, so a person can never answer as a bot reviewer, whatever their login is. A person entry never matches a bot.

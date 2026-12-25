@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { composeExternalReviewers } from "../../../src/cli/compose/externalReviewers.js";
+import { toMergeConfig } from "../../../src/cli/compose/loop.js";
+import { ComposeError } from "../../../src/cli/compose/runtime.js";
+import { parseConfig } from "../../../src/config/parse.js";
+import { configFor } from "../../../src/config/resolve.js";
+import type { ExternalReviewer, PrActivity } from "../../../src/reviewers/types.js";
+import { minimal } from "../../config/fixtures.js";
+import type { Raw } from "../../config/fixtures.js";
+import {
+  HEAD,
+  OLD,
+  activity,
+  at,
+  comment,
+  recordingContext,
+  review,
+} from "../../reviewers/helpers.js";
+
+const SLUG = "octo-org/widgets";
+const HELPER = "review-helper[bot]";
+const SERVICE: Raw = {
+  type: "comment-pattern",
+  accounts: ["9001"],
+  approve_pattern: "^No issues found",
+  changes_pattern: "^Found [0-9]+ issues?",
+  decline_pattern: "^Usage limit",
+  summon_comment: "@review-helper review {head}",
+};
+
+function setup(reviewers: Readonly<Record<string, Raw>>, repo: Raw = {}) {
+  const external_review = { reviewers: Object.keys(reviewers) };
+  const config = parseConfig(
+    minimal({ repos: { [SLUG]: { external_review, ...repo } }, reviewers }),
+  );
+  const found = configFor(config, SLUG);
+  assert.ok(found);
+  return { config, repo: found, of: () => composeExternalReviewers(config)(found) };
+}
+
+function reviewerOf(entry: Raw): ExternalReviewer {
+  const built = setup({ second: entry }).of()?.reviewers.get("second");
+  assert.ok(built);
+  return built;
+}
+
+const verdict = (reviewer: ExternalReviewer, parts: Partial<PrActivity>): string =>
+  reviewer.verdictAt(activity(parts), HEAD, null).kind;
+
+describe("composeExternalReviewers", () => {
+  it("answers null for a stage that is off, and builds nothing for it", () => {
+    // Refused when it is built: this pattern is longer than a reviewer may have.
+    const broken = { ...SERVICE, approve_pattern: "a".repeat(501) };
+    assert.equal(setup({ second: broken }, { review: { external: "off" } }).of(), null);
+    assert.throws(setup({ second: broken }).of, (error: unknown) => {
+      assert.ok(error instanceof ComposeError);
+      assert.match(error.message, /octo-org\/widgets.*"second".*approved\.match/u);
+      assert.ok(!error.message.includes("aaaa"), "no configured value is repeated");
+      return true;
+    });
+  });
+
+  it("carries the chain and waits exactly as long as the merge gate does", () => {
+    const quorum = { reviewers: ["one", "two"], mode: "quorum", quorum: 2 };
+    const s = setup(
+      {
+        one: { ...SERVICE, silence: "20m", max_summons_per_head: 2 },
+        two: { ...SERVICE, silence: "5m" },
+      },
+      { external_review: quorum },
+    );
+    const built = s.of();
+    assert.deepEqual(built?.chain, { mode: "quorum", quorum: 2, reviewers: ["one", "two"] });
+    assert.deepEqual(built.reviewers.ids(), ["one", "two"]);
+    assert.equal(built.waitMs, 40 * 60_000);
+    assert.equal(toMergeConfig(s.config, s.repo, new Date(at(0))).externalWaitMs, built.waitMs);
+  });
+
+  it("asks with the head in place of {head}, once", async () => {
+    const { context, calls } = recordingContext();
+    await reviewerOf(SERVICE).summon(context);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]?.value.startsWith(`@review-helper review ${HEAD}\n`), calls[0]?.value);
+    const plain = recordingContext();
+    await reviewerOf({ ...SERVICE, summon_marker: "none", summon_identity: "operator" }).summon(
+      plain.context,
+    );
+    assert.deepEqual(plain.calls, [
+      { kind: "comment", value: `@review-helper review ${HEAD}`, as: "operator" },
+    ]);
+  });
+
+  it("never asks a service that is given no request to post", async () => {
+    const { summon_comment: _none, ...silent } = SERVICE;
+    const reviewer = reviewerOf(silent);
+    assert.equal(reviewer.policy.autoReviewsOnPush, true);
+    const { context, calls } = recordingContext();
+    await reviewer.summon(context);
+    assert.deepEqual(calls, []);
+  });
+
+  it("counts a written approval only for the commit it names", () => {
+    const reviewer = reviewerOf(SERVICE);
+    const says = (body: string, login = HELPER) =>
+      verdict(reviewer, { comments: [comment(login, body, 5)] });
+    assert.equal(says(`No issues found in ${HEAD.slice(0, 10)}.`), "approved");
+    assert.equal(says(`No issues found in ${OLD}.`), "declined");
+    assert.equal(says("No issues found."), "declined", "it names no commit");
+    assert.equal(says("No issues found in run 1234567."), "declined", "a number is not the head");
+    assert.equal(says(`No issues found in ${HEAD}.`, "mallory"), "none", "another account");
+    assert.equal(says("Found 2 issues."), "changes");
+    assert.equal(says("Usage limit reached."), "declined");
+    const inReview = (commit: string) =>
+      verdict(reviewer, {
+        reviews: [review(HELPER, "commented", 5, { body: "No issues found.", commit })],
+      });
+    assert.equal(inReview(HEAD), "approved", "the code host says which commit was reviewed");
+    assert.equal(inReview(OLD), "declined");
+  });
+
+  it("a service without an approve_pattern raises findings and never approves", () => {
+    const { approve_pattern: _none, ...mute } = SERVICE;
+    const comments = [comment(HELPER, `No issues found in ${HEAD}.`, 5)];
+    assert.equal(verdict(reviewerOf(mute), { comments }), "declined");
+    assert.equal(
+      verdict(reviewerOf(mute), { comments: [comment(HELPER, "Found 1 issue.", 5)] }),
+      "changes",
+    );
+  });
+
+  it("reads native approvals of the listed account, whether it is a person or a bot", () => {
+    for (const [id, login] of [
+      ["101", "alice"],
+      ["9001", HELPER],
+    ] as const) {
+      const reviewer = reviewerOf({ type: "native-review", accounts: [{ id, login }] });
+      const by = (who: string, commit: string) =>
+        verdict(reviewer, { reviews: [review(who, "approved", 5, { commit })] });
+      assert.equal(by(login, HEAD), "approved");
+      assert.notEqual(by(login, OLD), "approved");
+      assert.notEqual(by("bob", HEAD), "approved");
+    }
+  });
+
+  it("reads a check from its one producer and never asks for it", async () => {
+    const reviewer = reviewerOf({ type: "status-check", check: "review", source: "app:77" });
+    const check = (sourceId: string) => ({
+      name: "review",
+      status: "completed" as const,
+      conclusion: "success" as const,
+      headSha: HEAD,
+      sourceId,
+    });
+    assert.equal(verdict(reviewer, { checks: [check("app:77")] }), "approved");
+    assert.notEqual(verdict(reviewer, { checks: [check("app:78")] }), "approved");
+    const { context, calls } = recordingContext();
+    await reviewer.summon(context);
+    assert.deepEqual(calls, []);
+  });
+});

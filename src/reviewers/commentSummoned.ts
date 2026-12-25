@@ -49,8 +49,9 @@ export interface CommentSummonedSpec {
   readonly actors: readonly ReviewerAccount[];
   readonly summon: {
     /**
-     * Posted as written, followed on its own line by one hidden marker that
-     * names the reviewer, the head commit and the attempt.
+     * Posted as written, with every `{head}` replaced by the head commit,
+     * followed on its own line by one hidden marker that names the reviewer,
+     * the head commit and the attempt.
      */
     readonly comment?: string;
     /**
@@ -436,15 +437,16 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     async summon(context) {
       assertSummonContext(context);
       if (!policy.autoReviewsOnPush) {
+        const request = comment?.replaceAll("{head}", context.head);
         if (requestReview.length > 0) await context.requestReview(requestReview);
-        if (comment !== undefined && markerFree) {
-          await summonWithoutMarker(context, comment, policy.summonIdentity);
-        } else if (comment !== undefined) {
+        if (request !== undefined && markerFree) {
+          await summonWithoutMarker(context, request, policy.summonIdentity);
+        } else if (request !== undefined) {
           const ns = context.markerNamespace;
           const posted = await context.listOwnComments();
           if (!hasSummonMarker(posted, ns, id, context.head, context.attempt)) {
             const marker = summonMarker(ns, id, context.head, context.attempt);
-            await context.postComment(`${comment}\n\n${marker}`, { as: policy.summonIdentity });
+            await context.postComment(`${request}\n\n${marker}`, { as: policy.summonIdentity });
           }
         }
       }

@@ -1,5 +1,4 @@
 import { configFor } from "../../config/resolve.js";
-import { reviewStagesOf } from "../../config/reviewStages.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import type { Clock } from "../../core/types.js";
@@ -16,6 +15,7 @@ import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { toTrustPolicy } from "./access.js";
+import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
 import { requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
@@ -115,12 +115,14 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  *   that is not composed (a policy plugin, a required rule, a risky-change
  *   approval) blocks with a notice that names the setting.
  * - No scanner is composed yet, so both scans are unreadable, never clean.
- * - A configured reviewer chain throws: null would mean "none is configured".
+ * - The external reviewers are built here, so a definition that cannot work
+ *   stops the start ({@link composeExternalReviewers}).
  * - A budget stops a merge only when it is exhausted and its policy ends in
  *   `stop`; one that pauses agents holds back agents only.
  */
 export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const { config, forges, db, clock } = input;
+  const externalReviewOf = composeExternalReviewers(config);
   const listed = (repo: RepoRef): RepoConfig => {
     const found = configFor(config, repo.slug);
     if (found?.forge !== repo.forgeId) throw new GatePartUnavailableError("an unlisted repository");
@@ -155,12 +157,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
 
   return {
     facts,
-    externalReview: (ref) => {
-      const repo = listed(ref);
-      if (reviewStagesOf(repo).external === "off") return null;
-      if (repo.external_review.reviewers.length === 0) return null;
-      throw new GatePartUnavailableError("external reviewers");
-    },
+    externalReview: (ref) => externalReviewOf(listed(ref)),
     gateFor: (ref) => {
       const repo = listed(ref);
       const merge = toMergeConfig(config, repo, clock.now());
