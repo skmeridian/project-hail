@@ -10,6 +10,7 @@ import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
 import type { NoncedRunRequest } from "../../../src/pipeline/handlers/ports.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
 import { THREAD, answer, fails, fakeRunner, followUpKinds, notices, world } from "./support.js";
@@ -112,6 +113,25 @@ test("a fix is committed, scanned and pushed by the host, then the thread goes b
   const [summary] = w.posted();
   assert.match(summary ?? "", /Fix pushed as/u);
   assert.match(summary ?? "", /F1: claimed fixed, verified/u);
+  // What the governor compares with a later review: fingerprints under the reviewed head, no prose.
+  const claims = await w.effects.get(THREAD, "fix-claims", before);
+  const { title, file, line } = F1;
+  assert.deepEqual(claims?.detail, {
+    claims: [
+      {
+        fingerprint: fingerprintFinding(
+          {
+            title,
+            ...(file === undefined ? {} : { file }),
+            ...(line === undefined ? {} : { line }),
+          },
+          "internal",
+        ),
+        claimed: "fixed",
+        judged: "verified",
+      },
+    ],
+  });
 });
 
 test("the fixer is handed the findings and the starting commit, as data and host values", async () => {
@@ -852,6 +872,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   );
   const rows = w.effects.all();
   assert.deepEqual(rows.map((row) => row.kind).sort(), [
+    "fix-claims",
     "fix-post",
     "fix-push",
     "fix-shadowed",

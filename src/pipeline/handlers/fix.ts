@@ -43,6 +43,13 @@ import { stepJob } from "./stages.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
+/**
+ * What the fixer claimed about each finding of a head, keyed by the head it
+ * was given: `{ claims: [{ fingerprint, claimed, judged }] }`, host-computed
+ * values only. The loop governor reads it to see a finding return after a
+ * claimed fix. The first finished round of a head is the one recorded.
+ */
+export const FIX_CLAIMS_EFFECT = "fix-claims";
 /** The record that shadow mode finished the fix round of a head, keyed by that head. */
 export const FIX_SHADOWED_EFFECT = "fix-shadowed";
 
@@ -289,6 +296,13 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
+    const claims = findings.flatMap(({ id, fingerprint }) => {
+      const claim = judged.find((item) => item.finding === id);
+      return claim === undefined
+        ? []
+        : [{ fingerprint: { ...fingerprint }, claimed: claim.claimed, judged: claim.judgement }];
+    });
+    await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
