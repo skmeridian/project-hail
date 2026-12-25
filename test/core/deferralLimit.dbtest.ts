@@ -89,6 +89,39 @@ describe("a job that is deferred again and again", () => {
     ]);
   });
 
+  it("does not start again with a new job for the same step at the same commit", async () => {
+    const first = await runUntilStopped(3, "a1b2c3d");
+    assert.deepEqual(first.results, ["requeued", "requeued", "requeued", "retry", "failed"]);
+    const second = await runUntilStopped(3, "a1b2c3d");
+    assert.deepEqual(second.results, ["retry", "failed"], "nothing more is deferred for free");
+    const moved = await runUntilStopped(3, "b2c3d4e");
+    assert.deepEqual(moved.results.slice(0, 3), ["requeued", "requeued", "requeued"]);
+  });
+
+  it("counts again when a merge gives the waiting job another commit, and only then", async () => {
+    const fence = unfenced("a test without an owner");
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice, maxRequeues: 1 });
+    const enqueue = (headSha: string) =>
+      store.enqueue({
+        ...{ kind: KIND, threadKey: KEY, dedupeKey: `${KEY}:review` },
+        payload: { headSha },
+      });
+    const deferred = async () => {
+      const claimed = await store.claim({ workerId: "w" });
+      assert.ok(claimed);
+      return store.requeueBounded(claimed.lease, { availableAt: new Date(0), reason: "paused" });
+    };
+    const due = () => testDb.db.query("UPDATE job SET available_at = now()");
+    await enqueue("a1b2c3d");
+    assert.equal(await deferred(), "requeued");
+    await enqueue("b2c3d4e");
+    await due();
+    assert.equal(await deferred(), "requeued", "the new commit has a count of its own");
+    await enqueue("b2c3d4e");
+    await due();
+    assert.equal(await deferred(), "exhausted");
+  });
+
   it("is not stopped by the queue before the retry policy decides", async () => {
     // More than the bound the queue once had of its own.
     const { results } = await runUntilStopped(60, "a1b2c3d");
