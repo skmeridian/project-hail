@@ -174,11 +174,18 @@ describe("usage of a renamed repository", () => {
     assert.equal(refused.ok, false, "the check sees the earlier spend");
   });
 
-  it("gives the old key to another repository's pull request once that is seen", async () => {
+  it("means another repository's pull request by the old key once that is seen", async () => {
     await see(OLD, 7);
     await see(NEW, 7);
     await see(OLD, 7, "repo-99");
-    const names = await ledger().currentNames(`${OLD}#7`, OLD);
-    assert.deepEqual([names.threadKey, names.repo], [`${OLD}#7`, OLD]);
+    // Two threads match now, and the exact key wins whichever changed last.
+    for (const latest of [OLD, NEW]) {
+      await testDb.db.query(
+        `UPDATE thread SET updated_at = (SELECT max(updated_at) FROM thread) + interval '1 day' WHERE repo = $1`,
+        [latest],
+      );
+      const names = await ledger().currentNames(`${OLD}#7`, OLD);
+      assert.deepEqual([names.threadKey, names.repo], [`${OLD}#7`, OLD], latest);
+    }
   });
 });
