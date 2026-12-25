@@ -1,0 +1,9 @@
+{
+  "item": "`hail gc`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/gc.dbtest.ts", "test/core/janitorRun.test.ts"],
+  "limits": "One pass per call; nothing starts it by itself. The git object cache is removed only under the lock its users take. Tested on Linux with a real Postgres, a real child process and temporary directories, never on a host in use.",
+  "covers": ["command:gc"]
+}

@@ -34,6 +34,7 @@ import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
 import { claimRoots } from "./cleanup.js";
+import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
@@ -44,7 +45,7 @@ import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
-import { assertRootIsolation } from "./startChecks.js";
+import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { warnLeftBehind } from "./queueLeftBehind.js";
@@ -164,6 +165,7 @@ export async function composeWorker(
     );
   }
   await assertRootIsolation(config, options);
+  warnUncheckedFixes(config, options);
 
   const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
@@ -360,7 +362,9 @@ export async function composeWorker(
           // The first request lets in-flight jobs finish; a second one interrupts them.
           worker.stop(stops > 1 ? { abortInFlight: true } : {});
         });
-        return { ...(await worker.done), failed };
+        const endDueWork = workerDueWork({ config, clock, log, db, forges, mode: options.mode });
+        const summary = await worker.done.finally(() => endDueWork(stops > 0));
+        return { ...summary, failed };
       } finally {
         removeStop?.();
         // No renewal may land after the release: stop the timer, then wait out one in flight.

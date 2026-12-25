@@ -1,0 +1,12 @@
+{
+  "item": "Resource ledger",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/core/resources.dbtest.ts",
+    "test/core/resourceTracking.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": ""
+}

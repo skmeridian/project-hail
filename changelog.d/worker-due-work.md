@@ -1,0 +1,1 @@
+Added: a running `hail worker` does the scheduled work by itself when it is due: polling every `polling.interval`, database retention and the look for missed closings every hour. Once and drain workers do it after their last job. The database decides which worker does it, so no extra timer is needed and nothing is done twice.
