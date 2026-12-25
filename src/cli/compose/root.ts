@@ -40,8 +40,8 @@ import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { assertRootIsolation } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
+import { composeGateStep } from "./gateStep.js";
 import { unavailableGovernor } from "./unavailableGovernor.js";
-import { unavailableMergeStep } from "./unavailableMergeStep.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -222,7 +222,7 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? unavailableGovernor,
     agentStep,
-    mergeStep: unavailableMergeStep(),
+    mergeStep: composeGateStep({ config, forges, db, clock }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);

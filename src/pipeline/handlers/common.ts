@@ -1,7 +1,8 @@
+import type { Account } from "../../authz/types.js";
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
-import type { CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
+import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import type { NoticeKind } from "../types.js";
 
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "./deps.js";
@@ -165,4 +166,13 @@ export const TERMINAL_NOTICE_EFFECT = "notice.terminal";
 export async function otherLiveJobs(deps: HandlerDeps, self: Job): Promise<Job[]> {
   const jobs = await deps.jobs.list({ threadKey: self.threadKey, states: ["queued", "claimed"] });
   return jobs.filter((job) => job.id !== self.id);
+}
+
+/** A forge actor as the authorization module names it. An actor without an id gets the empty one, which matches nothing. */
+export function accountOf(actor: Actor): Account {
+  return {
+    id: actor.id ?? "",
+    login: actor.login,
+    ...(actor.isBot === undefined ? {} : { isBot: actor.isBot }),
+  };
 }
