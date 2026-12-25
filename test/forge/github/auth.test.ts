@@ -179,16 +179,32 @@ describe("GitHubAppTokens", () => {
       {
         method: "POST",
         path: "/app/installations/4242/access_tokens",
-        body: { repositories: ["widgets"], permissions: GITHUB_TOKEN_PERMISSIONS.write },
+        body: { repositories: ["widgets"], permissions: GITHUB_TOKEN_PERMISSIONS.read },
       },
     ]);
+  });
+
+  it("hands out a read-only token by default and a writing one only when asked", async () => {
+    const clock = new SteppingClock(start);
+    const stub = appStub(clock);
+    const tokens = new GitHubAppTokens({ app: stub.app, clock });
+    await tokens.token({ repo });
+    await tokens.forUse("write").token({ repo });
+    const asked = stub.requests
+      .filter((request) => request.method === "POST")
+      .map((request) => (request.body as { permissions: unknown }).permissions);
+    assert.deepEqual(asked, [GITHUB_TOKEN_PERMISSIONS.read, GITHUB_TOKEN_PERMISSIONS.write]);
+    assert.equal(
+      Object.values(GITHUB_TOKEN_PERMISSIONS.read).every((level) => level === "read"),
+      true,
+    );
   });
 
   it("creates an installation-wide token only when configured to", async () => {
     const clock = new SteppingClock(start);
     const stub = appStub(clock);
     await new GitHubAppTokens({ app: stub.app, clock, scope: "installation" }).token({ repo });
-    assert.deepEqual(stub.requests[1]?.body, { permissions: GITHUB_TOKEN_PERMISSIONS.write });
+    assert.deepEqual(stub.requests[1]?.body, { permissions: GITHUB_TOKEN_PERMISSIONS.read });
   });
 
   it("reuses a token until the expiry margin, then replaces it without a new lookup", async () => {
@@ -422,7 +438,7 @@ describe("createGitHubAppTokens", () => {
     assert.equal(create?.url, "https://api.github.com/app/installations/77/access_tokens");
     assert.deepEqual(JSON.parse(create?.body ?? "null"), {
       repositories: ["widgets"],
-      permissions: GITHUB_TOKEN_PERMISSIONS.write,
+      permissions: GITHUB_TOKEN_PERMISSIONS.read,
     });
     for (const sent of [lookup, create]) {
       assert.equal(sent?.headers["accept"], "application/vnd.github+json");
