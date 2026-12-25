@@ -215,6 +215,10 @@ defaults:
       rotate_every_rounds: 2
 
   review:
+    # Each review stage is required, advisory or off. These are the defaults
+    # for a repository with an external reviewer chain.
+    internal: required
+    external: required
     max_rounds: 6
     # Documentation-only changes pass by rule; no model is called.
     skip_paths: ["docs/**", "*.md"]
@@ -257,6 +261,8 @@ defaults:
     # The forge's merge queue is not used here; `queue` would turn it on.
     mode: direct
     allow_emulated_head_guard: false
+    # Needed only to merge with both review stages off.
+    allow_unreviewed: false
     title_template: "{title} (#{number})"
     delete_branch: true
     timezone: Europe/Amsterdam
@@ -293,6 +299,7 @@ repos:
     forge: internal
     mode: shadow
     consent: { mode: reviewer }
+    review: { external: "off" }
     external_review: { reviewers: [] }
     roles:
       review: { agents: [local] }
