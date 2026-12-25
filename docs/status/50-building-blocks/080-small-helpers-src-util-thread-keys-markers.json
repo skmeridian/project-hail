@@ -1,0 +1,12 @@
+{
+  "item": "Small helpers (`src/util`): thread keys, markers, quoting, redaction, durations, confined removal",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/util/threadKey.test.ts",
+    "test/util/fsRemoveSwap.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Two removal-race tests run on Linux only."
+}

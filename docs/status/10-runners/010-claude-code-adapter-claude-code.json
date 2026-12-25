@@ -1,0 +1,14 @@
+{
+  "item": "`claude-code` adapter (Claude Code)",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/runners.md",
+    "test/runners/adapters/bundled.test.ts",
+    "test/runners/adapters/streams.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "Flags were read from the installed CLI's `--help` (version 2.1.358); no session was started. The event shapes are assumed. The `workspace-write` profile is declared prompt-only because the permission-rule semantics are unverified.",
+  "covers": ["adapter:claude-code"]
+}

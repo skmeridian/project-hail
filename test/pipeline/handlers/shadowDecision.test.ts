@@ -199,12 +199,13 @@ describe("a stop before the gate", () => {
     }
   });
 
-  it("no notice is posted anywhere but in the handler that records it", () => {
+  it("no notice of a stop is posted anywhere but in the handler that records it", () => {
     const dir = new URL("../../../src/pipeline/handlers/", import.meta.url);
     const callers = readdirSync(dir).filter((file) =>
       /(?<!function )\bpostNotice\(/u.test(readFileSync(new URL(file, dir), "utf8")),
     );
-    assert.deepEqual(callers, ["notice.ts"]);
+    // The recovery of a lost answer tells about it and the pull request goes on: that is no stop.
+    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts"]);
   });
 
   it("keeps the row of the gate, which knows every reason", async () => {

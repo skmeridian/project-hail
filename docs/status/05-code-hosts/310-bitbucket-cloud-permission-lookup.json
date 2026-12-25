@@ -1,0 +1,8 @@
+{
+  "item": "Bitbucket Cloud: permission lookup",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/bitbucket.md", "test/forge/bitbucket/trustFields.test.ts"],
+  "limits": "Needs a credential with administrator permission on the repository. Group membership cannot be read, so the team source grants nothing."
+}

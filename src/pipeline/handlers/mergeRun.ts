@@ -1,3 +1,4 @@
+import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
 import type { HandlerContext, JsonObject, NewJob } from "../../core/types.js";
 import type { MergeMode } from "../merge/types.js";
 import { buildNotice } from "../notices.js";
@@ -15,6 +16,9 @@ import type { StageOutcome } from "./stageKit.js";
 export const RECHECK_MS = 60_000;
 /** How soon a merge-queue entry is looked at again. */
 export const QUEUE_POLL_MS = 5 * 60_000;
+
+/** What is known of a merge job before any fact is read. */
+export type MergeJob = Pick<MergeRun, "deps" | "ctx" | "scope" | "threadKey" | "head">;
 
 /** One run of the merge executor: the job, the repository's gate, and the head the gate passed. */
 export interface MergeRun {
@@ -53,10 +57,25 @@ export function storeMergeState(
 }
 
 /** The same merge job again, after `ms`. */
-export function later(run: MergeRun, ms: number): NewJob {
+export function later(run: MergeJob, ms: number): NewJob {
   return {
     ...executeJob(run.threadKey, run.head),
     availableAt: new Date(run.deps.clock.now().getTime() + ms),
+  };
+}
+
+/** The job that looks after `ms` at Hail's merge-queue entry of `head`. The kill switch wakes it. */
+export function followQueue(
+  deps: Pick<GateDeps, "clock">,
+  threadKey: string,
+  head: string,
+  ms: number,
+): NewJob {
+  const job = executeJob(threadKey, head);
+  return {
+    ...job,
+    payload: { ...job.payload, waitsFor: FOLLOWS_QUEUE },
+    availableAt: new Date(deps.clock.now().getTime() + ms),
   };
 }
 
@@ -103,7 +122,7 @@ export function tell(
 }
 
 /** Hands `head` back to the gate, which decides again on fresh facts. */
-export function replan(run: MergeRun, head: string, reason: string, afterMs = 0): StageOutcome {
+export function replan(run: MergeJob, head: string, reason: string, afterMs = 0): StageOutcome {
   const job = stepJob("run.merge", run.threadKey, head);
   const at = new Date(run.deps.clock.now().getTime() + afterMs);
   const next = afterMs > 0 ? { ...job, availableAt: at } : job;

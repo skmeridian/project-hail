@@ -278,15 +278,20 @@ describe("the gate at a commit that was not pushed", () => {
   });
 
   it("a refusal that rests on a rule and not on the commit is never shown as an open condition", async () => {
-    const s = await scene((h) => {
-      h.world.checks = "missing";
-      h.world.checksReason = "required-unbound";
-    });
-    await s.run();
-    const row = await s.row();
-    assert.equal(row?.outcome, "would-not-merge");
-    assert.deepEqual(row.because, [{ condition: "checks-green", reason: "required-unbound" }]);
-    assert.ok(!row.onlyIf.some(({ condition }) => condition === "checks-green"));
+    // The configuration names no producer; the bot account may bypass rules Hail cannot read.
+    for (const reason of ["required-unbound", "required-unread"]) {
+      const s = await scene((h) => {
+        h.world.checks = "missing";
+        h.world.checksReason = reason;
+      });
+      await s.run();
+      const row = await s.row();
+      assert.equal(row?.outcome, "would-not-merge", reason);
+      assert.deepEqual(row.because, [{ condition: "checks-green", reason }]);
+      assert.ok(!row.onlyIf.some(({ condition }) => condition === "checks-green"), reason);
+      assert.equal(row.notice?.reason, reason);
+      assert.deepEqual(s.h.host.writes(), []);
+    }
   });
 
   it("no universal condition whose fact is missing can pass or refuse in silence", () => {

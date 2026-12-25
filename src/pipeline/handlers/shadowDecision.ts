@@ -162,7 +162,7 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "config-invalid": "would-not-merge",
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
-  ...{ "budget-warning": null, merged: null, resumed: null },
+  ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
 };
 
 /** Stops that only shadow mode knows. A live run would have pushed the commit and gone on. */

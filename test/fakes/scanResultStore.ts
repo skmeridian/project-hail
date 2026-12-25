@@ -33,6 +33,27 @@ export class MemoryScanResultStore implements ScanResultStore {
     return same ? row : undefined;
   }
 
+  cleanAtOtherBase(subject: ScanSubject, maxAgeMs?: number): Promise<string | null> {
+    const row = this.rows.get(rowKey(subject));
+    const young =
+      row !== undefined &&
+      (maxAgeMs === undefined || this.clock.now().getTime() - row.scannedAt < maxAgeMs);
+    const other =
+      young &&
+      row.outcome === "clean" &&
+      row.head === subject.head &&
+      row.configHash === subject.configHash &&
+      row.base !== subject.base;
+    return Promise.resolve(other ? row.base : null);
+  }
+
+  moveToBase(_threadKey: string, subject: ScanSubject, from: string): Promise<boolean> {
+    const row = this.exact({ ...subject, base: from });
+    if (row?.outcome !== "clean") return Promise.resolve(false);
+    this.rows.set(rowKey(subject), { ...row, base: subject.base });
+    return Promise.resolve(true);
+  }
+
   save(
     _threadKey: string,
     subject: ScanSubject,

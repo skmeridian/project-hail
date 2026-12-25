@@ -1,0 +1,1 @@
+Added: attempts at a merge conflict are deleted by the database retention once their pull request has been closed for as long as effect rows are kept (default 180 days). They are never deleted while the pull request is open, because that would start its count again. A thread now records since when its pull request has been closed.

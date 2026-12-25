@@ -3,9 +3,16 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import type { SqlParam } from "../../../src/core/db.js";
 import { PgEffectLedger } from "../../../src/core/effects.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
+import {
+  DEFAULT_RETENTION_DAYS,
+  retentionRules,
+  runRetention,
+} from "../../../src/core/retention.js";
 import { rekeyState } from "../../../src/core/stateRows.js";
+import { PgThreadStore } from "../../../src/core/threads.js";
 import { TransientError } from "../../../src/core/types.js";
 import { PgWorkLog } from "../../../src/core/workLog.js";
 import type { ConflictTry } from "../../../src/pipeline/handlers/deps.js";
@@ -224,5 +231,37 @@ describe("conflict resolutions per file", () => {
     await testDb.db.transaction((tx) => rekeyState(tx, KEY, moved));
     assert.equal((await live.conflicts.list(moved)).length, 1);
     assert.equal((await live.conflicts.list(KEY)).length, 0);
+  });
+
+  it("are deleted only when the pull request has been closed long enough", async () => {
+    const { db } = testDb;
+    const threads = new PgThreadStore(db, { fence: unfenced("this test has no ownership lease") });
+    const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter((r) => r.table === "conflict_try");
+    const queryable = {
+      query: (sql: string, values?: unknown[]) => db.query(sql, values as SqlParam[]),
+    };
+    const inDays = (days: number) => new Date(Date.now() + days * 86_400_000);
+    const left = async (days: number): Promise<number> => {
+      const [result] = await runRetention(queryable, rules, { now: () => inDays(days) });
+      assert.equal(result?.status, "done");
+      return (await worker().conflicts.list(KEY)).length;
+    };
+    await db.query("TRUNCATE thread CASCADE");
+    const w = await optedIn();
+    await w.attempt(1, "a.ts");
+    assert.equal(await left(1000), 1, "no thread: nobody has seen it closed");
+    await threads.ensure(KEY, "octo-org/widgets", 7);
+    assert.equal(await left(1000), 1, "open, whatever the age");
+    await threads.setClosed(KEY, true);
+    await threads.setClosed(KEY, false);
+    assert.equal(await left(1000), 1, "open again");
+    await threads.setClosed(KEY, true);
+    assert.equal(await left(179), 1, "not long enough");
+    await db.query("UPDATE thread SET closed_at = now() - interval '10 days'");
+    await threads.setClosed(KEY, true);
+    assert.equal(await left(175), 1, "the attempt itself is too young");
+    await db.query("UPDATE conflict_try SET started_at = now() - interval '900 days'");
+    assert.equal(await left(169), 1, "closed too recently, however old the attempt");
+    assert.equal(await left(171), 0, "the first time it was seen closed counts");
   });
 });
