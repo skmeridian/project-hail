@@ -970,6 +970,19 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
   });
 });
 
+test("shadow mode: after the round the router plans nothing for the next event", async () => {
+  const w = await ready();
+  w.harness.mode = "shadow";
+  // The first event opens the thread at this head, as it would have before the review.
+  await w.harness.run(w.harness.jobFor("pr.opened", w.pr));
+  await w.harness.store.supersedeQueued(THREAD, "test");
+  w.agents.script(fixed());
+  assert.equal((await run(w)).reason, "fix-shadowed");
+  const next = await w.harness.run(w.harness.jobFor("pr.edited", w.pr));
+  assert.equal(next.result, "done");
+  assert.deepEqual(next.queued, []);
+});
+
 test("shadow mode: a head another notice already stands at still runs its fix once", async () => {
   const w = await ready();
   const head = w.head();
