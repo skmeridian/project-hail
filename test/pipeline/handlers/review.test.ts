@@ -669,3 +669,14 @@ test("writes off: no model call and nothing posted", async () => {
   assert.equal(w.agents.calls.length, 0);
   assert.deepEqual(w.posted(), []);
 });
+
+test("a review that is switched on without an agent says so once and runs nothing", async () => {
+  const w = world();
+  const { settings } = w.agent;
+  assert.ok(settings);
+  w.agent.settings = { ...settings, review: null };
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "review-not-configured");
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0);
+});
