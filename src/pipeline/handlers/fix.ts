@@ -199,9 +199,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const diff = await host.prs.diff(pr);
     const fixRuns = await deps.steps.byHead(threadKey, ROUND_STEPS.fix);
     const governed = await governRound(deps, { threadKey, headSha, step: "fix" }, log);
-    if (governed !== null) {
+    if (governed.stopped !== null) {
       skipped("loop-governor");
-      return governed;
+      return governed.stopped;
     }
     if ((await deps.steps.read({ threadKey, headSha, step: FIX_STEP })) > settings.maxAutoRetries) {
       skipped("retry-brake");
@@ -226,6 +226,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       instructions,
       settings: fix.fix,
       nonce,
+      lineAllowance: governed.lineAllowance,
     });
     const turn: TurnInput = {
       jobId: job.id,
@@ -264,6 +265,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings },
       specLines: instructions.specLines,
       threadIds: threads.map((thread) => thread.id),
+      lineAllowance: governed.lineAllowance,
     };
     const keep = { work: true };
     let ended: OutcomeWithFollowUps | Pushed;

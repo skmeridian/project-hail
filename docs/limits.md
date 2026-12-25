@@ -74,7 +74,7 @@ What was left out is reported beside the counted figures.
 
 A fix that a size limit stops after its run has used its tokens for nothing. So before a fix starts, Hail checks that it could change at least one more line under `pr.max_changed_lines`, and under `fix.max_growth` where the growth is known. If not, the loop stops or parks at that limit without starting the fixer, although the change itself is still within the limit. A review of the same change still runs.
 
-When there is room, the governor also says how many lines the fix may change: the smallest of `fix.max_changed_lines_per_round` and the room under those limits. A limit set to `warn` leaves room up to its ceiling.
+When there is room, the governor also says how many lines the fix may change: the smallest of `fix.max_changed_lines_per_round` and the room under those limits. A limit set to `warn` leaves room up to its ceiling. The fixer is told this number in its brief (`maxChangedLines`). The push does not refuse a larger fix by this number yet; the push policy has a size cap of its own.
 
 > The fixer is not told this number yet, and nothing compares its result with it before the push.
 
