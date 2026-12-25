@@ -97,6 +97,26 @@ describe("hail kill-switch against Postgres", () => {
     ]);
   });
 
+  it("on makes the look at Hail's entries in a merge queue due now, and no other job", async () => {
+    const { db } = scratch;
+    for (const [pr, waitsFor] of [
+      [1, "merge-queue"],
+      [2, "merge-freeze"],
+    ] as const) {
+      const payload = JSON.stringify({ headSha: "c1", execute: true, waitsFor });
+      await db.query(
+        `INSERT INTO job (kind, dedupe_key, thread_key, payload, available_at)
+         VALUES ('run.merge', $1, $1, $2::jsonb, '2099-01-01')`,
+        [`octo-org/widgets#${String(pr)}`, payload],
+      );
+    }
+    assert.equal((await hail(["on"])).code, EXIT_OK);
+    const due = await db.query<{ thread_key: string }>(
+      "SELECT thread_key FROM job WHERE state = 'queued' AND available_at <= now()",
+    );
+    assert.deepEqual(due.rows, [{ thread_key: "octo-org/widgets#1" }]);
+  });
+
   it("two operators at once leave one change and one audit row", async () => {
     await Promise.all([hail(["on"]), hail(["on"]), hail(["on"])]);
     assert.equal((await changes()).length, 1);

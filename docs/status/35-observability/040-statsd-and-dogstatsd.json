@@ -1,0 +1,9 @@
+{
+  "item": "StatsD and DogStatsD",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/observability.md", "test/observability/statsd.test.ts"],
+  "limits": "The UDP sender is tested against the loopback interface. Never received by a real StatsD or Datadog agent.",
+  "covers": ["observability:statsd.ts", "observability:node.ts"]
+}

@@ -8,32 +8,30 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { buildNotice, fixRejectedNotice } from "../notices.js";
-import { dispositionCoverage } from "../protocol/coverage.js";
-import { parseResult } from "../protocol/parse.js";
-import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ClaimJudgement, ParsedResult } from "../types.js";
-import { openTicket, runTurn } from "./agentTurn.js";
-import type { TurnInput } from "./agentTurn.js";
+import { openTicket } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import { answerFixCommand } from "./fixAnswer.js";
-import type { FixCheckout } from "./fixPorts.js";
-import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
+import { checkOutputRoom } from "./fixPrompt.js";
+import type { FixPromptInput } from "./fixPrompt.js";
+import { FIX_STEP } from "./fixPush.js";
+import type { FixScene } from "./fixPush.js";
+import { answeredAt } from "./fixClaims.js";
+import { fixTurn, runFixRound } from "./fixRound.js";
 import { finishLostRound } from "./fixRecovery.js";
-import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
-import type { FixScene, Pushed } from "./fixPush.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
-import { EXTERNAL_DECLINED_EFFECT, readFixWork } from "./fixWork.js";
+import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
-import { repairPrompt } from "./reviewPrompt.js";
+import type { Scene } from "./reviewPost.js";
+import { unpushedCommitOf } from "./reviewSubject.js";
 import {
   enterStep,
   governRound,
@@ -47,21 +45,13 @@ import {
   withoutConsent,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { runShadowFix } from "./shadowFix.js";
+import { endShadowRound, resumeShadowedFix } from "./shadowLoop.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
-/**
- * What the fixer claimed about each finding of a head, keyed by the head it
- * was given: `{ claims: [{ fingerprint, claimed, judged }] }`, host-computed
- * values only. The loop governor reads it to see a finding return after a
- * claimed fix. The first finished round of a head is the one recorded.
- */
-export const FIX_CLAIMS_EFFECT = "fix-claims";
 /** The record that a fix job from the gate found nothing to do at a head, keyed by that head. */
 const NO_WORK_EFFECT = "fix-no-work";
-/** The record that shadow mode finished the fix round of a head, keyed by that head. */
-export const FIX_SHADOWED_EFFECT = "fix-shadowed";
-
 /**
  * Builds the handler for `run.fixer`.
  *
@@ -101,9 +91,14 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   only the retry brake (`FIX_STEP`).
  * - A repository that changes hands during the job stops it before the next
  *   write, and the job comes back later (paused), without a verdict or a notice.
+ * - When a configured check fails on the fixer's commits, nothing is pushed
+ *   and the fixer corrects them in the same checkout. That is a round like
+ *   any other: it is counted, and the governor is asked before it.
  * - Shadow mode counts and records what live does. The head never moves
  *   there, so the round ends in a recorded terminal state at that head and
  *   the next event plans nothing.
+ * - A job that names a commit of shadow mode answers the review of that
+ *   commit (`runShadowFix`) and touches nothing at the pull request's head.
  * - Work is preserved when a run ends without a push, except work the host
  *   refused for a secret or found in a tampered workspace.
  * - Every stop returns exactly one notice job.
@@ -121,6 +116,10 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (pull?.state !== "open") {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
     }
+    const scoped: Scene = { ctx, scope, threadKey, settings };
+    const unpushed = unpushedCommitOf(scoped, pull);
+    if (typeof unpushed === "object" && unpushed !== null) return unpushed;
+    if (unpushed !== null) return runShadowFix(deps, scoped, entry, pull, unpushed, fix);
     const headSha = pull.headSha;
     const at = { threadKey, head: headSha };
     const skipped = (reason: string): void => {
@@ -162,14 +161,12 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: headSha, head: headSha };
     if (shadow) {
       // Both records: a trusted retry clears the terminal one, and then the head may run again.
-      const ran = await isDone(kit, scope, { ...terminal, kind: FIX_SHADOWED_EFFECT });
-      if (ran && (await isDone(kit, scope, terminal))) {
-        skipped("already-shadowed");
-        return {
-          kind: "ignored",
-          reason: "already-shadowed",
-          summary: "shadow mode already ran the fix of this head",
-        };
+      if (await isDone(kit, scope, terminal)) {
+        const resumed = await resumeShadowedFix(deps, scoped, pull, headSha);
+        if (resumed !== null) {
+          skipped("already-shadowed");
+          return resumed;
+        }
       }
     }
     const declinedRow = (id: string) => ({
@@ -180,7 +177,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ scope, pull, history, shadow },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
-      answeredBefore: await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }),
+      answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
       failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });
@@ -258,12 +255,16 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         const summary = "advisory findings, and this repository has no fixer";
         return { kind: "ignored", reason: "no-fixer", summary, followUps: [onward] };
       }
+      const objectors =
+        settings.stages.external === "required" ? objectorsAt(history, headSha) : [];
+      const from =
+        objectors.length === 0 ? "" : ` Changes were asked for by: ${objectors.join(", ")}.`;
       const notice = buildNotice({
         kind: "gate-blocked",
         ...at,
         reason: "no-fixer",
         what: "The findings at this commit are waiting for a person.",
-        why: `${String(work.blockingIds.length)} blocking finding(s) are open, and this repository has no fixer.`,
+        why: `${String(work.blockingIds.length)} blocking finding(s) are open, and this repository has no fixer.${from}`,
         actions: ["Answer the findings and push a new commit."],
       });
       return stopWith(notice, "this repository has no fixer; a person answers the findings");
@@ -322,7 +323,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       signal: ctx.signal,
       maxBytes: Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars)),
     });
-    const prompt = renderFixPrompt({
+    const promptInput: FixPromptInput = {
       checkOutput,
       pull,
       headSha,
@@ -334,125 +335,33 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       settings: fix.fix,
       nonce,
       lineAllowance: governed.lineAllowance,
-    });
-    const turn: TurnInput = {
-      jobId: job.id,
-      threadKey,
-      repo: pr.repo.slug,
-      role: fix.fix.assignment.role,
-      profile: "workspace-write",
-      settings: fix.fix,
-      round: Object.values(fixRuns).reduce((sum, runs) => sum + runs, 1),
-      repoConfigTrusted: consent.authorTrusted,
-      now: clock.now(),
-      log,
     };
+    const turn = fixTurn(scoped, fix, fixRuns, consent.authorTrusted);
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
       skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
       return refusalStop(ticket, at);
     }
-    let checkout: FixCheckout;
-    try {
-      checkout = await deps.fixCheckouts.acquire({
-        pull,
-        headSha,
-        threadKey,
-        jobId: job.id,
-        profile: "workspace-write",
-        signal: ctx.signal,
-        onActivity: () => {
-          ctx.activity();
-        },
-      });
-    } catch (error) {
-      await deps.budget.release(ticket.reservationId);
-      await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
-      throw error;
-    }
-
     const scene: FixScene = {
-      ...{ ctx, scope, threadKey, settings, fix, pull, findings },
+      ...{ ctx, scope, threadKey, settings, fix, pull, findings, startSha: headSha },
       specLines: instructions.specLines,
       internalIds: work.internalIds,
       threadIds: readable.map((thread) => thread.id),
       lineAllowance: governed.lineAllowance,
     };
-    const keep = { work: true };
-    let ended: OutcomeWithFollowUps | Pushed;
-    try {
-      await ctx.heartbeat();
-      const run = {
-        prompt: prompt.text,
-        nonce,
-        cwd: checkout.cwd,
-        scratchDir: checkout.scratchDir,
-        headSha,
-        signal: ctx.signal,
-        onActivity: () => ctx.activity(),
-      };
-      const first = await runTurn(deps, turn, run, ticket);
-      if (first.kind !== "ran") return refusalStop(first, at);
-      const unfinished: ParsedResult<CheckedFixResult> = {
-        ok: false,
-        why: "missing",
-        detail: "the run did not reach a final answer",
-      };
-      let answer = first.result;
-      const authors = [...first.started];
-      let parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
-      if (!parsed.ok && answer.ok) {
-        log.event("fix.repair", { why: parsed.why });
-        const repair = await runTurn(deps, turn, {
-          ...run,
-          prompt: repairPrompt(parsed, nonce, answer.finalMessage),
-        });
-        if (repair.kind === "ran") {
-          answer = repair.result;
-          authors.push(...repair.started);
-          parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
-        }
-      }
-      if (first.result.ok) {
-        // Before anything is judged: an answer that is refused later has cost its tokens all the same.
-        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
-      }
-      ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
-    } finally {
-      if (keep.work) {
-        try {
-          const saved = await checkout.preserve("no-push");
-          if (saved.kind !== "nothing-to-save") {
-            log.event("fix.work-preserved", { outcome: saved.kind, head: headSha });
-          }
-        } catch {
-          log.event("fix.preserve-failed", { head: headSha });
-        }
-      }
-      await checkout.release();
-    }
+    const ended = await runFixRound(deps, scene, promptInput, turn, ticket, () =>
+      deps.fixCheckouts.acquire({
+        ...{ pull, headSha, threadKey, jobId: job.id },
+        ...{ profile: "workspace-write", signal: ctx.signal },
+        onActivity: () => {
+          ctx.activity();
+        },
+      }),
+    );
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode, kept } = ended;
-    const coverage = dispositionCoverage(answerable(scene), result);
-    log.event("fix.claims", {
-      head: newHead,
-      mode,
-      verified: judged.filter((claim) => claim.judgement === "verified").length,
-      refuted: judged.filter((claim) => claim.judgement === "refuted").length,
-      unanswered: coverage.unanswered.length,
-    });
-    const claims = findings.map(({ id, fingerprint }) => {
-      const claim = judged.find((item) => item.finding === id);
-      const judgement: ClaimJudgement = claim?.judgement ?? "unanswered";
-      return {
-        fingerprint: { ...fingerprint },
-        claimed: claim?.claimed ?? null,
-        judged: judgement,
-      };
-    });
-    await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
+    const { newHead, result, judged, mode, unanswered } = ended;
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
@@ -470,7 +379,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     await postFixSummary(
       deps,
       audience,
-      renderFixSummary(newHead, result.summary, judged, coverage.unanswered, settings, pushed),
+      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed),
       pushed,
     );
     const tally = `${String(resolvedThreads)} thread(s) resolved`;
@@ -478,21 +387,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       // The remote head never moved: nothing is queued at a head that does not exist there, and the
       // thread ends here in a recorded state, so the next event does not run the same round again.
       // The round has a record of its own: another notice may already stand at this head.
-      await markDone(kit, scope, { ...terminal, kind: FIX_SHADOWED_EFFECT });
+      const after = await endShadowRound(deps, scoped, pull, headSha, ended);
       await markDone(kit, scope, terminal, { reason: SHADOWED });
-      if (kept === "too-large") {
-        const notice = stopNotice("fix-failed", at, {
-          reason: "shadow-commit-too-large",
-          what: "The fix of this shadow run is too large to keep.",
-          why: "In shadow mode a fix is stored in place of a push. This one exceeds the size limit, so nothing was stored and no later step can look at it.",
-        });
-        return stopWith(notice, "shadow mode: the fix is too large to store");
-      }
-      return {
-        kind: "done",
-        reason: SHADOWED,
-        summary: "shadow mode: the fix passed every check and nothing was pushed or posted",
-      };
+      return after;
     }
     if (mode === "answered") {
       const accepted = judged.filter((claim) => claim.judgement === "accepted");

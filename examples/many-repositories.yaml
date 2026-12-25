@@ -22,8 +22,6 @@ forges:
       private_key: ${secret:app_key}
     webhook:
       secret: ${secret:webhook_secret}
-    # Every repository shares one account's limits at the code host.
-    pacing: { write_spacing: 2s, min_remaining: 500 }
 
 agents:
   alpha:
@@ -41,12 +39,6 @@ budgets:
     # No `id`: the limit applies to each repository separately.
     - { scope: repo, window: per_day, unit: agent_runs, limit: 60 }
     - { scope: global, window: per_day, unit: agent_runs, limit: 200 }
-
-workspace:
-  # More repositories need a larger cache of git objects.
-  max_disk: 60GB
-  min_free_disk: 10GB
-  cache: { max_size: 20GB }
 
 jobs:
   # Per worker. To run more, add a worker on another machine.
@@ -69,7 +61,6 @@ defaults:
   merge:
     # A person merges, unless a repository below says otherwise.
     mode: manual
-    ready_label: ready-to-merge
 
 repos:
   # List every repository: an event for one that is missing here is dropped.

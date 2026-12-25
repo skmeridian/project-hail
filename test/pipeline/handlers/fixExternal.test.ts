@@ -101,6 +101,15 @@ async function asked(
   return { w, thread };
 }
 
+test("without a fixer, the notice names the external reviewer that asked for changes", async () => {
+  const { w } = await asked([]);
+  w.agent.fixSettings = null;
+  const [row] = (await w.verdicts.history(THREAD)).filter(({ source }) => source !== "internal");
+  assert.ok(row);
+  const [notice] = notices(await run(w));
+  assert.ok(JSON.stringify(notice).includes(`Changes were asked for by: ${row.source}.`));
+});
+
 const answersOnly = (w: World): void => {
   w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: w.head() };
 };
@@ -362,4 +371,16 @@ test("review findings come first; the checks are not asked about in that round",
   );
   await run(w);
   assert.doesNotMatch(w.agents.calls[0]?.request.prompt ?? "", /Required check/u);
+});
+
+test("shadow mode: without an internal review nothing reviews the stored commit", async () => {
+  const w = world();
+  w.harness.mode = "shadow";
+  w.harness.stages = { ...w.harness.stages, internal: "off" };
+  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  await external(w, [refOf(thread)]);
+  w.agents.script(says([fix(thread.id)]));
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "shadow-loop-ended");
+  assert.deepEqual(outcome.followUps ?? [], []);
 });

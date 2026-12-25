@@ -1,0 +1,9 @@
+{
+  "item": "Measuring before an external review",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/pipeline/handlers/measure.test.ts"],
+  "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. `hail worker --capabilities agent` registers it, but no test runs it there.",
+  "covers": ["job:run.measure"]
+}

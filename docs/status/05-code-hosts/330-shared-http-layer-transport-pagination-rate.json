@@ -1,0 +1,15 @@
+{
+  "item": "Shared HTTP layer (transport, pagination, rate budget, conditional requests, write throttle)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/forge/transport.test.ts",
+    "test/forge/pagination.test.ts",
+    "test/forge/rateBudget.test.ts",
+    "test/forge/etagCache.test.ts",
+    "test/forge/writeThrottle.test.ts",
+    "test/cli/compose/forges.test.ts"
+  ],
+  "limits": "A scripted `fetch`; no test opens a socket. The write throttle is not used by the GitHub adapter, the only one a command composes."
+}

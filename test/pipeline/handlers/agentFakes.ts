@@ -14,6 +14,7 @@ import type {
 } from "../../../src/core/types.js";
 import type { ReviewThread } from "../../../src/forge/types.js";
 import type {
+  CheckRun,
   FixCheckout,
   FixPushOutcome,
   FailingCheck,
@@ -29,6 +30,8 @@ import type {
   RoleSettings,
   TrustedInstructions,
   StepLedger,
+  UnpushedCheckout,
+  UnpushedCheckoutRequest,
 } from "../../../src/pipeline/handlers/ports.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
@@ -272,6 +275,44 @@ const VERIFIED: FixClaimObservation = {
   run: { kind: "passed", testsRun: 3, failedBefore: true },
 };
 
+/** The commits of shadow mode, by id. A commit that is not here is gone. */
+export class FakeUnpushedCheckouts {
+  readonly acquired: UnpushedCheckoutRequest[] = [];
+  readonly commits = new Map<string, Pick<UnpushedCheckout, "files" | "diff">>();
+  released = 0;
+  private readonly fixes: FakeFixCheckouts;
+
+  constructor(fixes: FakeFixCheckouts) {
+    this.fixes = fixes;
+  }
+
+  /** A fix checkout at a known commit; the commits it makes are the fix fake's. */
+  async acquireFix(request: UnpushedCheckoutRequest) {
+    const found = this.commits.get(request.commitSha);
+    this.acquired.push(request);
+    return found === undefined ? null : { ...(await this.fixes.acquire(request)), ...found };
+  }
+
+  acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null> {
+    this.acquired.push(request);
+    const found = this.commits.get(request.commitSha);
+    let held = found !== undefined;
+    return Promise.resolve(
+      found === undefined
+        ? null
+        : {
+            ...{ cwd: "unpushed-checkout", scratchDir: "unpushed-scratch", ...found },
+            contains: () => Promise.resolve(false),
+            release: () => {
+              if (held) this.released += 1;
+              held = false;
+              return Promise.resolve();
+            },
+          },
+    );
+  }
+}
+
 /** A checkout whose host git is a script. Every call is recorded in order. */
 export class FakeFixCheckouts {
   readonly acquired: CheckoutRequest[] = [];
@@ -286,6 +327,12 @@ export class FakeFixCheckouts {
   preserveOutcome: PreserveOutcome | Error = { kind: "saved", id: "patch-1", bytes: 120 };
   /** Called when the host pushes, so a test can move the forge's head as a real push would. */
   onPushed: (head: string) => void = () => undefined;
+  /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
+  checkRuns: CheckRun[] = [{ kind: "none" }];
+  /** Called while the checks run, for what a person does meanwhile. */
+  duringChecks: () => void | Promise<void> = () => undefined;
+  /** The commit each check and each push was asked for. */
+  readonly commits: string[] = [];
   private pushes = 0;
 
   acquire(request: CheckoutRequest): Promise<FixCheckout> {
@@ -304,20 +351,33 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
+      runChecks: async (commit) => {
+        this.commits.push(commit);
+        const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
+        if (rest.length > 0) this.checkRuns = rest;
+        if (next.kind !== "none") this.calls.push("runChecks");
+        await this.duringChecks();
+        return next;
+      },
       head: () => {
         const next = typeof this.pushOutcome === "function" ? null : this.pushOutcome;
         if (next?.kind === "nothing-to-push") return Promise.resolve(request.headSha);
         const scripted = next?.kind === "pushed" ? next.head : "";
         return Promise.resolve(scripted === "" ? String(this.pushes + 1).repeat(40) : scripted);
       },
-      push: (mode) => {
+      push: (mode, commit) => {
+        this.commits.push(commit);
         this.calls.push(`push:${mode}`);
         if (mode === "dry-run") {
           const scripted =
             typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
           return Promise.resolve(
             scripted.kind === "pushed"
-              ? { kind: "would-push" as const, head: "f".repeat(40), files: scripted.files }
+              ? {
+                  kind: "would-push" as const,
+                  head: scripted.head === "" ? "f".repeat(40) : scripted.head,
+                  files: scripted.files,
+                }
               : scripted,
           );
         }
@@ -370,6 +430,7 @@ export interface AgentFakes {
   readonly budget: SwitchBudget;
   readonly breakers: FakeBreakerStore;
   readonly checkouts: FakeCheckouts;
+  readonly unpushedCheckouts: FakeUnpushedCheckouts;
   readonly fixCheckouts: FakeFixCheckouts;
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
@@ -407,6 +468,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const breakers = new FakeBreakerStore(now);
   const checkouts = new FakeCheckouts();
   const fixCheckouts = new FakeFixCheckouts();
+  const unpushedCheckouts = new FakeUnpushedCheckouts(fixCheckouts);
   const runs: AgentFakes["runs"] = { started: [], finished: new Map() };
   const exhaustions: string[] = [];
   let nonces = 0;
@@ -435,6 +497,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     budget,
     breakers,
     checkouts,
+    unpushedCheckouts,
     fixCheckouts,
     runs,
     exhaustions,
@@ -484,6 +547,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       },
       agents,
       checkouts,
+      unpushedCheckouts,
       fixCheckouts,
       hostName: "test-host",
       newNonce: () => {
