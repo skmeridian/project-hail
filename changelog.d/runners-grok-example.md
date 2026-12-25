@@ -1,0 +1,1 @@
+Added: An example adapter file for the Grok command line, `examples/adapters/grok.yaml`, which shows how to describe an agent command line that Hail does not bundle. It is written from Grok's documentation and the command's help text; no session was ever started with it.
