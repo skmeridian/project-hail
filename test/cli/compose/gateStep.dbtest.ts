@@ -11,6 +11,7 @@ import { minimal } from "../../config/fixtures.js";
 import { openTestDb, testDatabaseUrl } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { testContext } from "../support.js";
 
 const skip = process.env["HAIL_TEST_DATABASE_URL"] === undefined;
@@ -29,6 +30,7 @@ describe("the operator's stop, as the worker's merge step reads it", { skip }, (
       scans: { scans: unasked, runScans: unasked },
       ...{ config: parseConfig(minimal()), db, clock: new FakeClock() },
       forges: {} as unknown as ForgeRegistry,
+      log: new MemoryLogger(),
       runtimeConfig: new PgRuntimeConfigStore(db),
     }).facts;
 

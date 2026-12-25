@@ -34,7 +34,7 @@ describe("watchLostNotices", () => {
     const { lost, counted, onJobError, onExhausted } = watch();
     const notice = await claimed("run.notice");
     // Both places hear of a job that was deferred too often; only one may count it.
-    onExhausted(() => [])(notice.job, "requeue-limit" as "claims-abandoned");
+    onExhausted(() => [])(notice.job, "requeue-limit");
     await onJobError(notice, failed("requeue-limit"), undefined);
     const fields = {
       ...{ job_id: notice.job.id, thread_key: "octo-org/widgets#7", reason: "requeue-limit" },

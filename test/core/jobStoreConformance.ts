@@ -217,7 +217,7 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
             availableAt: now,
             reason: "rate-limited",
           }),
-          true,
+          "requeued",
         );
         assert.equal((await read(store, stale.job.id)).attempts, 0, "the attempt was refunded");
         // Same worker, same attempt number: only the token tells the two claims apart.
@@ -231,7 +231,7 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         assert.equal(await store.fail(stale.lease, { error: "stale", retry: false }), false);
         assert.equal(
           await store.requeueWithoutAttempt(stale.lease, { availableAt: now, reason: "x" }),
-          false,
+          "lease-lost",
         );
         const row = await read(store, fresh.job.id);
         assert.equal(row.state, "claimed");
