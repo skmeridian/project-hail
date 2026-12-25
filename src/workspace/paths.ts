@@ -27,6 +27,8 @@ export interface WorkRootLayout {
   readonly hostThreads: string;
   /** Under the host root: what the host keeps for one agent run, such as its git safety files. */
   readonly hostRuns: string;
+  /** Under the host root: the log of every agent run, kept after the run (`cleanup.transcripts`). */
+  readonly transcripts: string;
   /** One directory per job: the ephemeral workspaces. */
   readonly jobs: string;
   /** One directory per thread, used only when per-thread reuse is configured. */
@@ -61,6 +63,7 @@ export async function resolveWorkRoot(workRoot: string, hostRoot: string): Promi
     hostJobs: path.join(host, "jobs"),
     hostThreads: path.join(host, "threads"),
     hostRuns: path.join(host, "runs"),
+    transcripts: path.join(host, "transcripts"),
     jobs: path.join(root, "jobs"),
     threads: path.join(root, "threads"),
     cache: path.join(host, "cache"),

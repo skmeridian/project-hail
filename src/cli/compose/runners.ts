@@ -5,6 +5,7 @@ import { parse as parseYaml } from "yaml";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
 import { parseSecretRef } from "../../config/schema/primitives.js";
 import type { AgentConfig, HailConfig } from "../../config/types.js";
+import type { AgentAccount } from "../../pipeline/handlers/ports.js";
 import { BUNDLED_ADAPTERS } from "../../runners/adapters/index.js";
 import { createDirectRunner, directRunnerFromSettings } from "../../runners/direct/index.js";
 import { createRunnerRegistry } from "../../runners/registry.js";
@@ -12,6 +13,9 @@ import type { CliRunnerConfig } from "../../runners/registry.js";
 import { parseAdapterSpec } from "../../runners/spec/schema.js";
 import type { ProcessHost, RunnerAuth, RunnerRegistry, Runner } from "../../runners/types.js";
 import { parseDuration } from "../../util/duration.js";
+import { isHostProgram } from "../../util/programPath.js";
+import { agentAccounts } from "./accounts.js";
+import type { AccountMember } from "./accounts.js";
 
 /** A configured agent that cannot be composed. Names the agent and the setting, never a value. */
 export class RunnerConfigError extends Error {
@@ -34,6 +38,8 @@ export interface ComposedRunners {
   authOf(agentId: string): RunnerAuth;
   /** @throws for an id that is not configured. */
   limitsOf(agentId: string): AgentLimits;
+  /** The account behind the agent's sign-in, or null for an agent that runs with an API key. */
+  accountOf(agentId: string): AgentAccount | null;
   /** The names of the sign-in token variables the agents' adapters declare. Their values belong in redaction. */
   readonly tokenEnv: readonly string[];
 }
@@ -43,6 +49,8 @@ export interface RunnersInput {
   readonly files: ConfigFiles;
   /** Relative adapter paths resolve against this directory. */
   readonly configDir: string;
+  /** The platform the agents run on. */
+  readonly platform: NodeJS.Platform;
   /** Starts the allow-listed commands of a `direct` agent. */
   readonly processHost: ProcessHost;
 }
@@ -129,6 +137,8 @@ async function specOf(id: string, adapter: string, input: RunnersInput): Promise
  *   extra arguments (they could undo the profile the runner's enforcement is
  *   declared for), an output limit a command-line agent has no way to take,
  *   and an auth mode the adapter does not offer.
+ * - No agent's program is looked up in its working directory, which is a
+ *   checkout.
  * - No agent is given a variable that holds a code-host credential, nor any
  *   `HAIL_` variable.
  *
@@ -143,6 +153,7 @@ export async function composeRunners(
   const direct: Runner[] = [];
   const auths = new Map<string, RunnerAuth>();
   const limits = new Map<string, AgentLimits>();
+  const members: AccountMember[] = [];
   const tokenEnv = new Set<string>();
   for (const [id, agent] of Object.entries(config.agents)) {
     assertNoHostCredential(id, agent, forbidden);
@@ -175,8 +186,21 @@ export async function composeRunners(
         ...(agent.effort === undefined ? {} : { effort: agent.effort }),
       },
     });
+    const { auth: offered, command: ownCommand } = parseAdapterSpec(spec);
+    // The configuration has looked at its own `command`; an adapter file is read only here.
+    if (!isHostProgram(agent.command ?? ownCommand, input.platform)) {
+      throw new RunnerConfigError(id, "command must be a program name on PATH or a full path");
+    }
     const { mode, api_key_env: apiKeyEnv, config_home_env: configHomeEnv } = agent.auth;
-    const token = parseAdapterSpec(spec).auth[mode]?.token_env;
+    if (mode === "subscription") {
+      members.push({
+        agentId: id,
+        ...(agent.account === undefined ? {} : { named: agent.account }),
+        signIn: configHomeEnv ?? offered.config_home_env ?? agent.adapter,
+        renews: offered.subscription?.renews_sign_in === true,
+      });
+    }
+    const token = offered[mode]?.token_env;
     if (token !== undefined) {
       assertNoHostCredential(id, agent, forbidden, token);
       tokenEnv.add(token);
@@ -200,8 +224,10 @@ export async function composeRunners(
       throw new RunnerConfigError(id, `its adapter does not offer auth mode ${mode}`);
     }
   }
+  const accounts = agentAccounts(config.accounts, members, parseDuration(config.jobs.lease));
   return {
     registry,
+    accountOf: (id) => accounts.get(id) ?? null,
     authOf: (id) => known(auths, id),
     limitsOf: (id) => known(limits, id),
     tokenEnv: [...tokenEnv],
