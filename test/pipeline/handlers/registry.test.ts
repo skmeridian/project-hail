@@ -4,11 +4,13 @@ import { describe, it } from "node:test";
 import { JOB_KINDS } from "../../../src/core/types.js";
 import type { JobKind } from "../../../src/core/types.js";
 import { effect, markDone } from "../../../src/pipeline/handlers/effect.js";
+import type { OwnershipGrant } from "../../../src/pipeline/handlers/deps.js";
 import { HANDLER_FACTORIES, UNHANDLED_REASON } from "../../../src/pipeline/handlers/registry.js";
 import { notImplemented, registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import { firstStage, stageAfter, stepJob } from "../../../src/pipeline/handlers/stages.js";
 import { postOnce } from "../../../src/pipeline/handlers/post.js";
 import { BOB, createHarness } from "./harness.js";
+import type { Harness } from "./harness.js";
 
 describe("handler registry", () => {
   it("registers exactly one handler for every job kind", () => {
@@ -186,7 +188,7 @@ describe("effect and scope helpers", () => {
     await harness.host.comments.post(target, "Hello from the host.");
     harness.mode = "shadow";
     const key = { threadKey, kind: "test.post", key: "k1" };
-    await assert.rejects(markDone(harness.deps, scope, key), { name: "TransientError" });
+    await assert.rejects(markDone(harness.deps, scope, key), { name: "EffectUnsettledError" });
     assert.deepEqual(rows(), [["k1", "attempted", null]], "an open attempt is not overwritten");
     assert.equal(await post(), "already");
     assert.deepEqual(rows(), [["k1", "confirmed", null]], "proved by a read, so not a shadow row");
@@ -227,6 +229,92 @@ describe("effect and scope helpers", () => {
     }
   });
 
+  it("settles an open attempt with the caller's probe before a state is recorded", async () => {
+    for (const [happened, mode, detail] of [
+      [true, "live", { from: "b" }],
+      [true, "shadow", { from: "b" }],
+      [false, "live", { from: "b" }],
+      [false, "shadow", { from: "b", shadow: true }],
+    ] as const) {
+      const { harness, threadKey, scope } = setup();
+      const key = { threadKey, kind: "test.state", key: "k1" };
+      // Worker A died between its request and the record of it.
+      harness.effects.seed(threadKey, key.kind, key.key, "attempted");
+      harness.mode = mode;
+      const probe = () => Promise.resolve({ happened });
+      await markDone(harness.deps, scope, key, { from: "b" }, probe);
+      const row = await harness.effects.get(threadKey, key.kind, key.key);
+      assert.deepEqual([row?.state, row?.detail], ["confirmed", detail]);
+    }
+  });
+
+  it("ends an attempt nothing can settle with one failure notice, not with retries", async () => {
+    for (const via of ["markDone", "effect"] as const) {
+      const lease = { jobId: "1", workerId: "host-b:1:g1", attempt: 1 };
+      const harness: Harness = createHarness({
+        factories: {
+          "run.fixer": (deps) => async (ctx) => {
+            const threadKey = ctx.job.threadKey ?? "";
+            const key = { threadKey, kind: "test.state", key: "k1" };
+            const scope = { host: deps.forges.get(pr.ref.repo.forgeId), repo: pr.ref.repo };
+            if (via === "markDone") await markDone(deps, scope, key);
+            else {
+              const target = { ...scope, epoch: 1 };
+              await effect(deps, { lease }, target, key, () => Promise.resolve());
+            }
+            return { kind: "done", summary: "recorded" };
+          },
+        },
+      });
+      const pr = harness.addOptedInPr();
+      harness.effects.seed(harness.threadKey(pr.ref), "test.state", "k1", "attempted");
+      const report = await harness.run(harness.jobFor("run.fixer", pr.ref));
+      assert.equal(report.result, "failed", via);
+      assert.deepEqual(
+        report.queued.map((job) => job.kind),
+        ["run.notice"],
+        `${via}: one notice and no retry`,
+      );
+    }
+  });
+
+  it("never confirms over a key another worker has just reserved", async () => {
+    for (const mode of ["live", "shadow"] as const) {
+      // Worker A holds the key; worker B wants to record the same state.
+      const { harness, threadKey, scope } = setup();
+      harness.mode = mode;
+      const key = { threadKey, kind: "test.state", key: "k1" };
+      await harness.effects.reserve(threadKey, key.kind, key.key);
+      await assert.rejects(markDone(harness.deps, scope, key), { name: "TransientError" });
+      assert.equal((await harness.effects.get(threadKey, key.kind, key.key))?.state, "reserved");
+      assert.ok(await harness.effects.markAttempted(threadKey, key.kind, key.key), "A goes on");
+    }
+  });
+
+  it("shadow mode does not flag a key another worker reserved after the write was held back", async () => {
+    const { harness, pr, post, threadKey } = setup();
+    harness.mode = "shadow";
+    const { effects } = harness;
+    const release = effects.release.bind(effects);
+    // Worker A takes the key in the moment worker B gives it back.
+    effects.release = async (...args) => {
+      const released = await release(...args);
+      await effects.reserve(threadKey, "test.post", "k1");
+      return released;
+    };
+    await assert.rejects(post(), { name: "TransientError" });
+    effects.release = release;
+    const row = await effects.get(threadKey, "test.post", "k1");
+    assert.deepEqual([row?.state, row?.detail], ["reserved", null]);
+    // A is live: its write counts, and nobody sends it again.
+    harness.mode = "live";
+    assert.ok(await effects.markAttempted(threadKey, "test.post", "k1"));
+    await harness.host.comments.post({ kind: "pr", ...pr.ref }, "Hello from the host.");
+    await effects.confirm(threadKey, "test.post", "k1");
+    assert.equal(await post(), "already");
+    assert.equal(harness.host.callsTo("comments.post").length, 1);
+  });
+
   it("refuses to write when ownership is lost or the lease is gone", async () => {
     const lost = setup({ overrides: { mayAct: () => Promise.reject(new Error("unreadable")) } });
     assert.equal(await lost.post(), "not-owned");
@@ -237,6 +325,16 @@ describe("effect and scope helpers", () => {
     assert.equal(await taken.post(), "not-owned");
     assert.deepEqual(taken.harness.host.writes(), []);
     assert.deepEqual(taken.harness.effects.all(), [], "the key is free for the new owner");
+    // A seam that knows no epoch grants nothing: two missing epochs are not "the same epoch".
+    for (const epoch of [null, undefined, 0, Number.NaN]) {
+      const grant = { allowed: true, epoch } as unknown as OwnershipGrant;
+      const vague = setup({ overrides: { mayAct: () => Promise.resolve(grant) } });
+      const scope = { ...vague.scope, epoch: epoch as unknown as number };
+      const key = { threadKey: vague.threadKey, kind: "test.post", key: "k1" };
+      const send = () => Promise.reject(new Error("must not run"));
+      const result = await effect(vague.harness.deps, { lease }, scope, key, send);
+      assert.deepEqual(result, { status: "not-owned" });
+    }
     const reaped = setup();
     reaped.harness.effects.leaseLost = true;
     await assert.rejects(reaped.post(), { name: "LeaseLostError" });

@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { leaseKeyOf } from "../../src/cli/compose/handlerDeps.js";
+import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
-import type { ComposedWorker } from "../../src/cli/compose/root.js";
+import type { ComposedWorker, ComposeWorkerOptions } from "../../src/cli/compose/root.js";
 import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
+import type { HostRuntime } from "../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { connectDb } from "../../src/core/db.js";
+import { repoOwnershipId } from "../../src/core/ownership.js";
+import { OwnershipLostError, unfenced } from "../../src/core/ownershipFence.js";
+import { PgHoldStore } from "../../src/core/holds.js";
+import { PgJobStore } from "../../src/core/queue.js";
+import { TransientError } from "../../src/core/types.js";
 import { readMigrations } from "../../src/core/migrate.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
 import type { Job } from "../../src/core/types.js";
 import { signGitHubBody } from "../../src/forge/github/signature.js";
+import type { HandlerDeps } from "../../src/pipeline/handlers/deps.js";
 import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { minimal } from "../config/fixtures.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
@@ -27,6 +34,9 @@ import { memoryFetch, testRuntime } from "../cli/support.js";
 
 const THREAD = "octo-org/widgets#7";
 const PULL_URL = "https://api.github.com/repos/octo-org/widgets/pulls/7";
+const REPO_URL = "https://api.github.com/repos/octo-org/widgets";
+const REPO_ID = 11;
+const ALICE = { login: "alice", id: 101, type: "User" };
 const ENV = {
   HAIL_BOT_CREDENTIAL: "invented-bot-credential-value",
   HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
@@ -53,6 +63,12 @@ const config = parseConfig(
   }),
 );
 
+// The composed stores refuse a write outside a running job; the test's own preparations use these.
+const fence = unfenced("a test prepares state while no worker runs");
+const queueOf = ({ db }: ComposedWorker): PgJobStore =>
+  new PgJobStore(db, { fence, onExhausted: exhaustedNotice });
+const holdsOf = ({ db }: ComposedWorker): PgHoldStore => new PgHoldStore(db, { fence });
+
 interface LogLine {
   readonly event: string;
   readonly [field: string]: unknown;
@@ -61,7 +77,11 @@ interface LogLine {
 describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   let scratch: TestDb;
   const network = memoryFetch({
-    [`GET ${PULL_URL}`]: pullJson({ user: { login: "alice", id: 101, type: "User" } }),
+    [`GET ${REPO_URL}`]: { id: REPO_ID, full_name: "octo-org/widgets", default_branch: "main" },
+    [`GET ${PULL_URL}`]: pullJson({ user: ALICE }),
+    [`GET ${REPO_URL}/pulls/8`]: pullJson({ number: 8, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/9`]: pullJson({ number: 9, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/10`]: pullJson({ number: 10, user: ALICE }),
   });
   const lines: string[] = [];
   const warnings: string[] = [];
@@ -74,7 +94,11 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   });
 
   const events = (): LogLine[] => lines.map((line) => JSON.parse(line) as LogLine);
-  const compose = (schema = scratch.schema): Promise<ComposedWorker> => {
+  const compose = (
+    schema = scratch.schema,
+    changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop">> = {},
+  ): Promise<ComposedWorker> => {
+    const { onStop, ...options } = changes;
     const { runtime } = testRuntime({
       env: { ...ENV, HAIL_DATABASE_URL: testDatabaseUrl() },
       fetch: network.fetch,
@@ -82,12 +106,16 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       connectDb,
       readMigrations: () => readMigrations(),
       logLine: (line) => lines.push(line),
+      ...(onStop === undefined ? {} : { onStop }),
     });
     return composeWorker(config, runtime, {
       mode: "once",
       capabilities: new Set(),
       schema,
       warn: (text) => warnings.push(text),
+      // The build composes no governor of its own yet; this one bounds nothing, over one event.
+      loopGovernor: () => Promise.resolve({ action: "continue" }),
+      ...options,
     });
   };
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
@@ -167,6 +195,17 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const job = only(await jobs(), "pr.labeled");
     assert.equal(job.state, "done");
     assert.ok(job.outcome !== null, "a finished job carries its typed outcome");
+    const worker = await compose();
+    try {
+      assert.ok(await worker.deps.optIns.get(THREAD), "the opt-in the router wrote is in Postgres");
+      await assert.rejects(
+        worker.deps.optIns.open(THREAD, new Date().toISOString()),
+        OwnershipLostError,
+        "outside a job that holds the repository, a write is refused",
+      );
+    } finally {
+      await worker.close();
+    }
     assert.deepEqual(
       await once(),
       { claimed: 0, failed: 0 },
@@ -177,7 +216,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   it("ends a step nobody implements as failed, with its notice job in the same write", async () => {
     const worker = await compose();
     try {
-      await worker.jobs.enqueue({
+      await queueOf(worker).enqueue({
         kind: "run.merge",
         threadKey: THREAD,
         dedupeKey: `${THREAD}:run.merge`,
@@ -215,7 +254,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     );
     for (const request of network.seen) {
       assert.equal(request.method, "GET", `a ${request.method} request reached the forge`);
-      assert.equal(request.url, PULL_URL);
+      assert.ok([PULL_URL, REPO_URL].includes(request.url), request.url);
     }
   });
 
@@ -225,13 +264,13 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const alice = { login: "alice", id: "101" };
     const worker = await compose();
     try {
-      await worker.jobs.enqueue({
+      await queueOf(worker).enqueue({
         kind: "run.notice",
         threadKey: THREAD,
         dedupeKey: `${THREAD}:run.notice:again`,
         payload: first.payload,
       });
-      await worker.deps.holds.place(THREAD, "hold-1", "invented hold", alice);
+      await holdsOf(worker).place(THREAD, "hold-1", "invented hold", alice);
     } finally {
       await worker.close();
     }
@@ -250,11 +289,79 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         ["hold-1"],
         "a hold outlives the process",
       );
-      assert.ok(await next.deps.holds.lift(THREAD, "hold-1", alice));
+      assert.ok(await holdsOf(next).lift(THREAD, "hold-1", alice));
     } finally {
       await next.close();
     }
   });
+
+  /**
+   * A loop-mode worker that gets `requests` stop requests while a job for a
+   * new pull request is inside the loop governor, which then answers or, as
+   * an interrupted step does, throws. Returns the job as the run left it.
+   */
+  const stopDuringAJob = async (
+    number: number,
+    requests: number,
+    answer: () => ReturnType<HandlerDeps["loopGovernor"]>,
+  ): Promise<Job | undefined> => {
+    let requestStop = (): void => assert.fail("the worker listens for no stop request");
+    const worker = await compose(scratch.schema, {
+      mode: "loop",
+      onStop: (listener) => {
+        requestStop = listener;
+        return () => undefined;
+      },
+      loopGovernor: async () => {
+        for (let sent = 0; sent < requests; sent += 1) requestStop();
+        await new Promise((resolve) => setImmediate(resolve));
+        return answer();
+      },
+    });
+    const threadKey = `octo-org/widgets#${String(number)}`;
+    const { jobId } = await queueOf(worker).enqueue({
+      kind: "pr.opened",
+      threadKey,
+      dedupeKey: `${threadKey}:pr.opened`,
+      payload: {},
+    });
+    await worker.run();
+    return (await jobs()).find((job) => job.id === jobId);
+  };
+
+  it(
+    "drains on the first stop request: the job in flight runs to its end",
+    { timeout: 60_000 },
+    async () => {
+      const job = await stopDuringAJob(8, 1, () => Promise.resolve({ action: "continue" }));
+      assert.equal(job?.state, "done");
+    },
+  );
+
+  it(
+    "interrupts on the second: the job goes back with its attempt refunded",
+    { timeout: 60_000 },
+    async () => {
+      const job = await stopDuringAJob(9, 2, () => Promise.reject(new Error("interrupted")));
+      assert.equal(job?.state, "queued");
+      assert.equal(job.attempts, 0);
+    },
+  );
+
+  it(
+    "spends the retry budget of a failed attempt after the handler has ended",
+    { timeout: 60_000 },
+    async () => {
+      const job = await stopDuringAJob(10, 1, () => Promise.reject(new TransientError("invented")));
+      assert.equal(job?.state, "queued");
+      assert.equal(job.attempts, 1);
+      const spent = await scratch.db.query(
+        "SELECT 1 FROM retry_budget WHERE thread_key = $1 AND counter = 'attempt'",
+        ["octo-org/widgets#10"],
+      );
+      assert.equal(spent.rows.length, 1);
+    },
+  );
 
   it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
     const worker = await compose();
@@ -262,10 +369,11 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     try {
       // Another instance takes the lease after this one released it at the end of its last run.
       const ownership = createRepoOwnershipStore(worker.db);
-      const key = leaseKeyOf(worker.forges, { forgeId: "main", slug: "octo-org/widgets" });
+      const key = repoOwnershipId(worker.forges.get("main").instance, { id: String(REPO_ID) });
+      assert.ok(key !== null);
       assert.equal(await ownership.owner(key), null, "a finished run releases its leases");
       assert.ok((await ownership.claim(key, "hail-other", 3_600_000)).held);
-      const queued = await worker.jobs.enqueue({
+      const queued = await queueOf(worker).enqueue({
         kind: "run.merge",
         threadKey: THREAD,
         dedupeKey: `${THREAD}:run.merge:second`,
@@ -284,12 +392,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.ok(events().some((line) => line.event === "ownership.denied"));
   });
 
-  it("never lets a credential reach a log line, and says which state has no durable store", () => {
+  it("never lets a credential reach a log line", () => {
     const everything = lines.join("\n") + warnings.join("\n");
     for (const value of [...Object.values(ENV), testDatabaseUrl()]) {
       assert.ok(!everything.includes(value), "a credential was logged");
     }
-    assert.ok(warnings.length > 0);
-    for (const warning of warnings) assert.match(warning, /has no durable store in this build/u);
   });
 });

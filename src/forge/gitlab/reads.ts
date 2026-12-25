@@ -228,6 +228,12 @@ export function gitlabIdentity(
       username: "oauth2",
       password: await deps.gitToken(as, repo),
     }),
+    // One token kind: the same token, marked for pushing. The write guard withholds it outside live.
+    pushCredentials: async (repo, as = "bot") => ({
+      username: "oauth2",
+      password: await deps.gitToken(as, repo),
+      use: "push",
+    }),
     rateBudget: () => Promise.resolve(api.budgets()),
   };
 }

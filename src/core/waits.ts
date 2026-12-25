@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 
-import type { Db, Queryable } from "./db.js";
+import type { Db } from "./db.js";
 import { asJsonObject, isRecord } from "./jobRow.js";
+import { fencedWrite, OwnershipLostError } from "./ownershipFence.js";
+import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import { upsertJobs } from "./queueSql.js";
 import { isJobKind } from "./types.js";
 import type { NewJob, PayloadMergers, WaitExpiryAction, WaitFollowUp } from "./types.js";
@@ -64,6 +66,19 @@ export function followUpJob(wait: Pick<WaitRecord, "threadKey" | "followUp">): N
   };
 }
 
+/**
+ * Why a wait may not be stored, or null. A wait that resumes on expiry (the
+ * default) must name the job it resumes; without one the thread would be left
+ * with no wait, no job and no notice when it runs out. A refusal is a
+ * programming error in the caller.
+ */
+export function waitRefusal(reason: string, options: WaitOptions): TypeError | null {
+  if ((options.onExpiry ?? "resume") !== "resume" || options.followUp !== undefined) return null;
+  return new TypeError(
+    `the wait ${JSON.stringify(reason)} resumes on expiry but names no follow-up job`,
+  );
+}
+
 /** Orders waits by expiry (soonest first), then by age and reason, so results are deterministic. */
 export function byExpiryThenAge(a: WaitRecord, b: WaitRecord): number {
   const expiry = (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity);
@@ -85,6 +100,9 @@ export interface WaitStoreOptions {
   /** Builds the notice job of an expired `notice` wait. Defaults to {@link expiryNoticeJob}. */
   readonly expiryNotice?: (wait: WaitRecord) => NewJob;
 }
+
+/** Options for {@link PgWaitStore}: the shared ones and the required ownership fence. */
+export type PgWaitStoreOptions = WaitStoreOptions & FencedStoreOptions;
 
 /** The notice kind carried by the job of a wait that ran out. */
 export const WAIT_EXPIRED_NOTICE = "wait-expired";
@@ -109,6 +127,15 @@ export function expiryNoticeJob(wait: WaitRecord): NewJob {
   };
 }
 
+/** A thread with a wait that ran out, and when the first of them did. */
+interface DueThread {
+  readonly thread_key: string;
+  readonly due: string;
+}
+
+/** Threads looked up at a time by {@link PgWaitStore.takeExpired}. */
+const DUE_PAGE = 100;
+
 /** Default lifetime of a wait whose caller named no expiry: one day. */
 export const DEFAULT_WAIT_EXPIRY_SECONDS = 86_400;
 
@@ -116,16 +143,19 @@ export const DEFAULT_WAIT_EXPIRY_SECONDS = 86_400;
  * Parked threads on Postgres. Removing a wait and enqueueing its follow-up
  * job are one transaction, so a crash between "woke up" and "enqueued"
  * cannot strand a thread; and each wait is handed to exactly one caller.
+ * Every write runs behind the ownership fence, in the fence's transaction.
  */
 export class PgWaitStore implements WaitStore {
+  private readonly fence: WriteFence;
   private readonly defaultExpirySeconds: number;
   private readonly merges: PayloadMergers;
   private readonly expiryNotice: (wait: WaitRecord) => NewJob;
 
   constructor(
     private readonly db: Db,
-    options: WaitStoreOptions = {},
+    options: PgWaitStoreOptions,
   ) {
+    this.fence = options.fence;
     this.defaultExpirySeconds = Math.max(
       1,
       options.defaultExpirySeconds ?? DEFAULT_WAIT_EXPIRY_SECONDS,
@@ -142,8 +172,10 @@ export class PgWaitStore implements WaitStore {
     expiresAt?: Date,
     options: WaitOptions = {},
   ): Promise<void> {
-    await this.db.retry("replay-safe", () =>
-      this.db.query(
+    const refusal = waitRefusal(reason, options);
+    if (refusal !== null) throw refusal;
+    await fencedWrite(this.db, this.fence, threadKey, "replay-safe", (tx) =>
+      tx.query(
         `INSERT INTO thread_wait (thread_key, head, reason, resume_on, expires_at, on_expiry, follow_up)
          VALUES ($1, $2, $3, $4::text[],
                  COALESCE($5::timestamptz, now() + make_interval(secs => $6)), $7, $8::jsonb)
@@ -175,6 +207,7 @@ export class PgWaitStore implements WaitStore {
     // decided on the current head hand over and are returned: a decision
     // parked at an old commit must never resume against a new one.
     const removed = await this.take(
+      threadKey,
       `DELETE FROM thread_wait WHERE thread_key = $1 AND $2 = ANY(resume_on) RETURNING ${COLUMNS}`,
       [threadKey, trigger],
       (wait) => (wait.head === head ? followUpJob(wait) : null),
@@ -184,15 +217,61 @@ export class PgWaitStore implements WaitStore {
 
   /**
    * A wait with `onExpiry: "notice"` hands over to its notice job, enqueued
-   * in the transaction that removes it: a thread whose wait ran out is never
-   * left with no wait, no job and no notice.
+   * in the transaction that removes it, and so does a stored wait with no
+   * usable follow-up (written before {@link waitRefusal} existed): a
+   * thread whose wait ran out is never left with no wait, no job and no notice.
+   *
+   * One transaction per thread, each behind that thread's fence: the waits of
+   * a repository another instance owns are left for that instance and do not
+   * use up `limit`. A hand-over that fails keeps its own waits, does not stop
+   * the threads after it, and is thrown at the end.
    */
-  takeExpired(now: Date, limit: number): Promise<WaitRecord[]> {
+  async takeExpired(now: Date, limit: number): Promise<WaitRecord[]> {
+    const taken: WaitRecord[] = [];
+    const wanted = Math.max(0, Math.floor(limit));
+    let failure: { readonly error: unknown } | null = null;
+    let after: DueThread | null = null;
+    while (taken.length < wanted) {
+      const page: DueThread[] = await this.dueThreads(now, after);
+      for (const due of page) {
+        if (taken.length >= wanted) break;
+        try {
+          taken.push(...(await this.takeDue(due.thread_key, now, wanted - taken.length)));
+        } catch (error) {
+          if (!(error instanceof OwnershipLostError)) failure ??= { error };
+        }
+      }
+      after = page.at(-1) ?? null;
+      if (after === null || page.length < DUE_PAGE) break;
+    }
+    if (failure !== null) throw failure.error;
+    return taken;
+  }
+
+  /** The next threads with a wait that ran out, longest overdue first. Nothing is locked. */
+  private async dueThreads(now: Date, after: DueThread | null): Promise<DueThread[]> {
+    // The time travels as text: a Date would cut it to milliseconds and lose the place.
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<DueThread>(
+        `SELECT thread_key, due::text AS due FROM (
+           SELECT thread_key, min(expires_at) AS due FROM thread_wait
+           WHERE expires_at <= $1 GROUP BY thread_key
+         ) t
+         WHERE $2::text IS NULL OR (due, thread_key) > ($2::timestamptz, $3::text)
+         ORDER BY due, thread_key LIMIT $4`,
+        [now, after?.due ?? null, after?.thread_key ?? null, DUE_PAGE],
+      ),
+    );
+    return result.rows;
+  }
+
+  private takeDue(threadKey: string, now: Date, limit: number): Promise<WaitRecord[]> {
     return this.take(
+      threadKey,
       `DELETE FROM thread_wait w
        USING (
          SELECT thread_key, head, reason FROM thread_wait
-         WHERE expires_at <= $1
+         WHERE expires_at <= $1 AND thread_key = $3
          ORDER BY expires_at
          LIMIT $2
          FOR UPDATE SKIP LOCKED
@@ -200,8 +279,8 @@ export class PgWaitStore implements WaitStore {
        WHERE w.thread_key = due.thread_key AND w.head = due.head AND w.reason = due.reason
        RETURNING w.thread_key, w.head, w.reason, w.resume_on, w.created_at, w.expires_at,
                  w.on_expiry, w.follow_up`,
-      [now, Math.max(0, Math.floor(limit))],
-      (wait) => (wait.onExpiry === "notice" ? this.expiryNotice(wait) : followUpJob(wait)),
+      [now, limit, threadKey],
+      (wait) => (wait.onExpiry === "notice" ? null : followUpJob(wait)) ?? this.expiryNotice(wait),
     );
   }
 
@@ -216,26 +295,25 @@ export class PgWaitStore implements WaitStore {
   }
 
   async clear(threadKey: string): Promise<number> {
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query(`DELETE FROM thread_wait WHERE thread_key = $1`, [threadKey]),
+    const result = await fencedWrite(this.db, this.fence, threadKey, "replay-safe", (tx) =>
+      tx.query(`DELETE FROM thread_wait WHERE thread_key = $1`, [threadKey]),
     );
     return result.rowCount;
   }
 
   /** Removes waits and, in the same transaction, enqueues the job each one hands over to. */
   private take(
+    threadKey: string,
     sql: string,
     params: readonly (string | number | Date)[],
     jobFor: (wait: WaitRecord) => NewJob | null,
   ): Promise<WaitRecord[]> {
-    return this.db.retry("replay-safe", () =>
-      this.db.transaction(async (tx: Queryable) => {
-        const removed = await tx.query<WaitRow>(sql, params);
-        const waits = removed.rows.map(toRecord).sort(byExpiryThenAge);
-        const jobs = waits.map(jobFor).filter((job): job is NewJob => job !== null);
-        await upsertJobs(tx, jobs, this.merges, randomUUID);
-        return waits;
-      }),
-    );
+    return fencedWrite(this.db, this.fence, threadKey, "replay-safe", async (tx) => {
+      const removed = await tx.query<WaitRow>(sql, params);
+      const waits = removed.rows.map(toRecord).sort(byExpiryThenAge);
+      const jobs = waits.map(jobFor).filter((job): job is NewJob => job !== null);
+      await upsertJobs(tx, jobs, this.merges, randomUUID);
+      return waits;
+    });
   }
 }

@@ -5,8 +5,8 @@ How Hail shares a code host with another bot, how two Hail instances are kept of
 **Status.** Hail is pre-alpha and none of this runs end to end yet. On `main` today:
 
 - The configuration keys ([`routing.owned_repos`](configuration.md#routing), a repository's `mode`, a forge's `foreign_bots`) are parsed and validated.
-- The ownership lease exists as a library: the contract, a Postgres store with its migration (`migrations/113_repo_ownership.sql`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
-- The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
+- The ownership lease exists as a library: the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
+- The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
 
 ## Three layers, each fails closed
 
@@ -33,10 +33,11 @@ Two instances may run against the same database on purpose (two hosts for capaci
 
 How the lease behaves:
 
-- One row per repository holds the instance that owns it and when that ends. The key is the forge's base URL plus the repository's immutable id (or its path where the forge reports no id), so two instances that give the same forge different names in their configuration still contend for the same row, and a rename does not free the repository.
+- One row per repository holds the instance that owns it and when that ends. The key is the forge's base URL plus the repository's immutable id, so two instances that give the same forge different names in their configuration still contend for the same row, and a rename does not free the repository. A repository whose immutable id is not known is refused: its path is no substitute, because a path can change hands.
 - An instance takes the lease when nobody holds it, extends it while it works, and releases it on a clean stop. Extending is an idempotent `hail tick` task; no in-process timer holds it.
 - **Another instance gets the repository only after the lease has expired.** A crashed instance therefore blocks its repositories for at most one lease length; a clean stop frees them at once.
 - Extending and releasing are checked against the instance id. An instance whose lease was taken over learns it on its next attempt and must stop.
+- Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it. The stores for thread state, waits, effects, holds, retry budgets, preserved work, verdicts, consent, limit grants and step budgets require it, and so does the job queue for writes made without a job lease (`src/core/README.md` lists them).
 - Expiry is judged by the database clock, so hosts whose clocks disagree still agree on who holds a lease.
 - Before work for a repository, and again before each side effect, the instance reads the lease and asks `mayActOn`. The answer is yes only when the repository is listed, routed to this instance, not `off`, and the lease names this instance. No lease, another instance's lease, or a lease that could not be read all mean no.
 
@@ -48,7 +49,11 @@ Choose the lease length as the longest time you accept a repository going unserv
 
 `mode: shadow` on a repository means: take events in, run the whole decision process, and log every write Hail would have made as an `effect.would` event (the operation, the target, and the arguments with secrets removed and long text cut), while sending nothing to the forge. Reads still happen.
 
-What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is not recorded as an effect that happened, so nothing is skipped as "already done" once the repository goes live.
+The guard covers every way out, not only the code-host API. A `git push` runs its checks, then logs `effect.would` with the commit it would have pushed and does not contact the remote. A request to an external reviewer is a comment or a review request like any other and is held back the same way. With `mode: off` each of these is refused.
+
+Credentials are held back as well, so that no code Hail runs through the guard is given a token that could push. This is a rule about what is handed out, not about what exists: the forge adapter still holds the credentials it was configured with and could mint a write token, so for a stronger guarantee give the instance credentials that cannot write. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when the forge minted it without write access. The GitHub adapter can ask for a token limited to reading repository contents (its `fetchTokens` option), but nothing in Hail configures that yet, so for now a private GitHub repository cannot be cloned in shadow mode either. The other forge adapters cannot do that yet, so **a private repository on GitLab, Gitea, Bitbucket or Azure DevOps cannot be cloned in shadow mode**: Hail withholds the token (logged as `credential.withheld`) and the clone is attempted anonymously.
+
+What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
 
 ## Moving a repository to Hail
 

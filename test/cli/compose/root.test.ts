@@ -28,6 +28,7 @@ import { memoryFetch, testRuntime } from "../support.js";
 
 const ENV = {
   HAIL_BOT_CREDENTIAL: "invented-bot-credential-value",
+  HAIL_READ_CREDENTIAL: "invented-read-credential-value",
   HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
   HAIL_DATABASE_URL: "postgres://db.invalid/hail?application_name=invented-marker-value",
 };
@@ -151,6 +152,26 @@ describe("composeForges", () => {
       ["GET"],
     );
     assert.ok(!JSON.stringify(setup.log.events).includes(ENV.HAIL_BOT_CREDENTIAL));
+  });
+
+  it("lets a shadowed repository be fetched with a read-only credential, and with no other", async () => {
+    const plain = deps(config("shadow"));
+    const identity = (await plain.build()).get("main").identity;
+    assert.equal(await identity.gitCredentials(REPO), null, "this token could push");
+
+    const auth = { ...MAIN_FORGE.auth, read_token: "${secret:reader}" };
+    const setup = deps(
+      config("shadow", {
+        secrets: { bot: "env:HAIL_BOT_CREDENTIAL", reader: "env:HAIL_READ_CREDENTIAL" },
+        forges: { main: { ...MAIN_FORGE, auth } },
+      }),
+    );
+    const reading = (await setup.build()).get("main").identity;
+    const fetching = await reading.gitCredentials(REPO);
+    assert.equal(fetching?.password, ENV.HAIL_READ_CREDENTIAL);
+    assert.equal(fetching.access, "read");
+    const pushing = await reading.pushCredentials(REPO);
+    assert.ok(!Object.values(ENV).includes(pushing.password), "shadow mode gave out a push token");
   });
 
   it("refuses a forge kind that is not composed, but only when a served repository needs it", async () => {

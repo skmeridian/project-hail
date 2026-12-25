@@ -6,6 +6,7 @@ import { PgEffectLedger } from "../../core/effects.js";
 import { PgHoldStore } from "../../core/holds.js";
 import { PgThreadStore } from "../../core/threads.js";
 import { PgWaitStore } from "../../core/waits.js";
+import { DecisionFence } from "../../core/decisionFence.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
 import { defaultFailureNotice } from "../../core/jobEndings.js";
 import { holdOwnership } from "../../core/ownership.js";
@@ -24,33 +25,26 @@ import type { MetricsExporter } from "../../observability/types.js";
 import type { RootProbe } from "../../workspace/preflight.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
+import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
-import { composeHandlerDeps, leaseKeyOf, ownershipOf } from "./handlerDeps.js";
-import type { HandlerStores } from "./handlerDeps.js";
+import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toRetryPolicy } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
-import { interimGovernor } from "./interimGovernor.js";
+import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { assertRootIsolation } from "./startChecks.js";
 import { unavailableAgentStep } from "./unavailableAgentStep.js";
-import { unavailableStores } from "./unavailableStores.js";
+import { unavailableGovernor } from "./unavailableGovernor.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
   readonly mode: WorkerMode;
   /** What this host offers; a worker claims only kinds whose needs it covers. Empty: short jobs only. */
   readonly capabilities: ReadonlySet<JobNeed>;
-  /**
-   * Replaces state stores. For tests only: the opt-in, limit-grant and
-   * command-consent stores have no Postgres implementation yet, and a test
-   * that needs them working passes in-memory ones. The command line never
-   * sets this.
-   */
-  readonly stores?: Partial<Pick<HandlerStores, "optIns" | "limitGrants" | "commandConsent">>;
-  /** Replaces the loop governor. Default: `interimGovernor`, the configured round limit over the thread store. */
+  /** Replaces the loop governor. Default: `unavailableGovernor`, which starts no round. */
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
@@ -160,18 +154,6 @@ export async function composeWorker(
   await assertRootIsolation(config, options);
 
   const { log, forges, db } = await composeBase(config, runtime, options);
-  if (options.stores === undefined) {
-    // Said once, at start: these features answer "no" until their stores exist.
-    options.warn(
-      "hail: opt-in, limit-grant and command-consent state has no durable store in this " +
-        "build. Consent by command (consent.mode: command), opt-in times and limit grants " +
-        "are treated as absent.\n",
-    );
-    log.event("worker.stores-unavailable", {
-      stores: ["opt_in", "limit_grant", "command_consent"],
-    });
-  }
-
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -187,12 +169,20 @@ export async function composeWorker(
     await exporter.flush().catch(() => undefined);
   };
 
+  const decisions = new DecisionFence();
+  const fence = decisions.check;
   const jobs = new PgJobStore(db, {
+    fence,
     onExhausted: exhaustedNotice,
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
-  const threadStore = new PgThreadStore(db);
+  const identities = repoIdentities(
+    forges,
+    served.map((slug) => ({ forgeId: config.repos[slug]?.forge ?? config.default_forge, slug })),
+    log,
+  );
+  const state = createStateStores(db, forges, fence);
   const deps = composeHandlerDeps({
     config,
     forges,
@@ -203,21 +193,24 @@ export async function composeWorker(
         ...loose(db),
         transaction: (fn) => db.transaction((tx) => fn(loose(tx))),
       }),
-      threads: threadStore,
-      effects: new PgEffectLedger(db),
-      waits: new PgWaitStore(db),
-      holds: new PgHoldStore(db),
-      ...unavailableStores(),
-      ...options.stores,
+      threads: new PgThreadStore(db, { fence }),
+      effects: new PgEffectLedger(db, { fence }),
+      waits: new PgWaitStore(db, { fence }),
+      holds: new PgHoldStore(db, { fence }),
+      optIns: state.optIns,
+      limitGrants: state.limitGrants,
+      commandConsent: state.commandConsent,
     },
     ownership,
+    identities,
     instanceId,
     clock,
     log,
-    loopGovernor:
-      options.loopGovernor ??
-      interimGovernor({ config, threads: threadStore, defaultForgeId: forges.defaultForgeId }),
-    agentStep: unavailableAgentStep(runtime.hostname),
+    loopGovernor: options.loopGovernor ?? unavailableGovernor,
+    agentStep: unavailableAgentStep(runtime.hostname, {
+      verdicts: state.verdicts,
+      steps: state.steps,
+    }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
@@ -227,10 +220,6 @@ export async function composeWorker(
   const registry = registerHandlers(deps, {}, flushingRegistry(flush));
 
   const ttlMs = parseDuration(config.routing.lease_ttl);
-  const leaseKeys = served.map((slug) => {
-    const forgeId = config.repos[slug]?.forge ?? config.default_forge;
-    return leaseKeyOf(forges, { forgeId, slug });
-  });
   const lease = { instanceId, ttlMs };
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
@@ -250,7 +239,8 @@ export async function composeWorker(
       let renewing: Promise<unknown> = Promise.resolve();
       try {
         // An unreadable lease is not "nothing to do": the worker does not start, and says why.
-        const first = await holdOwnership(ownership, leaseKeys, lease, log);
+        await identities.start();
+        const first = await holdOwnership(ownership, identities.leaseKeys(), lease, log);
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
@@ -259,7 +249,9 @@ export async function composeWorker(
           if (released) return;
           renewal = clock.setTimer(() => {
             if (released) return;
-            renewing = holdOwnership(ownership, leaseKeys, lease, log)
+            renewing = identities
+              .resolve()
+              .then(() => holdOwnership(ownership, identities.leaseKeys(), lease, log))
               .catch((error: unknown) => {
                 log.event("ownership.renew-failed", {
                   error: error instanceof Error ? error.name : "unknown",
@@ -272,16 +264,24 @@ export async function composeWorker(
         const worker = await startWorker(
           {
             store: jobs,
+            decisions,
             registry,
             clock,
             log,
             failureNotice: defaultFailureNotice,
-            retryBudget: new PgRetryBudgetStore(db),
+            retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig: new PgRuntimeConfigStore(db),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
-              decide: (repo) => ownershipOf({ config, forges, ownership, instanceId }, repo),
+              decide: (repo) =>
+                ownershipOf({ config, forges, ownership, identities, instanceId }, repo),
+              onOwned: ({ job }, repo, epoch) => {
+                const repoId = identities.leaseKeyOf(repo);
+                if (repoId !== null) {
+                  decisions.bind({ repoId, instanceId, epoch }, (key) => key === job.threadKey);
+                }
+              },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
@@ -317,7 +317,7 @@ export async function composeWorker(
         released = true;
         renewal?.cancel();
         await renewing;
-        for (const key of leaseKeys) {
+        for (const key of identities.leaseKeys()) {
           await ownership.release(key, instanceId).catch(() => false);
         }
         await flush();

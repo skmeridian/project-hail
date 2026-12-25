@@ -425,8 +425,8 @@ describe("comment-summoned reviewer: definition checks", () => {
     const next = recordingContext(2, own);
     await reviewer.summon(next.context);
     assert.equal(next.calls.length, 1);
-    const moved = recordingContext(1, own);
-    await reviewer.summon({ ...moved.context, head: OLD });
+    const moved = recordingContext(1, own, { head: OLD });
+    await reviewer.summon(moved.context);
     assert.equal(moved.calls.length, 1);
     const other = createCommentSummonedReviewer(spec({ id: "other" }));
     const third = recordingContext(1, own);
@@ -480,10 +480,11 @@ describe("comment-summoned reviewer: definition checks", () => {
       ];
       const { context, calls, record } = recordingContext(2, others);
       record.state = { state: "attempted", since: at(0), taken: [] };
-      const later = (seconds: number) => ({
-        ...context,
-        now: new Date(context.now.getTime() + seconds * 1000),
-      });
+      const later = (seconds: number) =>
+        recordingContext(2, others, {
+          record,
+          now: new Date(context.now.getTime() + seconds * 1000),
+        });
       // One read-back that finds nothing proves nothing: the forge's list may lag.
       await assert.rejects(free().summon(context), SummonUnsettledError);
       assert.deepEqual(calls, []);
@@ -494,29 +495,39 @@ describe("comment-summoned reviewer: definition checks", () => {
         absentSince: at(0),
       });
       // A second read-back too soon after the first is still the same lagging answer.
-      await assert.rejects(
-        free().summon(later(SUMMON_READBACK_GAP_SECONDS - 1)),
-        SummonUnsettledError,
-      );
-      assert.deepEqual(calls, []);
+      const tooSoon = later(SUMMON_READBACK_GAP_SECONDS - 1);
+      await assert.rejects(free().summon(tooSoon.context), SummonUnsettledError);
+      assert.deepEqual(tooSoon.calls, []);
+      // In shadow the repost is held back, and the two read-backs still stand afterwards.
+      const now = later(SUMMON_READBACK_GAP_SECONDS).context.now;
+      const shadow = recordingContext(2, others, { record, now, mode: "shadow" });
+      await free().summon(shadow.context);
+      assert.deepEqual(shadow.calls, []);
+      assert.equal(record.state?.state === "attempted" && record.state.absentSince, at(0));
       // Two absent read-backs, spaced by the clock: the post was lost, so post.
-      await free().summon(later(SUMMON_READBACK_GAP_SECONDS));
-      assert.equal(calls.length, 1);
+      const spaced = later(SUMMON_READBACK_GAP_SECONDS);
+      await free().summon(spaced.context);
+      assert.equal(spaced.calls.length, 1);
       assert.deepEqual(record.state, { state: "posted", commentId: "posted-1" });
     });
 
     it("adopts a summon that a lagging read-back missed instead of posting a second", async () => {
       const landed = { ...comment("hail-bot[bot]", TEXT, 0), id: "c-88" };
       const visible: (typeof landed)[] = [];
-      const { context, calls, record } = recordingContext(1);
-      const lagging = { ...context, listOwnComments: () => Promise.resolve(visible) };
+      const listOwnComments = () => Promise.resolve(visible);
+      const { context, calls, record } = recordingContext(1, [], { listOwnComments });
       record.state = { state: "attempted", since: at(0), taken: [] };
-      await assert.rejects(free().summon(lagging), SummonUnsettledError);
+      await assert.rejects(free().summon(context), SummonUnsettledError);
       // The forge's list catches up before the second read-back.
       visible.push(landed);
       const now = new Date(context.now.getTime() + SUMMON_READBACK_GAP_SECONDS * 1000);
-      await free().summon({ ...lagging, now });
-      assert.deepEqual(calls, [], "the comment was there all along; nothing is posted again");
+      const second = recordingContext(1, [], { listOwnComments, record, now });
+      await free().summon(second.context);
+      assert.deepEqual(
+        [...calls, ...second.calls],
+        [],
+        "the comment was there all along; nothing is posted again",
+      );
       assert.deepEqual(record.state, { state: "posted", commentId: "c-88" });
     });
 
@@ -558,24 +569,17 @@ describe("comment-summoned reviewer: definition checks", () => {
       await assert.rejects(free().summon(unstarted.context), /begin failed/u);
       assert.deepEqual(unstarted.calls, []);
 
-      const blind = recordingContext(1);
+      const blind = recordingContext(1, [], {
+        listOwnComments: () => Promise.reject(new Error("list failed")),
+      });
       blind.record.state = { state: "attempted", since: at(0), taken: [] };
-      await assert.rejects(
-        free().summon({
-          ...blind.context,
-          listOwnComments: () => Promise.reject(new Error("list failed")),
-        }),
-        /list failed/u,
-      );
+      await assert.rejects(free().summon(blind.context), /list failed/u);
       assert.deepEqual(blind.calls, []);
     });
 
     it("refuses to go on when the host returns no comment id", async () => {
-      const { context, record } = recordingContext(1);
-      await assert.rejects(
-        free().summon({ ...context, postComment: () => Promise.resolve({ id: "" }) }),
-        ReviewerSpecError,
-      );
+      const { context, record } = recordingContext(1, [], { postedId: () => "" });
+      await assert.rejects(free().summon(context), ReviewerSpecError);
       assert.equal(record.state?.state, "attempted");
     });
 
@@ -589,14 +593,10 @@ describe("comment-summoned reviewer: definition checks", () => {
 
   it("posts nothing when the read-back fails", async () => {
     const reviewer = createCommentSummonedReviewer(spec());
-    const { context, calls } = recordingContext(1);
-    await assert.rejects(
-      reviewer.summon({
-        ...context,
-        listOwnComments: () => Promise.reject(new Error("read failed")),
-      }),
-      /read failed/u,
-    );
+    const { context, calls } = recordingContext(1, [], {
+      listOwnComments: () => Promise.reject(new Error("read failed")),
+    });
+    await assert.rejects(reviewer.summon(context), /read failed/u);
     assert.deepEqual(calls, []);
   });
 });

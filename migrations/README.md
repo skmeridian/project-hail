@@ -8,15 +8,16 @@ Files are named `NNN_short_description.sql`: a three-digit number, an underscore
 
 Numbers are handed out in blocks of ten per area, so areas built in parallel do not collide. A follow-up migration in the same area takes the next free number of its block (`130`, then `131`).
 
-| Block       | Area                                               |
-| ----------- | -------------------------------------------------- |
-| `100`-`109` | Resource ledger                                    |
-| `110`-`119` | Usage ledger, breakers, preserved work             |
-| `120`-`129` | Worker generations (supervisor)                    |
-| `130`-`139` | Authorization audit and command spend              |
-| `140`-`149` | Ingest: processed object versions, polling cursors |
+| Block       | Area                                                         |
+| ----------- | ------------------------------------------------------------ |
+| `100`-`109` | Resource ledger                                              |
+| `110`-`119` | Usage ledger, breakers, preserved work, repository ownership |
+| `120`-`129` | Worker generations (supervisor)                              |
+| `130`-`139` | Authorization audit and command spend                        |
+| `140`-`149` | Ingest: processed object versions, polling cursors           |
+| `150`-`159` | State of the job handlers, by mode                           |
 
-The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs, verdicts) and are numbered one by one.
+The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
 ## Rules
 
@@ -27,23 +28,31 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 
 ## Migrations present
 
-| File                        | Creates or changes                                                                                                                                               | Used by                              |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `001_queue.sql`             | `delivery` (idempotent ingest per forge instance), `job` (the queue, its dedupe and one-per-thread indexes), `retry_budget` (counters per thread, head and step) | `src/core/queue.ts`                  |
-| `002_thread.sql`            | `thread`: per-pull-request state and its rename-proof identity                                                                                                   | `src/core/threads.ts`                |
-| `003_effect.sql`            | `effect`: the effect ledger (`reserved`, `attempted`, `confirmed`)                                                                                               | `src/core/effects.ts`                |
-| `004_thread_wait.sql`       | `thread_wait`: parked threads with expiry, expiry action and follow-up job                                                                                       | `src/core/waits.ts`                  |
-| `005_runtime_config.sql`    | `runtime_config`, `runtime_config_audit`                                                                                                                         | `src/core/runtimeConfig.ts`          |
-| `006_hold.sql`              | `hold`: durable merge holds                                                                                                                                      | `src/core/holds.ts`                  |
-| `010_thread_cycle_op.sql`   | Adds `thread.cycle_op`: the call that last moved the cycle, for replay-safe cycle writes                                                                         | `src/core/threads.ts`                |
-| `100_resource.sql`          | `resource`, `resource_host`: the resource ledger and the hosts that own resources                                                                                | `src/core/resourcesPg.ts`            |
-| `110_usage.sql`             | `usage_ledger`: one row per agent run, reserved before the run and settled after                                                                                 | `src/core/usageStore.ts`             |
-| `111_breakers.sql`          | `breaker`, `breaker_audit`: durable pauses of agent work per scope                                                                                               | `src/core/breakerStore.ts`           |
-| `112_artifacts.sql`         | `preserved_work`: the patch of an interrupted agent run                                                                                                          | `src/core/artifacts.ts`              |
-| `120_worker_generation.sql` | `worker_generation`, `worker_reload_request`                                                                                                                     | `src/supervisor/pg*.ts`              |
-| `130_audit.sql`             | `audit` (append-only), and `authz_counter`, which `131` drops                                                                                                    | `src/authz/pgStores.ts`              |
-| `131_authz_account_ids.sql` | Adds `audit.actor_id`; creates `authz_command_spend` for sliding-window command rate limits; drops `authz_counter`                                               | `src/authz/pgStores.ts`              |
-| `141_poll_cursor.sql`       | `poll_cursor`: what the last poll saw of each repository                                                                                                         | `src/pipeline/poll/pgCursorStore.ts` |
+| File                           | Creates or changes                                                                                                                                               | Used by                                                 |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `001_queue.sql`                | `delivery` (idempotent ingest per forge instance), `job` (the queue, its dedupe and one-per-thread indexes), `retry_budget` (counters per thread, head and step) | `src/core/queue.ts`                                     |
+| `002_thread.sql`               | `thread`: per-pull-request state and its rename-proof identity                                                                                                   | `src/core/threads.ts`                                   |
+| `003_effect.sql`               | `effect`: the effect ledger (`reserved`, `attempted`, `confirmed`)                                                                                               | `src/core/effects.ts`                                   |
+| `004_thread_wait.sql`          | `thread_wait`: parked threads with expiry, expiry action and follow-up job                                                                                       | `src/core/waits.ts`                                     |
+| `005_runtime_config.sql`       | `runtime_config`, `runtime_config_audit`                                                                                                                         | `src/core/runtimeConfig.ts`                             |
+| `006_hold.sql`                 | `hold`: durable merge holds                                                                                                                                      | `src/core/holds.ts`                                     |
+| `010_thread_cycle_op.sql`      | Adds `thread.cycle_op`: the call that last moved the cycle, for replay-safe cycle writes                                                                         | `src/core/threads.ts`                                   |
+| `011_agent_run.sql`            | `agent_run`: one supervised agent run, recorded before its process exists                                                                                        | `src/core/agentRunsPg.ts`                               |
+| `100_resource.sql`             | `resource`, `resource_host`: the resource ledger and the hosts that own resources                                                                                | `src/core/resourcesPg.ts`                               |
+| `110_usage.sql`                | `usage_ledger`: one row per agent run, reserved before the run and settled after                                                                                 | `src/core/usageStore.ts`                                |
+| `111_breakers.sql`             | `breaker`, `breaker_audit`: durable pauses of agent work per scope                                                                                               | `src/core/breakerStore.ts`                              |
+| `112_artifacts.sql`            | `preserved_work`: the patch of an interrupted agent run                                                                                                          | `src/core/artifacts.ts`                                 |
+| `113_repo_ownership.sql`       | `repo_ownership`: the lease that lets one instance act on a repository                                                                                           | `src/core/ownershipPg.ts`                               |
+| `114_repo_ownership_epoch.sql` | Adds `repo_ownership.epoch`, the fencing epoch (`NOT NULL`)                                                                                                      | `src/core/ownershipPg.ts`, `src/core/ownershipFence.ts` |
+| `120_worker_generation.sql`    | `worker_generation`, `worker_reload_request`                                                                                                                     | `src/supervisor/pg*.ts`                                 |
+| `130_audit.sql`                | `audit` (append-only), and `authz_counter`, which `131` drops                                                                                                    | `src/authz/pgStores.ts`                                 |
+| `131_authz_account_ids.sql`    | Adds `audit.actor_id`; creates `authz_command_spend` for sliding-window command rate limits; drops `authz_counter`                                               | `src/authz/pgStores.ts`                                 |
+| `141_poll_cursor.sql`          | `poll_cursor`: what the last poll saw of each repository                                                                                                         | `src/pipeline/poll/pgCursorStore.ts`                    |
+| `150_opt_in.sql`               | `opt_in`: when a pull request's current opt-in began                                                                                                             | `src/pipeline/stores/optIns.ts`                         |
+| `151_limit_grant.sql`          | `limit_grant`: raises of the loop limits, one per comment, and what each was spent on                                                                            | `src/pipeline/stores/limitGrants.ts`                    |
+| `152_command_consent.sql`      | `command_consent`: the newest consent command, and whether a refresh is unfinished                                                                               | `src/pipeline/stores/commandConsent.ts`                 |
+| `153_verdict.sql`              | `verdict`: the append-only log of review verdicts, each bound to a commit                                                                                        | `src/core/verdictsPg.ts`                                |
+| `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
 
 ## Status
 
@@ -51,5 +60,4 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 - **An applied migration is never edited.** The runner records a SHA-256 of each file (line endings normalised, so a Windows checkout matches) and refuses to run, changing nothing, when an applied file's content differs from the shipped one. It also refuses when the database records a migration this build does not have: the database was migrated by a newer build.
 - `schemaStatus` in the same file compares the database with the shipped migrations without changing anything (`current`, `behind`, `ahead`, `changed`). A process that must not migrate uses it to refuse to start on a schema that is not exactly current.
 - A file with a lower number that appears after higher ones were applied is still applied (once). Do not rely on that for anything but independent tables.
-- **The core schema is partial.** The queue, thread, effect, wait, hold and runtime settings tables exist; tables for verdicts and agent runs do not yet.
-- `src/core/leasesPg.ts` and the status queries in `src/observability/snapshotQueries.ts` read tables (`agent_run` and others) that no migration here creates yet.
+- **Every table of block `150`, and `agent_run`, has a `shadow` column** saying whether the row was written while the repository was not live. The stores of block `150` read only the rows of the current mode, so a repository that goes live starts with none of what shadow mode recorded.

@@ -202,13 +202,16 @@ export async function schemaStatus(
  *   before any change, with the file names.
  * - A row recorded before checksums existed adopts the shipped checksum once.
  *
- * The lock is held on one connection while each file uses another, so the
- * pool must allow at least two connections. The caller's `migrations` need
+ * The lock is held on one connection while each file uses another, so a pool
+ * that allows only one is refused at once instead of waiting for itself. The caller's `migrations` need
  * not be sorted; order is decided here.
  *
  * @throws {MigrationRefusedError} when the database is ahead or an applied file changed.
  */
 export async function migrate(db: Db, migrations: readonly Migration[]): Promise<MigrateResult> {
+  if (db.maxConnections !== undefined && db.maxConnections < 2) {
+    throw new RangeError("migrate needs a connection pool that allows at least two connections");
+  }
   const byName = new Map(migrations.map((migration) => [migration.name, migration]));
   const ordered = orderMigrationNames(migrations.map((migration) => migration.name));
 

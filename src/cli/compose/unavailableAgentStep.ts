@@ -9,15 +9,18 @@ export class AgentStepUnavailableError extends Error {
 }
 
 /**
- * Stand-in for the agent-step ports until runners, checkouts, budgets and
- * the verdict log are composed.
+ * Stand-in for the agent-step ports until runners, checkouts and budgets are
+ * composed. The verdict log and the step counters are real.
  *
  * Invariant: no agent runs and no model is called through it. The settings
  * answer null, which the ports define as "nothing is run"; no runner exists;
  * and every port that would do or record work rejects, so a handler that
- * ignored the null fails instead of going on without its budget or its log.
+ * ignored the null fails instead of going on without its budget.
  */
-export function unavailableAgentStep(hostName: string): AgentStepPorts {
+export function unavailableAgentStep(
+  hostName: string,
+  stores: Pick<AgentStepPorts, "verdicts" | "steps">,
+): AgentStepPorts {
   const refuse = (port: string) => (): Promise<never> =>
     Promise.reject(new AgentStepUnavailableError(port));
   const refuseNow = (port: string) => (): never => {
@@ -27,13 +30,7 @@ export function unavailableAgentStep(hostName: string): AgentStepPorts {
     settingsFor: () => null,
     fixSettingsFor: () => null,
     instructionsFor: refuse("instructions"),
-    steps: { read: refuse("steps"), spend: refuse("steps"), byHead: refuse("steps") },
-    verdicts: {
-      record: refuse("verdicts"),
-      atHead: refuse("verdicts"),
-      latest: refuse("verdicts"),
-      history: refuse("verdicts"),
-    },
+    ...stores,
     budget: { reserve: refuse("budget"), settle: refuse("budget"), release: refuse("budget") },
     breakers: { listOpen: refuse("breakers"), open: refuse("breakers"), close: refuse("breakers") },
     runners: { get: () => undefined, ids: () => [] },

@@ -1,4 +1,12 @@
-import type { CodeHost, Comment, Issue, PrRef, PullRequest, RepoRef } from "./types.js";
+import type {
+  CodeHost,
+  Comment,
+  Issue,
+  PrRef,
+  PullRequest,
+  PushCredentials,
+  RepoRef,
+} from "./types.js";
 
 /**
  * The members of a `CodeHost` that are services (objects with methods). The
@@ -34,9 +42,12 @@ type AccessShape = {
  * does not compile, so a new write cannot bypass shadow mode by being
  * forgotten.
  *
- * `identity.gitCredentials` is a read as far as the forge API goes, but the
- * credential it returns can push. The guard cannot tell a fetch from a push,
- * so the code that runs `git push` asks `writeModeOf` first.
+ * `identity.pushCredentials` is a write although it changes nothing by
+ * itself: what it returns is the capability to push, so it is withheld
+ * outside `live` like any other write. `identity.gitCredentials` is the
+ * read-side credential; on a forge that issues one kind of token it could
+ * push too, which is why `git push` itself goes through `sendWhenLive` and
+ * accepts only a credential marked for pushing.
  */
 export const FORGE_METHOD_ACCESS = {
   prs: {
@@ -56,6 +67,7 @@ export const FORGE_METHOD_ACCESS = {
   threads: { list: "read", reply: "write", setResolved: "write" },
   checks: { atCommit: "read" },
   repo: {
+    stableId: "read",
     defaultBranch: "read",
     branchHead: "read",
     deleteBranch: "write",
@@ -68,6 +80,7 @@ export const FORGE_METHOD_ACCESS = {
     isSelf: "read",
     isBotAccount: "read",
     gitCredentials: "read",
+    pushCredentials: "write",
     rateBudget: "read",
   },
   webhooks: { verify: "read", parse: "read" },
@@ -205,7 +218,19 @@ export const WRITE_SPECS: WriteSpecs = {
   repo: {
     deleteBranch: (repo, branch) => ({ repo, target: repo.slug, detail: { branch } }),
   },
-  identity: {},
+  identity: {
+    // The stand-in's password is a shadow id: it opens nothing, and a push refuses it.
+    pushCredentials: (repo, as) => ({
+      repo,
+      target: repo.slug,
+      detail: { as },
+      shadow: (context): PushCredentials => ({
+        username: SHADOW_ACTOR.login,
+        password: context.id(),
+        use: "push",
+      }),
+    }),
+  },
   webhooks: {},
   labels: {
     add: (target, labels) => ({ repo: target.repo, target: prTarget(target), detail: { labels } }),

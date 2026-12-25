@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
+import { connectDb } from "../../src/core/db.js";
 import {
   MigrationRefusedError,
   migrate,
@@ -9,7 +10,7 @@ import {
   schemaStatus,
 } from "../../src/core/migrate.js";
 import type { Migration } from "../../src/core/migrate.js";
-import { openTestDb } from "./support/testDb.js";
+import { openTestDb, testDatabaseUrl } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
 let testDb: TestDb;
@@ -199,5 +200,26 @@ describe("migration runner", () => {
     } finally {
       await empty.close();
     }
+  });
+});
+
+describe("the connections a run needs", () => {
+  const run = async (maxConnections: number): Promise<void> => {
+    const db = connectDb({
+      connectionString: testDatabaseUrl(),
+      schema: testDb.schema,
+      maxConnections,
+    });
+    try {
+      await migrate(db, await readMigrations());
+    } finally {
+      await db.close();
+    }
+  };
+
+  it("refuses a pool of one at once instead of waiting for itself", async () => {
+    const started = Date.now();
+    await assert.rejects(run(1), /at least two connections/u);
+    assert.ok(Date.now() - started < 5_000, "it waited for a connection");
   });
 });

@@ -5,6 +5,7 @@ import { agent, roles } from "./agents.js";
 import { budgets, exhaustion } from "./budgets.js";
 import { checks, merge, sync } from "./delivery.js";
 import { forge } from "./forges.js";
+import { limits } from "./limits.js";
 import { cleanup, jobs, notices, reconcile, retention, workspace } from "./host.js";
 import {
   approval,
@@ -36,6 +37,7 @@ const repoSettingsShape = {
   roles,
   review,
   fix,
+  limits,
   external_review: externalReview,
   approval,
   gate,

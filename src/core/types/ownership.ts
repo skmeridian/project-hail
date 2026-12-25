@@ -7,11 +7,20 @@ export interface RepoOwnership {
   readonly repoId: string;
   /** The instance that holds the lease. */
   readonly instanceId: string;
+  /**
+   * The fencing epoch: a positive whole number that goes up each time the
+   * lease is newly taken and stays the same while it is extended. Never
+   * reused for a repository, not even after a release.
+   */
+  readonly epoch: number;
   /** When this instance first took the lease; unchanged by renewals. */
   readonly claimedAt: Date;
   /** The lease is void from this moment unless renewed. */
   readonly expiresAt: Date;
 }
+
+/** The holder and epoch a piece of work was decided under. A write is refused once either changed. */
+export type OwnershipFence = Pick<RepoOwnership, "repoId" | "instanceId" | "epoch">;
 
 /**
  * Result of {@link RepoOwnershipStore.claim}. `held: false` names the current
@@ -37,6 +46,8 @@ export type OwnershipClaim =
  *   statement, so of any number of simultaneous claims exactly one is `held`.
  * - A lease is taken from another instance only after it expired. Nothing
  *   an instance does can shorten another instance's lease.
+ * - Every newly taken lease has a higher epoch than any earlier lease of that
+ *   repository, so work decided under an earlier lease can be told apart.
  * - `renew` and `release` are fenced by instance id: they change nothing and
  *   answer false when the caller is not the holder.
  * - Expiry is judged by the store's own clock, so hosts with different

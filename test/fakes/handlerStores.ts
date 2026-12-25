@@ -3,6 +3,7 @@ import type { EffectLedger, EffectRecord, EffectState, JsonObject } from "../../
 import type { Lease, NewJob, OnceOptions, OnceResult } from "../../src/core/types.js";
 import type { PhaseGuard, Thread, ThreadPhase, ThreadStore } from "../../src/core/types.js";
 import type { WaitOptions, WaitRecord, WaitStore, WaitTrigger } from "../../src/core/types.js";
+import { expiryNoticeJob, followUpJob, waitRefusal } from "../../src/core/waits.js";
 import type { LimitGrant, LimitGrantStore, OptInStore } from "../../src/pipeline/handlers/deps.js";
 
 type Now = () => Date;
@@ -175,6 +176,8 @@ export class MemoryWaitStore implements WaitStore {
     expiresAt?: Date,
     options: WaitOptions = {},
   ): Promise<void> {
+    const refusal = waitRefusal(reason, options);
+    if (refusal !== null) return Promise.reject(refusal);
     this.rows = this.rows.filter(
       (row) => !(row.threadKey === threadKey && row.head === head && row.reason === reason),
     );
@@ -221,7 +224,10 @@ export class MemoryWaitStore implements WaitStore {
       .filter((row) => row.expiresAt !== null && row.expiresAt.getTime() <= now.getTime())
       .slice(0, limit);
     this.rows = this.rows.filter((row) => !due.includes(row));
-    for (const wait of due) if (wait.onExpiry !== "notice") await this.handOver(wait);
+    for (const wait of due) {
+      const next = wait.onExpiry === "notice" ? null : followUpJob(wait);
+      await this.enqueue(next ?? expiryNoticeJob(wait));
+    }
     return due;
   }
 
@@ -296,13 +302,16 @@ export class MemoryThreadStore implements ThreadStore {
 export class MemoryOptInStore implements OptInStore {
   failReads = false;
   private readonly rows = new Map<string, { at: string }>();
+  /** Who opted each thread in, as first recorded; absent when no account was named. */
+  readonly openedBy = new Map<string, string>();
 
   get(threadKey: string): Promise<{ at: string } | null> {
     if (this.failReads) return Promise.reject(new Error("opt-in store unavailable"));
     return Promise.resolve(this.rows.get(threadKey) ?? null);
   }
 
-  open(threadKey: string, at: string): Promise<{ at: string }> {
+  open(threadKey: string, at: string, byId?: string): Promise<{ at: string }> {
+    if (!this.rows.has(threadKey) && byId !== undefined) this.openedBy.set(threadKey, byId);
     const row = this.rows.get(threadKey) ?? { at };
     this.rows.set(threadKey, row);
     return Promise.resolve(row);
@@ -310,6 +319,7 @@ export class MemoryOptInStore implements OptInStore {
 
   close(threadKey: string): Promise<void> {
     this.rows.delete(threadKey);
+    this.openedBy.delete(threadKey);
     return Promise.resolve();
   }
 }

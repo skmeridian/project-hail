@@ -1,6 +1,7 @@
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
+import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { createProcessedEventStore } from "../../core/processedEventsPg.js";
 import { PgJobStore } from "../../core/queue.js";
 import { runTick } from "../../core/tick.js";
@@ -47,6 +48,8 @@ export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): Tic
     },
     cursors: new PgPollCursorStore(db),
     jobs: new PgJobStore(db, {
+      // Polling only ingests, which needs no lease; any other enqueue from here is refused.
+      fence: ownershipWriteFence(() => null),
       onExhausted: exhaustedNotice,
       maxAttempts: config.jobs.max_attempts,
     }),
