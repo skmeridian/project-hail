@@ -1,0 +1,1 @@
+Added: The fixer gets the useful part of a failing check's log: the lines around the first failure and the end, redacted, within `checks.failure_log_limit`, and quoted as data. Where the log cannot be read, the prompt says "log not available". Redaction can miss a credential that has no known shape; see `docs/checks.md`. The fix role is not composed into the worker yet.
