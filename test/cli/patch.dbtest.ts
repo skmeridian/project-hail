@@ -16,7 +16,7 @@ import { testContext } from "./support.js";
 const FIRST = "00000000-0000-4000-8000-000000000001";
 const SECOND = "00000000-0000-4000-8000-000000000002";
 // Carriage returns and a byte that is not text: a patch is bytes, not a string.
-const patchOf = (added: string): Uint8Array =>
+const patchOf = (added: string) =>
   new TextEncoder().encode(
     `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\r\n+${added}\r\n`,
   );
@@ -111,7 +111,7 @@ describe("hail patch against Postgres and real files", () => {
     const dir = await temp.dir("scan");
     // Joined here, so that this file holds nothing that looks like a key.
     const secret = `AKIA${"Q7RT2WXY".repeat(2)}`;
-    const cases: [Uint8Array, RegExp][] = [
+    const cases: [typeof PATCH, RegExp][] = [
       [patchOf("new"), /The secret scan found nothing/u],
       [patchOf(`const key = "${secret}";`), /WARNING: possible secrets[^\n]*\n {4}a\.ts:1 \[/u],
       [
