@@ -32,7 +32,7 @@ import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
-import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
+import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
@@ -177,7 +177,7 @@ export async function composeWorker(
   const jobs = new PgJobStore(db, {
     fence,
     onExhausted: exhaustedNotice,
-    maxAttempts: config.jobs.max_attempts,
+    ...toQueueLimits(config),
   });
   const ownership = createRepoOwnershipStore(db);
   const identities = repoIdentities(

@@ -13,6 +13,7 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
+import { toQueueLimits } from "./host.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 
@@ -64,7 +65,7 @@ export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): Tic
     jobs: new PgJobStore(db, {
       fence: readOnly,
       onExhausted: exhaustedNotice,
-      maxAttempts: config.jobs.max_attempts,
+      ...toQueueLimits(config),
     }),
     processedEvents: processedEventsOn(db),
     defaultForgeId: forges.defaultForgeId,

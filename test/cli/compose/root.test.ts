@@ -318,7 +318,8 @@ describe("composeWorker refusals", () => {
 });
 
 describe("exhaustedNotice", () => {
-  const job = (kind: string): Job => ({ id: "7", kind, threadKey: "octo-org/widgets#3" }) as Job;
+  const job = (kind: string): Job =>
+    ({ id: "7", kind, threadKey: "octo-org/widgets#3", payload: {} }) as Job;
 
   it("queues one notice job for a stopped job and none for a notice job", () => {
     const [notice, ...rest] = exhaustedNotice(job("run.merge"), "attempts-exhausted");

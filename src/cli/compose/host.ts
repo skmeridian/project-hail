@@ -8,6 +8,7 @@ import type { MemoryGatePolicy } from "../../core/memoryGate.js";
 import type { RetentionDays } from "../../core/retention.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import type { RetryPolicy } from "../../core/retry.js";
+import type { JobStoreOptions } from "../../core/storeTypes.js";
 import type { WorkerCaps } from "../../core/workerLoop.js";
 import type { SecretDeclaration } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
@@ -59,6 +60,13 @@ export function toRetentionDays(config: HailConfig): RetentionDays {
     effect: days(retention.effects),
     audit: days(retention.audit),
   };
+}
+
+/** Maps `jobs` onto the queue's own bounds: the same numbers {@link toRetryPolicy} gives the worker. */
+export function toQueueLimits(
+  config: HailConfig,
+): Required<Pick<JobStoreOptions, "maxAttempts" | "maxRequeues">> {
+  return { maxAttempts: config.jobs.max_attempts, maxRequeues: config.jobs.max_deferrals };
 }
 
 /** Maps `jobs` onto the retry policy: attempts, backoff, and the bound on re-queues that spend no attempt. */

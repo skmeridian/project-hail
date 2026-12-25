@@ -1,20 +1,12 @@
-import { JOB_FAILED_NOTICE } from "../../core/jobEndings.js";
+import { jobFailedNotice } from "../../core/jobEndings.js";
 import type { OnExhausted } from "../../core/storeTypes.js";
 
-/** The notice job stored when a claim stops a job for good. A notice job itself gets none, so notices cannot loop. */
-export const exhaustedNotice: OnExhausted = (job, reason) =>
-  job.kind === "run.notice"
-    ? []
-    : [
-        {
-          kind: "run.notice",
-          threadKey: job.threadKey,
-          dedupeKey: `${job.threadKey}:run.notice:${JOB_FAILED_NOTICE}:${job.kind}:${reason}`,
-          payload: {
-            notice: JOB_FAILED_NOTICE,
-            failedJobId: job.id,
-            failedKind: job.kind,
-            reason,
-          },
-        },
-      ];
+/**
+ * The notice job stored when the store itself stops a job for good: the same
+ * notice, under the same key, as for a failure the worker recorded. A notice
+ * job itself gets none, so notices cannot loop.
+ */
+export const exhaustedNotice: OnExhausted = (job, reason) => {
+  const notice = jobFailedNotice(job, reason);
+  return notice === null ? [] : [notice];
+};
