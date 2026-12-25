@@ -88,6 +88,7 @@ describe("gitea checks", () => {
       ],
       headers: { "x-total-count": "10" },
     });
+    transport.on("GET", `${R}/commits/${HEAD}/status?page=1&limit=1`, { json: {} });
     const runs = await createGiteaReads(context).checks.atCommit(repo, HEAD.toUpperCase());
     const completedAt = "2026-01-02T00:00:00Z";
     const source = "commit-status";

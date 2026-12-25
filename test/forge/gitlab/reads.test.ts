@@ -36,13 +36,13 @@ describe("gitlab merge request reads", () => {
       draft: false,
       title: "Add a widget",
       body: "Adds the widget.",
-      author: { login: "alice" },
+      author: { login: "alice", id: "11" },
       headBranch: "feature/widget",
       headSha: SHA_A,
       headIsFork: false,
       baseBranch: "main",
       labels: ["bot"],
-      requestedReviewers: [{ login: "project_31_bot_0a1b2c3d4e5f", isBot: true }],
+      requestedReviewers: [{ login: "project_31_bot_0a1b2c3d4e5f", id: "1", isBot: true }],
       updatedAt: "2026-01-02T03:04:05.000Z",
       url: "https://gitlab.example/octo-group/tools/widgets/-/merge_requests/7",
     });
@@ -265,11 +265,11 @@ describe("gitlab comments and threads", () => {
       resolved: false,
       path: "src/a.ts",
       line: 12,
-      author: { login: "carol" },
+      author: { login: "carol", id: "13" },
       body: "note 3",
       createdAt: "2026-01-02T00:00:00.000Z",
       reviewCommit: SHA_A,
-      replies: [{ author: { login: "bob" }, body: "fixed", published: true }],
+      replies: [{ author: { login: "bob", id: "12" }, body: "fixed", published: true }],
     });
     assert.deepEqual([threads[1]?.path, threads[1]?.line], [null, null]);
   });
@@ -305,7 +305,9 @@ describe("gitlab approvals", () => {
     const approved = await script({ approved: true, approved_by: approvedBy }, []).approvals(pr);
     assert.deepEqual(approved, {
       state: "approved",
-      approvers: [{ approver: { login: "bob" }, state: "approved", at: "2026-01-02T00:00:00Z" }],
+      approvers: [
+        { approver: { login: "bob", id: "12" }, state: "approved", at: "2026-01-02T00:00:00Z" },
+      ],
     });
     const noRules = await script({ approved: true, approved_by: [] }, []).approvals(pr);
     assert.equal(noRules.state, "none");
@@ -398,6 +400,7 @@ describe("gitlab checks", () => {
       pipelineId: "88",
       url: "https://ci.example/5",
       completedAt: "2026-01-02T00:00:00Z",
+      headSha: SHA_A,
     });
   });
 
@@ -447,7 +450,7 @@ describe("gitlab repository and identity reads", () => {
     const gitToken = (): Promise<string> => Promise.resolve("invented-token-value");
     const identity = reads.gitlabIdentity(apiOver(transport), { gitToken });
     assert.equal(identity.isSelf("hail-bot"), false);
-    assert.deepEqual(await identity.whoami(), { login: "Hail-Bot", isBot: true });
+    assert.deepEqual(await identity.whoami(), { login: "Hail-Bot", id: "1", isBot: true });
     assert.equal(identity.isSelf("hail-bot"), true);
     assert.equal(identity.isSelf("alice"), false);
     assert.equal(identity.isBotAccount({ login: "group_4_bot_ab12" }), true);

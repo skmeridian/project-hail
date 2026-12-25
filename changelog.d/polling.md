@@ -1,0 +1,1 @@
+Added: Polling ingest (`src/pipeline/poll`): compares a pull request listing with the previous poll and produces the same normalised events and dedupe keys as webhooks, with an `ingest.poll` tick task. Nothing schedules the task yet, and the Postgres cursor store is not written.

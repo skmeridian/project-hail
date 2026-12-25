@@ -55,6 +55,7 @@ describe("gitea webhook normalisation", () => {
         headBranch: "feature/widget",
         baseBranch: "main",
         author: "alice",
+        authorId: "2",
         merged: false,
       });
     }

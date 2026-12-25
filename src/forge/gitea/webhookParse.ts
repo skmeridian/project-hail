@@ -61,6 +61,21 @@ function login(wire: Wire | undefined): string | undefined {
   return optStr(wire, "login") ?? optStr(wire, "username");
 }
 
+/**
+ * The account behind an event: the login and stable id (`Actor.id`) of the
+ * first candidate that carries a login. Both come from the same object, so
+ * an id is never paired with another account's login. Hints, like `author`.
+ */
+function who(...candidates: (Wire | undefined)[]): { author?: string; authorId?: string } {
+  for (const wire of candidates) {
+    const author = login(wire);
+    if (wire === undefined || author === undefined) continue;
+    const id = optInt(wire, "id");
+    return { author, ...(id !== undefined && id > 0 ? { authorId: String(id) } : {}) };
+  }
+  return {};
+}
+
 /** Drops undefined members so the payload satisfies `exactOptionalPropertyTypes`. */
 function compact(payload: { [K in keyof NormalisedPayload]: NormalisedPayload[K] | undefined }) {
   return Object.fromEntries(
@@ -151,7 +166,7 @@ function parsePush(envelope: Envelope, body: Wire): NormalisedEvent | null {
     compact({
       ref,
       sha: optSha(body["after"]),
-      author: login(optWire(body, "pusher")) ?? login(optWire(body, "sender")),
+      ...who(optWire(body, "pusher"), optWire(body, "sender")),
     }),
   );
 }
@@ -167,7 +182,7 @@ function parseStatus(envelope: Envelope, body: Wire): NormalisedEvent | null {
       sha: commit,
       checkName: optStr(body, "context"),
       conclusion: optStr(body, "state"),
-      author: login(optWire(body, "sender")),
+      ...who(optWire(body, "sender")),
     }),
   );
 }
@@ -195,7 +210,8 @@ function parseReview(envelope: Envelope, body: Wire, pull: Wire, review: Wire): 
   const number = pullNumber(body, pull);
   const type = optStr(review, "type") ?? envelope.event;
   const reviewState = REVIEW_STATES[type] ?? "commented";
-  const author = login(optWire(body, "sender"));
+  const sender = who(optWire(body, "sender"));
+  const author = sender.author;
   const head = headFields(pull);
   const id = optInt(review, "id");
   // The reference does not promise a review id in the payload. Without one
@@ -215,7 +231,7 @@ function parseReview(envelope: Envelope, body: Wire, pull: Wire, review: Wire): 
       ...head,
       reviewId: id === undefined ? undefined : String(id),
       reviewState,
-      author,
+      ...sender,
       body: optStr(review, "content"),
     }),
   );
@@ -238,7 +254,7 @@ function parseComment(envelope: Envelope, body: Wire, comment: Wire): Normalised
       pr: number,
       ...(pull === undefined ? {} : headFields(pull)),
       commentId: String(id),
-      author: login(optWire(comment, "user")) ?? login(optWire(body, "sender")),
+      ...who(optWire(comment, "user"), optWire(body, "sender")),
       body: optStr(comment, "body"),
     }),
   );
@@ -256,7 +272,7 @@ function parsePull(envelope: Envelope, body: Wire, pull: Wire): NormalisedEvent 
     compact({
       pr: number,
       ...headFields(pull),
-      author: login(optWire(body, "sender")),
+      ...who(optWire(body, "sender")),
       merged: optBool(pull, "merged"),
     }),
   );
