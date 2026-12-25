@@ -11,7 +11,8 @@ import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 
 const WRITER = "invented-writing-value";
-const READER = "invented-reading-value";
+/** A classic token by its prefix; in two parts, so that it does not look like a real one. */
+const READER = ["ghp", "invented-reading-value"].join("_");
 
 interface Answer {
   readonly status?: number;
@@ -144,11 +145,13 @@ describe("the check of auth.read_token before a worker clones", () => {
     }
   });
 
-  it("does not take an empty list of scopes as proof for a fine-grained token", async () => {
-    const reader = "github_pat_invented";
-    const { refused } = await check({ "octo-org/widgets": { scopes: "" } }, { reader });
-    assert.match(refused, /^nothing proves/u);
-    assert.ok(!refused.includes("github_pat"));
+  it("takes no list of scopes as proof for a token of another kind", async () => {
+    for (const prefix of ["github_pat", "ghs", "invented"]) {
+      const reader = [prefix, "reading-value"].join("_");
+      const { refused } = await check({ "octo-org/widgets": { scopes: "" } }, { reader });
+      assert.match(refused, /^nothing proves/u, prefix);
+      assert.ok(!refused.includes("reading-value"));
+    }
   });
 
   it("takes the scopes of a classic token as proof for all repositories", async () => {

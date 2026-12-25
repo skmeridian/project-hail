@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { isFineGrainedToken, readTokenReach } from "../../../src/forge/github/index.js";
+import { isClassicToken, readTokenReach } from "../../../src/forge/github/index.js";
 
 describe("what an answer shows about a read token", () => {
   const plain = { id: 11, permissions: { admin: true, push: true, pull: true } };
-  const reach = (scopes: string | undefined, json: unknown = plain, fineGrained = false) =>
+  const reach = (scopes: string | undefined, json: unknown = plain, classic = true) =>
     readTokenReach(
       { headers: scopes === undefined ? {} : { "x-oauth-scopes": scopes }, json },
-      { fineGrained },
+      { classic },
     );
 
   it("a classic token can write with any scope that is not known to read only", () => {
@@ -31,12 +31,30 @@ describe("what an answer shows about a read token", () => {
     assert.equal(reach("", { ...plain, allow_squash_merge: true }).kind, "writes");
   });
 
-  it("a list of scopes proves nothing for a fine-grained token, but can still speak against it", () => {
-    assert.equal(reach("", plain, true).kind, "unproven");
-    assert.equal(reach("read:org", plain, true).kind, "unproven");
-    assert.equal(reach("repo", plain, true).kind, "writes");
-    assert.ok(isFineGrainedToken("github_pat_invented\n"));
-    assert.ok(!isFineGrainedToken("invented_github_pat_"));
+  it("decides by the kind of the token first: only a classic one is proven by its scopes", () => {
+    // Built from parts, so that nothing here has the shape of a real token.
+    const token = (...prefix: string[]) => [...prefix, "invented"].join("_");
+    const kinds: readonly (readonly [string, boolean])[] = [
+      [token("ghp"), true],
+      [token("github", "pat"), false],
+      [token("ghs"), false],
+      [token("ghu"), false],
+      [token("gho"), false],
+      [token("other"), false],
+      ["", false],
+    ];
+    const headers = [undefined, "", "read:org", "repo"];
+    for (const [text, classic] of kinds) {
+      assert.equal(isClassicToken(text), classic, text);
+      assert.deepEqual(
+        headers.map((scopes) => reach(scopes, plain, isClassicToken(text)).kind),
+        classic
+          ? ["unproven", "reads-only", "reads-only", "writes"]
+          : ["unproven", "unproven", "unproven", "writes"],
+        text,
+      );
+    }
+    assert.ok(isClassicToken(`${token("ghp")}\n`), "a file may end in a line break");
   });
 
   it("a fine-grained token without them proves nothing, whatever its account may do", () => {

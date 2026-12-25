@@ -1,7 +1,7 @@
 import type { HailConfig } from "../../config/types.js";
 import type { JobNeed } from "../../core/types.js";
 import { GitHubPatTokens, githubApiHeaders } from "../../forge/github/auth.js";
-import { DEFAULT_API_URL, isFineGrainedToken } from "../../forge/github/index.js";
+import { DEFAULT_API_URL, isClassicToken } from "../../forge/github/index.js";
 import { readTokenReach, repoPath } from "../../forge/github/index.js";
 import type { TokenReach } from "../../forge/github/index.js";
 import { FetchTransport } from "../../forge/transport.js";
@@ -23,8 +23,8 @@ const INSTEAD =
 
 /** What stays unknown, said the same way whether the operator accepts it or not. */
 const UNKNOWN =
-  "GitHub does not tell what a fine-grained token may do. That it may write to issues or pull " +
-  "requests, for example, shows in no answer";
+  "GitHub tells what a token may do only for a classic one (ghp_...). That a fine-grained token " +
+  "may write to issues or pull requests, for example, shows in no answer";
 
 /**
  * Looks at every `auth.read_token` before a worker hands it to git.
@@ -71,7 +71,7 @@ export async function checkReadTokens(
       tokens: new GitHubPatTokens({ botToken: () => value, botTokenSetting: setting }),
       defaultHeaders: githubApiHeaders(),
     });
-    const token = { fineGrained: isFineGrainedToken(value) };
+    const token = { classic: isClassicToken(value) };
     let proved = false;
     const unseen: string[] = [];
     for (const slug of repos) {
@@ -108,7 +108,7 @@ export async function checkReadTokens(
 async function reachIn(
   transport: FetchTransport,
   repo: RepoRef,
-  token: { readonly fineGrained: boolean },
+  token: { readonly classic: boolean },
   setting: string,
 ): Promise<TokenReach | null> {
   try {

@@ -9,9 +9,13 @@ export type TokenReach =
   /** Nothing shows that it can write, and nothing proves that it cannot. */
   | { readonly kind: "unproven" };
 
-/** Whether a token is a fine-grained one, by the prefix GitHub gives them. Its text goes nowhere else. */
-export function isFineGrainedToken(token: string): boolean {
-  return token.trim().startsWith("github_pat_");
+/**
+ * Whether a token is a classic personal one, by the prefix GitHub gives them.
+ * Only its scopes say all it may do. A fine-grained token, one of an App and
+ * one of an older or unknown shape are not. The text goes nowhere else.
+ */
+export function isClassicToken(token: string): boolean {
+  return token.trim().startsWith("ghp_");
 }
 
 /** Scopes that change nothing. A scope that is not known here counts as one that writes. */
@@ -24,18 +28,20 @@ const MERGE_SETTINGS = ["allow_merge_commit", "allow_squash_merge", "allow_rebas
  * Pure. It never needs an attempt to write.
  *
  * - A classic token names its scopes in every answer (`X-OAuth-Scopes`).
+ *   They speak for a token of any kind that names one that writes, but only
+ *   for a classic one do they prove that it cannot: another kind may send the
+ *   header empty and still write.
  * - No call tells what a fine-grained token may do. But GitHub documents that
  *   the merge settings in this answer need the permissions `contents:read`
  *   and `contents:write`, so a token that sees them can push. Not seeing them
- *   is no proof of the contrary, and neither is an empty list of scopes:
- *   whether GitHub ever sends one for such a token is not documented.
+ *   is no proof of the contrary.
  *
  * https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps
  * https://docs.github.com/en/rest/repos/repos#get-a-repository
  */
 export function readTokenReach(
   answer: Pick<HttpResponse, "headers" | "json">,
-  { fineGrained }: { readonly fineGrained: boolean },
+  { classic }: { readonly classic: boolean },
 ): TokenReach {
   const header = answer.headers["x-oauth-scopes"];
   const scopes = header?.split(",").flatMap((scope) => scope.trim() || []) ?? [];
@@ -54,5 +60,5 @@ export function readTokenReach(
       };
     }
   }
-  return { kind: header === undefined || fineGrained ? "unproven" : "reads-only" };
+  return { kind: classic && header !== undefined ? "reads-only" : "unproven" };
 }
