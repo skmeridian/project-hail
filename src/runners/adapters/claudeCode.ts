@@ -78,6 +78,31 @@ export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
 ];
 
 /**
+ * Deny rules that keep the file tools out of git's own directory, in every
+ * profile.
+ *
+ * `.git/config` is a way to run code: `core.fsmonitor` there names a program
+ * that the next `git status` or `git diff` starts, `core.hooksPath` and
+ * `.git/hooks` do the same for `git commit`, and a `.git` FILE (a worktree's
+ * pointer) can redirect git to a directory with a configuration of the
+ * agent's choosing. So nothing named `.git`, and nothing below a directory
+ * of that name, may be written by `Edit` or `Write`, at the top of the
+ * checkout or anywhere inside it.
+ *
+ * ASSUMED, not verified: the path form `Tool(pattern)` with gitignore-style
+ * patterns is taken from the vendor's published documentation. The CLI's
+ * `--help` (2.1.358) shows only the forms `Bash(git *)` and a bare tool
+ * name, and no session was started to watch one of these rules deny a
+ * write. docs/runners.md lists the check an operator must run.
+ */
+export const CLAUDE_CODE_GIT_DIR_DENY: readonly string[] = ["Edit", "Write"].flatMap((tool) => [
+  `${tool}(.git)`,
+  `${tool}(.git/**)`,
+  `${tool}(**/.git)`,
+  `${tool}(**/.git/**)`,
+]);
+
+/**
  * Claude Code (`claude`), non-interactive print mode with a JSON event stream.
  *
  * Flags were checked against `claude --help`; event shapes and failure
@@ -87,7 +112,9 @@ export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
  * A `read-only` run is confined by tool policy: `--tools` limits which
  * built-in tools exist for the run and `--permission-prompts none` denies
  * anything that would ask, so the run has no edit or shell tool at all.
- * User-level tool servers are excluded by `--strict-mcp-config`.
+ * User-level tool servers are excluded by `--strict-mcp-config`. It is
+ * given {@link CLAUDE_CODE_GIT_DIR_DENY} all the same, so a later change to
+ * its tool list cannot quietly open git's directory to the file tools.
  *
  * A `workspace-write` run is given permission rules that allow file edits
  * and only the `git` subcommands in {@link CLAUDE_CODE_GIT_SUBCOMMANDS}.
@@ -95,8 +122,19 @@ export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
  * hold depends on how the CLI matches them (exact rules, deny over allow,
  * compound shell commands, a `*` in the middle of a rule), which was read
  * in its help and never observed. And `git commit` is a way to run code:
- * it executes the hooks under `.git/hooks`, which the agent's file tools may
- * be able to write. An operator who
+ * it executes the hooks under `.git/hooks`, and `git status` and `git diff`
+ * start the program `core.fsmonitor` names in `.git/config`. Both profiles
+ * therefore deny the file tools everything under `.git`
+ * ({@link CLAUDE_CODE_GIT_DIR_DENY}); that rule form is assumed, see there.
+ *
+ * The allowed `git` rules do NOT require `-c core.fsmonitor=false -c
+ * core.hooksPath=<null device>` in front of the subcommand, on purpose. An
+ * allow rule could name that exact prefix, but a deny rule wins over an
+ * allow rule and a rule pattern has no negation, so the blanket deny
+ * `Bash(git -c *)` would have to go: arbitrary `-c` would then be held back
+ * only by the absence of an allow rule, and any wider allow rule from
+ * another settings source would re-open `git -c alias.x=!cmd`. The null
+ * device also has no spelling that is the same on every host. An operator who
  * has checked those points on their CLI version may raise the runner to
  * `tool-policy` with the `enforcement` override; docs/runners.md lists the
  * checks.
@@ -124,7 +162,10 @@ export const claudeCode: AdapterSpecInput = {
     restricted: { default: true, args: ["--restricted"] },
   },
   profiles: {
-    "read-only": { enforcement: "tool-policy", args: ["--tools", "Read,Grep,Glob"] },
+    "read-only": {
+      enforcement: "tool-policy",
+      args: ["--tools", "Read,Grep,Glob", "--disallowedTools", ...CLAUDE_CODE_GIT_DIR_DENY],
+    },
     "workspace-write": {
       // Not `tool-policy`: the rules below were never observed in a live session. See the note above.
       enforcement: "prompt-only",
@@ -138,6 +179,7 @@ export const claudeCode: AdapterSpecInput = {
         ...CLAUDE_CODE_GIT_ALLOW,
         "--disallowedTools",
         ...CLAUDE_CODE_GIT_DENY,
+        ...CLAUDE_CODE_GIT_DIR_DENY,
       ],
     },
   },

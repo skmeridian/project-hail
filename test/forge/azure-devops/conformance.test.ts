@@ -5,12 +5,7 @@ import {
 } from "../../../src/forge/azure-devops/host.js";
 import { hostErrorFromResponse } from "../../../src/forge/azure-devops/rateLimit.js";
 import { HostError } from "../../../src/forge/types.js";
-import type {
-  CodeHost,
-  HttpRequest,
-  HttpResponse,
-  HttpTransport,
-} from "../../../src/forge/types.js";
+import type { HttpRequest, HttpResponse, HttpTransport } from "../../../src/forge/types.js";
 import { CONFORMANCE, describeCodeHostConformance } from "../conformance.js";
 import type { ConformanceFailure, ConformanceSubject } from "../conformance.js";
 import { ALICE, BOB, BOT, PROJECT_ID, REPO_PATH, StubTransport, listBody } from "./support.js";
@@ -21,16 +16,10 @@ import { wirePr, wireThread } from "./support.js";
  * adapter over a stub transport that serves the conformance world in the
  * service's wire format.
  *
- * Two things in the suite do not fit this forge, and the subject adapts them
- * openly rather than bend the adapter:
- *
- * - The suite's repository slug has two segments; an Azure Repos slug has
- *   three. {@link suiteView} translates between the suite's slug and
- *   `NATIVE_SLUG` on the way in and out.
- * - The suite asks every host for a unified diff. Azure DevOps cannot serve
- *   one (the adapter answers `unsupported`, tested in `reads.test.ts`) and
- *   the host computes it with local git. Here the view answers from the file
- *   list, standing in for that host-side step.
+ * The suite is told what differs on this forge rather than being worked
+ * around: the repository slug has three segments, there is no server-side
+ * diff (`diff` throws `unsupported`; the host computes it with local git),
+ * and nothing says who applied a label.
  *
  * Writes are not kept by the stub, so the read-back tests are skipped; the
  * write paths are covered in `writes.test.ts`.
@@ -52,7 +41,16 @@ function comment(
   content: string,
   at: string,
 ): Record<string, unknown> {
-  return { id, parentCommentId: 0, author, content, publishedDate: at, commentType: "text" };
+  return {
+    id,
+    parentCommentId: 0,
+    author,
+    content,
+    publishedDate: at,
+    lastUpdatedDate: at,
+    lastContentUpdatedDate: at,
+    commentType: "text",
+  };
 }
 
 function world(): StubTransport {
@@ -146,6 +144,8 @@ function world(): StubTransport {
         open.checks.map((check) => ({
           state: check.status === "completed" ? "succeeded" : "pending",
           context: { name: check.name, genre: "" },
+          createdBy: BOT,
+          creationDate: "2026-03-01T10:40:00Z",
         })),
       ),
     )
@@ -194,56 +194,6 @@ class FailingTransport implements HttpTransport {
   }
 }
 
-function swapSlug(value: unknown, from: string, to: string): unknown {
-  if (Array.isArray(value)) return value.map((entry) => swapSlug(entry, from, to));
-  if (typeof value !== "object" || value === null) return value;
-  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
-  const entries = Object.entries(value).map(([key, entry]) => [
-    key,
-    key === "slug" && entry === from ? to : swapSlug(entry, from, to),
-  ]);
-  return Object.fromEntries(entries);
-}
-
-function translating<T extends object>(target: T): T {
-  return new Proxy(target, {
-    get(obj, prop, receiver) {
-      const member: unknown = Reflect.get(obj, prop, receiver);
-      if (typeof member === "function") {
-        return (...args: unknown[]): unknown => {
-          const native = args.map((arg) => swapSlug(arg, CONFORMANCE.slug, NATIVE_SLUG));
-          const out: unknown = Reflect.apply(member, obj, native);
-          return out instanceof Promise
-            ? out.then((result) => swapSlug(result, NATIVE_SLUG, CONFORMANCE.slug))
-            : swapSlug(out, NATIVE_SLUG, CONFORMANCE.slug);
-        };
-      }
-      const plain = typeof member === "object" && member !== null && prop !== "capabilities";
-      return plain ? translating(member) : member;
-    },
-  });
-}
-
-/** The host as the suite addresses it: the suite's slug, and a diff answered from the file list. */
-function suiteView(host: CodeHost): CodeHost {
-  const view = translating(host);
-  return new Proxy(view, {
-    get(obj, prop, receiver) {
-      if (prop !== "prs") return Reflect.get(obj, prop, receiver) as unknown;
-      const prs = view.prs;
-      return new Proxy(prs, {
-        get(inner, name, innerReceiver) {
-          if (name !== "diff") return Reflect.get(inner, name, innerReceiver) as unknown;
-          return async (pr: Parameters<CodeHost["prs"]["diff"]>[0]): Promise<string> =>
-            (await prs.files(pr))
-              .map((file) => `diff --git a/${file.path} b/${file.path}`)
-              .join("\n");
-        },
-      });
-    },
-  });
-}
-
 function subject(): ConformanceSubject {
   const transport = new FailingTransport(world());
   const host = createAzureDevOpsHost(
@@ -262,9 +212,46 @@ function subject(): ConformanceSubject {
     },
   );
   return {
-    host: suiteView(host),
+    host,
     failNext: (failure) => {
       transport.next = failure;
+    },
+    commentDelivery: (read, pr) => {
+      // A comment id is `<thread>-<comment>`; the event names the thread in a link.
+      const [threadId = "", commentId = ""] = read.id.split("-");
+      const authors: Record<string, unknown> = { alice: ALICE, bob: BOB };
+      const rawBody = new TextEncoder().encode(
+        JSON.stringify({
+          id: "e0e00000-0000-4000-8000-00000000000e",
+          eventType: "ms.vss-code.git-pullrequest-comment-event",
+          publisherId: "tfs",
+          resource: {
+            comment: {
+              id: Number(commentId),
+              parentCommentId: 0,
+              author: authors[read.author.login],
+              content: read.body,
+              publishedDate: read.createdAt,
+              lastUpdatedDate: read.updatedAt ?? read.createdAt,
+              _links: {
+                threads: {
+                  href: `https://ado.example/octo-org/_apis/git/repositories/widgets/pullRequests/${String(pr.number)}/threads/${threadId}`,
+                },
+              },
+            },
+            pullRequest: wirePr({
+              pullRequestId: pr.number,
+              repository: {
+                id: "4e900000-0000-4000-8000-000000000005",
+                name: "widgets",
+                project: { id: PROJECT_ID, name: "widgets-project" },
+              },
+            }),
+          },
+          resourceContainers: { account: { id: "acct", baseUrl: "https://ado.example/octo-org/" } },
+        }),
+      );
+      return { rawBody, headers: { [SECRETS.header.name]: SECRETS.header.value } };
     },
   };
 }
@@ -274,4 +261,6 @@ describeCodeHostConformance({
   capabilities: azureDevOpsCapabilities(SECRETS),
   create: subject,
   statefulWrites: false,
+  slug: NATIVE_SLUG,
+  serverDiff: false,
 });

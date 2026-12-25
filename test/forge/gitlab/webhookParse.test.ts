@@ -124,6 +124,16 @@ describe("gitlab webhook parse: notes, pipelines, pushes", () => {
     assert.equal(jobOf(event).threadKey, `${SLUG}#7@gl`);
   });
 
+  it("versions a note by its update time, and by its creation time when that is all there is", () => {
+    const created = "2026-01-02T00:00:00.000Z";
+    const updated = "2026-01-02T00:05:00.000Z";
+    const version = (attrs: Record<string, unknown>): unknown =>
+      parse("Note Hook", noteBody(attrs))?.payload.editVersion;
+    assert.equal(version({ created_at: created, updated_at: updated }), updated);
+    assert.equal(version({ created_at: created }), created);
+    assert.equal(version({}), undefined);
+  });
+
   it("ignores system notes and notes on anything but a merge request", () => {
     assert.equal(parse("Note Hook", noteBody({ system: true })), null);
     assert.equal(parse("Note Hook", noteBody({ noteable_type: "Issue" })), null);
