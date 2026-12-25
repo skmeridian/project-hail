@@ -1,4 +1,4 @@
-# 0008. Fair claims, decided in Postgres under one lock
+# 0009. Fair claims, decided in Postgres under one lock
 
 - Status: Accepted
 - Date: 2026-12-25
