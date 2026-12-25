@@ -1860,7 +1860,8 @@
               "enum": ["low", "moderate", "high", "critical"]
             },
             "block_preexisting": { "default": false, "type": "boolean" },
-            "required": { "default": true, "type": "boolean" }
+            "required": { "default": true, "type": "boolean" },
+            "max_age": { "default": "24h", "$ref": "#/$defs/__schema3" }
           },
           "additionalProperties": false
         },
