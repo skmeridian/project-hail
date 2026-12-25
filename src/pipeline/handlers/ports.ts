@@ -17,7 +17,7 @@ import type {
   UsageAmount,
   VerdictLog,
 } from "../../core/types.js";
-import type { CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
+import type { ChangedFile, CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
 import type {
   CapabilityProfile,
   RoleAssignment,
@@ -125,6 +125,26 @@ export interface CheckoutPort {
   acquire(request: CheckoutRequest): Promise<Checkout>;
 }
 
+/** A checkout of a commit that only shadow mode made, with its change against the base branch. */
+export interface UnpushedCheckout extends Checkout {
+  readonly files: readonly ChangedFile[];
+  readonly diff: string;
+}
+
+/** The only way a handler gets at a commit of shadow mode. */
+export interface UnpushedCheckoutPort {
+  /**
+   * Checks out `commitSha`, which was built on `headSha`. Null: the stored
+   * commit is gone or damaged, and nothing was created that is left behind.
+   */
+  acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null>;
+}
+
+/** Names the stored commit beside the head of the pull request it was built on. */
+export interface UnpushedCheckoutRequest extends CheckoutRequest {
+  readonly commitSha: string;
+}
+
 /** A run request with its mandatory result nonce, as the agent executor reads it. */
 export type NoncedRunRequest = RunRequest & { readonly resultNonce: string };
 
@@ -186,6 +206,8 @@ export interface AgentStepPorts {
   readonly runs: Pick<AgentRunStore, "start" | "finish">;
   readonly agents: AgentPort;
   readonly checkouts: CheckoutPort;
+  /** Checkouts of the commits shadow mode keeps. */
+  readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Checkouts for write-profile runs, which the host commits in and pushes from. */
   readonly fixCheckouts: FixCheckoutPort;
   /** This host's name, for the agent-run row. */

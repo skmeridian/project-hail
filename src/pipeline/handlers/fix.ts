@@ -41,6 +41,7 @@ import {
   withoutConsent,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { unpushedReviewJob } from "./reviewSubject.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
@@ -420,10 +421,13 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         });
         return stopWith(notice, "shadow mode: the fix is too large to store");
       }
+      // Only the internal review can look at a commit the code host does not have.
+      const reviewed = nextStageKind("fix", settings.stages) === "run.internal-review";
       return {
         kind: "done",
         reason: SHADOWED,
         summary: "shadow mode: the fix passed every check and nothing was pushed or posted",
+        ...(reviewed ? { followUps: [unpushedReviewJob(threadKey, headSha, newHead)] } : {}),
       };
     }
     if (mode === "answered") {

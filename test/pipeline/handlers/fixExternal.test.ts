@@ -360,3 +360,15 @@ test("review findings come first; the checks are not asked about in that round",
   await run(w);
   assert.doesNotMatch(w.agents.calls[0]?.request.prompt ?? "", /Required check/u);
 });
+
+test("shadow mode: without an internal review nothing reviews the stored commit", async () => {
+  const w = world();
+  w.harness.mode = "shadow";
+  w.harness.stages = { ...w.harness.stages, internal: "off" };
+  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  await external(w, [refOf(thread)]);
+  w.agents.script(says([fix(thread.id)]));
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "fix-shadowed");
+  assert.deepEqual(outcome.followUps ?? [], []);
+});

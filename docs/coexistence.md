@@ -55,6 +55,16 @@ Credentials are held back as well, so that no code Hail runs through the guard i
 
 What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
 
+### The review of a fix in shadow mode
+
+A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps the commit in its database ([how long](cleanup.md#commits-of-shadow-mode)) and, when the internal review is on, reviews it from there.
+
+- The verdict is recorded under a source of its own, `internal-unpushed`. No rule that lets a pull request go on reads that source: not the merge gate, not after the repository goes live, and not when the same commit is later pushed by somebody.
+- Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit.
+- The run counts against the same round limits and budgets as any other review.
+- If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
+- The loop ends with this review. A second fix on top of the stored commit is not made yet.
+
 ## Moving a repository to Hail
 
 1. **Name the old system.** Add its accounts to `foreign_bots`. Give Hail its own consent label and command words.

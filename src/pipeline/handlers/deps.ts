@@ -42,6 +42,11 @@ export interface LoopQuestion {
   readonly headSha: string;
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
+  /**
+   * The commit the round is spent at when it is one of shadow mode that the
+   * code host does not have. The change is still measured at `headSha`.
+   */
+  readonly unpushedSha?: string;
 }
 
 /**

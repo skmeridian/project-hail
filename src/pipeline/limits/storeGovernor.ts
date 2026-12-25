@@ -114,6 +114,7 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
+    const spentAt = question.unpushedSha ?? headSha;
     const { limits, blockingSeverities } = deps.limitsFor(threadKey);
     const [log, reviews, fixes, externals, optIn, grants, claims, size] = await Promise.all([
       deps.verdicts.history(threadKey),
@@ -127,9 +128,9 @@ export function storeGovernor(
     ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
-      review: roundCount(reviews, headSha),
-      fix: roundCount(fixes, headSha),
-      external: roundCount(externals, headSha),
+      review: roundCount(reviews, spentAt),
+      fix: roundCount(fixes, spentAt),
+      external: roundCount(externals, spentAt),
     };
     const now = deps.clock.now();
     const state = {

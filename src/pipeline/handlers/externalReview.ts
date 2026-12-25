@@ -11,7 +11,7 @@ import type { Notice } from "../types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
-import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
+import { OWN_SOURCES } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
 import { ignore, isOutcome } from "./common.js";
 import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
@@ -24,8 +24,6 @@ const MIN_WAIT_MS = 60_000;
 /** Log event of a job this handler ended without acting. */
 const EVENT = "external.skipped";
 
-/** Verdict sources Hail itself writes. A reviewer under one of these names would speak for the internal review. */
-const RESERVED_SOURCES: readonly string[] = [INTERNAL_SOURCE, DECLINE_SOURCE];
 /** Longest stored text of an agent reviewer's finding. */
 const MAX_STORED_BODY = 10_000;
 
@@ -164,7 +162,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       return { ...skipped, followUps: toGate };
     }
     const setup = deps.externalReview(ref.repo);
-    if (setup === null || setup.chain.reviewers.some((id) => RESERVED_SOURCES.includes(id))) {
+    if (setup === null || setup.chain.reviewers.some((id) => OWN_SOURCES.includes(id))) {
       return stop(
         buildNotice({
           kind: "config-invalid",

@@ -13,7 +13,7 @@ import type { Severity } from "../types.js";
 import type { Scope } from "./common.js";
 import type { FailingCheck } from "./fixPorts.js";
 import type { ReviewStagePolicy } from "./ports.js";
-import { DECLINE_SOURCE, INTERNAL_SOURCE, newestReviewAt } from "./reviewAtHead.js";
+import { newestReviewAt, OWN_SOURCES } from "./reviewAtHead.js";
 import { storedFindings } from "./reviewPrompt.js";
 import type { StoredFinding } from "./reviewPrompt.js";
 import { isSizeFinding } from "./shared.js";
@@ -51,7 +51,7 @@ export function externalRefsAt(records: readonly VerdictRecord[], head: string):
   const newest = new Map<string, VerdictRecord>();
   for (const record of records) {
     if (record.headSha !== head) continue;
-    if (record.source === INTERNAL_SOURCE || record.source === DECLINE_SOURCE) continue;
+    if (OWN_SOURCES.includes(record.source)) continue;
     const known = newest.get(record.source);
     if (known === undefined || (record.seq ?? Infinity) >= (known.seq ?? 0)) {
       newest.set(record.source, record);

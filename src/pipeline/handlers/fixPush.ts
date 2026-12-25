@@ -236,6 +236,8 @@ export async function finishInCheckout(
       // Only here: the secret scan and the push policy have both accepted this commit.
       const kept = await checkout.keepCommit();
       ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
+      // The reviewer of this commit is chosen as after a push, so its authors are known too.
+      await recordAuthors(deps, scope, threadKey, push.head, authors);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
       return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept };

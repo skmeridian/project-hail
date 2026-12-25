@@ -298,6 +298,21 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("reviews the fix it made in shadow mode, from the stored commit", async () => {
+    const w = await realWorld();
+    const job = (await fix(w, "fix")).followUps?.[0];
+    assert.ok(job);
+    const [kept] = await rows("SELECT head_sha FROM shadow_commit");
+    const ports = await compose(w, ["review"], { fix: true, mode: "shadow" });
+    const handler = createReviewHandler({ ...w.deps, agentStep: ports });
+    const outcome = await handler(w.context(job.kind, job.payload));
+    assert.match(outcome.reason ?? "", /^shadow-review-/u, JSON.stringify(outcome));
+    const at = "SELECT head_sha, shadow FROM verdict WHERE source = 'internal-unpushed'";
+    assert.deepEqual(await rows(at), [{ head_sha: kept?.["head_sha"], shadow: true }]);
+    assert.deepEqual(w.posted(), []);
+    await assertNothingLeft();
+  });
+
   it("refuses a fix that edits what the test command runs", async () => {
     const w = await realWorld();
     const outcome = await fix(w, "fix-script");

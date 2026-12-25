@@ -353,6 +353,12 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       },
     },
     checkouts: composed.checkouts,
+    unpushedCheckouts: {
+      acquire: async (request) => {
+        assertShadow(request.pull.ref.repo);
+        return composed.unpushedCheckouts.acquire(request);
+      },
+    },
     fixCheckouts,
     hostName: hostname,
     newNonce: () => randomBytes(24).toString("base64url"),

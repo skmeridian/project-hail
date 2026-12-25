@@ -123,6 +123,28 @@ describe("storeGovernor", () => {
     assert.equal(await t.may("fix", "h-d"), "park no-progress-findings-not-decreasing");
   });
 
+  it("counts a round on a commit of shadow mode at that commit, and its review as the internal one", async () => {
+    const asked: string[] = [];
+    const s = await setup({
+      measure: ({ headSha }) => {
+        asked.push(headSha);
+        return Promise.resolve(sized(1));
+      },
+    });
+    for (let i = 0; i < MAX.review.perHead.max; i += 1) await s.spend("review", "c1");
+    const at = { threadKey: THREAD, headSha: "h1", step: "review" as const };
+    assert.equal((await s.ask(at)).action, "continue");
+    assert.equal((await s.ask({ ...at, unpushedSha: "c1" })).action, "stop");
+    assert.deepEqual(asked, ["h1", "h1"], "only the head on the code host can be measured");
+
+    const t = await setup();
+    await t.review("h1", found("a"));
+    for (const name of ["b", "c", "d"]) {
+      await t.review(`c-${name}`, found(name), { source: "internal-unpushed" });
+    }
+    assert.equal(await t.may("fix", "c-d"), "park no-progress-findings-not-decreasing");
+  });
+
   it("sees a finding come back when the fixer's claims are read", async () => {
     const claims = { h1: [print("a")], h2: [print("a")], h3: [print("a")] };
     const s = await setup({ fixClaims: () => Promise.resolve(claims) });

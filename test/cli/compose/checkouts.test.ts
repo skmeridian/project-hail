@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
@@ -82,6 +82,8 @@ describe("composeCheckouts", () => {
           kept.push(commit);
           return Promise.resolve();
         },
+        read: (_thread, sha) =>
+          Promise.resolve(kept.find((commit) => commit.headSha === sha) ?? null),
       },
       clock: systemClock,
       log: new MemoryLogger(),
@@ -153,6 +155,50 @@ describe("composeCheckouts", () => {
     });
     assert.equal(kept.length, 1);
     assert.equal(await remoteHead(request.branch), request.headSha);
+  });
+
+  it("checks out a kept commit with its own change, and no commit that is not whole", async () => {
+    mode = "shadow";
+    const ports = await compose();
+    const request = await requestFor();
+    let fixed = "";
+    await withFix(ports, request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "src", "fix.txt"), "fixed\n");
+      await checkout.commitLeftovers();
+      assert.equal((await checkout.push("dry-run")).kind, "would-push");
+      fixed = await checkout.head();
+      await checkout.keepCommit();
+    });
+    // The base moves on: its commits are not part of the change.
+    await origin.commit("main", { "src/base.txt": "later\n" }, "base work");
+    const review = { ...request, profile: "read-only" as const, commitSha: fixed };
+    const opened = await ports.unpushedCheckouts.acquire(review);
+    assert.ok(opened !== null);
+    assert.equal(await readFile(path.join(opened.cwd, "src", "fix.txt"), "utf8"), "fixed\n");
+    const at = { cwd: opened.cwd };
+    assert.equal(await root.git.text(["rev-parse", "HEAD"], at), fixed);
+    assert.equal(await root.git.text(["status", "--porcelain"], at), "");
+    assert.deepEqual(
+      opened.files.map((file) => [file.path, file.status]),
+      [
+        ["src/a.txt", "added"],
+        ["src/fix.txt", "added"],
+      ],
+    );
+    assert.match(opened.diff, /\+fixed/u);
+    assert.doesNotMatch(opened.diff, /later/u);
+    await opened.release();
+    assert.deepEqual(tracker.active(), []);
+
+    const [good] = kept;
+    assert.ok(good);
+    const other = { ...review, commitSha: "d".repeat(40) };
+    assert.equal(await ports.unpushedCheckouts.acquire(other), null, "gone");
+    kept = [{ ...good, bundle: good.bundle.slice(0, -40) }];
+    assert.equal(await ports.unpushedCheckouts.acquire(review), null, "damaged");
+    kept = [{ ...good, remoteSha: "d".repeat(40) }];
+    assert.equal(await ports.unpushedCheckouts.acquire(review), null, "built on another head");
+    assert.deepEqual(tracker.active(), []);
   });
 
   it("gives a review checkout at the exact head and refuses one that moved", async () => {

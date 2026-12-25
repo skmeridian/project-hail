@@ -29,6 +29,8 @@ import type {
   RoleSettings,
   TrustedInstructions,
   StepLedger,
+  UnpushedCheckout,
+  UnpushedCheckoutRequest,
 } from "../../../src/pipeline/handlers/ports.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
@@ -268,6 +270,31 @@ const VERIFIED: FixClaimObservation = {
   run: { kind: "passed", testsRun: 3 },
 };
 
+/** The commits of shadow mode, by id. A commit that is not here is gone. */
+export class FakeUnpushedCheckouts {
+  readonly acquired: UnpushedCheckoutRequest[] = [];
+  readonly commits = new Map<string, Pick<UnpushedCheckout, "files" | "diff">>();
+  released = 0;
+
+  acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null> {
+    this.acquired.push(request);
+    const found = this.commits.get(request.commitSha);
+    let held = found !== undefined;
+    return Promise.resolve(
+      found === undefined
+        ? null
+        : {
+            ...{ cwd: "unpushed-checkout", scratchDir: "unpushed-scratch", ...found },
+            release: () => {
+              if (held) this.released += 1;
+              held = false;
+              return Promise.resolve();
+            },
+          },
+    );
+  }
+}
+
 /** A checkout whose host git is a script. Every call is recorded in order. */
 export class FakeFixCheckouts {
   readonly acquired: CheckoutRequest[] = [];
@@ -363,6 +390,7 @@ export interface AgentFakes {
   readonly budget: SwitchBudget;
   readonly breakers: FakeBreakerStore;
   readonly checkouts: FakeCheckouts;
+  readonly unpushedCheckouts: FakeUnpushedCheckouts;
   readonly fixCheckouts: FakeFixCheckouts;
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
@@ -399,6 +427,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const budget = new SwitchBudget(now);
   const breakers = new FakeBreakerStore(now);
   const checkouts = new FakeCheckouts();
+  const unpushedCheckouts = new FakeUnpushedCheckouts();
   const fixCheckouts = new FakeFixCheckouts();
   const runs: AgentFakes["runs"] = { started: [], finished: new Map() };
   const exhaustions: string[] = [];
@@ -426,6 +455,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     budget,
     breakers,
     checkouts,
+    unpushedCheckouts,
     fixCheckouts,
     runs,
     exhaustions,
@@ -475,6 +505,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       },
       agents,
       checkouts,
+      unpushedCheckouts,
       fixCheckouts,
       hostName: "test-host",
       newNonce: () => {

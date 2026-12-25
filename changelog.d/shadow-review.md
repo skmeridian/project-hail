@@ -1,0 +1,1 @@
+Added: In shadow mode, the internal review now also reviews the commit a fix made and did not push, from the copy in Postgres. Its verdict is recorded as `internal-unpushed`, which never satisfies the merge gate, also not after the repository goes live. Nothing is posted about it. If the stored commit is gone or damaged there is one notice and the fix is not repeated.

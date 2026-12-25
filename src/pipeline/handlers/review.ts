@@ -5,7 +5,7 @@
  * the posted result into a verdict bound to the commit the run started on.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { PullRequest } from "../../forge/types.js";
+import type { HandlerContext } from "../../core/types.js";
 import type { RunResult } from "../../runners/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
@@ -43,6 +43,10 @@ import {
   stopNotice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { SHADOW_FLAG } from "./effect.js";
+import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
+import { leftBehind, openSubject, stillUnpushed, unpushedReviewJob } from "./reviewSubject.js";
+import type { ReviewSubject } from "./reviewSubject.js";
 
 /** The step name under which unusable review results are counted per head. */
 export const REVIEW_STEP = "review";
@@ -55,7 +59,7 @@ async function runReview(
   scene: Scene,
   turn: TurnInput,
   ticket: Ticket,
-  pull: PullRequest,
+  subject: ReviewSubject,
   prompt: string,
   nonce: string,
 ): Promise<
@@ -69,14 +73,7 @@ async function runReview(
   const { ctx } = scene;
   let checkout;
   try {
-    checkout = await deps.checkouts.acquire({
-      pull,
-      headSha: pull.headSha,
-      threadKey: scene.threadKey,
-      jobId: ctx.job.id,
-      profile: "read-only",
-      signal: ctx.signal,
-    });
+    checkout = await subject.checkout();
   } catch (error) {
     // Nothing ran: the reservation must not stand and the run's row must not stay open.
     await deps.budget.release(ticket.reservationId);
@@ -90,7 +87,7 @@ async function runReview(
       nonce,
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
-      headSha: pull.headSha,
+      headSha: subject.headSha,
       signal: ctx.signal,
       onActivity: () => ctx.activity(),
     };
@@ -104,7 +101,8 @@ async function runReview(
     let { result } = first;
     if (result.ok) {
       // Counted before the answer is judged: a run that cannot be used was paid for all the same.
-      const round = { threadKey: scene.threadKey, headSha: pull.headSha, step: ROUND_STEPS.review };
+      const { headSha } = subject;
+      const round = { threadKey: scene.threadKey, headSha, step: ROUND_STEPS.review };
       await deps.steps.spend(round);
     }
     let used = first.ticket;
@@ -151,13 +149,19 @@ async function runReview(
  *   pushed reviews it, on failover and repair turns included. When that
  *   leaves only paused agents the job waits; when it leaves none, it stops
  *   with one notice. With `prefer` an author runs in either case.
+ * - In shadow mode the job may name a commit that was never pushed
+ *   (`openSubject`). Its verdict is recorded under a source of its own, which
+ *   lets nothing go on, and nothing is posted about it.
  * - The checkout is released in `finally`; the budget is settled for every
  *   run that started.
  * - Every stop returns exactly one notice job.
  */
 export function createReviewHandler(kit: HandlerDeps): StepHandler {
   const deps = agentStepDeps(kit);
-  return async (ctx): Promise<OutcomeWithFollowUps> => {
+  const handle = async (
+    ctx: HandlerContext,
+    hold: (subject: ReviewSubject) => void,
+  ): Promise<OutcomeWithFollowUps> => {
     const { job, log, clock } = ctx;
     const entry = await enterStep(deps, ctx, "review.skipped");
     if (!("scope" in entry)) return entry;
@@ -168,8 +172,8 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (pull?.state !== "open") {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
     }
-    const headSha = pull.headSha;
-    const at = { threadKey, head: headSha };
+    // What a person sees, and what a notice is about: the head on the code host.
+    const at = { threadKey, head: pull.headSha };
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(REVIEW_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -181,7 +185,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
         kind: "ignored",
         reason: "stage-off",
         summary: "internal review is off for this repository",
-        followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, headSha)],
+        followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, pull.headSha)],
       };
     }
 
@@ -199,8 +203,15 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     }
 
     const history = await deps.verdicts.history(threadKey);
+    const subject = await openSubject(deps, scene, pull, history);
+    if (!("headSha" in subject)) return subject;
+    hold(subject);
+    const { headSha, unpushed } = subject;
+    const again = unpushed
+      ? unpushedReviewJob(threadKey, pull.headSha, headSha)
+      : stepJob(REVIEW_KIND, threadKey, headSha);
     const recorded = internalAt(history, headSha).at(-1);
-    const files = await host.prs.files(pr);
+    const files = await subject.files();
     const changed = files.map((file) => file.path);
     const needed = shouldReview({
       headSha,
@@ -215,7 +226,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     });
     if (!needed.run) {
       skipped(needed.reason);
-      if (recorded !== undefined) {
+      if (recorded !== undefined && !unpushed) {
         // The verdict exists; finish what an earlier job may not have: the post and the routing.
         return publish(
           deps,
@@ -229,11 +240,20 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return { kind: "ignored", reason: needed.reason, summary: "there is nothing to review" };
     }
 
-    const diff = await host.prs.diff(pr);
+    const diff = await subject.diff();
     const retryKey = { threadKey, headSha, step: REVIEW_STEP };
     const unusable = await deps.steps.read(retryKey);
-    const internal = history.filter((record) => record.source === INTERNAL_SOURCE);
-    const governed = await governRound(deps, { threadKey, headSha, step: "review" }, log);
+    const internal = history.filter(
+      ({ source }) => source === INTERNAL_SOURCE || (unpushed && source === UNPUSHED_SOURCE),
+    );
+    const governed = await governRound(
+      deps,
+      {
+        ...{ threadKey, headSha: pull.headSha, step: "review" },
+        ...(unpushed ? { unpushedSha: headSha } : {}),
+      },
+      log,
+    );
     if (governed !== null) {
       skipped("loop-governor");
       return governed;
@@ -284,12 +304,15 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
       return refusalStop(ticket, at);
     }
-    const ran = await runReview(deps, scene, turn, ticket, pull, rendered.text, nonce);
+    const ran = await runReview(deps, scene, turn, ticket, subject, rendered.text, nonce);
     if ("kind" in ran) return refusalStop(ran, at);
 
     // A review binds to a commit: the head is read again before the result may count.
     const fresh = await host.prs.get(pr);
-    if (fresh.state !== "open" || fresh.headSha !== headSha) {
+    if (unpushed && fresh.state === "open" && !stillUnpushed(scene, fresh, pull.headSha)) {
+      return leftBehind(scene, fresh);
+    }
+    if (fresh.state !== "open" || fresh.headSha !== pull.headSha) {
       log.event("review.discarded", { reason: "head-moved", head: headSha });
       return {
         kind: "superseded",
@@ -308,11 +331,12 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (decision.verdict === "unparseable") {
       log.event("review.unusable", { reason: decision.reason, head: headSha });
       if (advisory) {
+        const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
         return {
           kind: "done",
           reason: "review-advisory-unusable",
           summary: "the advisory review produced no usable result; the thread moves on",
-          followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, headSha)],
+          followUps: unpushed ? [] : [onward],
         };
       }
       const spent = await deps.steps.spend(retryKey);
@@ -321,7 +345,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           kind: "done",
           reason: "review-unusable-retry",
           summary: "the review produced no usable result; it runs once more",
-          followUps: [stepJob(REVIEW_KIND, threadKey, headSha)],
+          followUps: [again],
         };
       }
       return unusableStop(decision.reason, decision.detail);
@@ -335,10 +359,13 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     await deps.verdicts.record({
       threadKey,
       headSha,
-      source: INTERNAL_SOURCE,
+      source: unpushed ? UNPUSHED_SOURCE : INTERNAL_SOURCE,
       verdict: decision.verdict,
       cycle: internal.length + 1,
-      detail: verdictDetail(summary, findings, advisory),
+      detail: {
+        ...verdictDetail(summary, findings, advisory),
+        ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
+      },
       runner: ran.ticket.runner.id,
       promptVersion: rendered.version,
       specLines: [...instructions.specLines],
@@ -353,6 +380,23 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       blocking: decision.blocking.length,
       advisory,
     });
+    if (unpushed) {
+      return {
+        kind: "done",
+        reason: `shadow-review-${decision.verdict}`,
+        summary: `shadow mode: the review of the stored fix says ${decision.verdict}; nothing was posted`,
+      };
+    }
     return publish(deps, scene, headSha, decision.verdict, summary, findings);
+  };
+  return async (ctx) => {
+    let held: ReviewSubject | undefined;
+    try {
+      return await handle(ctx, (subject) => {
+        held = subject;
+      });
+    } finally {
+      await held?.close();
+    }
   };
 }

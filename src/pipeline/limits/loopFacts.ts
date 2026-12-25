@@ -1,4 +1,5 @@
 import type { VerdictRecord } from "../../core/types.js";
+import { INTERNAL_SOURCE, UNPUSHED_SOURCE } from "../handlers/reviewAtHead.js";
 import type { FindingFingerprint } from "../types.js";
 import type { ReviewRound } from "./progress.js";
 
@@ -62,7 +63,8 @@ export function reviewHistory(
 ): ReviewRound[] {
   return log.filter(isReview).map((row) => ({
     headSha: row.headSha,
-    source: row.source,
+    // A fix of shadow mode is the same loop: its review continues the internal one.
+    source: row.source === UNPUSHED_SOURCE ? INTERNAL_SOURCE : row.source,
     findings: blockingOf(row, blockingSeverities),
     claimedFixed: Object.hasOwn(claims, row.headSha) ? (claims[row.headSha] ?? []) : [],
   }));
