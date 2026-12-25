@@ -110,9 +110,22 @@ The policy is one of:
 
 There is no automatic mode. Whatever the pull request, configuration, prompts, policy plugins and allow-lists are read from the base branch, never from the pull request's head, so a pull request cannot grant itself anything.
 
+## When a command counts
+
+A comment can be handled long after it was written: polling, a worker that was down, or a command that had to be tried again. By then somebody may have pushed a commit or placed a hold. So a command counts from the time its comment was written, or last edited, as the code host states it. Hail's own clock is not used for this.
+
+- `approve` and `extend` count for one commit. They count for the current one only when Hail knows that the pull request was already there before the comment was written. Otherwise nothing is recorded, and one answer names the current commit.
+- `bot:approve <commit>` and `bot:extend <commit>` name the commit, with at least 7 characters. They count exactly when it is the current one, whatever the times say.
+- `unhold` lifts only holds that are older than it. A newer hold stays, and so does one whose time is not known; one answer says so.
+- `retry`, `unhold` and `on` void the notice of a stop only at a commit that was there when they were written. At a newer commit they still start the next step when nothing else does.
+- With consent by command, the newest of `on` and `off` counts. An `off` that was edited counts from its edit, an `on` always from its creation: to start again after an `off`, write a new comment.
+
+Hail learns since when a pull request is at a commit when it handles the push. When it was down, or polls, an approval that was written before it looked is asked for again.
+
 ## Abuse limits
 
 - **Rate limits.** Authorized commands are counted per account and per pull request in a sliding window (defaults: 10 per account in any hour, 30 per pull request in any hour). Only commands that passed authorization count, so an outsider cannot use up a pull request's allowance. A command is counted once per comment, so an event delivered twice is not charged twice, and a command that either limit refuses is charged to neither. If the count cannot be read, the command is refused.
+- **Nothing is refused on facts that could not be read.** When the role, the consent or the opt-in cannot be read, the command does not run and the comment is tried again, up to 6 times in all. If the role is still unreadable at the last try, the command is refused and the answer says so.
 - **Quiet denials.** A refused command gets at most one short notice per account per pull request, and none at all when notices are set to `silent`. Bots are never answered. Hail posts nothing on a pull request that is not opted in. Denial therefore cannot be used to make Hail post repeatedly.
 
 ## Audit

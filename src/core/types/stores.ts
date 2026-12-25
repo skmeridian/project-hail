@@ -320,6 +320,8 @@ export interface HoldRecord {
   readonly reason: string;
   readonly placedBy: HoldActor;
   readonly placedAt: Date;
+  /** When the comment that asked for the hold was written, in the code host's time; null when not known. */
+  readonly saidAt: Date | null;
   /** Null while the hold is in force. */
   readonly liftedBy: HoldActor | null;
   readonly liftedAt: Date | null;
@@ -347,8 +349,15 @@ export interface HoldStore {
   /**
    * Records a hold. Idempotent per `(threadKey, id)`: a repeat returns the
    * stored record unchanged and never re-opens a hold that was lifted.
+   * `saidAt` is when it was asked for, in the code host's time, not ours.
    */
-  place(threadKey: string, id: string, reason: string, by: HoldActor): Promise<HoldRecord>;
+  place(
+    threadKey: string,
+    id: string,
+    reason: string,
+    by: HoldActor,
+    saidAt?: Date | null,
+  ): Promise<HoldRecord>;
   /**
    * Lifts a hold. @returns false when there is no such hold in force.
    * Idempotent: lifting twice keeps the first lifter.

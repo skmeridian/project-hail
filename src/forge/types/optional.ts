@@ -94,6 +94,25 @@ export interface MergeQueueEntry {
   readonly enqueuedBy?: Actor;
 }
 
+/**
+ * Why a merge queue let go of a pull request. `unknown`: the forge gave no
+ * reason, or one its adapter does not know. Never read it as one of the others.
+ */
+export type QueueRemovalReason =
+  "merged" | "checks-failed" | "checks-timed-out" | "conflict" | "manual" | "unknown";
+
+/** The last time a merge queue let go of a pull request. */
+export interface QueueRemoval {
+  readonly at: string;
+  readonly reason: QueueRemovalReason;
+  /**
+   * The commit the queue had built for the entry and ran the checks on. Not
+   * the pull request's head. It can hold other pull requests of the queue as
+   * well. Absent: the forge names none, for example when it could not build one.
+   */
+  readonly batchSha?: Sha;
+}
+
 /** A forge-side merge queue (or merge train). */
 export interface MergeQueue {
   enabledFor(repo: RepoRef, baseBranch: string): Promise<boolean>;
@@ -102,6 +121,12 @@ export interface MergeQueue {
   /** Enqueues only if the head is still `expectedHead`; throws `head_moved` otherwise. */
   enqueue(pr: PrRef, expectedHead: Sha): Promise<void>;
   dequeue(pr: PrRef): Promise<void>;
+  /**
+   * The last removal the forge has on record, or null when there is none. It
+   * can be older than an entry the caller knows of: compare `at`. Absent: the
+   * forge keeps no such record, or the adapter does not read it.
+   */
+  lastRemoval?(pr: PrRef): Promise<QueueRemoval | null>;
 }
 
 /**

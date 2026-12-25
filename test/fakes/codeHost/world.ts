@@ -6,7 +6,13 @@ import type {
   Comment,
   ForgeCapabilities,
 } from "../../../src/forge/types.js";
-import type { ForgeKind, Issue, MergeQueueEntry, Mergeability } from "../../../src/forge/types.js";
+import type {
+  ForgeKind,
+  Issue,
+  MergeQueueEntry,
+  Mergeability,
+  QueueRemoval,
+} from "../../../src/forge/types.js";
 import type {
   HostErrorKind,
   PipelineRun,
@@ -41,7 +47,7 @@ export type FakeOp =
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
   | `ci.${"list" | "failedLog"}`
   | "ciReruns.rerun"
-  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue"}`
+  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
   | `editHistory.${"lastEditors" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */
@@ -100,6 +106,8 @@ export interface PrRecord {
   reviewEdits: Map<string, EditState>;
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
+  /** What `mergeQueue.lastRemoval` answers; set it with the test. */
+  queueRemoval: QueueRemoval | null;
   bodyEditor: Actor | null;
   /** The body was changed after the pull request was opened. */
   bodyEdited: boolean;
@@ -362,6 +370,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     reviewEdits: new Map(),
     threads: [],
     queue: null,
+    queueRemoval: null,
     bodyEditor: pr.author,
     bodyEdited: false,
     titleEditor: pr.author,

@@ -96,7 +96,13 @@ export const FORGE_METHOD_ACCESS = {
   graph: { behindBy: "read", isAncestor: "read", commit: "read", changedFiles: "read" },
   ci: { list: "read", failedLog: "read" },
   ciReruns: { rerun: "write" },
-  mergeQueue: { enabledFor: "read", entry: "read", enqueue: "write", dequeue: "write" },
+  mergeQueue: {
+    enabledFor: "read",
+    entry: "read",
+    enqueue: "write",
+    dequeue: "write",
+    lastRemoval: "read",
+  },
   editHistory: {
     lastEditors: "read",
     bodyEditor: "read",

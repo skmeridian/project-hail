@@ -12,7 +12,8 @@ import type {
   ShadowReviewUsed,
 } from "../../core/shadowDecisions.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import type { Blocker, Notice, PrSnapshot } from "../types.js";
+import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
+import type { Blocker, Notice, NoticeKind, PrSnapshot } from "../types.js";
 import type { Scope } from "./common.js";
 import type { GateDeps } from "./gateFacts.js";
 
@@ -137,6 +138,75 @@ export async function recordDecision(at: DecisionTarget, judged: Judgement): Pro
     ...{ review: decision.review?.verdict ?? null, external: decision.external?.verdict ?? null },
     notice: decision.notice?.reason ?? null,
   });
+}
+
+/**
+ * What a stop amounts to, per notice kind: `undecided` where Hail itself did
+ * not get to a judgement, `would-not-merge` where something stands against the
+ * merge, null for a notice that stops nothing. Every kind has an answer, or
+ * this does not compile.
+ */
+export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "undecided" | null>> = {
+  "gate-blocked": "would-not-merge",
+  "review-unusable": "undecided",
+  "fix-failed": "would-not-merge",
+  "fix-rejected": "would-not-merge",
+  "conflict-unresolved": "would-not-merge",
+  "external-review-stalled": "would-not-merge",
+  "budget-exhausted": "would-not-merge",
+  "limit-reached": "would-not-merge",
+  "limit-parked": "would-not-merge",
+  "runner-unavailable": "undecided",
+  "config-invalid": "would-not-merge",
+  "job-failed": "undecided",
+  "wait-expired": "would-not-merge",
+  ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
+};
+
+/** Stops that only shadow mode knows. A live run would have pushed the commit and gone on. */
+const ONLY_IN_SHADOW: readonly string[] = ["shadow-commit-gone", "shadow-commit-too-large"];
+
+/** The notice as it may be kept: the error text of a failed job stays out, the rest is guarded as for a post. */
+function kept(notice: Notice, commandTags: readonly string[]): Notice {
+  const guard = (text: string): string =>
+    guardOutbound(text, { origin: "untrusted", maxChars: DEFAULT_MAX_COMMENT_CHARS, commandTags })
+      .text;
+  const why =
+    notice.kind === "job-failed"
+      ? `The job ${notice.step ?? "of a step"} failed: ${notice.reason}.`
+      : guard(notice.why);
+  return { ...notice, why, actions: notice.actions.map(guard) };
+}
+
+/**
+ * Records a stop whose notice was held back, at the head the notice is about.
+ * Called where every notice passes, so a pull request that stops before the
+ * gate has its row too, whichever step stopped it.
+ *
+ * Invariants:
+ * - A row that already holds this notice stays: the gate and the merge know
+ *   every reason, the notice only the first.
+ * - Reasons that a failed read left behind stay beside the notice of the
+ *   failure they led to.
+ */
+export async function recordStop(at: DecisionTarget, notice: Notice): Promise<void> {
+  const { deps, scope, threadKey } = at;
+  const { kind, reason, head } = notice;
+  const outcome = ONLY_IN_SHADOW.includes(reason) ? "undecided" : STOP_OUTCOME[kind];
+  if (outcome === null || writeModeOf(scope.host, scope.repo) !== "shadow") return;
+  const known = await deps.shadowDecisions.read(threadKey, head);
+  if (known?.notice?.kind === kind && known.notice.reason === reason) return;
+  const explained =
+    outcome === "undecided" && known?.outcome === "undecided" && known.notice === null;
+  await recordDecision(
+    { ...at, head },
+    {
+      outcome,
+      because: explained ? known.because : [{ condition: notice.step ?? "stop", reason }],
+      ...(known === null ? {} : { review: known.review, external: known.external }),
+      notice: kept(notice, Object.values(scope.settings.tags)),
+    },
+  );
 }
 
 /**

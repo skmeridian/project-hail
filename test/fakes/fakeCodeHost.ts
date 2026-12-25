@@ -5,7 +5,12 @@ import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
 import { withoutUndefined } from "../../src/forge/github/json.js";
-import type { MergeQueue, MergeQueueEntry, Mergeability } from "../../src/forge/types.js";
+import type {
+  MergeQueue,
+  MergeQueueEntry,
+  Mergeability,
+  QueueRemoval,
+} from "../../src/forge/types.js";
 import type { NormalisedEvent, PipelineRun, PrRef, PrSize } from "../../src/forge/types.js";
 import type { PullRequest, PullRequests, RateBudget, RepoGraph } from "../../src/forge/types.js";
 import type {
@@ -424,6 +429,11 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.pr(pr);
     if (record.queue === null) throw new Error("the pull request is not in the queue");
     record.queue = withoutUndefined<MergeQueueEntry>({ ...record.queue, ...change });
+  }
+
+  /** Sets what `mergeQueue.lastRemoval` answers. */
+  setQueueRemoval(pr: PrRef, removal: QueueRemoval | null): void {
+    this.world.pr(pr).queueRemoval = removal;
   }
 
   /** Sets what `identity.rateBudget` reports. */

@@ -369,5 +369,9 @@ export function fakeMergeQueue(world: World): MergeQueue {
       world.pr(ref).queue = null;
       return Promise.resolve();
     },
+    lastRemoval: (ref) => {
+      world.enter("mergeQueue.lastRemoval", ref);
+      return Promise.resolve(copy(world.pr(ref).queueRemoval));
+    },
   });
 }
