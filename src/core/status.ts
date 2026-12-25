@@ -1,3 +1,4 @@
+import { DEFAULT_IDLE_TIMEOUT_MS } from "../util/idleTimeout.js";
 import type { ShadowOutcome } from "./shadowDecisions.js";
 import { explainReason, safeCode } from "./statusReasons.js";
 import type { WhoActs } from "./statusReasons.js";
@@ -112,8 +113,6 @@ export interface Status {
 
 /** A worker that gave no sign of life for longer looks dead: eight missed beats. */
 export const SILENT_WORKER_MS = 120_000;
-/** The default `idle_timeout` of an agent. The setting itself is not in the database. */
-export const SILENT_AGENT_MS = 600_000;
 /** A step or a wait that is due this long and not taken up is worth a word. */
 export const OVERDUE_MS = 300_000;
 
@@ -183,7 +182,8 @@ function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: 
   }
   const { agent } = facts;
   const output = agent?.lastOutputAt ?? agent?.startedAt;
-  if (output !== undefined && now - output.getTime() > SILENT_AGENT_MS) {
+  // The setting of one agent is not in the database, so the default is the measure.
+  if (output !== undefined && now - output.getTime() > DEFAULT_IDLE_TIMEOUT_MS) {
     return {
       ...{ state: "stuck", who: "operator", since: output, certainty: "assumption" },
       cause: `The AI agent that does ${step} has been silent for long. It may hang, or think.`,

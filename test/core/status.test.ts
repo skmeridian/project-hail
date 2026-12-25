@@ -3,8 +3,11 @@ import { describe, it } from "node:test";
 
 import { statusOf } from "../../src/core/status.js";
 import type { StatusFacts } from "../../src/core/status.js";
+import { DEFAULT_IDLE_TIMEOUT_MS } from "../../src/util/idleTimeout.js";
 
 const NOW = new Date("2031-03-04T12:00:00Z");
+/** The silence after which Hail itself ends a run, in minutes. */
+const IDLE = DEFAULT_IDLE_TIMEOUT_MS / 60_000;
 const ago = (minutes: number): Date => new Date(NOW.getTime() - minutes * 60_000);
 const [OLD, HEAD] = ["1a".repeat(20), "2b".repeat(20)];
 
@@ -118,9 +121,12 @@ describe("statusOf", () => {
       "assumption",
       3,
     ]);
-    const agent = { startedAt: ago(40), lastOutputAt: ago(11) };
-    assert.deepEqual(short({ job: job(), agent }), ["stuck", "operator", "assumption", 11]);
-    assert.equal(short({ job: job(), agent: { ...agent, lastOutputAt: ago(9) } })[0], "working");
+    const agent = { startedAt: ago(40), lastOutputAt: ago(IDLE + 1) };
+    assert.deepEqual(short({ job: job(), agent }), ["stuck", "operator", "assumption", IDLE + 1]);
+    assert.equal(
+      short({ job: job(), agent: { ...agent, lastOutputAt: ago(IDLE - 1) } })[0],
+      "working",
+    );
     const late = short({ job: job({ claimed: false, dueAt: ago(14) }) });
     assert.deepEqual(late, ["queued", "operator", "assumption", 14]);
   });
