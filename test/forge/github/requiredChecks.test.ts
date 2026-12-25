@@ -31,10 +31,38 @@ const CLASSIC = { rules: "classic branch protection", permission: "Contents: rea
 const RULESETS = { rules: "rulesets", permission: "Metadata: read" };
 const forbidden = new HostError("forbidden", "refused", 403);
 
+/** GitHub's answer about the rules of classic protection beyond the checks. */
+const details = (rule: Record<string, unknown> | null): unknown => ({
+  data: {
+    repository: {
+      ref: {
+        refUpdateRule: rule && {
+          ...{ requiredApprovingReviewCount: 0, requiresCodeOwnerReviews: false },
+          ...{ requiresLinearHistory: false, requiresSignatures: false, viewerCanPush: true },
+          ...rule,
+        },
+      },
+    },
+  },
+});
+
+const NO_TERMS = {
+  ...{
+    approvals: 0,
+    extraForBotAuthor: false,
+    codeOwners: false,
+    methods: null,
+    queue: false,
+    signed: false,
+  },
+};
+const LINEAR = ["squash", "rebase"];
+
 function read(branch: StubReply | Error, rules: StubReply | Error, admin?: boolean) {
   const { transport, host } = setup();
   transport.on("GET", BRANCH, branch).on("GET", RULES, rules);
   transport.on("GET", R, { json: admin === undefined ? {} : { permissions: { admin } } });
+  transport.onGraphql("refUpdateRule", () => ({ json: details({}) }));
   return { transport, answer: host.checks.requiredFor(repo, "main") };
 }
 
@@ -60,8 +88,11 @@ describe("the checks GitHub requires for a base branch", () => {
         { name: "audit", sourceId: "app:42" },
       ],
       unread: null,
+      unevaluated: [],
+      leftToHost: [],
     });
-    assert.deepEqual(transport.calls, [`GET ${BRANCH}`, `GET ${RULES}`], "two reads, no write");
+    const calls = [`GET ${BRANCH}`, `GET ${RULES}`, "POST /graphql"];
+    assert.deepEqual(transport.calls, calls, "three reads, the last one a GraphQL query");
   });
 
   it("keeps a name that only the older `contexts` list carries", async () => {
@@ -81,7 +112,12 @@ describe("the checks GitHub requires for a base branch", () => {
       { protected: true, protection: { enabled: true } },
     ]) {
       const { answer } = read({ json }, { json: [] });
-      assert.deepEqual(await answer, { checks: [], unread: null });
+      assert.deepEqual(await answer, {
+        checks: [],
+        unread: null,
+        unevaluated: [],
+        leftToHost: [],
+      });
     }
   });
 
@@ -118,11 +154,226 @@ describe("the checks GitHub requires for a base branch", () => {
     }
   });
 
+  it("names a required workflow and a type of rule it does not know, and nothing else", async () => {
+    const file = { path: ".github/workflows/scan.yml", repository_id: 77, ref: "refs/heads/main" };
+    const json = [
+      { type: "workflows", parameters: { workflows: [file] } },
+      { type: "invented_rule" },
+      ...[{ type: "deletion" }, { type: "copilot_code_review" }, { type: "repository_transfer" }],
+      rule({ context: "audit" }),
+    ];
+    assert.deepEqual(await read({ json: OPEN }, { json }).answer, {
+      checks: [{ name: "audit" }],
+      unread: null,
+      unevaluated: [
+        { kind: "workflow", name: ".github/workflows/scan.yml in repository 77" },
+        { kind: "unknown", name: "invented_rule" },
+      ],
+      leftToHost: [],
+    });
+  });
+
+  it("counts a workflow rule in a surprising shape as not read", async () => {
+    for (const parameters of [undefined, { workflows: [{ path: "x.yml" }] }]) {
+      const answer = await read({ json: OPEN }, { json: [{ type: "workflows", parameters }] })
+        .answer;
+      assert.deepEqual(answer.unread?.parts, [RULESETS]);
+    }
+  });
+
   it("addresses a branch name with a slash as one path segment", async () => {
     const { transport, host } = setup();
     transport
       .on("GET", `${R}/branches/release%2F1`, { json: OPEN })
       .on("GET", `${R}/rules/branches/release%2F1?per_page=100`, { json: [] });
     assert.equal((await host.checks.requiredFor(repo, "release/1")).unread, null);
+  });
+});
+
+describe("rules about a merge that Hail leaves to GitHub", () => {
+  const SET = (id: number) => `${R}/rulesets/${String(id)}`;
+  const from = (id: number | undefined, type = "required_deployments") => ({
+    type,
+    ruleset_id: id,
+  });
+  /** `leftToHost` when each ruleset in `sets` answers as given. */
+  async function left(rules: unknown[], sets: Record<number, StubReply | Error>, admin = false) {
+    const { transport, host } = setup();
+    transport.on("GET", BRANCH, { json: OPEN }).on("GET", RULES, { json: rules });
+    transport.on("GET", R, { json: { permissions: { admin } } });
+    for (const [id, answer] of Object.entries(sets)) transport.on("GET", SET(Number(id)), answer);
+    return (await host.checks.requiredFor(repo, "main")).leftToHost;
+  }
+  const says = (value?: unknown): StubReply => ({ json: { current_user_can_bypass: value } });
+
+  it("are named for every type that holds back a merge, with what GitHub says of the account", async () => {
+    for (const type of [
+      ...["required_deployments", "code_scanning", "code_quality", "code_coverage"],
+      ...["license_compliance_scanning", "update", "commit_message_pattern"],
+      ...["commit_author_email_pattern", "committer_email_pattern", "file_path_restriction"],
+      ...["max_file_path_length", "file_extension_restriction", "max_file_size"],
+    ]) {
+      for (const [value, mayBypass] of [
+        ...([
+          ["never", false],
+          ["always", true],
+        ] as const),
+        ...([
+          ["exempt", true],
+          ["pull_requests_only", true],
+        ] as const),
+        ...([
+          ["invented", null],
+          [undefined, null],
+          [null, null],
+        ] as const),
+      ]) {
+        const answer = await left([from(11, type), from(11, type)], { 11: says(value) });
+        assert.deepEqual(
+          answer,
+          [{ rules: [type], terms: NO_TERMS, mayBypass, confirmable: true }],
+          `${type}: ${String(value)}`,
+        );
+      }
+    }
+  });
+
+  it("are split into what Hail can check and what it cannot, the strictest value winning", async () => {
+    const review = (parameters: Record<string, unknown>) => ({
+      ...from(11, "pull_request"),
+      parameters: {
+        ...{ required_approving_review_count: 1, require_code_owner_review: false },
+        ...{ dismiss_stale_reviews_on_push: true, require_last_push_approval: true },
+        ...{ required_review_thread_resolution: true, ...parameters },
+      },
+    });
+    const team = (minimum_approvals: number) => ({ minimum_approvals, file_patterns: ["*"] });
+    const cases: [unknown[], Record<string, unknown>, string[]][] = [
+      [[review({})], { approvals: 1 }, []],
+      [[review({ required_approving_review_count: 2 }), review({})], { approvals: 2 }, []],
+      [
+        [review({ require_code_owner_review: true }), from(11, "merge_queue")],
+        { approvals: 1, codeOwners: true, queue: true },
+        [],
+      ],
+      [
+        [
+          review({ allowed_merge_methods: ["merge", "squash"] }),
+          from(11, "required_linear_history"),
+        ],
+        { approvals: 1, methods: ["squash"] },
+        [],
+      ],
+      [
+        [review({ require_extra_approval_for_unattributed_changes: true })],
+        { approvals: 1, extraForBotAuthor: true },
+        [],
+      ],
+      [[review({ required_reviewers: [team(0)] })], { approvals: 1 }, []],
+      [[from(11, "required_signatures")], { signed: true }, []],
+      [
+        [review({ required_reviewers: [team(0), team(1)], invented: true })],
+        { approvals: 1 },
+        ["pull_request parameter invented", "pull_request parameter required_reviewers"],
+      ],
+      [[from(11, "pull_request")], {}, ["pull_request"]],
+    ];
+    for (const [rules, terms, names] of cases) {
+      const [found] = (await left(rules, { 11: says("never") })) ?? [];
+      assert.deepEqual(found?.terms, { ...NO_TERMS, ...terms });
+      assert.deepEqual(found.rules, names);
+    }
+    const harmless = review({ required_approving_review_count: 0 });
+    assert.deepEqual(await left([harmless], { 11: says("always") }), [], "nothing is asked for");
+  });
+
+  it("bind the account only when every ruleset that contributed a rule says never", async () => {
+    const rules = [from(11), from(12, "deletion")];
+    const bound = async (second: StubReply | Error) =>
+      (await left(rules, { 11: says("never"), 12: second }))?.[0]?.mayBypass;
+    assert.equal(await bound(says("never")), false);
+    assert.equal(await bound(says("always")), true);
+    for (const answer of [
+      ...[says(), forbidden, new HostError("not_found", "hidden", 404)],
+      { json: { current_user_can_bypass: 7 } },
+    ]) {
+      assert.equal(await bound(answer), null);
+    }
+    assert.equal(
+      (await left([from(11), from(undefined)], { 11: says("never") }))?.[0]?.mayBypass,
+      null,
+    );
+  });
+
+  it("are read again when GitHub answers with a rate limit, not judged", async () => {
+    const limited = new RateLimited("later", "primary", new Date(0));
+    await assert.rejects(left([from(11)], { 11: limited }), limited);
+  });
+});
+
+describe("rules of classic protection beyond the checks", () => {
+  const PROTECTED = { json: classic([{ context: "build", app_id: 1 }]) };
+  async function left(answer: StubReply | Error, admin?: boolean, branch: StubReply = PROTECTED) {
+    const { transport, host } = setup();
+    transport.on("GET", BRANCH, branch).on("GET", RULES, { json: [] });
+    transport.on("GET", R, { json: admin === undefined ? {} : { permissions: { admin } } });
+    transport.onGraphql("refUpdateRule", () => answer);
+    const { leftToHost } = await host.checks.requiredFor(repo, "main");
+    return { leftToHost, calls: transport.calls };
+  }
+
+  it("are named one by one, and the bypass is never excluded", async () => {
+    for (const [rule, rules, terms] of [
+      [{ requiredApprovingReviewCount: 2 }, [], { approvals: 2 }],
+      [{ requiresCodeOwnerReviews: true }, [], { codeOwners: true }],
+      [{ requiresLinearHistory: true }, [], { methods: LINEAR }],
+      [{ requiresSignatures: true }, [], { signed: true }],
+      [{ viewerCanPush: false }, ["restricted pushes"], {}],
+    ] as const) {
+      for (const [admin, mayBypass] of [
+        ...([
+          [true, true],
+          [false, null],
+          [undefined, null],
+        ] as const),
+      ]) {
+        const answer = await left({ json: details(rule) }, admin);
+        const expected = { rules, terms: { ...NO_TERMS, ...terms }, mayBypass, confirmable: false };
+        assert.deepEqual(answer.leftToHost, [expected]);
+      }
+    }
+  });
+
+  it("are none when GitHub shows a protection that asks for checks only", async () => {
+    for (const count of [0, null]) {
+      const answer = await left({ json: details({ requiredApprovingReviewCount: count }) }, true);
+      assert.deepEqual(answer.leftToHost, []);
+    }
+  });
+
+  it("are one unknown rule when the branch is protected and GitHub does not show how", async () => {
+    const hidden = "classic branch protection, details not shown";
+    for (const answer of [
+      ...[forbidden, new HostError("not_found", "hidden", 404), { json: details(null) }],
+      ...[
+        { json: { data: { repository: null } } },
+        { json: { data: { repository: { ref: null } } } },
+      ],
+      { json: details({ requiresSignatures: "yes" }) },
+    ]) {
+      const { leftToHost } = await left(answer);
+      assert.deepEqual(leftToHost, [{ rules: [hidden], mayBypass: null, confirmable: false }]);
+    }
+  });
+
+  it("are not asked for where there is no classic protection, and a transient error is thrown", async () => {
+    const { leftToHost, calls } = await left(forbidden, true, { json: OPEN });
+    assert.deepEqual(leftToHost, []);
+    assert.equal(
+      calls.some((call) => call.includes("graphql")),
+      false,
+    );
+    const later = new HostError("transient", "try again");
+    await assert.rejects(left(later), later);
   });
 });

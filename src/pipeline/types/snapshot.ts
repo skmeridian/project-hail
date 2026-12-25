@@ -31,6 +31,9 @@ export type Readable<T> =
       readonly detail?: string;
     };
 
+/** Why a value could not be read. It fits every {@link Readable}. */
+export type Unread = Extract<Readable<never>, { ok: false }>;
+
 /** Wraps a value that was read. */
 export function readable<T>(value: T): Readable<T> {
   return { ok: true, value };
@@ -40,12 +43,12 @@ export function readable<T>(value: T): Readable<T> {
 export function unreadable(
   why: "unreadable" | "rate-limited" = "unreadable",
   detail?: string,
-): Readable<never> {
+): Unread {
   return detail === undefined ? { ok: false, why } : { ok: false, why, detail };
 }
 
 /** Marks a read that was refused by a rate limit, keeping when to come back. */
-export function rateLimited(retryAt?: Date, detail?: string): Readable<never> {
+export function rateLimited(retryAt?: Date, detail?: string): Unread {
   return {
     ok: false,
     why: "rate-limited",
