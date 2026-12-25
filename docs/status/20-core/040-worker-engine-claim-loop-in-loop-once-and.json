@@ -2,14 +2,15 @@
   "item": "Worker engine (claim loop in loop, once and drain modes; job runner; retry decisions; tick runner)",
   "level": "integration",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": [
     "test/core/worker.test.ts",
     "test/core/workerLoop.test.ts",
     "test/core/workerJob.test.ts",
     "test/core/tick.test.ts",
     "test/core/retry.test.ts",
-    "test/e2e/shadowOnce.dbtest.ts"
+    "test/e2e/shadowOnce.dbtest.ts",
+    "test/cli/compose/unstartedSteps.dbtest.ts"
   ],
-  "limits": "Once mode runs over `PgJobStore` in the end-to-end test; loop and drain modes only against the in-memory job store. The message about a step that no worker starts is tested over Postgres by calling the sweep, not through a worker left running for hours. An installation in which no worker runs at all says nothing."
+  "limits": "All three modes run over `PgJobStore` in end-to-end tests, the loop only for its stop. The rest of the loop is tested against the in-memory job store. The message about a step that no worker starts is tested over Postgres by calling the sweep, not through a worker left running for hours, and with schedules of 5 minutes, an hour and a night as stored rows, not as real runs. An installation in which no worker runs at all says nothing."
 }

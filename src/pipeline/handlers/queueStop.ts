@@ -3,6 +3,7 @@ import {
   LeaseLostError,
   RateLimitedError,
   TransientError,
+  isLeaseNotHeld,
 } from "../../core/types.js";
 import type { EffectRecord, HandlerContext } from "../../core/types.js";
 import { HostError, isHostError } from "../../forge/types.js";
@@ -183,7 +184,11 @@ export async function leaveQueueWhenStopped(
 /** The entry Hail made, as a ledger key: the same head may be queued again later. */
 const entryKey = (row: EffectRecord): string => `${row.head ?? row.key}:${queuedAt(row)}`;
 
-/** Asks for the removal, once per entry. A failure is not thrown: the caller reads what became of it. */
+/**
+ * Asks for the removal, once per entry. A failure is not thrown: the caller
+ * reads what became of it. Except a lease that is lost or cannot be read:
+ * nothing was sent, and the job must not go on.
+ */
 async function remove(
   deps: GateDeps,
   ctx: HandlerContext,
@@ -219,7 +224,7 @@ async function remove(
     if (!done.ran && done.leaseLost === true) throw new LeaseLostError();
   } catch (error) {
     if (lost) return "not-owned";
-    if (error instanceof LeaseLostError || isHostError(error, "rate_limited")) throw error;
+    if (isLeaseNotHeld(error) || isHostError(error, "rate_limited")) throw error;
     ctx.log.event("merge.queue_leave_failed", { head, stop });
   }
   return "asked";

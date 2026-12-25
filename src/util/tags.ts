@@ -38,7 +38,8 @@ interface Fence {
   readonly base: number;
 }
 
-const FENCE_RUN = /^(`{3,}|~{3,})(.*)$/u;
+// With `s`: U+2028 is part of the info string, and `.` alone would stop at it.
+const FENCE_RUN = /^(`{3,}|~{3,})(.*)$/su;
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u;
 const QUOTE_PREFIX = /^(?:[ \t]*>)+[ \t]*/u;
 const COMMENT_OPEN = "<!--";
@@ -76,7 +77,9 @@ function closesFence(rest: string, indent: number, fence: Fence): boolean {
   const match = FENCE_RUN.exec(rest);
   if (match === null) return false;
   const run = match[1] ?? "";
-  return run.startsWith(fence.char) && run.length >= fence.length && (match[2] ?? "").trim() === "";
+  return (
+    run.startsWith(fence.char) && run.length >= fence.length && /^[ \t]*$/u.test(match[2] ?? "")
+  );
 }
 
 /** Half-open ranges of `text` that are inline code spans, delimiters included. */
@@ -311,6 +314,24 @@ function lineStartsWithTag(line: string, tag: string): boolean {
   return next === "" || /\s/u.test(next);
 }
 
+/**
+ * True when the line begins for every reader. A lone `\r`, U+2028 and U+2029
+ * break the line for some and stand in the middle of one for others, for
+ * example inside a title that somebody repeats.
+ *
+ * Invariant: what grants something is read narrowly, what stops something is
+ * read widely. A command and an instruction line must begin surely; a hold,
+ * and a tag that Hail takes out of action before it posts a text, count at
+ * every line {@link scanProse} reports.
+ */
+export function surelyBegins(
+  { text }: ScannedLine,
+  at: number,
+  all: readonly ScannedLine[],
+): boolean {
+  return all[at - 1]?.eol !== "\r" && !/^\s*[\u2028\u2029]/u.test(text);
+}
+
 function usableTag(tag: string): boolean {
   return tag !== "" && !/[\s`]/u.test(tag);
 }
@@ -334,13 +355,30 @@ function usableTag(tag: string): boolean {
  * - HTML comments (an unclosed comment runs to the end of the text).
  *
  * A tag mentioned mid-sentence or as a prefix of a longer word is not a
- * command either. Matching is case-sensitive and accepts `\n`, `\r\n` and
- * `\r` line ends. An empty tag, or one holding white space or a backtick,
+ * command either, and neither is one that only a lone `\r`, U+2028 or U+2029
+ * puts at the beginning of a line ({@link surelyBegins}). Matching is
+ * case-sensitive. An empty tag, or one holding white space or a backtick,
  * never matches.
  */
 export function mentionsTag(body: string, tag: string): boolean {
   if (!usableTag(tag)) return false;
-  return scanLines(body).some((line) => !line.inert && lineStartsWithTag(line.text, tag));
+  return scanLines(body)
+    .filter(surelyBegins)
+    .some((line) => !line.inert && lineStartsWithTag(line.text, tag));
+}
+
+/**
+ * The word after `tag` on each line that issues it (see {@link mentionsTag}),
+ * without the lines on which the tag stands alone. The words are what their
+ * author typed: data to compare, never a path, a query or an instruction.
+ */
+export function wordsAfterTag(body: string, tag: string): string[] {
+  if (!usableTag(tag)) return [];
+  return scanLines(body)
+    .filter(surelyBegins)
+    .filter((line) => !line.inert && lineStartsWithTag(line.text, tag))
+    .map((line) => line.text.trimStart().slice(tag.length).trim().split(/\s+/u)[0] ?? "")
+    .filter((word) => word !== "");
 }
 
 function defangOnce(text: string, tags: readonly string[]): string {

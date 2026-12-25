@@ -107,6 +107,19 @@
       "propertyNames": { "$ref": "#/$defs/__schema13" },
       "additionalProperties": { "$ref": "#/$defs/__schema14" }
     },
+    "accounts": {
+      "default": {},
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/__schema13" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "max_runs": { "$ref": "#/$defs/__schema9" },
+          "when_busy": { "default": "wait", "type": "string", "enum": ["wait", "failover"] }
+        },
+        "additionalProperties": false
+      }
+    },
     "reviewers": {
       "default": {},
       "type": "object",
@@ -290,7 +303,7 @@
           "type": "object",
           "properties": {
             "max_file_size": { "default": "20MB", "$ref": "#/$defs/__schema33" },
-            "max_age": { "default": "14d", "$ref": "#/$defs/__schema3" },
+            "max_age": { "default": "3d", "$ref": "#/$defs/__schema3" },
             "max_total_size": { "default": "1GB", "$ref": "#/$defs/__schema33" }
           },
           "additionalProperties": false
@@ -326,7 +339,9 @@
         "max_attempts": { "default": 6, "$ref": "#/$defs/__schema9" },
         "max_deferrals": { "default": 200, "$ref": "#/$defs/__schema9" },
         "backoff_base": { "default": "45s", "$ref": "#/$defs/__schema3" },
-        "backoff_max": { "default": "5m", "$ref": "#/$defs/__schema3" }
+        "backoff_max": { "default": "5m", "$ref": "#/$defs/__schema3" },
+        "notify_no_worker_after": { "default": "30m", "$ref": "#/$defs/__schema3" },
+        "notify_busy_after": { "default": "2h", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false
     },
@@ -575,7 +590,8 @@
           "type": "object",
           "properties": {
             "enabled": { "default": true, "type": "boolean" },
-            "secret": { "$ref": "#/$defs/__schema1" }
+            "secret": { "$ref": "#/$defs/__schema1" },
+            "previous_secret": { "$ref": "#/$defs/__schema1" }
           },
           "additionalProperties": false
         },
@@ -634,6 +650,7 @@
             "extra_args": { "default": [], "type": "array", "items": { "type": "string" } },
             "model": { "$ref": "#/$defs/__schema2" },
             "auth": { "$ref": "#/$defs/__schema15" },
+            "account": { "$ref": "#/$defs/__schema2" },
             "effort": { "$ref": "#/$defs/__schema16" },
             "timeout": { "$ref": "#/$defs/__schema17" },
             "idle_timeout": { "$ref": "#/$defs/__schema18" },
@@ -696,7 +713,7 @@
     },
     "__schema16": { "type": "string", "enum": ["low", "medium", "high", "max"] },
     "__schema17": { "default": "2h", "$ref": "#/$defs/__schema3" },
-    "__schema18": { "default": "10m", "$ref": "#/$defs/__schema3" },
+    "__schema18": { "default": "20m", "$ref": "#/$defs/__schema3" },
     "__schema19": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema6" } },
     "__schema20": { "default": false, "type": "boolean" },
     "__schema21": { "$ref": "#/$defs/__schema9" },

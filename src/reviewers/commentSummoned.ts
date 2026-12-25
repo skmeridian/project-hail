@@ -8,9 +8,9 @@ import {
   commitMatchesHead,
   compilePattern,
   isAfter,
+  ownLines,
   ReviewerSpecError,
   scannable,
-  unquoted,
   timeOf,
   windowElapsed,
 } from "./shared.js";
@@ -37,6 +37,11 @@ export interface DeclineRule {
   readonly reason: string;
   /** True when asking again may succeed. */
   readonly retryable: boolean;
+}
+
+/** The pattern for one line at a time: without the multi-line flag, so `^` is the beginning of the line only. */
+function perLine({ source, flags }: RegExp, more = ""): RegExp {
+  return new RegExp(source, flags.replace("m", "") + more);
 }
 
 /**
@@ -106,7 +111,10 @@ export interface CommentSummonedSpec {
 interface Answer {
   readonly source: AnswerSource;
   readonly id: string;
+  /** The whole text, for what takes an approval away. */
   readonly text: string;
+  /** The lines that can only be the reviewer's own: the approving words and the commit count here alone. */
+  readonly own: readonly string[];
   /** Milliseconds, or null when the forge's time did not parse. */
   readonly at: number | null;
   readonly reviewCommit?: Sha;
@@ -271,11 +279,15 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   assertPolicy(id, policy);
   const isMine = actorMatcher(id, spec.actors);
   const approved =
-    spec.approved === undefined ? null : compilePattern(id, "approved.match", spec.approved.match);
-  const commit =
+    spec.approved === undefined
+      ? null
+      : perLine(compilePattern(id, "approved.match", spec.approved.match));
+  // The careful looks take it as it is; what may approve is matched one line at a time.
+  const commitAnywhere =
     spec.approved?.commit === undefined
       ? null
-      : new RegExp(compilePattern(id, "approved.commit", spec.approved.commit, 1).source, "gimu");
+      : compilePattern(id, "approved.commit", spec.approved.commit, 1);
+  const commit = commitAnywhere === null ? null : perLine(commitAnywhere, "g");
   const commitFromReview = spec.approved?.commitFromReview === true;
   const changes =
     spec.changes.match === undefined
@@ -315,6 +327,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
         source: "comment",
         id: c.id,
         text: scannable(c.body),
+        own: ownLines(c.body),
         at: timeOf(when),
         changesRequested: false,
       });
@@ -326,6 +339,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
         source: "review",
         id: r.id,
         text: scannable(r.body),
+        own: ownLines(r.body),
         at: timeOf(r.submittedAt),
         changesRequested: r.state === "changes_requested",
         ...(r.commit === undefined ? {} : { reviewCommit: r.commit }),
@@ -335,11 +349,20 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     return answers.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
   };
 
-  /** The commits the answer names in the reviewer's own wording, never in a quote: the head, others, both, or none. */
-  const statedCommit = (answer: Answer, head: Sha): "head" | "other" | "both" | "none" => {
+  /**
+   * The commits the answer names in the reviewer's own wording, never in a quote: the head, others,
+   * both, or none. The words and the commit stand on one line, because the next one can be somebody
+   * else's text. `unclear`: the pattern only matches across lines, which names nothing.
+   */
+  const statedCommit = (
+    answer: Answer,
+    head: Sha,
+  ): "head" | "other" | "both" | "unclear" | "none" => {
     if (commit === null) return "none";
-    const named = [...unquoted(answer.text).matchAll(commit)].flatMap((match) => match[1] ?? []);
-    if (named.length === 0) return "none";
+    const named = answer.own.flatMap((line) =>
+      [...line.matchAll(commit)].flatMap((match) => match[1] ?? []),
+    );
+    if (named.length === 0) return commitAnywhere?.test(answer.own.join("\n")) ? "unclear" : "none";
     const atHead = named.filter((sha) => commitMatchesHead(sha, head)).length;
     return atHead === named.length ? "head" : atHead === 0 ? "other" : "both";
   };
@@ -351,6 +374,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   const bindingOf = (answer: Answer, activity: PrActivity, head: Sha): Binding => {
     const stated = statedCommit(answer, head);
     // An answer that names two commits is not clear enough to approve one of them.
+    if (stated === "unclear") return { to: "nothing" };
     if (stated !== "none") {
       return stated === "head" ? { to: "head", how: "commit" } : { to: "other" };
     }
@@ -358,8 +382,11 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
       return recordedElsewhere(answer, head) ? { to: "other" } : { to: "head", how: "commit" };
     }
     const pushed = timeOf(activity.headPushedAt);
+    // A commit named in or after a quote does not bind the answer, but it is a reason not to guess by time.
+    const unclear = commitAnywhere?.test(answer.text) === true;
     if (
       policy.allowTimeBoundApproval &&
+      !unclear &&
       pushed !== null &&
       answer.at !== null &&
       answer.at > pushed
@@ -375,14 +402,13 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     (changes !== null && changes.test(answer.text));
 
   /**
-   * In doubt an answer is no approval. The approving words count only outside quotes, because the
-   * author of the pull request can choose what is quoted. Findings, a refusal or a sign of work in
+   * In doubt an answer is no approval. The approving words count only in {@link ownLines}, because the author of the pull request can choose what is quoted. Findings, a refusal or a sign of work in
    * progress take the approval away wherever they stand in the text.
    */
   const isApproval = (answer: Answer): boolean =>
     approved !== null &&
     approvedIn.has(answer.source) &&
-    approved.test(unquoted(answer.text)) &&
+    answer.own.some((line) => approved.test(line)) &&
     !statesFindings(answer) &&
     !declined.some(({ pattern }) => pattern.test(answer.text)) &&
     pending?.test(answer.text) !== true;

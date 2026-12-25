@@ -24,6 +24,7 @@ import type { HandlerDeps } from "../../src/pipeline/handlers/deps.js";
 import { createStateStores } from "../../src/pipeline/stores/index.js";
 import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { minimal } from "../config/fixtures.js";
+import { PgWorkerPresenceStore } from "../../src/core/workerPresence.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 import { BASE, HEAD, pullJson } from "../forge/github/restFixtures.js";
@@ -164,6 +165,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       const handle = createWebhookHandler({
+        serves: () => true,
         sourceFor: (forgeId) =>
           worker.forges.ids().includes(forgeId) ? worker.forges.get(forgeId).webhooks : undefined,
         store: worker.jobs,
@@ -210,6 +212,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const job = only(await jobs(), "pr.labeled");
     assert.equal(job.state, "done");
     assert.ok(job.outcome !== null, "a finished job carries its typed outcome");
+    const [seen] = await new PgWorkerPresenceStore(scratch.db).list();
+    assert.ok(seen !== undefined, "the process signed in");
+    assert.deepEqual([seen.mode, seen.alive, seen.endedAt === null], ["once", false, false]);
     const worker = await compose();
     try {
       assert.ok(await worker.deps.optIns.get(THREAD), "the opt-in the router wrote is in Postgres");
@@ -443,6 +448,42 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       assert.equal(spent.rows.length, 1);
     },
   );
+
+  it("does the scheduled work that is due, at the end of a run and beside the jobs of a loop", async () => {
+    const oldDelivery = () =>
+      scratch.db.query(
+        "INSERT INTO delivery (delivery_guid, event, received_at) VALUES ('old', 'push', now() - interval '60 days')",
+      );
+    const old = async () =>
+      (await scratch.db.query("SELECT 1 FROM delivery WHERE delivery_guid = 'old'")).rows.length;
+    const begun = () =>
+      events().filter(({ event, task }) => event === "tick.done" && task === "retention");
+    await scratch.db.query("TRUNCATE scheduled_task");
+    await oldDelivery();
+    lines.splice(0);
+    await once();
+    assert.equal(await old(), 0, "run-once cleans the database at its end");
+    await oldDelivery();
+    await once();
+    assert.equal(await old(), 1, "and the next one finds that it is not due");
+    assert.equal(begun().length, 1);
+
+    await scratch.db.query("UPDATE scheduled_task SET started_at = now() - interval '2 hours'");
+    let requestStop = (): void => assert.fail("the worker listens for no stop request");
+    const loop = await compose(scratch.schema, {
+      mode: "loop",
+      onStop: (listener) => {
+        requestStop = listener;
+        return () => undefined;
+      },
+    });
+    const ended = loop.run();
+    while (begun().length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await old(), 0);
+    requestStop();
+    await ended;
+    assert.equal(begun().length, 2);
+  });
 
   it("plans a review on a worker with short capabilities, with the real loop governor", async () => {
     await scratch.db.query("DELETE FROM job");

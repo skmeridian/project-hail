@@ -17,7 +17,7 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 | Runners       | `src/runners`       | Agent adapters (CLI and in-process), process supervision, role assignment                             | `src/runners/types.ts`       | implemented as libraries; nothing starts a run                                |
 | Reviewers     | `src/reviewers`     | External reviewers and how several combine                                                            | `src/reviewers/types.ts`     | comment-summoned reviewer and chain; no handler                               |
 | Pipeline      | `src/pipeline`      | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                       | `src/pipeline/types.ts`      | decisions as pure libraries; no handlers                                      |
-| Webhook       | `src/webhook`       | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`       | handler and server; no job store behind them                                  |
+| Webhook       | `src/webhook`       | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`       | handler and server, run by `hail serve`                                       |
 | Workspace     | `src/workspace`     | Checkouts and host-side git (merge base, conflict detection, push)                                    | `src/workspace/types.ts`     | workspaces, cache, git runner; no merges or pushes                            |
 | Configuration | `src/config`        | Typed configuration file with per-repository overrides                                                | `src/config/types.ts`        | schema, loader, `checkConfig`; nothing consumes it                            |
 | Secrets       | `src/secrets`       | One resolver for every secret, values that redact themselves                                          | `src/secrets/types.ts`       | implemented; not wired in                                                     |
@@ -60,7 +60,7 @@ flowchart TD
 5. **An agent** works in a prepared workspace with a prompt in which all untrusted text is quoted as data. It ends with one structured result block. No block, several blocks or an invalid block means the step did not happen.
 6. **The host** verifies the result (commits, checks, claims), then performs the side effects itself: comments, thread replies, pushes, merges.
 
-Where a code host cannot send webhooks, a planned polling ingest run by `hail tick` produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
+Where a code host cannot send webhooks, polling ingest, run by a worker or by `hail tick`, produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
 
 ## Keys
 
@@ -142,7 +142,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 9. **All state lives in Postgres.**
 10. **Ingest is stateless** and only verifies, normalises and enqueues.
 11. **No handler assumes a long-lived process.**
-12. **Scheduled work is idempotent** and driven by an external timer through `hail tick`.
+12. **Scheduled work is idempotent.** A running worker begins what is due, and an external timer can do the same through `hail tick`. What is due stands in Postgres.
 13. **Register before create, release in `finally`.**
 14. **Budgets are enforced.** Exceeding one is a stop with a notice, never a silent overrun.
 15. **An unknown outcome is not a failure.** Effects move `reserved` → `attempted` → `confirmed`, fenced by the job lease; an `attempted` effect is settled by a read before any retry.

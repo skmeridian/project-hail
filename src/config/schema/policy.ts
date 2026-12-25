@@ -230,7 +230,7 @@ const commitPattern = pattern
   )
   .refine(
     (source) => !compiles(source) || isLineAnchored(source),
-    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and the reviewer's words, put alternatives in a group (?:...), and do not begin with ^.*",
+    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then at least one whole word of the reviewer's own (a space, a mark or \\b after it), with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...); the words and the commit have to stand on one line",
   );
 
 const reviewerPolicy = {

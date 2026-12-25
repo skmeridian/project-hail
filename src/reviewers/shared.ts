@@ -144,38 +144,68 @@ export function compilePattern(
 }
 
 /**
- * Prepares untrusted text for matching: CRLF and lone CR become LF so
- * line-anchored patterns behave the same on every platform, and the text is
- * cut to {@link MAX_SCANNED_CHARS}.
+ * Prepares untrusted text for the patterns that take an approval away (a
+ * finding, a refusal, work in progress): everything that could pass for a line
+ * end becomes one, so that such a pattern finds as much as it can. The text is
+ * cut to {@link MAX_SCANNED_CHARS}. What may approve is read from
+ * {@link ownLines} instead.
  */
 export function scannable(body: string): string {
-  return body.slice(0, MAX_SCANNED_CHARS).replace(/\r\n?/gu, "\n");
+  return body.slice(0, MAX_SCANNED_CHARS).replace(/\r\n?|[\u2028\u2029]/gu, "\n");
 }
 
 /**
- * The text without what it quotes: a line that starts with `>` and a fenced
- * code block, each replaced by a lone `>`. Pure. Takes {@link scannable} text.
- *
- * Invariant: whoever writes the pull request can make a reviewer quote a line
- * of their choice, so a quoted line never speaks for the reviewer. A fence
- * that is never closed runs to the end of the text.
+ * Characters that some readers take for a line end and others do not. JavaScript's multi-line `^`
+ * matches after them; a title or a message can hold them in the middle of a line.
  */
-export function unquoted(text: string): string {
-  let fence: string | null = null;
-  const own = text.split("\n").map((line) => {
-    const mark = /^\s*(`{3,}|~{3,})(.*)$/u.exec(line);
-    const run = mark?.[1] ?? "";
-    if (fence !== null) {
-      if (run.startsWith(fence) && mark?.[2]?.trim() === "") fence = null;
-      return ">";
-    }
-    if (run !== "") {
-      fence = run;
-      return ">";
-    }
-    return /^\s*>/u.test(line) ? ">" : line;
-  });
-  return own.join("\n");
+const SOFT_BREAK = /[\r\u2028\u2029]/u;
+
+/** List marks in front of a line's own text: `- `, `2. `, `- [ ] `, also nested. */
+const LIST_MARKS = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)*/u;
+
+/** What begins a quote or a block of code: `>` or a fence, and the HTML elements that hold either. */
+const QUOTE_START = /^(?:>|`{3}|~{3})/u;
+const HTML_QUOTE = /<\/?(?:blockquote|pre|details)(?![\w-])/iu;
+const INDENTED_CODE = /^(?: {4}| {0,3}\t)/u;
+
+/**
+ * The lines that are surely the writer's own: everything before the first
+ * `>` quote (also behind a list mark), fenced code block, `<blockquote>`,
+ * `<pre>` or `<details>`, without indented lines. Pure. Takes the text as the
+ * code host returned it.
+ *
+ * Invariant: **what grants something is read narrowly, what stops something is
+ * read widely.** A pattern whose match can approve is matched against these
+ * lines one at a time, without the multi-line flag. A pattern whose match
+ * takes an approval away is matched against the whole {@link scannable} text.
+ * A new pattern follows the same rule, and so do commands (`surelyBegins` in
+ * `src/util/tags.ts`).
+ *
+ * Only `\n` and `\r\n` begin a line here. A lone `\r`, U+2028 or U+2029 does
+ * not: it is a space, so what follows it inside a repeated title is no line of
+ * the writer. But a quote or a block that would begin after one is taken for a
+ * quote all the same.
+ *
+ * Invariant: whoever writes the pull request can make a reviewer quote text
+ * of their choice, so quoted text never speaks for the reviewer. Where a
+ * quote ends proves nothing: the text inside can hold a closing fence or tag
+ * and open a new one, which leaves every mark in balance, and it can hold a
+ * blank line, which ends a quote with `>` before its first line only. So
+ * nothing after the first quote counts. A lone closing tag is treated the
+ * same way.
+ */
+export function ownLines(body: string): string[] {
+  const own: string[] = [];
+  for (const line of body.slice(0, MAX_SCANNED_CHARS).split(/\r?\n/u)) {
+    const parts = line.split(SOFT_BREAK);
+    if (parts.some((part) => QUOTE_START.test(part.replace(LIST_MARKS, "")))) break;
+    const tag = line.search(HTML_QUOTE);
+    const mine = tag < 0 ? line : line.slice(0, tag);
+    // Not an end: the lines of a nested list are indented as well.
+    own.push(INDENTED_CODE.test(line) ? "" : mine.split(SOFT_BREAK).join(" "));
+    if (tag >= 0) break;
+  }
+  return own;
 }
 
 /** Milliseconds of an ISO time, or null when it does not parse. A time that cannot be read orders nothing. */

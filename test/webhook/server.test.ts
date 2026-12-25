@@ -134,6 +134,7 @@ describe("createWebhookServer", () => {
     const store = new FakeIngestStore();
     const source = new FakeWebhookSource("github");
     const handle = createWebhookHandler({
+      serves: () => true,
       sourceFor: (id) => (id === "github" ? source : undefined),
       store,
       processedEvents: new MemoryProcessedEventStore(),
