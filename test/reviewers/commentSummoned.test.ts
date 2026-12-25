@@ -117,6 +117,15 @@ const cases: Case[] = [
     expect: "declined",
   },
   {
+    name: "time binding never overrides a different commit that is named after a code block",
+    spec: { policy: policy({ allowTimeBoundApproval: true }) },
+    activity: {
+      comments: [comment(BOT, `No blocking issues.\n\`\`\`\n\`\`\`\n${ok(OLD)}`, 5)],
+      headPushedAt: at(0),
+    },
+    expect: "declined",
+  },
+  {
     name: "a review's recorded commit binds only when configured",
     activity: {
       reviews: [review(BOT, "approved", 5, { body: "No blocking issues", commit: HEAD })],

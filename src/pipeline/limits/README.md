@@ -34,6 +34,8 @@
 | Answers of the fixer      | Effect ledger, `fix-claims` rows, one per fix round; the rounds at one head are read together. Only the host's judgement (`judged`) is read, never the agent's claim: a deferral and a finding without an answer count as attempts too; `infra-error` counts only when the repository has no `checks.commands`, and then under its own reason |
 | Size of the change        | `sizeReader`: the effect ledger (`size-measure` rows), and `measurePullRequest` where there is a checkout. See below                                                                                                                                                                                                                          |
 
+Answers of the fixer that were recorded in shadow mode count while the repository is in shadow mode, as live ones do, so a shadow loop stops where the live one would. Once the repository is live they count for nothing. The verdict log keeps the two modes apart in the same way.
+
 ## Who measures the size
 
 The router and the gate run on workers without git, so they ask with `planning: true` and nothing is measured for them. `sizeReader` gives them the stored size when there is one for exactly this head, this tip of the base branch and these exclusions. Otherwise it gives `NOT_MEASURED_YET`, and the step is planned on the other limits alone.
