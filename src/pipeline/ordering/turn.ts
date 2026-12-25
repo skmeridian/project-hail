@@ -14,7 +14,7 @@ export interface MergeLinePolicy {
   readonly order: ConflictOrder;
   /** Longest time one pull request holds others back, counted from when it became ready. */
   readonly maxWaitMs: number;
-  /** True for a file whose overlap causes no conflict: a lockfile the host regenerates. */
+  /** True for a file whose overlap does not count: a regenerated lockfile, or one the operator listed. */
   readonly ignores: (path: string) => boolean;
 }
 
@@ -62,6 +62,43 @@ export function aheadOf(
     if (policy.order === "serial" || mine === null || entry.paths === null) return true;
     return entry.paths.some((path) => mine.has(path));
   });
+}
+
+/** One path that alone holds a pull request behind several others. */
+export interface HotPath {
+  readonly path: string;
+  /** Pull requests ahead that share this path and nothing else. */
+  readonly alone: number;
+  /** All pull requests ahead that have to go first. */
+  readonly ahead: number;
+}
+
+/** Fewer pull requests ahead than this say nothing about a repository. */
+const HOT_PATH_MIN = 3;
+
+/**
+ * The path that is the only reason for most of the pull requests in
+ * `ahead`, or null. Pure. Such a path makes unrelated pull requests take
+ * turns; an operator may want to ignore it or split the file. Not asked
+ * when the caller's own paths are unknown.
+ */
+export function hotPathOf(
+  paths: readonly string[],
+  ahead: readonly LineEntry[],
+  policy: MergeLinePolicy,
+): HotPath | null {
+  if (policy.order !== "overlap" || ahead.length < HOT_PATH_MIN) return null;
+  const mine = new Set(paths.filter((path) => !policy.ignores(path)));
+  const alone = new Map<string, number>();
+  for (const entry of ahead) {
+    const shared = (entry.paths ?? []).filter((path) => mine.has(path));
+    const [only] = shared;
+    if (only !== undefined && shared.length === 1) alone.set(only, (alone.get(only) ?? 0) + 1);
+  }
+  for (const [path, count] of alone) {
+    if (count * 2 > ahead.length) return { path, alone: count, ahead: ahead.length };
+  }
+  return null;
 }
 
 /** What a gate decision means for a pull request's place in the line. */

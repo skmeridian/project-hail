@@ -1,5 +1,4 @@
-import type { MergeLineStore } from "../../src/pipeline/ordering/mergeLine.js";
-import type { LineEntry } from "../../src/pipeline/ordering/turn.js";
+import type { LinePlace, MergeLineStore } from "../../src/pipeline/ordering/mergeLine.js";
 import type { FakeClock } from "./clock.js";
 
 interface Row {
@@ -16,11 +15,7 @@ export class MemoryMergeLine implements MergeLineStore {
 
   constructor(private readonly clock: FakeClock) {}
 
-  join(
-    threadKey: string,
-    base: string,
-    paths: readonly string[] | null,
-  ): Promise<readonly LineEntry[]> {
+  join(threadKey: string, base: string, paths: readonly string[] | null): Promise<LinePlace> {
     const now = this.clock.now().getTime();
     const known = this.rows.get(threadKey);
     const place = known?.base === base ? known : { since: now, order: (this.joined += 1) };
@@ -31,13 +26,14 @@ export class MemoryMergeLine implements MergeLineStore {
       .filter(([key, row]) => repo(key) === repo(threadKey) && row.base === base)
       .filter(([, row]) => row.order < me.order)
       .sort(([, a], [, b]) => a.order - b.order);
-    return Promise.resolve(
-      earlier.map(([key, row]) => ({
+    return Promise.resolve({
+      joined: known === undefined,
+      earlier: earlier.map(([key, row]) => ({
         threadKey: key,
         paths: row.paths,
         readyForMs: now - row.since,
       })),
-    );
+    });
   }
 
   leave(threadKey: string): Promise<void> {

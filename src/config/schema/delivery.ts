@@ -198,6 +198,11 @@ export const queue = z
      * decide the order: merge modes `queue`, `manual` and `dry-run`.
      */
     conflict_order: z.enum(["off", "overlap", "serial"]).default("overlap"),
+    /**
+     * Files whose overlap does not count, besides the lockfiles of `sync`:
+     * registries, translation files, generated indexes, changelogs.
+     */
+    conflict_ignore: globs.default([]),
     /** Longest time one pull request holds others back. */
     conflict_wait: duration.default("1h"),
   })

@@ -1882,6 +1882,7 @@
           "type": "string",
           "enum": ["off", "overlap", "serial"]
         },
+        "conflict_ignore": { "default": [], "$ref": "#/$defs/__schema48" },
         "conflict_wait": { "default": "1h", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false

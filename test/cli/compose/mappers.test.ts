@@ -161,6 +161,10 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.equal(line.maxWaitMs, 3_600_000);
     assert.equal(line.ignores("pnpm-lock.yaml"), true);
     assert.equal(line.ignores("package.json"), false);
+    const listed = { ...direct, queue: { ...direct.queue, conflict_ignore: ["src/i18n/**"] } };
+    assert.equal(toMergeLinePolicy(listed).ignores("src/i18n/de.json"), true);
+    assert.equal(toMergeLinePolicy(listed).ignores("pnpm-lock.yaml"), true);
+    assert.equal(line.ignores("src/i18n/de.json"), false, "empty by default");
     for (const mode of ["queue", "manual", "dry-run"] as const) {
       assert.equal(
         toMergeLinePolicy({ ...widgets, merge: { ...widgets.merge, mode } }).order,

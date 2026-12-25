@@ -244,6 +244,28 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         assert.ok(order.indexOf("octo-org/gadgets#1") < 2, "the other repository kept its turn");
       }));
 
+    it("does not count a pull request that waits to merge as working", () =>
+      withStore(async ({ store }) => {
+        const limits: ClaimLimits = {
+          agentTotal: 1,
+          defaultRepo: { agent: 1, sync: 1 },
+          perRepo: {},
+        };
+        const claim = () => store.claim({ workerId: WORKER_A, limits });
+        // One waits for its turn (its gate job is due later), one is at the gate right now.
+        const later = new Date(Date.now() + 86_400_000);
+        await store.enqueue({
+          ...job("run.merge", {}, "octo-org/widgets#1"),
+          availableAt: later,
+        });
+        await store.enqueue(job("run.merge", {}, "octo-org/widgets#2"));
+        assert.equal((await claim())?.job.kind, "run.merge");
+        await store.enqueue(job("run.internal-review", {}, "octo-org/widgets#3"));
+        assert.equal((await claim())?.job.kind, "run.internal-review", "the place is free");
+        await store.enqueue(job("run.internal-review", {}, "octo-org/widgets#4"));
+        assert.equal(await claim(), null, "and now it is taken");
+      }));
+
     it("limits agent and sync jobs per repository and agent jobs overall, never short jobs", () =>
       withStore(async ({ store }) => {
         const repos = ["octo-org/gadgets", "octo-org/tools@forge-b", "octo-org/widgets"];

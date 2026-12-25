@@ -93,6 +93,25 @@ describe("the merge line", () => {
     assert.equal((await ask(host.addPr(), ["pnpm-lock.yaml", "src/a.ts"])).kind, "wait");
   });
 
+  it("names a path that alone holds a pull request behind most others, once", async () => {
+    const { ask, host, log } = world();
+    const warnings = () => log.events.filter((e) => e.name === "merge-line.shared-path.warn");
+    const registry = "src/registry.ts";
+    for (const own of ["src/a.ts", "src/b.ts"]) await ask(host.addPr(), [own, registry]);
+    await ask(host.addPr(), ["src/c.ts", registry]);
+    assert.deepEqual(warnings(), [], "two ahead say nothing about the repository");
+    const late = host.addPr();
+    await ask(late, ["src/d.ts", registry]);
+    await ask(late, ["src/d.ts", registry]);
+    assert.deepEqual(
+      warnings().map((entry) => entry.fields),
+      [{ path: registry, alone: 3, ahead: 3 }],
+    );
+    // This one overlaps every other for a second reason as well.
+    await ask(host.addPr(), ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", registry]);
+    assert.equal(warnings().length, 1);
+  });
+
   it("orders conflict resolution and branch updates like merges", async () => {
     const { ask, host } = world();
     await ask(host.addPr(), ["src/a.ts"], routed("run.resolve-conflict"));

@@ -1,8 +1,7 @@
 import type { Db } from "../../core/db.js";
 import { writeState } from "../../core/stateRows.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
-import type { MergeLineStore } from "../ordering/mergeLine.js";
-import type { LineEntry } from "../ordering/turn.js";
+import type { LinePlace, MergeLineStore } from "../ordering/mergeLine.js";
 
 /** First key of the advisory lock that serialises joins to one line. */
 const LINE_LOCK_SPACE = 4_241_004;
@@ -18,25 +17,23 @@ export class PgMergeLineStore implements MergeLineStore {
     private readonly options: StateStoreOptions,
   ) {}
 
-  join(
-    threadKey: string,
-    base: string,
-    paths: readonly string[] | null,
-  ): Promise<readonly LineEntry[]> {
+  join(threadKey: string, base: string, paths: readonly string[] | null): Promise<LinePlace> {
     return writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
       await tx.query(
         `SELECT pg_advisory_xact_lock($1,
            hashtext(regexp_replace($2::text, '#[0-9]+', '') || ' ' || $3::text))`,
         [LINE_LOCK_SPACE, threadKey, base],
       );
-      await tx.query(
+      // `xmax` is zero exactly for a row this statement inserted.
+      const row = await tx.query<{ joined: boolean }>(
         `INSERT INTO merge_line AS m (thread_key, shadow, base, paths, ready_since)
          VALUES ($1, $2, $3, $4, clock_timestamp())
          ON CONFLICT (thread_key, shadow) DO UPDATE SET
            base = EXCLUDED.base,
            paths = EXCLUDED.paths,
            ready_since = CASE WHEN m.base = EXCLUDED.base
-             THEN m.ready_since ELSE EXCLUDED.ready_since END`,
+             THEN m.ready_since ELSE EXCLUDED.ready_since END
+         RETURNING (xmax = 0) AS joined`,
         [threadKey, shadow, base, paths],
       );
       const result = await tx.query<{ thread_key: string; paths: string[] | null; ms: number }>(
@@ -49,11 +46,12 @@ export class PgMergeLineStore implements MergeLineStore {
          ORDER BY o.ready_since, o.thread_key`,
         [threadKey, shadow],
       );
-      return result.rows.map((row) => ({
-        threadKey: row.thread_key,
-        paths: row.paths,
-        readyForMs: row.ms,
+      const earlier = result.rows.map((entry) => ({
+        threadKey: entry.thread_key,
+        paths: entry.paths,
+        readyForMs: entry.ms,
       }));
+      return { joined: row.rows[0]?.joined === true, earlier };
     });
   }
 

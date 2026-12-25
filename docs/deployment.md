@@ -60,7 +60,7 @@ An operator can put pull requests at the front of their own repository's queue w
 On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
 
 - `jobs.concurrency` is the most agent jobs one worker runs at a time.
-- `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well.
+- `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well. Raise it, for example to `4GB`, when agents install dependencies or run tests on the same machine: those take more than the agent itself.
 
 Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no agent always takes one, so a small host is slow but never stuck.
 
@@ -97,10 +97,10 @@ Within one base branch, `queue.conflict_order` decides who takes turns:
 Advice:
 
 - List every lockfile under `sync.lockfiles`. A listed lockfile is regenerated, never merged as text, and does not count as a shared file. An unlisted one makes most dependency updates wait for each other.
-- Split files that every change touches (a changelog, a registry, one large translation file). They make unrelated pull requests take turns.
+- Watch for files that every change touches: a registry, a translation file, a generated index, a changelog. They make unrelated pull requests take turns. When one path is the only reason for most of the pull requests ahead of another (at least three), Hail logs `merge-line.shared-path.warn` with the path. Split such a file, or list it in `queue.conflict_ignore` if its conflicts are rare or easy to resolve.
 - Prefer several small repositories or packages with their own files over raising `queue.max_working` on one busy repository.
 
-A pull request holds others back for at most `queue.conflict_wait`. The same limit applies when a file list could not be read; such a pull request counts as sharing files with every other one. While waiting, a pull request looks again every few minutes and spends no round.
+A pull request holds others back for at most `queue.conflict_wait` (default `1h`). Raise it when agent runs or checks often take longer than that; otherwise a pull request goes ahead while the one before it is still being worked on, and the two meet. In merge mode `queue` it has no effect, because the merge queue decides the order. The same limit applies when a file list could not be read; such a pull request counts as sharing files with every other one. While waiting, a pull request looks again every few minutes, spends no round and does not count towards `queue.max_working`.
 
 ## Topology 1: one VM
 

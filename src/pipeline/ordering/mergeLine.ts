@@ -4,23 +4,26 @@ import type { ChangedFile, CodeHost, PullRequest } from "../../forge/types.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import type { Blocker, Readable } from "../types.js";
 
-import { aheadOf, lineMove, occupiedPaths } from "./turn.js";
+import { aheadOf, hotPathOf, lineMove, occupiedPaths } from "./turn.js";
 import type { LineEntry, MergeLinePolicy } from "./turn.js";
+
+/** Where a pull request stands after {@link MergeLineStore.join}. */
+export interface LinePlace {
+  readonly joined: boolean;
+  readonly earlier: readonly LineEntry[];
+}
 
 /** The pull requests that are ready to merge, per repository and base branch. */
 export interface MergeLineStore {
   /**
-   * Puts a pull request in the line, or updates its paths there, and returns
-   * the ones that became ready earlier, oldest first.
+   * Puts a pull request in the line, or updates its paths there. `earlier`
+   * are the ones that became ready before it, oldest first; `joined` is true
+   * when it was not in the line before.
    *
    * Atomic per line: of two that join at the same time, exactly one sees the
    * other. A place is kept until `leave` or a change of the base branch.
    */
-  join(
-    threadKey: string,
-    base: string,
-    paths: readonly string[] | null,
-  ): Promise<readonly LineEntry[]>;
+  join(threadKey: string, base: string, paths: readonly string[] | null): Promise<LinePlace>;
   /** Harmless when it is not in the line. */
   leave(threadKey: string): Promise<void>;
 }
@@ -73,8 +76,12 @@ export async function inMergeLine(
       return decision;
     }
     const paths = occupiedPaths(request.files);
-    const earlier = await line.store.join(threadKey, pull.baseBranch, paths);
-    for (const entry of aheadOf(paths, earlier, line.policy)) {
+    const { joined, earlier } = await line.store.join(threadKey, pull.baseBranch, paths);
+    const ahead = aheadOf(paths, earlier, line.policy);
+    // Said once per pull request, when it joins: nobody can get ahead of it later.
+    const hot = joined && paths !== null ? hotPathOf(paths, ahead, line.policy) : null;
+    if (hot !== null) log.event("merge-line.shared-path.warn", { ...hot });
+    for (const entry of ahead) {
       if (await isGone(request, entry)) {
         await line.store.leave(entry.threadKey);
         continue;

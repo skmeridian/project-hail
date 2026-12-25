@@ -155,15 +155,17 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
  * Maps `queue.conflict_order` onto the merge line. Off where Hail does not
  * decide the order: a merge queue orders by itself, and in `manual` and
  * `dry-run` a person merges. Lockfiles that `sync.lockfiles` regenerates are
- * ignored, because they are never merged as text.
+ * ignored, because they are never merged as text, and so are the files the
+ * operator lists in `queue.conflict_ignore`.
  */
 export function toMergeLinePolicy(repo: RepoConfig): MergeLinePolicy {
   const { queue, merge, sync } = repo;
+  const ignored = [...sync.lockfiles.map((lockfile) => lockfile.path), ...queue.conflict_ignore];
   const ordered = merge.mode === "direct" || merge.mode === "auto-merge";
   return {
     order: ordered ? queue.conflict_order : "off",
     maxWaitMs: parseDuration(queue.conflict_wait),
-    ignores: (path) => sync.lockfiles.some((lockfile) => matchesPath(lockfile.path, path)),
+    ignores: (path) => ignored.some((pattern) => matchesPath(pattern, path)),
   };
 }
 
