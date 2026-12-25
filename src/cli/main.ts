@@ -7,18 +7,27 @@ import { connectDb } from "../core/db.js";
 import { readMigrations } from "../core/migrate.js";
 import { createNewFile } from "../util/newFile.js";
 import { systemClock } from "./compose/runtime.js";
+import { nodeTooOld } from "./nodeVersion.js";
 import { runCli } from "./run.js";
 
-/** Reads the package version; works from both `src/cli` and `dist/cli`. */
-function readVersion(): string {
+/** The package's own manifest; found from both `src/cli` and `dist/cli`. */
+function readManifest(): { readonly version: string; readonly node: unknown } {
   const raw: unknown = JSON.parse(
     readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
   );
-  if (typeof raw === "object" && raw !== null && "version" in raw) {
-    const { version } = raw;
-    if (typeof version === "string") return version;
-  }
-  return "unknown";
+  if (typeof raw !== "object" || raw === null) return { version: "unknown", node: undefined };
+  const version = "version" in raw && typeof raw.version === "string" ? raw.version : "unknown";
+  const engines = "engines" in raw ? raw.engines : undefined;
+  const node =
+    typeof engines === "object" && engines !== null && "node" in engines ? engines.node : undefined;
+  return { version, node };
+}
+
+const manifest = readManifest();
+const tooOld = nodeTooOld(process.versions.node, manifest.node);
+if (tooOld !== null) {
+  process.stderr.write(`hail: ${tooOld}\n`);
+  process.exit(1);
 }
 
 // The only place in the command line that touches `process`: everything below
@@ -45,5 +54,5 @@ process.exitCode = await runCli(process.argv.slice(2), {
       process.off("SIGTERM", listener);
     };
   },
-  version: readVersion(),
+  version: manifest.version,
 });
