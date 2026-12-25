@@ -155,6 +155,34 @@ describe("GitHub pull requests: list", () => {
   });
 });
 
+describe("GitHub pull requests: the one that brought in a commit", () => {
+  const named = async (...rows: unknown[]): Promise<number | null> => {
+    const { transport, prs } = setup();
+    transport.on("GET", new RegExp(`${R}/commits/${MERGE}/pulls`, "u"), { json: rows });
+    return (await prs.mergedWith?.(repo, MERGE, "main")) ?? null;
+  };
+  const merged = (number: number, base: string | null = null): unknown =>
+    pullJson({
+      ...{ number, state: "closed", merged_at: "2026-01-03T00:00:00Z" },
+      ...(base === null
+        ? {}
+        : { base: { ref: base, sha: BASE, repo: { full_name: "octo-org/widgets" } } }),
+    });
+
+  it("is the one merged into that branch, and nobody when that is not certain", async () => {
+    assert.equal(await named(merged(12), pullJson({ number: 13 }), merged(14, "release")), 12);
+    assert.equal(await named(), null);
+    assert.equal(await named(pullJson({ number: 13 })), null);
+    assert.equal(await named(merged(12), merged(15)), null);
+  });
+
+  it("asks for a full commit id only", async () => {
+    const { transport, prs } = setup();
+    await assert.rejects(async () => prs.mergedWith?.(repo, "main/../x", "main"), HostError);
+    assert.deepEqual(transport.calls, []);
+  });
+});
+
 describe("GitHub pull requests: mergeability", () => {
   const node = (
     mergeable: string,

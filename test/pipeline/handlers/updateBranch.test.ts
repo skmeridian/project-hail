@@ -9,7 +9,7 @@ import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import { routeHandler } from "../../../src/pipeline/handlers/route.js";
 import { UPDATE_PUSH_EFFECT } from "../../../src/pipeline/handlers/syncPush.js";
 import { createUpdateBranchHandler } from "../../../src/pipeline/handlers/updateBranch.js";
-import { CLEAN_UPDATE_STEP, ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
+import { CLEAN_UPDATE_STEP } from "../../../src/pipeline/limits/roundSteps.js";
 import { followUpKinds, notices, THREAD, world } from "./support.js";
 import type { World, WorldOptions } from "./support.js";
 
@@ -52,11 +52,10 @@ test("merges the base, pushes, and sends the new head to the first stage, withou
       step: "update",
       baseSha: BASE,
       conflict: false,
-      planning: false,
     },
   ]);
   assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1 });
-  assert.deepEqual(await w.steps.byHead(THREAD, ROUND_STEPS.update), {});
+  assert.deepEqual(w.sync.counted, []);
   assert.equal(w.agents.calls.length, 0);
   assert.deepEqual(w.runs.started, []);
 });
@@ -173,28 +172,29 @@ test("never pushes to a fork", async () => {
 
 test("never updates a stacked pull request, and pushes nothing when that cannot be read", async (t) => {
   const { headBranch } = behind().pull();
-  const refused = async (w: World): Promise<void> => {
+  const refused = async (w: World, how: RegExp): Promise<void> => {
     const outcome = await run(w);
+    assert.match(JSON.stringify(notices(outcome)), how);
     assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
     assert.equal(outcome.reason, "stacked");
     assert.deepEqual(pushes(w), []);
   };
   await t.test("another open one is based on this branch", async () => {
     const w = behind();
-    w.host.addPr({ baseBranch: headBranch });
-    await refused(w);
+    const above = w.host.addPr({ baseBranch: headBranch }).ref.number;
+    await refused(w, new RegExp(`pull request ${String(above)} is based on its branch`, "u"));
     assert.deepEqual(w.sync.calls, []);
   });
   await t.test("it is stacked on during the merge", async () => {
     const w = behind();
     w.sync.onMerged = () => void w.host.addPr({ baseBranch: headBranch });
-    await refused(w);
+    await refused(w, /is based on its branch/u);
   });
   await t.test("its base is the branch of another open one", async () => {
     const w = behind();
-    w.host.addPr({ headBranch: "feature/below" });
+    const below = w.host.addPr({ headBranch: "feature/below" }).ref.number;
     w.host.editPr(w.pr, { baseBranch: "feature/below" });
-    await refused(w);
+    await refused(w, new RegExp(`its base is the branch of pull request ${String(below)}\\.`, "u"));
   });
   await t.test("the listing fails", async () => {
     const w = behind();

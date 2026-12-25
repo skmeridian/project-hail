@@ -40,6 +40,9 @@ export class RunObserver {
   private outputChars = 0;
   private stopped = false;
   private finalNotified = false;
+  private toolUsed = false;
+  /** Set for a runner in this process, whose every event the host sees. A CLI may say less than it did. */
+  silenceIsProof = false;
   /** The model the agent said it is using, when it said. */
   model: string | undefined;
   /** True once the agent gave its final-answer signal. */
@@ -96,6 +99,18 @@ export class RunObserver {
     };
   }
 
+  /**
+   * True only when it is certain that the model produced nothing: no tool was
+   * used and the provider reported zero output tokens. Without a figure,
+   * silence is enough only where {@link silenceIsProof}.
+   */
+  provesNoOutput(): boolean {
+    if (this.toolUsed) return false;
+    const { outputTokens } = this.reported;
+    if (outputTokens !== undefined) return outputTokens === 0;
+    return this.silenceIsProof && this.outputChars === 0;
+  }
+
   /** Takes a run total a runner returned directly (an in-process runner's result) over the summed events. */
   addReport(report: UsageReport): void {
     this.reported = { ...this.reported, ...definedOnly(report) };
@@ -120,6 +135,10 @@ export class RunObserver {
       case "text":
       case "thinking":
         this.outputChars += event.text.length;
+        break;
+      case "tool":
+      case "tool-result":
+        this.toolUsed = true;
         break;
       case "usage":
         this.addStep(event);

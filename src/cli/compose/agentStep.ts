@@ -62,7 +62,7 @@ export interface AgentStepInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   /** From `createStateStores`. */
-  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs">;
+  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "conflicts">;
   /** Checked in the transaction of every budget reservation: a stale owner starts no paid run. */
   readonly fence: WriteFence;
   readonly tracker: TwoPhaseResourceTracker;
@@ -331,11 +331,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     },
     sync: {
       settingsFor: syncSettingsFor,
-      // Nothing counts the tries of a file yet, so no model may start on a conflict.
-      tries: {
-        started: () => Promise.reject(new AgentPortUnavailableError("the count of conflict tries")),
-        settled: () => Promise.reject(new AgentPortUnavailableError("the count of conflict tries")),
-      },
+      tries: stores.conflicts,
       ...syncCheckouts,
     },
     hostName: hostname,

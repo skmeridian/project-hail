@@ -77,7 +77,7 @@ export function changeSource(deps: ChangeSourceDeps): ChangeSource {
           baseSha,
           lockfiles,
         });
-        return { files, tree };
+        return { baseSha, files, tree };
       });
     },
   };

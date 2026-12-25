@@ -3,22 +3,25 @@ import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db } from "../../core/db.js";
 import type { BreakerRecord, BudgetScope } from "../../core/types.js";
 import { scopeKey } from "../../pipeline/budget.js";
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
 import type { FlagSpec, ParsedArgs } from "../args.js";
 import { quoteArg } from "../args.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { ENV_DATABASE_URL, databaseUrl, describeFailure } from "./migrate.js";
 
-const SCHEMA: FlagSpec = {
+/** `--schema`, for the commands an operator runs against the database. */
+export const SCHEMA: FlagSpec = {
   name: "schema",
   kind: "value",
   placeholder: "<name>",
   help: "Postgres schema to use. Omitted: the role's default",
 };
 
-const SCOPES: readonly BudgetScope[] = ["runner", "repo", "thread", "run", "global"];
+/** Not `run`: the budget policy never pauses a single run, and nothing would be held up by it. */
+const SCOPES: readonly BudgetScope[] = ["runner", "repo", "thread", "global"];
 
-/** Reads `runner:<id>`, `repo:<slug>`, `thread:<key>`, `run:<id>` or `global`; null for anything else. */
+/** Reads `runner:<id>`, `repo:<slug>`, `thread:<key>` or `global`; null for anything else. */
 export function parseScope(
   text: string,
 ): { readonly scope: BudgetScope; readonly scopeId: string } | null {
@@ -46,7 +49,7 @@ function endOf(breaker: BreakerRecord): string {
 }
 
 /** Runs `work` on a connection of its own and reports a failure by its kind only. */
-async function withDb(
+export async function withDb(
   context: CliContext,
   args: ParsedArgs,
   name: string,
@@ -116,7 +119,7 @@ export const breakerClearCommand: Command = {
     {
       name: "scope",
       required: true,
-      help: "runner:<id>, repo:<slug>, thread:<key>, run:<id> or global, as `hail breaker list` prints it",
+      help: "runner:<id>, repo:<slug>, thread:<key> or global, as `hail breaker list` prints it",
     },
   ],
   flags: [
@@ -133,7 +136,7 @@ export const breakerClearCommand: Command = {
     const target = parseScope(text);
     if (target === null) {
       context.stderr(
-        `hail: ${quoteArg(text)} is not a scope; use runner:<id>, repo:<slug>, thread:<key>, run:<id> or global\n`,
+        `hail: ${quoteArg(text)} is not a scope; use runner:<id>, repo:<slug>, thread:<key> or global\n`,
       );
       return EXIT_USAGE;
     }
@@ -143,8 +146,10 @@ export const breakerClearCommand: Command = {
       return EXIT_USAGE;
     }
     return withDb(context, args, "breaker clear", async (db) => {
-      const { scope, scopeId } = target;
-      const cleared = await clearBreaker(db, scope, scopeId, actor, new Date());
+      const cleared = await clearBreaker(db, target, actor, new Date(), {
+        notice: NOTICE_EFFECT,
+        terminal: TERMINAL_NOTICE_EFFECT,
+      });
       if (cleared === null) {
         context.stderr(`hail: nothing is paused at ${quoteArg(text)}; see \`hail breaker list\`\n`);
         return EXIT_FAILURE;

@@ -242,7 +242,7 @@ test("internal review off: the external findings are the work", async () => {
   w.agents.script(says([fix(thread.id)]));
   const outcome = await run(w);
   assert.equal(outcome.reason, "fix-pushed");
-  assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
+  assert.deepEqual(followUpKinds(outcome), ["run.measure"], "nobody has measured the new head");
 });
 
 test("comments, reviews, checks and stored text are read; an empty one stops with a notice", async (t) => {

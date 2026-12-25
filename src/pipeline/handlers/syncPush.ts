@@ -22,7 +22,7 @@ import type { SyncCheckout, SyncSettings } from "./syncPorts.js";
 
 /**
  * The record of a branch update, keyed by the head it makes:
- * `{ from, base, resolved }`, the last true when a model took part. Written before the push, when the commit id is known, so
+ * `{ from, base, resolved, note }`, `resolved` true when a model took part. Written before the push, when the commit id is known, so
  * a job that died right after its push finds out what it had done.
  */
 export const UPDATE_PUSH_EFFECT = "update-push";
@@ -44,6 +44,8 @@ export interface Update {
   readonly headSha: string;
   /** How a stop of this handler is told. */
   readonly told: { readonly kind: NoticeKind; readonly what: string };
+  /** Host-written sentences about the conflict for every stop from here on: which pull requests collide. */
+  readonly about?: string;
 }
 
 /** Whether shadow mode already ran the update of this head, and no trusted retry asked for another. */
@@ -61,6 +63,8 @@ interface Merge {
   readonly from: string;
   readonly base: string;
   readonly resolved: boolean;
+  /** For the status text of the new head: which files conflicted before. */
+  readonly note?: string;
 }
 
 const shadowKey = ({ threadKey, headSha }: Update) => ({
@@ -73,43 +77,56 @@ const terminalKey = (update: Update) => ({ ...shadowKey(update), kind: TERMINAL_
 
 /** One notice that says why the branch was not updated. */
 export function stop(
-  { threadKey, headSha, told }: Update,
+  { threadKey, headSha, told, about }: Update,
   reason: string,
   why: string,
 ): OutcomeWithFollowUps {
   const notice = stopNotice(
     told.kind,
     { threadKey, head: headSha },
-    { reason, what: told.what, why },
+    { reason, what: told.what, why: about === undefined ? why : `${why} ${about}` },
     ["Merge the base branch into this branch yourself."],
   );
   return stopWith(notice, "the branch was not updated");
 }
 
+/** Most pull requests named in one sentence. */
+const MAX_NAMED = 5;
+
+/** Pull requests as a sentence names them: `pull request 7`, `pull requests 7, 9 and 3 more`. */
+export function pullsText(numbers: readonly number[]): string {
+  const named = numbers.slice(0, MAX_NAMED).map(String);
+  const more = numbers.length - named.length;
+  const last = more > 0 ? `${String(more)} more` : named.length > 1 ? named.pop() : undefined;
+  const list = named.join(", ");
+  return `pull request${numbers.length === 1 ? "" : "s"} ${last === undefined ? list : `${list} and ${last}`}`;
+}
+
 /**
- * Whether the base of this pull request is the branch of another open one, or
- * another open one is based on this branch. An update would then change what
- * a second pull request shows, and its author did not ask for that. A listing
- * that fails throws: the job is retried and nothing is pushed.
+ * Says how this pull request is stacked, or null when it is not: its base is
+ * the branch of another open one, or another open one is based on its branch.
+ * An update would then change what a second pull request shows, and its
+ * author did not ask for that. A listing that fails throws: the job is
+ * retried and nothing is pushed.
  */
-export async function isStacked({ target }: Update): Promise<boolean> {
+export async function stackOf({ target }: Update): Promise<string | null> {
   const { host, pull, repo } = target;
   // A pull request that releases the default branch into another one stacks nothing on it.
   if (pull.baseBranch !== (await host.repo.defaultBranch(repo))) {
     const below = await host.prs.list(repo, { state: "open", headBranch: pull.baseBranch });
     // A branch of the same name in a fork is another branch.
-    if (below.some((other) => !other.headIsFork)) return true;
+    const parents = below.filter((other) => !other.headIsFork).map(({ ref }) => ref.number);
+    if (parents.length > 0) return `its base is the branch of ${pullsText(parents)}`;
   }
   const above = await host.prs.list(repo, { state: "open", baseBranch: pull.headBranch });
-  return above.length > 0;
+  if (above.length === 0) return null;
+  const children = above.map(({ ref }) => ref.number);
+  return `${pullsText(children)} ${children.length === 1 ? "is" : "are"} based on its branch`;
 }
 
-export function stacked(update: Update): OutcomeWithFollowUps {
-  return stop(
-    update,
-    "stacked",
-    "This pull request is stacked: its base is the branch of another open pull request, or another open one is based on its branch. The host updates neither.",
-  );
+export function stacked(update: Update, how: string): OutcomeWithFollowUps {
+  const why = `This pull request is stacked: ${how}. The host updates no branch of a stack.`;
+  return stop(update, "stacked", why);
 }
 
 /**
@@ -166,6 +183,22 @@ async function updated(
   };
 }
 
+/**
+ * What the status text of `head` says about the update that made it, or null.
+ * It is part of the host's normal text about that head, never a comment of
+ * its own.
+ */
+export async function updateNote(
+  kit: HandlerDeps,
+  target: Pick<StageTarget, "host" | "repo">,
+  threadKey: string,
+  head: string,
+): Promise<string | null> {
+  const key = { threadKey, kind: UPDATE_PUSH_EFFECT, key: head, head };
+  const note = (await standingRow(kit, target, key))?.detail?.["note"];
+  return typeof note === "string" ? note : null;
+}
+
 /** There was nothing to update: the gate looks again later, and a person is told when that does not help. */
 export async function idle(
   update: Update,
@@ -195,7 +228,7 @@ export async function idle(
 /**
  * Everything between a merge commit and its arrival on the code host.
  * `resolvedBy` names the agents that wrote part of it; none for a merge the
- * host made alone.
+ * host made alone. `note` is for the status text of the new head.
  */
 export async function pushMerge(
   update: Update,
@@ -203,11 +236,13 @@ export async function pushMerge(
   checkout: Pick<SyncCheckout, "push">,
   merged: { readonly baseSha: string; readonly head: string },
   resolvedBy: readonly string[] = [],
+  note: string | null = null,
 ): Promise<OutcomeWithFollowUps> {
   const { kit, ctx, target, threadKey, headSha } = update;
   const { host, pr } = target;
   // Read again: another pull request may have been stacked on this one since.
-  if (await isStacked(update)) return stacked(update);
+  const stack = await stackOf(update);
+  if (stack !== null) return stacked(update, stack);
   const withdrawn = await consentStop(kit, ctx, UPDATE_SKIPPED_EVENT, pr);
   if (withdrawn !== null) return withdrawn;
   const grant = await ownership(kit, target.repo);
@@ -224,7 +259,10 @@ export async function pushMerge(
   }
 
   const live = target.mode === "live";
-  const detail = { from: headSha, base: merged.baseSha, resolved: resolvedBy.length > 0 };
+  const detail = {
+    ...{ from: headSha, base: merged.baseSha, resolved: resolvedBy.length > 0 },
+    ...(note === null ? {} : { note }),
+  };
   const key = { threadKey, kind: UPDATE_PUSH_EFFECT, key: merged.head, head: merged.head };
   // Whoever wrote the head before it wrote this one too, and may not review it.
   const agent = agentStepDeps(kit);
@@ -232,7 +270,8 @@ export async function pushMerge(
   if (authors.length > 0) await recordAuthors(agent, target, threadKey, merged.head, authors);
   await markDone(kit, target, key, detail);
   const push = await checkout.push(live ? "send" : "dry-run");
-  ctx.log.event("update.push", { outcome: push.kind, ...detail });
+  const { from, base, resolved } = detail;
+  ctx.log.event("update.push", { outcome: push.kind, from, base, resolved });
   switch (push.kind) {
     case "pushed":
       if (!live) throw new Error("a dry-run push reported that it sent commits");

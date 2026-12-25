@@ -201,6 +201,8 @@ This is `review.external`.
 
 Left out, it is `required` if `external_review.reviewers` names anyone, and `off` otherwise. An open review thread can still hold a merge in `advisory`, because the merge gate looks at threads separately.
 
+If you switch the internal review off and use only an external one, run at least one worker with `git` (`--capabilities agent`). It measures each change against the [size limits](limits.md) before the reviewer is asked. Without such a worker nobody is asked.
+
 ### 5. Limit the cost
 
 Hosted reviews usually spend a separate allowance or credit, not the one your agents use, and Hail cannot see how much is left. So limit how often Hail asks:

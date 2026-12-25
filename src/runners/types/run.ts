@@ -148,6 +148,8 @@ export interface FailureVerdict {
   readonly detail?: string;
   /** The provider's stated reset time, when one could be read. */
   readonly resetAt?: Date;
+  /** The reply was lost or broke off, so what the model did for it is not known. */
+  readonly replyLost?: true;
 }
 
 /**
@@ -181,6 +183,12 @@ export interface RunResult {
   readonly resultPath?: string;
   /** Echoed from {@link RunRequest.headSha}, so a result is never applied to a different head than it was planned on. */
   readonly headSha?: string;
+  /**
+   * True when it is certain that the model never started: the process was not
+   * started, or the provider refused before any output (a usage limit, an
+   * overload, a rejected login). Absent whenever there is any doubt.
+   */
+  readonly neverStarted?: true;
   /** True when the final answer exceeded the size cap and was cut. A cut answer has no valid result block. */
   readonly finalMessageTruncated?: boolean;
 }

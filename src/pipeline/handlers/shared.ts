@@ -14,12 +14,12 @@ import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
-import type { ConflictTry, LoopQuestion } from "./deps.js";
+import type { ConflictTry, LoopQuestion, RepeatedConflict } from "./deps.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { firstStage, stageAfter } from "./stages.js";
-import type { StageKind } from "./stages.js";
+import type { FirstStep } from "./stages.js";
 
 export { INTERNAL_SOURCE };
 
@@ -41,7 +41,7 @@ export function isSizeFinding(finding: { readonly category?: string }): boolean 
  * behind it. A stage that is `off` is never routed to, and the gate is
  * always there.
  */
-export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): StageKind {
+export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): FirstStep {
   if (after === "fix") return firstStage(stages);
   return stageAfter("run.internal-review", stages) ?? "run.merge";
 }
@@ -165,6 +165,8 @@ export type GovernedRound =
       readonly lineAllowance: number | null;
       /** Before a conflict resolution: the permission for this try. Null when the governor gave none. */
       readonly conflictTry: ConflictTry | null;
+      /** Files that conflict again in this pull request. It stops nothing; a person is told. */
+      readonly repeated: readonly RepeatedConflict[];
     };
 
 /**
@@ -185,8 +187,8 @@ export async function governRound(
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
   if (decision.action === "continue") {
-    const { lineAllowance = null, conflictTry = null } = decision;
-    return { stopped: null, lineAllowance, conflictTry };
+    const { lineAllowance = null, conflictTry = null, repeated = [] } = decision;
+    return { stopped: null, lineAllowance, conflictTry, repeated };
   }
   const parked = decision.action === "park";
   const notice = stopNotice(

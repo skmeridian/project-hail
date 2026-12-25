@@ -27,21 +27,6 @@ export interface StagePolicy {
 /** A step the loop governor bounds, under the governor's own names (`src/pipeline/limits`). */
 export type LoopStep = "review" | "fix" | "external" | "update";
 
-/** One file in which the two sides of a merge conflict. The path is untrusted. */
-export interface ConflictFile {
-  readonly path: string;
-  readonly renamedFrom?: string;
-  /** The pull request that brought the other side, when it is known. */
-  readonly otherPr?: number;
-}
-
-/** The governor's permission for one try of a model at a conflict. Handed on unchanged to where the try is counted. */
-export interface ConflictTry {
-  readonly ordinal: number;
-  /** The try uses a grant of a person. */
-  readonly extra: boolean;
-}
-
 /**
  * What the loop governor is asked: may this thread start one more round of
  * `step` at `headSha`?
@@ -58,6 +43,13 @@ export interface LoopQuestion {
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
   /**
+   * The asker only plans the step, and the job that runs it asks again before
+   * a model is called. The router and the gate set it: they run on workers
+   * without git, so nothing is measured for them. A stored size is used, and
+   * without one the step is planned.
+   */
+  readonly planning?: true;
+  /**
    * For `update`: the tip of the base branch that would be merged in, as the
    * router or the gate read it from the code host. The base branch can move
    * while the job waits, so the handler that runs the update asks again with
@@ -67,12 +59,35 @@ export interface LoopQuestion {
   /** For `update`: whether a model would resolve a conflict. Omitted counts as yes. */
   readonly conflict?: boolean;
   /**
-   * For `conflict`: only whether to queue the step is asked, by somebody who
-   * has not merged and cannot name the files. No model starts on this answer.
+   * For a conflict: every file that conflicts now, without the lockfiles the
+   * host regenerates. Only a job with a checkout knows them, so a planning
+   * question leaves them out and is answered from the other limits. Every
+   * other question about a conflict must name at least one.
    */
-  readonly planning?: boolean;
-  /** For `conflict`: the files a model would resolve, lockfiles left out. */
   readonly conflictFiles?: readonly ConflictFile[];
+}
+
+/** One file that conflicts when the base branch is merged in. */
+export interface ConflictFile {
+  readonly path: string;
+  /** The name before, where git reports a rename. */
+  readonly renamedFrom?: string;
+  /** Number of the pull request that brought in the other side, where known. */
+  readonly otherPr?: number;
+}
+
+/** A file that conflicted before in this pull request. */
+export type RepeatedConflict = Pick<ConflictFile, "path" | "otherPr">;
+
+/**
+ * What the governor's `continue` for a conflict is good for: exactly one
+ * attempt. Hand it to `ConflictTries.started` as it is.
+ */
+export interface ConflictTry {
+  /** Which attempt of the pull request it is, counted from 1. */
+  readonly ordinal: number;
+  /** Comment id of the limit grant the attempt uses up, or null. */
+  readonly extension: string | null;
 }
 
 /**
@@ -88,8 +103,12 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
-      /** For a question that names conflicted files. */
+      /** To a planning question only: no size is stored for this head and base tip yet. */
+      readonly unmeasured?: true;
+      /** To a question that names conflicting files, always. */
       readonly conflictTry?: ConflictTry;
+      /** Files that conflict again, for the pull request's normal status text. Absent when there are none. */
+      readonly repeated?: readonly RepeatedConflict[];
     }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {

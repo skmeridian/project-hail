@@ -30,6 +30,8 @@ export interface FailOptions {
   readonly retry: boolean;
   /** Delay before the retry becomes claimable. Ignored when `retry` is false. */
   readonly delaySeconds?: number;
+  /** Stable code of what a retried job waits for, as in {@link RequeueOptions}. Absent for an ordinary retry. */
+  readonly reason?: string;
   /** Typed outcome stored for a terminal failure. Defaults to `{kind: "failed"}` with the error as summary. */
   readonly outcome?: Outcome;
   /**

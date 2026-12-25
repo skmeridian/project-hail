@@ -166,12 +166,15 @@ export function classifyDirectError(
   if (error instanceof ProviderApiError) {
     let failure = classifyApiError(error);
     if (failure === "usage-exhausted" && options.local) failure = "capacity";
-    return error.retryAt === undefined
-      ? { class: failure, detail: error.message }
-      : { class: failure, detail: error.message, resetAt: error.retryAt };
+    return {
+      ...{ class: failure, detail: error.message },
+      ...(error.retryAt === undefined ? {} : { resetAt: error.retryAt }),
+      // An error inside a stream that had begun.
+      ...(error.status === null ? { replyLost: true } : {}),
+    };
   }
   if (error instanceof ProviderConnectionError) {
-    return { class: "capacity", detail: error.message };
+    return { class: "capacity", detail: error.message, replyLost: true };
   }
   if (error instanceof MissingCredentialError) {
     return { class: "auth", detail: error.message };

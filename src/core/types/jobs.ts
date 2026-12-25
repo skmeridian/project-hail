@@ -20,6 +20,7 @@ export const JOB_KINDS = [
   "run.fixer",
   "run.internal-review",
   "run.external-review",
+  "run.measure",
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",
@@ -72,6 +73,8 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.fixer": ["workspace", "agent"],
   "run.internal-review": ["workspace", "agent"],
   "run.external-review": [],
+  // Reads the size of a change from a checkout; starts no agent.
+  "run.measure": ["workspace"],
   "run.merge": [],
   "run.resolve-conflict": ["workspace", "agent"],
   "run.update-branch": ["workspace"],
@@ -133,6 +136,8 @@ export interface Outcome {
   readonly summary: string;
   readonly reason?: string;
   readonly blockers?: readonly OutcomeBlocker[];
+  /** Set when the job failed only because it waited too long: the code of what it waited for. */
+  readonly waitedFor?: string;
 }
 
 /**

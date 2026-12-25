@@ -12,6 +12,7 @@ import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
 import { isSizeFinding, nextStageKind, ownershipLost, stopNotice, stopWith } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { updateNote } from "./syncPush.js";
 
 /** The effect kind under which a posted review is recorded: one per thread and head. */
 export const REVIEW_POST_EFFECT = "review-post";
@@ -24,6 +25,8 @@ export interface ReviewPosting {
   readonly advisory: boolean;
   readonly summary: string;
   readonly findings: readonly Finding[];
+  /** What the host says about how this head came about. It can quote a file name. */
+  readonly note?: string | null;
 }
 
 const MAX_FIELD_CHARS = 2_000;
@@ -52,6 +55,7 @@ export function renderReview(posting: ReviewPosting, settings: AgentStepSettings
     "",
     guard(posting.summary.trim()),
   ];
+  if (posting.note !== undefined && posting.note !== null) lines.push("", guard(posting.note));
   if (posting.findings.length > 0) lines.push("", "Findings:");
   for (const finding of posting.findings) {
     const where =
@@ -146,7 +150,9 @@ export async function publish(
 ): Promise<OutcomeWithFollowUps> {
   const { threadKey, settings } = scene;
   const advisory = settings.stages.internal === "advisory";
-  const posted = await postReview(deps, scene, { headSha, verdict, advisory, summary, findings });
+  const note = await updateNote(deps.kit, scene.scope, threadKey, headSha);
+  const posting = { headSha, verdict, advisory, summary, findings, note };
+  const posted = await postReview(deps, scene, posting);
   // The verdict is recorded: the job that comes back only posts it and routes on.
   if (posted === "not-owned") throw ownershipLost();
   if (posted === "no-consent") {
