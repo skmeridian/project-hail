@@ -56,7 +56,8 @@ const config = parseConfig(
     routing: { instance_id: "hail-e2e" },
     defaults: {
       trust: { maintainers: [{ id: "101", login: "alice" }] },
-      roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] } },
+      roles: { review: { agents: ["helper"] } },
+      fix: { enabled: false },
       consent: { mode: "branch", pattern: "feature/*" },
     },
     repos: { "octo-org/widgets": { mode: "shadow" } },
@@ -119,8 +120,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     });
   };
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
-  const once = async (): Promise<{ claimed: number; failed: number }> => {
-    const { claimed, failed } = await (await compose()).run();
+  const once = async (
+    capabilities: ComposeWorkerOptions["capabilities"] = new Set(),
+  ): Promise<{ claimed: number; failed: number }> => {
+    const { claimed, failed } = await (await compose(scratch.schema, { capabilities })).run();
     return { claimed, failed };
   };
   const jobs = async (): Promise<Job[]> => {
@@ -191,6 +194,11 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   });
 
   it("claims that one job, runs its handler and records the ending", async () => {
+    // Another repository had this name before; it left a thread for the same number.
+    await scratch.db.query(
+      "INSERT INTO thread (thread_key, repo, pr, repo_id, cycle) VALUES ($1, 'octo-org/widgets', 7, '999', 5)",
+      [THREAD],
+    );
     assert.deepEqual(await once(), { claimed: 1, failed: 0 });
     const job = only(await jobs(), "pr.labeled");
     assert.equal(job.state, "done");
@@ -198,6 +206,12 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       assert.ok(await worker.deps.optIns.get(THREAD), "the opt-in the router wrote is in Postgres");
+      const thread = await worker.deps.threads.get(THREAD);
+      assert.deepEqual(
+        [thread?.repoId, thread?.cycle],
+        [String(REPO_ID), 0],
+        "a thread of its own",
+      );
       await assert.rejects(
         worker.deps.optIns.open(THREAD, new Date().toISOString()),
         OwnershipLostError,
@@ -217,17 +231,18 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       await queueOf(worker).enqueue({
-        kind: "run.merge",
+        kind: "run.cleanup-workspace",
         threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.merge`,
+        dedupeKey: `${THREAD}:run.cleanup-workspace`,
         payload: { headSha: HEAD },
       });
     } finally {
       await worker.close();
     }
-    assert.deepEqual(await once(), { claimed: 1, failed: 1 }, "the run reports its failed job");
+    const offered = new Set(["workspace"] as const);
+    assert.deepEqual(await once(offered), { claimed: 1, failed: 1 }, "it reports its failed job");
     const all = await jobs();
-    const failed = only(all, "run.merge");
+    const failed = only(all, "run.cleanup-workspace");
     assert.equal(failed.state, "failed");
     assert.equal(failed.outcome?.reason, "unhandled");
     const notice = only(all, "run.notice");
