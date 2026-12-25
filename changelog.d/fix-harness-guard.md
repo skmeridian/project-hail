@@ -1,0 +1,1 @@
+Added: a fix that touches what runs the tests (`fix.harness_paths`) or changes an existing test or its data (`fix.test_paths`) is refused by default and handed to a person with one notice. New tests stay free, and changes merged in from the base branch are not counted. `fix.allow` lifts either rule for a repository.
