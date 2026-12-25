@@ -1,0 +1,1 @@
+Added: a pull request that waits because every agent for its next step is paused until a person acts gets one notice per commit. It names the paused agents, the cause and the command that resumes them (`hail breaker clear runner:<agent>`).

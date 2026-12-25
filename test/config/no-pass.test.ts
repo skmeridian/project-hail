@@ -51,6 +51,32 @@ describe("hail config check, for an external review that can never pass", () => 
     assert.equal(warned({}, "advisory"), 0);
   });
 
+  it("warns once about approving words that match in the middle of a sentence", () => {
+    const warned = (approve_pattern: string, external = "required"): number => {
+      const base = minimal();
+      const chain = { external_review: { reviewers: ["service"] }, review: { external } };
+      const defaults = { ...(base["defaults"] as Record<string, unknown>), ...chain };
+      const repos = { "octo-org/widgets": {}, "octo-org/gears": {} };
+      const service = { type: "comment-pattern", accounts: ["5150"], approve_pattern };
+      const check = checkConfig({ ...base, repos, reviewers: { service }, defaults });
+      assert.equal(check.ok, true, "existing configurations go on working");
+      return check.warnings.filter(({ path }) => path === "reviewers.service.approve_pattern")
+        .length;
+    };
+    for (const loose of ["No issues found", "^.*No issues", "^No issues|LGTM", "^Re.*found"]) {
+      assert.equal(warned(loose), 1, loose);
+      assert.equal(warned(loose, "advisory"), 0, loose);
+    }
+    for (const bound of [
+      "^No issues found",
+      "^(?:No issues|LGTM)\\b",
+      "^\u2705 LGTM",
+      "^\u{1F44D}",
+    ]) {
+      assert.equal(warned(bound), 0, bound);
+    }
+  });
+
   it("refuses a commit_pattern that could take any link for the reviewed commit", () => {
     const path = "reviewers.service.commit_pattern";
     const refused = (commit_pattern: string, message: RegExp): void => {
