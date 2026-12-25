@@ -18,7 +18,7 @@ describe("hail config check, beside another bot", () => {
       defaults: { ...(base["defaults"] as Record<string, unknown>), ...patch },
     });
     assert.equal(check.ok, true, JSON.stringify(check.problems));
-    return check.warnings
+    return [...check.warnings, ...check.notes]
       .map(({ message }) => message)
       .filter((message) => /default word|no effect yet/u.test(message));
   };
@@ -34,6 +34,14 @@ describe("hail config check, beside another bot", () => {
     assert.match(one ?? "", /^has the default word for commands\.fix, and/u);
     const [off] = warned({ consent: { mode: "command", on: "hail:on" }, commands: OWN });
     assert.match(off ?? "", /^has the default word for consent\.off, and/u);
+  });
+
+  it("is a note, so --strict does not fail for a bot that knows none of the words", () => {
+    const base = minimal();
+    const { main } = base["forges"] as { main: Record<string, unknown> };
+    const check = checkConfig({ ...base, forges: { main: { ...main, foreign_bots: ["5151"] } } });
+    const about = ({ message }: { message: string }) => message.includes("default word");
+    assert.deepEqual([check.warnings.some(about), check.notes.some(about)], [false, true]);
   });
 
   it("is silent with words of its own, also about one that has no effect yet", () => {

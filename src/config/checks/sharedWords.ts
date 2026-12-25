@@ -22,14 +22,15 @@ export function hasForeignBots(config: HailConfig, repo: RepoConfig): boolean {
 }
 
 /**
- * One warning per repository that shares its code host with another bot and
+ * One note per repository that shares its code host with another bot and
  * keeps default words. The defaults are common words: if the other bot knows
  * one, a single comment or label commands both, and a word that the other
  * bot writes into a description is read by Hail.
  *
  * It cannot say which words the other bot knows, so it names every default.
+ * That is also why it is a note: a dependency bot surely knows none of them.
  */
-export function sharedWordWarnings(config: HailConfig): ConfigIssue[] {
+export function sharedWordNotes(config: HailConfig): ConfigIssue[] {
   return Object.values(config.repos).flatMap((repo) => {
     if (repo.mode === "off" || !hasForeignBots(config, repo)) return [];
     const words = usualWords(repo);

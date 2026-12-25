@@ -57,6 +57,7 @@ describe("docs/coexistence.md, beside another bot", () => {
     const check = checkConfig(JSON.stringify(await combined()));
     assert.equal(check.ok, true);
     assert.deepEqual(check.warnings, []);
+    assert.ok(!check.notes.some(({ message }) => message.includes("default word")));
   });
 
   it("shows a reviewer that answers in comments, which fits as well and can approve", async () => {
