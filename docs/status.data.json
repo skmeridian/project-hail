@@ -944,7 +944,7 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled. It is the one that must spend `update-run`, so `limits.update` cannot apply.",
+          "limits": "Placeholder: fails as unhandled. The loop governor refuses the step (`conflict-resolution-unbounded`) until repeated resolutions have a limit. The handler must spend `update-run`.",
           "covers": ["job:run.resolve-conflict"]
         },
         {

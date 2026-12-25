@@ -104,8 +104,6 @@ export const limits = z
     /** Conflict resolutions by a model, and updates from the base branch that led to a new review. */
     update: z
       .strictObject({
-        /** Conflict resolutions against one tip of the base branch. A base branch that has moved starts a new count. */
-        max_rounds_per_base: loopBound("update.max_rounds_per_base"),
         max_rounds_per_pr: loopBound("update.max_rounds_per_pr", "park"),
       })
       .prefault({}),
