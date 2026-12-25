@@ -23,6 +23,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "The external review did not finish.",
   "budget-warning": "A budget is close to its limit.",
   "budget-exhausted": "A budget ran out and work on this pull request stopped.",
+  "limit-warning": "The change is over a size limit that is set to warn. The loop continues.",
   "limit-reached": "The loop stopped at a size limit or a loop bound.",
   "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",

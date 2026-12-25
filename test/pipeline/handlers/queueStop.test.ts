@@ -156,22 +156,22 @@ describe("Hail's entry in the merge queue after a stop", () => {
       assert.equal(s.sent("mergeQueue.dequeue"), 0);
     });
 
-    it(`${reason}: a removal that keeps failing is told once and tried again`, async () => {
+    it(`${reason}: a removal that keeps failing is told after two minutes and tried again`, async () => {
       const s = await inQueue();
       await stop(s);
       s.h.host.fail("mergeQueue.dequeue", "forbidden");
-      const reasons: unknown[] = [];
-      let more: JsonObject = {};
+      const reasons: unknown[][] = [];
       for (let i = 0; i < 4; i += 1) {
-        const { job, queued } = await s.look(more);
+        const { job, queued } = await s.look();
         assert.equal(job.outcome?.reason, "queue-not-left");
-        const next = queued.find((other) => other.kind === "run.merge");
-        assert.ok(next !== undefined, "Hail keeps trying");
-        more = next.payload;
+        assert.ok(kinds(queued).includes("run.merge"), "Hail keeps trying");
         const told = queued.filter((other) => other.kind === "run.notice");
-        reasons.push(...told.map((other) => other.payload["reason"]));
+        reasons.push(told.map((other) => other.payload["reason"]));
+        s.h.clock.advance(60_000);
       }
-      assert.deepEqual(reasons, ["queue-not-left"]);
+      assert.deepEqual(reasons, [[], [], ["queue-not-left"], ["queue-not-left"]]);
+      const metric = `hail_merge_queue_not_left_total{reason=${reason}}`;
+      assert.equal(s.h.metrics.filter((line) => line === metric).length, 4, "the operator sees it");
       assert.ok(s.sent("mergeQueue.dequeue") + s.h.host.callsTo("mergeQueue.dequeue").length > 1);
       assert.equal((await row(s))?.detail?.["state"], "requested");
     });
@@ -192,21 +192,20 @@ describe("Hail's entry in the merge queue after a stop", () => {
     },
   };
   for (const [what, breakIt] of Object.entries(UNREADABLE)) {
-    it(`${what} that cannot be read counts as a stop after a few reads within seconds`, async () => {
+    it(`${what} that cannot be read counts as a stop after two minutes`, async () => {
       const s = await inQueue();
+      const start = s.h.clock.now().getTime();
       const repair = breakIt(s);
-      let more: JsonObject = {};
-      for (const read of [1, 2]) {
-        const { job, queued } = await s.look(more);
+      for (const seconds of [2, 2, 4, 8, 16, 32, 56]) {
+        const { job, queued } = await s.look();
         assert.equal(job.outcome?.reason, "stop-unreadable");
         assert.equal(await s.queued(), true, "still there while it is read again");
-        const [next] = queued;
-        assert.equal(next?.payload["unreadCount"], read);
-        const wait = (next?.availableAt.getTime() ?? Infinity) - s.h.clock.now().getTime();
-        assert.ok(wait <= 5_000, "within seconds");
-        more = next?.payload ?? {};
+        const next = queued[0]?.availableAt.getTime() ?? Infinity;
+        assert.equal(next - s.h.clock.now().getTime(), seconds * 1_000);
+        s.h.clock.advance(seconds * 1_000);
       }
-      await s.look(more);
+      assert.equal(s.h.clock.now().getTime() - start, 120_000);
+      await s.look();
       assert.equal(await s.queued(), false);
       assert.equal(s.sent("mergeQueue.dequeue"), 1);
 
@@ -221,10 +220,36 @@ describe("Hail's entry in the merge queue after a stop", () => {
     it(`${what} that can be read again in time leaves the entry where it is`, async () => {
       const s = await inQueue();
       const repair = breakIt(s);
-      const { queued } = await s.look();
+      await s.look();
       repair();
-      const { job } = await s.look(queued[0]?.payload);
+      const { job } = await s.look();
       assert.equal(job.outcome?.reason, "merge-queued");
+      assert.equal(await s.queued(), true);
+    });
+  }
+
+  it("consent the code host refuses to show counts as a stop within seconds", async () => {
+    const s = await inQueue();
+    s.h.host.fail("prs.get", "forbidden");
+    for (let read = 0; read < 2; read += 1) {
+      assert.equal((await s.look()).job.outcome?.reason, "stop-unreadable");
+      assert.equal(await s.queued(), true);
+      s.h.clock.advance(2_000);
+    }
+    await s.look();
+    assert.equal(await s.queued(), false);
+  });
+
+  for (const [reason, stop] of Object.entries(STOPS)) {
+    it(`${reason}: a new head that a person queued stays`, async () => {
+      const s = await inQueue();
+      s.h.host.setQueueState(s.pr.ref, null);
+      const next = s.h.host.pushHead(s.pr.ref);
+      await s.h.host.need("mergeQueue").enqueue(s.pr.ref, next);
+      s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: { login: "bob", id: "u-bob" } });
+      await stop(s);
+      await s.look();
+      assert.equal(s.sent("mergeQueue.dequeue"), 0);
       assert.equal(await s.queued(), true);
     });
   }
@@ -238,7 +263,7 @@ describe("Hail's entry in the merge queue after a stop", () => {
     assert.equal(queued[0]?.availableAt.getTime(), start + 5 * 60_000);
     assert.equal(await s.queued(), true);
     s.h.clock.advance(5 * 60_000);
-    await s.look(queued[0]?.payload);
+    await s.look();
     assert.equal(await s.queued(), false);
   });
 

@@ -36,6 +36,7 @@ export type ConsentReader = (pr: PrRef) => Promise<ConsentDecision>;
 interface Failure {
   readonly read: Readable<never>;
   readonly retryAt?: Date;
+  readonly lasting?: true;
 }
 
 function failureOf(err: unknown, what: string): Failure {
@@ -43,7 +44,18 @@ function failureOf(err: unknown, what: string): Failure {
     return { read: unreadable("rate-limited", `${what}: rate limited`), retryAt: err.resetAt };
   }
   const kind = isHostError(err) ? err.kind : "error";
-  return { read: unreadable("unreadable", `${what}: ${kind}`) };
+  const read = unreadable("unreadable", `${what}: ${kind}`);
+  return isHostError(err) && err.retryClass === "fatal" ? { read, lasting: true } : { read };
+}
+
+/** The decision with what is known about the failed read behind it. */
+function after(decision: ConsentDecision, failure: Omit<Failure, "read">): ConsentDecision {
+  const { retryAt, lasting } = failure;
+  return {
+    ...decision,
+    ...(retryAt === undefined ? {} : { retryAt }),
+    ...(lasting === undefined ? {} : { lasting }),
+  };
 }
 
 /**
@@ -69,8 +81,7 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
       pull = await deps.getPr(pr);
     } catch (err) {
       const failure = failureOf(err, "pull request");
-      const decision = evaluateConsent(policy, consentFactsFrom(failure.read), deps);
-      return failure.retryAt === undefined ? decision : { ...decision, retryAt: failure.retryAt };
+      return after(evaluateConsent(policy, consentFactsFrom(failure.read), deps), failure);
     }
     const pullRead = readable(pull);
     const authorTrusted = isTrustedAccount(deps, pull.author);
@@ -84,7 +95,7 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
         consentFactsFrom(pullRead, undefined, grant.read),
         deps,
       );
-      return grant.retryAt === undefined ? decision : { ...decision, retryAt: grant.retryAt };
+      return after(decision, grant);
     }
     if (policy.mode !== "command" || !authorTrusted) {
       return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
@@ -98,7 +109,7 @@ async function readLabelGrant(
   deps: ConsentReaderDeps,
   pr: PrRef,
   label: string,
-): Promise<{ readonly read: Readable<ConsentGrant | null>; readonly retryAt?: Date }> {
+): Promise<Omit<Failure, "read"> & { readonly read: Readable<ConsentGrant | null> }> {
   if (deps.labelAppliedBy === undefined) {
     return { read: unreadable("unreadable", "label grant: the forge cannot say who applied it") };
   }
