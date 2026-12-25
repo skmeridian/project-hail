@@ -110,10 +110,16 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
+    // An equal decision does not move `decided_at`, so the newest one of a pull request stays until
+    // that has been closed that long ($1). One at an earlier head goes by its age.
     {
       table: "shadow_decision",
       timeColumn: "decided_at",
-      pullRequest: "must-be-closed",
+      where: `EXISTS (SELECT 1 FROM shadow_decision n
+                      WHERE n.thread_key = shadow_decision.thread_key
+                        AND n.decided_at > shadow_decision.decided_at)
+              OR EXISTS (SELECT 1 FROM thread t
+                         WHERE t.thread_key = shadow_decision.thread_key AND t.closed_at < $1)`,
       keepDays: days.effect,
     },
     {
