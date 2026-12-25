@@ -45,11 +45,18 @@ export interface UsageReservation {
   readonly headSha: string | null;
   /** Estimated total tokens (input plus output) the run will use. */
   readonly estimatedTokens: number;
+  /**
+   * Estimated cost of the run in US dollars, when the caller can price it.
+   * Held like the tokens, so that concurrent runs cannot together overrun a
+   * cost limit that each of them fits under alone.
+   */
+  readonly estimatedCostUsd?: number;
   /** When the run starts. */
   readonly at: Date;
   /**
-   * After this time an unsettled reservation stops holding budget, so a run
-   * that crashed without settling cannot block a thread for ever.
+   * After this time an unsettled reservation is marked `expired`. The run
+   * may well have spent what it reserved, so the estimate stays counted as
+   * estimated spend; a late settle still replaces it with the real figures.
    */
   readonly expiresAt: Date;
 }
@@ -128,14 +135,21 @@ export interface UsageRollup extends UsageTotals {
  *
  * Invariants every implementation keeps:
  * - `reserve` is idempotent per `runId`: a duplicated job cannot double-count.
- * - `settle` affects only a row that is still `reserved`; settling twice, or
- *   settling an expired or released run, changes nothing and returns `false`.
- * - A reservation counts as spend in `totals` until it is settled.
+ * - `settle` replaces the estimate of a row that is `reserved` or `expired`
+ *   (a run that outlived its reservation still reports real spend); settling
+ *   twice, or settling a released run, changes nothing and returns `false`.
+ * - A reservation counts as spend in `totals` (tokens and cost) until it is
+ *   settled, and keeps counting after it expires: spend is never refunded on
+ *   a guess.
  */
 export interface UsageLedger {
   /** Records the estimate before the run starts. Returns `false` if the run was already recorded. */
   reserve(reservation: UsageReservation): Promise<boolean>;
-  /** Replaces the estimate with actual numbers. Returns `false` if there was nothing to settle. */
+  /**
+   * Replaces the estimate with actual numbers. Returns `false` if there was
+   * nothing to settle (already settled, released or never reserved); the
+   * caller must not ignore that: the figures were not recorded.
+   */
   settle(runId: string, settlement: UsageSettlement, settledAt: Date): Promise<boolean>;
   /**
    * Drops the reservation of a run that never started. Returns `false` when
@@ -143,8 +157,9 @@ export interface UsageLedger {
    */
   release(runId: string): Promise<boolean>;
   /**
-   * Expires unsettled reservations whose `expiresAt` has passed: the held
-   * estimate is given back, and the row stays as a run with unknown usage.
+   * Marks unsettled reservations whose `expiresAt` has passed as `expired`.
+   * The estimate is kept as estimated spend, not given back: nobody knows
+   * what a run that never settled consumed, so the conservative figure stands.
    * Returns the number of rows changed. Safe to run late, twice or concurrently.
    */
   expireReservations(now: Date): Promise<number>;
@@ -281,16 +296,29 @@ export function matchesUsageFilter(entry: LedgerEntry, filter: UsageFilter): boo
 }
 
 /**
+ * The cost a reservation holds: the estimate when it is a usable amount, else
+ * `null` (no cost held). A negative or non-finite estimate holds nothing
+ * rather than lowering the sum.
+ */
+export function reservedCost(estimatedCostUsd: number | undefined): number | null {
+  if (estimatedCostUsd === undefined || !Number.isFinite(estimatedCostUsd)) return null;
+  return estimatedCostUsd > 0 ? estimatedCostUsd : null;
+}
+
+/**
  * The ledger row a reservation becomes. A reservation holds its whole estimate
- * as input tokens and is marked `estimated` until it settles.
+ * as input tokens, holds its estimated cost when it has one, and is marked
+ * `estimated` until it settles.
  */
 export function reservationEntry(reservation: UsageReservation): LedgerEntry {
-  const { estimatedTokens, ...rest } = reservation;
+  const { estimatedTokens, estimatedCostUsd, ...rest } = reservation;
+  const cost = reservedCost(estimatedCostUsd);
   return {
     ...rest,
     state: "reserved",
     inputTokens: Math.max(0, Math.round(estimatedTokens)),
     outputTokens: 0,
+    ...(cost === null ? {} : { costUsd: cost }),
     durationMs: 0,
     estimated: true,
     settledAt: null,
@@ -322,7 +350,11 @@ export function settledEntry(
   };
 }
 
-/** The ledger row after its reservation expired: the hold is given back, the run stays on record. */
+/**
+ * The ledger row after its reservation expired. The estimate (tokens and
+ * cost) stays as estimated spend: refunding it would let a run that crashed
+ * after spending real money vanish from its budgets.
+ */
 export function expiredEntry(entry: LedgerEntry, now: Date): LedgerEntry {
-  return { ...entry, state: "expired", inputTokens: 0, outputTokens: 0, settledAt: now };
+  return { ...entry, state: "expired", estimated: true, settledAt: now };
 }

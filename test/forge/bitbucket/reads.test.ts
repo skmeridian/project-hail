@@ -198,6 +198,10 @@ describe("bitbucket pull request reads", () => {
     const diff = "diff --git a/x b/x\r\n+line\r\n";
     const transport = new StubTransport().on(`GET ${PULL}/diff`, diff);
     assert.equal(await reads(transport).prs.diff(PR), diff);
+    await assert.rejects(
+      reads(transport).prs.diff({ repo: REPO, number: 0 }),
+      rejectsWith("validation"),
+    );
   });
 });
 

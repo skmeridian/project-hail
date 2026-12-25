@@ -102,20 +102,23 @@ describe("contracts v2: core", () => {
       verdict({ headSha: head, carriedFrom: older, seq: 4 }),
       verdict({ headSha: head, source: "ext-reviewer", seq: 5 }),
     ];
-    assert.equal(fixRounds(history), 1);
-    assert.equal(fixRounds(history, "ext-reviewer"), 1);
-    assert.equal(fixRounds([]), 0);
+    assert.equal(fixRounds(history, {}), 1);
+    assert.equal(fixRounds(history, {}, "ext-reviewer"), 1);
+    assert.equal(fixRounds([], {}), 0);
   });
 
   it("counts every fixer run at a head, so a head that never moves still uses up rounds", () => {
     const history = [verdict({ headSha: older, seq: 1 }), verdict({ headSha: head, seq: 2 })];
-    assert.equal(fixRounds(history), 2);
+    assert.equal(fixRounds(history, {}), 2);
+    // The runs are a required argument: a caller that left them out would count heads only.
+    // @ts-expect-error the second argument cannot be omitted
+    assert.throws(() => fixRounds(history));
     // Three fixer runs handed back at `older` without moving the head: three rounds, not one.
-    assert.equal(fixRounds(history, "internal", { [older]: 3 }), 4);
-    assert.equal(fixRounds(history, "internal", { [older]: 3, [head]: 2 }), 5);
+    assert.equal(fixRounds(history, { [older]: 3 }), 4);
+    assert.equal(fixRounds(history, { [older]: 3, [head]: 2 }), 5);
     // Runs at a head with no changes verdict are not rounds; junk counts never lower the total.
-    assert.equal(fixRounds(history, "internal", { ["c".repeat(40)]: 9 }), 2);
-    assert.equal(fixRounds(history, "internal", { [older]: 0, [head]: Number.NaN }), 2);
+    assert.equal(fixRounds(history, { ["c".repeat(40)]: 9 }), 2);
+    assert.equal(fixRounds(history, { [older]: 0, [head]: Number.NaN }), 2);
   });
 });
 

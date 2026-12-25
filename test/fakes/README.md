@@ -8,6 +8,7 @@ A fake implements the same interface as the real adapter and stays deliberately 
 | ------------------------ | -------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `clock.ts`               | `Clock`                                                  | Manual time; timers fire only on `advance`.                                              |
 | `logger.ts`              | `Logger`                                                 | Records events in memory; `child` shares the same log.                                   |
+| `agentReviewLauncher.ts` | `AgentReviewLauncher`                                    | Records launches; one per `(reviewerId, head, attempt)`.                                 |
 | `commandConsentStore.ts` | `CommandConsentStore`                                    | Stale-until-set behaviour; `failNext` rejects one call.                                  |
 | `secrets.ts`             | `SecretProvider`, `SecretFileReader`, `SecretExecRunner` | Scripted answers; also `inventedValue` for run-time test values.                         |
 | `secretFetch.ts`         | `SecretFetch`, `TokenSource`                             | A scripted HTTP boundary for the secret providers; an unexpected request fails the test. |

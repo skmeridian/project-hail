@@ -4,8 +4,12 @@
  * Invariant protected here: checking a budget and spending against it are one
  * step. `reserve` evaluates every rule and writes the reservation inside one
  * exclusive block, so two workers that start at the same moment cannot both
- * pass a limit that has room for only one of them. The decision itself is
- * the pure budget policy; this file only supplies it with consistent numbers.
+ * pass a limit that has room for only one of them. A reservation holds the
+ * estimated cost as well as the tokens, so the same is true of a cost limit.
+ * Spend is never dropped silently: a reservation that expires keeps counting
+ * as estimated spend, a late settle still lands, and a settle that finds no
+ * reservation is reported. The decision itself is the pure budget policy;
+ * this file only supplies it with consistent numbers.
  */
 import type {
   BudgetLedger,
@@ -13,9 +17,11 @@ import type {
   BudgetReserveResult,
   BudgetStatus,
   BudgetSubject,
+  Logger,
   UsageAmount,
 } from "../core/types.js";
 import type { LedgerEntry, UsageLedger } from "../core/usage.js";
+import { reservedCost } from "../core/usage.js";
 import type { ExclusiveLedger } from "../core/usageStore.js";
 import type { BudgetRule, RunEstimate } from "./budget.js";
 import { createBudgetPolicy, NO_ESTIMATE } from "./budget.js";
@@ -49,8 +55,11 @@ export interface SettleDetails {
 /** The budget ledger plus the operations the host's tick and reports need. */
 export interface HailBudgetLedger extends BudgetLedger {
   reserve(subject: RunSubject, estimate: UsageAmount): Promise<BudgetReserveResult>;
-  settle(reservationId: string, actual: UsageAmount, details?: SettleDetails): Promise<void>;
-  /** Gives back the hold of reservations whose expiry has passed. For the periodic tick. */
+  settle(reservationId: string, actual: UsageAmount, details?: SettleDetails): Promise<boolean>;
+  /**
+   * Marks reservations whose expiry has passed as expired. Their estimate
+   * stays counted as estimated spend. For the periodic tick.
+   */
   expire(): Promise<number>;
 }
 
@@ -64,6 +73,8 @@ export interface BudgetLedgerOptions {
   readonly exclusive: ExclusiveLedger;
   readonly now: () => Date;
   readonly reservationTtlMs?: number;
+  /** Receives `budget.settle.failed` when actual usage could not be recorded. */
+  readonly log?: Logger;
 }
 
 function estimateOf(amount: UsageAmount, subject: RunSubject): RunEstimate {
@@ -78,7 +89,12 @@ function reservationOf(entry: LedgerEntry): BudgetReservation {
   return {
     id: entry.runId,
     runId: entry.runId,
-    estimate: { inputTokens: entry.inputTokens, outputTokens: entry.outputTokens, estimated: true },
+    estimate: {
+      inputTokens: entry.inputTokens,
+      outputTokens: entry.outputTokens,
+      ...(entry.costUsd === undefined ? {} : { costUsd: entry.costUsd }),
+      estimated: true,
+    },
     expiresAt: entry.expiresAt,
   };
 }
@@ -101,7 +117,8 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
         const at = now();
         const existing = await locked.get(subject.runId);
         if (existing !== null) return { ok: true, reservation: reservationOf(existing) };
-        // Holds of dead runs must not refuse a live one.
+        // Label reservations past their expiry. They keep counting: a run
+        // that never settled may have spent everything it reserved.
         await locked.expireReservations(at);
         const { runId, threadKey, repo, runner, rounds } = subject;
         const target = {
@@ -112,6 +129,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
           ...(rounds === undefined ? {} : { rounds }),
         };
         const run = estimateOf(estimate, subject);
+        const cost = reservedCost(run.costUsd);
         const decision = await createBudgetPolicy(rules, locked).check(target, run, at);
         const refused = decision.kind === "stop" ? decision.exhausted[0] : undefined;
         if (refused !== undefined) return { ok: false, status: refused };
@@ -126,10 +144,16 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
           round: subject.round ?? null,
           headSha: subject.headSha ?? null,
           estimatedTokens: run.tokens,
+          ...(cost === null ? {} : { estimatedCostUsd: cost }),
           at,
           expiresAt,
         });
-        const held = { inputTokens: run.tokens, outputTokens: 0, estimated: true };
+        const held = {
+          inputTokens: run.tokens,
+          outputTokens: 0,
+          ...(cost === null ? {} : { costUsd: cost }),
+          estimated: true,
+        };
         return { ok: true, reservation: { id: runId, runId, estimate: held, expiresAt } };
       });
     },
@@ -138,13 +162,26 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
       reservationId: string,
       actual: UsageAmount,
       details?: SettleDetails,
-    ): Promise<void> {
+    ): Promise<boolean> {
       const settlement = {
         usage: actual,
         durationMs: details?.durationMs ?? 0,
         model: details?.model ?? null,
       };
-      await ledger.settle(reservationId, settlement, now());
+      if (await ledger.settle(reservationId, settlement, now())) return true;
+      // Nothing was written. A repeat of an earlier settle is harmless; no
+      // row at all means real spend went unrecorded, which must be visible.
+      const row = await ledger.get(reservationId);
+      if (row?.state === "settled") return true;
+      options.log?.event("budget.settle.failed", {
+        run_id: reservationId,
+        reason: row === null ? "no-reservation" : `state-${row.state}`,
+        input_count: actual.inputTokens,
+        output_count: actual.outputTokens,
+        cost_usd: actual.costUsd,
+        estimated: actual.estimated,
+      });
+      return false;
     },
 
     async release(reservationId: string): Promise<void> {

@@ -23,10 +23,31 @@ export function singleHeader(headers: WebhookHeaders, name: string): string | nu
 }
 
 /**
+ * A value copied from an event payload. The alias changes nothing for the
+ * compiler; it marks the field for readers and for the repository's
+ * hint-usage test (`test/contracts/hints.test.ts`), which fails when decision
+ * code reads a hint field of a job payload.
+ *
+ * A hint may be used to do LESS (skip an event the bot caused, pick which
+ * comment to re-read) and to route. It is never a fact: who wrote something
+ * and what they wrote are read from the forge, by id, before any decision.
+ */
+export type Hint<T> = T;
+
+/** The payload fields that are hints about a person or their words; see {@link Hint}. */
+export const HINT_FIELDS = ["author", "body"] as const;
+
+/**
  * The small set of fields kept from an event. Deliberately not the raw
  * payload: handlers re-read every fact they act on from the forge, so the
  * payload is a hint about what changed, never a source of truth.
  * Text fields (`body`, `author`, `label`, `ref`) are untrusted.
+ *
+ * `author` and `body` are typed {@link Hint}: an event can be replayed,
+ * delayed, edited since, or (on a forge whose webhook does not authenticate
+ * the body, see `webhookAuthenticatesBody`) written by anyone. A handler that
+ * needs the author or the text re-reads the comment, review or pull request
+ * by its id and uses what the forge returns.
  */
 export interface NormalisedPayload {
   readonly pr?: number;
@@ -36,9 +57,10 @@ export interface NormalisedPayload {
   readonly commentId?: string;
   readonly reviewId?: string;
   readonly reviewState?: string;
-  /** Login of the account that caused the event. */
-  readonly author?: string;
-  readonly body?: string;
+  /** Login of the account that caused the event. A hint: never the basis of a trust decision. */
+  readonly author?: Hint<string>;
+  /** Text of the comment or review. A hint: re-read it by `commentId` or `reviewId` before use. */
+  readonly body?: Hint<string>;
   readonly label?: string;
   readonly ref?: string;
   readonly sha?: string;
@@ -65,9 +87,10 @@ export interface NormalisedEvent {
   /** Always set: `threadKey` when there is one, otherwise the repository key. Becomes the job's `threadKey` column. */
   readonly concurrencyKey: string;
   /**
-   * `<concurrencyKey>:<kind>[:<discriminator>]`. State-shaped events (a push,
-   * a new head) carry no discriminator so the newest wins; discrete events
-   * (a comment, a review) include their id.
+   * `<concurrencyKey>:<kind>[:<discriminator>]`. State-shaped events carry
+   * no event id, so the newest wins: a new head has no discriminator, and a
+   * push is keyed by the ref it moved (`<repoKey>:push:<ref>`). Discrete
+   * events (a comment, a review) include their id.
    */
   readonly dedupeKey: string;
   readonly payload: NormalisedPayload;

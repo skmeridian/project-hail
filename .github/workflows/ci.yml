@@ -185,9 +185,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Scan the lines this pull request adds
         if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: pnpm exec tsx scripts/scan-secrets --base "${BASE_SHA}"
+        # The checkout is the merge of the pull request into the base branch,
+        # so its first parent is exactly the base commit it was merged with.
+        # The base SHA in the event payload can be older than that when the
+        # base branch moves quickly, and lines the base branch itself added
+        # would then be reported against this pull request.
+        run: |
+          base="$(git rev-parse --verify 'HEAD^1')"
+          pnpm exec tsx scripts/scan-secrets --base "${base}"
       - name: Scan every tracked file
         run: pnpm exec tsx scripts/scan-secrets --all
 

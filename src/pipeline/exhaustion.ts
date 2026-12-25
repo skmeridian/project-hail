@@ -10,7 +10,9 @@
  * that already produced a valid result is completed, not repeated; a stop or
  * pause yields exactly one notice per scope and window; a pause yields no
  * per-job notices and spends no job attempts; a pause only a human can end is
- * always announced; a review role is paused rather than downgraded.
+ * always announced; a review role is paused rather than downgraded; a
+ * failover away from an exhausted runner also pauses that runner, so it is
+ * not assigned again while it is still exhausted.
  */
 import type { ProbeSchedule } from "../core/breakers.js";
 import { DEFAULT_PROBE_SCHEDULE, nextProbeAt } from "../core/breakers.js";
@@ -171,9 +173,14 @@ export interface ExhaustionDecision {
   /** The action. `complete` means the interrupted run already has a valid result: finish it. */
   readonly action: ExhaustionAction | { readonly kind: "complete" };
   /**
-   * For a pause: the breaker to open, with the end time or first probe time
-   * already resolved. Jobs in its scope are re-queued without spending an
-   * attempt. `null` for every other action.
+   * The breaker the host must open, with the end time or first probe time
+   * already resolved; `null` when there is none.
+   *
+   * For a pause it covers the paused scope: jobs in it are re-queued without
+   * spending an attempt. For a failover away from an exhausted runner it is a
+   * runner breaker on the runner being left: assignment reads only breakers,
+   * so without one the very next assignment would pick the exhausted runner
+   * again. It ends at the stated reset time, else when a probe succeeds.
    */
   readonly breaker: Omit<BreakerRecord, "openedAt"> | null;
   readonly notify: Notify;
@@ -272,6 +279,35 @@ function pause(
   };
 }
 
+/**
+ * The breaker that keeps an exhausted runner out of assignment after a
+ * failover: until the stated reset when one is known and ahead, else until a
+ * probe succeeds. `null` when what ran out is not a runner (a thread budget,
+ * say): then no runner is exhausted and none may be paused for it.
+ */
+function exhaustedRunnerBreaker(
+  event: ExhaustionEvent,
+  state: ExhaustionState,
+  config: ExhaustionConfig,
+): Chosen["breaker"] {
+  const { scope, scopeId } = scopeOf(event);
+  if (scope !== "runner") return null;
+  // A runner budget rule without a scope id applies to each runner separately.
+  const runner = scopeId === "" ? state.runner : scopeId;
+  const now = state.now.getTime();
+  const stated = event.kind === "budget" ? event.status.resetsAt : (event.resetAt ?? null);
+  const until = stated !== null && stated.getTime() > now ? stated : null;
+  const probe = config.probe ?? DEFAULT_PROBE_SCHEDULE;
+  return {
+    scope: "runner",
+    scopeId: runner,
+    reason: event.kind === "budget" ? "budget" : event.reason,
+    until,
+    nextProbeAt: until === null ? nextProbeAt(state.now, state.probeAttempts, probe) : null,
+    detail: { code: reasonCode(event), probeAttempts: state.probeAttempts, failover: true },
+  };
+}
+
 function stop(event: ExhaustionEvent): Chosen {
   const { scope, scopeId } = scopeOf(event);
   const id = scopeId === "" ? {} : { scopeId };
@@ -298,7 +334,10 @@ function applyStep(
             r.hasBudget,
         );
       if (target === undefined) return null;
-      return { action: { kind: "failover", toRunner: target.id }, breaker: null };
+      return {
+        action: { kind: "failover", toRunner: target.id },
+        breaker: exhaustedRunnerBreaker(event, state, config),
+      };
     }
     case "downgrade": {
       // A signed-out or outdated runner is just as broken on a cheaper model.
