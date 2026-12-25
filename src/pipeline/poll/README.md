@@ -36,31 +36,52 @@ Webhook adapters must use the same dedupe keys for the same changes. While a job
 
 Nothing relies on the order of a listing or on when a forge says a pull request was updated.
 
-| What changed                                                                   | Found at the latest                                                                           |
-| ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| State, head, labels, title, body, base or draft of an open pull request        | The next poll that completes. Every poll lists every open pull request, without a time bound. |
-| A known open pull request the listing lacks (closed, or skipped by the paging) | The same poll, which reads it on its own.                                                     |
-| A new pull request skipped because rows moved while the listing was paged      | The next poll. Comments made in between are taken in too.                                     |
-| A comment or review, when the update time moved                                | The next poll.                                                                                |
-| A comment or review, when the update time did not move                         | The first poll after `rereadActivityMs` (1 hour) since its activity was last read.            |
+| What changed                                                                                                                       | Found at the latest                                                                           |
+| ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| State, head, labels, title, body, base or draft of an open pull request                                                            | The next poll that completes. Every poll lists every open pull request, without a time bound. |
+| A known open pull request the listing lacks (closed, or skipped by the paging)                                                     | The same poll, which reads it on its own.                                                     |
+| A new pull request skipped because rows moved while the listing was paged                                                          | The next poll. Comments made in between are taken in too.                                     |
+| A comment or review, when the update time moved                                                                                    | The next poll.                                                                                |
+| A comment or review of an opted-in pull request, when the update time did not move, or a comment that appeared long after its time | The first poll after `rereadActivityMs` (1 hour) since its activity was last read completely. |
 
-The times hold while a poll has reads left: at most `maxActivityReads` (50) activity reads, and as many for pull requests missing from the listing, per repository per poll. Changed pull requests go first, then the longest unread. What is left over waits for the next poll. With `optIns` set, the hourly read covers opted-in pull requests only. A listing the adapter cannot complete fails the poll with `poll.repo.failed`; it is never taken as complete.
+The times hold while a poll has reads left: at most `maxActivityReads` (50) activity reads, and as many for pull requests missing from the listing, per repository per poll. Changed pull requests go first, then the longest unread. What is left over waits for the next poll. The hourly read covers opted-in pull requests only, because reading every open one would cost most of a request budget for pull requests Hail does not act on. `optIns` is therefore required: there is no mode without the list. A record that cannot be read counts as opted in. For a pull request that is not opted in, a comment is found only when the update time moves; that includes a command that would opt it in, on a forge that does not move the time. A listing the adapter cannot complete fails the poll with `poll.repo.failed`; it is never taken as complete.
 
 ## Requests per poll
 
 For a repository with N open pull requests:
 
-| Read                                                           | Requests                                                                     |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| The listing, every poll                                        | N / 100 rounded up (GitHub, GitLab, Azure DevOps), N / 50 (Gitea, Bitbucket) |
-| Each changed pull request                                      | 3 (comments, reviews, threads), more when one of them has several pages      |
-| Each opted-in pull request, once an hour, when `optIns` is set | the same 3 (without `optIns`: every open one)                                |
-| Each label added to a known pull request                       | 1 or more, where the forge can say who added it                              |
-| Each open pull request that left the listing                   | 1                                                                            |
+| Read                                         | Requests                                                                     |
+| -------------------------------------------- | ---------------------------------------------------------------------------- |
+| The listing, every poll                      | N / 100 rounded up (GitHub, GitLab, Azure DevOps), N / 50 (Gitea, Bitbucket) |
+| Each changed pull request                    | 3 (comments, reviews, threads), more when one of them has several pages      |
+| Each opted-in pull request, once an hour     | the same 3                                                                   |
+| Each label added to a known pull request     | 1 or more, where the forge can say who added it                              |
+| Each open pull request that left the listing | 1                                                                            |
 
 Azure DevOps adds at least one request per listed pull request with a long description or without labels in the listing. Bitbucket adds one per commit id it has to complete, remembered only while the process runs, so a process that polls once and ends pays one per listed pull request every time. On Gitea the threads cost one request per review with comments. These counts are read from the adapters, not measured against a live forge.
 
-On GitHub, 1,000 open pull requests polled every 2 minutes cost 300 listing requests an hour; 100 opted-in ones add about 300 more.
+**What a new process costs.** `hail poll --once` and `hail tick` start a new process each time, with nothing cached: every page of every listing counts against the rate limit. Polled every 2 minutes, 400 open pull requests cost 120 REST requests an hour, 1,000 cost 300 and 5,000 cost 1,500. The primary limit of a GitHub token is 5,000 an hour at least. The hourly re-read of 40 opted-in pull requests adds 40 REST and 80 GraphQL requests; GraphQL has a limit of its own.
+
+**Inside one process** the listing can be conditional, on every page, when the transport has an `etagCache`. GitHub does not count a 304 against the primary REST limit. `test/pipeline/poll/requests.test.ts` counts this with the GitHub adapter, one long-lived process and a fake API: 400 open pull requests, 40 opted in, polled every 2 minutes for an hour in which nothing changes.
+
+| Requests in the hour        | Sent | Answered 304         | Count against the limit in one process | In a new process each time |
+| --------------------------- | ---- | -------------------- | -------------------------------------- | -------------------------- |
+| Listing (4 pages, 30 polls) | 120  | 120                  | 0 (the first poll cost 4)              | 120                        |
+| Reviews (REST)              | 40   | 0 (their first read) | 40                                     | 40                         |
+| Comments, threads (GraphQL) | 80   | not possible         | 80 (GraphQL limit)                     | 80 (GraphQL limit)         |
+
+- A page of 100 pull requests is about 2 million characters on GitHub, and `MemoryEtagCache` keeps 64 million by default.
+- A listing is ordered by update time, so a changed pull request moves the rows before it and those pages are sent again.
+
+**ETags are not kept between processes, on purpose.** Do not add a table for them without new facts:
+
+- An ETag of GitHub depends on the credential. Measured on a public repository: the same page, byte for byte, had another ETag with a token than without one, and the ETag of one was answered 200 for the other.
+- The installation token of a GitHub App is replaced about every hour, and every new process asks for its own. Users report that saved ETags then stop matching. GitHub does not document it, and it was not tested here.
+- Storing the token so that it outlives the process is ruled out: no credential is kept in the database.
+
+What is left is a saving for personal access tokens only, and the interval already bounds the cost.
+
+Webhooks are the recommended setup, and polling is the fallback for an installation that cannot receive them. With both, polling is the safety net and its interval can be longer than these:
 
 | Open pull requests | Suggested `polling.interval`                                       |
 | ------------------ | ------------------------------------------------------------------ |
@@ -76,7 +97,7 @@ A listing longer than the adapter's page limit fails the poll: 5,000 open pull r
 - The cursor is stored after every event of a poll was ingested, with compare-and-set. A crash in between, or two hosts polling at once, replays duplicates and loses nothing.
 - A pull request whose comments and reviews could not be read produces no event and is not marked as seen; `since` does not move past it.
 - The first pass over a repository announces its open pull requests (configurable) and does not replay their existing comments and reviews, except those from the last `clockSkewMs` (5 minutes) before it: they are too recent to be sure of, and are reported when the pull request next changes.
-- A comment that becomes visible late is found when its time is no more than `clockSkewMs` before the newest one read. Comments in that window are remembered by id and time, so none is reported twice.
+- A comment that becomes visible late is found at the next read when its time is no more than `clockSkewMs` before the newest one read, and otherwise at the next complete read (hourly). The cursor keeps a short digest of every comment it read, so none is reported twice, whatever the retention of delivery records is. A comment timed before polling began is never reported.
 - Existing review threads have no reply times, so the first read of a pull request reports them once, as one event.
 - A rate limit is kept in the cursor (`notBefore`) with the time it ends, at most an hour ahead. Until then no tick on any host reads that forge.
 - The cursor keeps the version of every review it read, because a dismissed or edited review keeps its submission time. A review older than the first read has no recorded version; if it is dismissed by then it is reported once.
