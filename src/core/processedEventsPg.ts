@@ -6,17 +6,26 @@
  * version)` (primary key); `record` is a single INSERT that does nothing on
  * conflict, so any number of hosts can record the same key at once and
  * exactly one learns that it was first; the first delivery and time are
- * never overwritten.
+ * never overwritten. `within` gives the same store on a transaction, so a
+ * record made during ingest commits only together with the job it stands for
+ * (a concurrent `record` of the same key waits for that outcome).
  */
-import type { Queryable } from "./resourcesPg.js";
 import type { ProcessedEventKey, ProcessedEventStore } from "./types.js";
 
-function values(key: ProcessedEventKey): unknown[] {
+/**
+ * The one database capability this store needs. The database boundary
+ * (`Db`), one of its transactions and a driver pool all satisfy it.
+ */
+export interface ProcessedEventDb {
+  query(text: string, values: (string | Date)[]): Promise<{ rows: unknown[] }>;
+}
+
+function values(key: ProcessedEventKey): string[] {
   return [key.forgeId, key.repo, key.objectId, key.editVersion];
 }
 
 /** Builds the store over a database connection. */
-export function createProcessedEventStore(db: Queryable): ProcessedEventStore {
+export function createProcessedEventStore(db: ProcessedEventDb): ProcessedEventStore {
   return {
     async has(key: ProcessedEventKey): Promise<boolean> {
       const result = await db.query(
@@ -37,6 +46,10 @@ export function createProcessedEventStore(db: Queryable): ProcessedEventStore {
         [...values(key), deliveryId, at],
       );
       return result.rows.length > 0;
+    },
+
+    within(tx): ProcessedEventStore {
+      return createProcessedEventStore(tx);
     },
   };
 }
