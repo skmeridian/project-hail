@@ -171,6 +171,26 @@ describe("the record of a shadow decision", () => {
     );
   });
 
+  it("a worker that is slower than the one that took its job over changes nothing", async () => {
+    const s = scene();
+    const about = { threadKey: s.h.threadKey(s.pr.ref), headSha: s.pr.headSha };
+    const none = { because: [], onlyIf: [], review: null, external: null, notice: null };
+    const newer = { ...about, ...none, commitSha: s.pr.headSha, resolvedByFix: 0 };
+    s.h.world.budgetStopped = true;
+    const facts = { ...s.h.stage.facts };
+    Object.assign(s.h.stage.facts, {
+      budget: async (...args: Parameters<typeof facts.budget>) => {
+        s.h.clock.advance(60_000);
+        const decision = { ...newer, outcome: "would-merge" as const };
+        await s.h.shadowDecisions.record(decision, s.h.clock.now());
+        s.h.clock.advance(60_000);
+        return facts.budget(...args);
+      },
+    });
+    assert.equal(await s.run(), "budget-exhausted");
+    assert.equal((await s.row())?.outcome, "would-merge", "the answer of the job taken up later");
+  });
+
   it("consent that is gone when the gate looks replaces an older answer and starts no row", async () => {
     const gone: AnyPredicate = {
       ...{ id: "consent", inputs: [], onUnreadable: "refuse", onFail: "skip" },

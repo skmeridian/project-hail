@@ -88,6 +88,26 @@ describe("PgShadowDecisionStore", () => {
     assert.equal(await count(), 2);
   });
 
+  it("an older decision that is written late never replaces a newer one", async () => {
+    await store.record(WAITING, LATER);
+    const late = { ...WAITING, outcome: "would-merge" as const, onlyIf: [] };
+    assert.equal(await store.record(late, NOW), false);
+    assert.equal((await store.read(KEY, sha("a")))?.outcome, "would-merge-if");
+    assert.equal(await store.record(late, LATER), true, "the same job may decide again");
+  });
+
+  it("replaces only what it was told to, decided in the write itself", async () => {
+    const none = { ...WAITING, outcome: "would-not-merge" as const };
+    assert.equal(await store.record(none, NOW, "any"), false, "there is nothing to replace");
+    assert.equal(await count(), 0);
+    await store.record(WAITING, NOW);
+    const other = { ...none, commitSha: sha("d") };
+    assert.equal(await store.record(other, LATER, "same-commit"), false);
+    assert.equal(await store.record(none, LATER, "same-commit"), true);
+    assert.equal(await store.record(other, LATER, "any"), true);
+    assert.equal((await store.read(KEY, sha("a")))?.commitSha, sha("d"));
+  });
+
   it("the newest row of a pull request stays while it is open; an earlier head goes by age", async () => {
     const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000);
     const threads = new PgThreadStore(testDb.db, { fence });
