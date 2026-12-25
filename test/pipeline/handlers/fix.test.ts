@@ -1025,8 +1025,11 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   assert.equal(outcome.reason, "fix-shadowed");
   assert.deepEqual(
     w.fixCheckouts.calls,
-    ["commitLeftovers", "pendingDiff", "push:dry-run", "observeClaim", "observeClaim"],
-    "the claim checks run against the local head",
+    [
+      ...["commitLeftovers", "pendingDiff", "push:dry-run", "keepCommit"],
+      ...["observeClaim", "observeClaim"],
+    ],
+    "the commit is kept, and the claim checks run against the local head",
   );
   assert.equal(w.head(), before);
   assert.deepEqual(w.posted(), []);
@@ -1089,6 +1092,37 @@ test("shadow mode still refuses what the push checks refuse", async () => {
     w.fixCheckouts.calls.filter((call) => call.startsWith("push")),
     ["push:dry-run"],
   );
+  assert.ok(!w.fixCheckouts.calls.includes("keepCommit"), "a refused commit is not stored");
+});
+
+test("shadow mode: a commit too large to store ends in one notice, and the round does not run again", async () => {
+  const w = await ready();
+  w.harness.mode = "shadow";
+  w.fixCheckouts.keepOutcome = "too-large";
+  w.agents.script(fixed());
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "shadow-commit-too-large");
+  assert.deepEqual(
+    outcome.followUps?.map((job) => job.kind),
+    ["run.notice"],
+  );
+  assert.equal((await run(w)).reason, "already-shadowed");
+  assert.equal(w.agents.calls.length, 1);
+});
+
+test("a commit with a secret in it is never stored in shadow mode, and a live fix stores none", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  assert.equal((await run(w)).reason, "fix-pushed");
+  assert.ok(!w.fixCheckouts.calls.includes("keepCommit"));
+
+  const s = await ready();
+  s.harness.mode = "shadow";
+  s.fixCheckouts.diff =
+    "diff --git a/.env b/.env\nnew file mode 100644\n--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+WIDGET_MODE=fast\n";
+  s.agents.script(fixed());
+  assert.equal((await run(s)).reason, "secrets-in-commit");
+  assert.ok(!s.fixCheckouts.calls.includes("keepCommit"));
 });
 
 test("writes off: the fixer is not run", async () => {
