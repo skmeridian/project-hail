@@ -1,3 +1,11 @@
+import {
+  changelogFragmentRequired,
+  dependencyAddedNeedsApproval,
+  forbiddenPaths,
+  lockfileOnlyChange,
+  noNewSkipMarkers,
+  testsChangedWithSource,
+} from "./fileRules.js";
 import { RULE_IDS } from "./params.js";
 import type { RuleId } from "./params.js";
 import {
@@ -23,6 +31,12 @@ export const RULE_CATALOGUE: { readonly [Id in RuleId]: RuleDefinition<Id> } = O
   "required-labels": requiredLabels,
   "branch-naming": branchNaming,
   "human-approvals": humanApprovals,
+  "tests-changed-with-source": testsChangedWithSource,
+  "changelog-fragment-required": changelogFragmentRequired,
+  "forbidden-paths": forbiddenPaths,
+  "dependency-added-needs-approval": dependencyAddedNeedsApproval,
+  "lockfile-only-change": lockfileOnlyChange,
+  "no-new-skip-markers": noNewSkipMarkers,
   "commit-signoff": commitSignoff,
 });
 

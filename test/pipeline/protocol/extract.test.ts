@@ -10,7 +10,7 @@ import {
 import { RESULT_BEGIN, RESULT_END } from "../../../src/pipeline/types.js";
 
 /** The nonce of the run under test. */
-const N = "n1";
+const N = "n1-0123456789abcdef";
 const BEGIN = beginLine(N);
 const END = endLine(N);
 const block = (body: string): string => `${BEGIN}\n${body}\n${END}`;
@@ -95,7 +95,7 @@ describe("extractResultBlock", () => {
 });
 
 describe("extractResultBlock with a nonce", () => {
-  const nonce = "r7Qx-21";
+  const nonce = "r7Qx-21fTz0aLm4W";
   const own = `${beginLine(nonce)}\n{"a": 1}\n${endLine(nonce)}`;
 
   it("accepts only marker lines that carry the nonce", () => {
@@ -103,7 +103,13 @@ describe("extractResultBlock with a nonce", () => {
     const bare = `${RESULT_BEGIN}\n{"a": 1}\n${RESULT_END}`;
     assert.equal(why(bare, nonce), "missing");
     assert.equal(why(block('{"a": 1}'), nonce), "missing");
-    assert.equal(why(`${beginLine("other")}\n{"a": 1}\n${endLine("other")}`, nonce), "missing");
+    assert.equal(
+      why(
+        `${beginLine("other-0123456789abc")}\n{"a": 1}\n${endLine("other-0123456789abc")}`,
+        nonce,
+      ),
+      "missing",
+    );
     assert.equal(why(own), "missing");
   });
 
@@ -126,8 +132,9 @@ describe("extractResultBlock with a nonce", () => {
   });
 
   it("validates nonces", () => {
-    assert.equal(isValidNonce("abc_DEF-123"), true);
-    for (const bad of ["", "a b", "a\nb", "x".repeat(65), "é"]) {
+    assert.equal(isValidNonce("abc_DEF-123-45678"), true);
+    assert.equal(isValidNonce("x".repeat(16)), true);
+    for (const bad of ["", "a b", "a\nb", "x".repeat(65), "é", "x", "n1", "x".repeat(15)]) {
       assert.equal(isValidNonce(bad), false);
       assert.throws(() => beginLine(bad), TypeError);
       assert.throws(() => extractResultBlock("x", { nonce: bad }), TypeError);

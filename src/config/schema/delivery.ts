@@ -119,6 +119,12 @@ export const merge = z
      * than a native guard, so opt-in; without it such a forge refuses to merge.
      */
     allow_emulated_head_guard: z.boolean().default(false),
+    /**
+     * Merge with both review stages off. Required to be true when
+     * `review.internal` and `review.external` are both `off` and `mode` is
+     * not `manual` or `dry-run`; otherwise the configuration does not load.
+     */
+    allow_unreviewed: z.boolean().default(false),
     /** Commit title and body. Omitted: the forge's default. */
     title_template: template.optional(),
     body_template: template.optional(),
