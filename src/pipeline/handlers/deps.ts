@@ -43,6 +43,11 @@ export interface LoopQuestion {
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
   /**
+   * The commit the round is spent at when it is one of shadow mode that the
+   * code host does not have. The change is still measured at `headSha`.
+   */
+  readonly unpushedSha?: string;
+  /**
    * The asker only plans the step, and the job that runs it asks again before
    * a model is called. The router and the gate set it: they run on workers
    * without git, so nothing is measured for them. A stored size is used, and

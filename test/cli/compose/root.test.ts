@@ -349,7 +349,8 @@ describe("composeWorker refusals", () => {
 });
 
 describe("exhaustedNotice", () => {
-  const job = (kind: string): Job => ({ id: "7", kind, threadKey: "octo-org/widgets#3" }) as Job;
+  const job = (kind: string): Job =>
+    ({ id: "7", kind, threadKey: "octo-org/widgets#3", payload: {} }) as Job;
 
   it("queues one notice job for a stopped job and none for a notice job", () => {
     const [notice, ...rest] = exhaustedNotice(job("run.merge"), "attempts-exhausted");
@@ -373,6 +374,7 @@ describe("exhaustedNotice", () => {
     const lease = { jobId: "7", workerId: "host-a:1:g1", attempt: 1, token: "t" };
     const outcome = { kind: "failed", summary: "it broke" } as const;
     const [used] = exhaustedNotice(scan, "attempts-exhausted");
+    assert.deepEqual(exhaustedNotice(scan, "requeue-limit"), [used]);
     assert.equal(used?.kind, "run.merge");
     assert.deepEqual(used.payload, { headSha: "a".repeat(40), scanFailed: true });
     assert.deepEqual(failureNotice({ job: scan, lease }, outcome), used);
