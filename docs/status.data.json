@@ -871,7 +871,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/pipeline/handlers/command.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` registers it over the Postgres stores, but no test runs it there, and the fixer it can start still has a placeholder handler.",
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` registers it over the Postgres stores, but no test runs it there.",
           "covers": ["job:comment"]
         },
         {
