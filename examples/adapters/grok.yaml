@@ -1,10 +1,11 @@
 # ILLUSTRATION ONLY. An adapter for the Grok command line (`grok`).
 # Verify it on your own host before use.
 #
-# WRITTEN FROM DOCUMENTATION. The flags were compared with the output of
-# `grok --help` (version 1.0.116) and Grok's documentation on
-# 2026-12-25 (https://docs.grok.com/build/cli/headless-scripting, and the user
-# guide installed with the command line). No session was ever started with it.
+# TRIED ON 2026-12-25 with version 1.0.116 on Linux, signed in with a
+# subscription: reviews worked, and so did the one fix tried with the rules
+# below. A fix FAILS as soon as the agent tries a command that is not allowed
+# here. Not tried: an API key, macOS, Windows, a used-up
+# allowance. docs/runners.md has the details.
 #
 # Use it by path, relative to hail.config.yaml:
 #
@@ -30,9 +31,9 @@ args:
   - ["{auth}"]
   - ["{profile}"]
 profiles:
-  # Both are declared `prompt-only`, although the flags are meant to do more:
-  # nobody has watched them hold an agent back. Raise the level yourself once
-  # you have checked it on your host.
+  # Both are declared `prompt-only`. The read-only run was given read tools
+  # only, but nobody has watched it being asked to write. The write profile
+  # can read outside the checkout, and its sandbox leaves the network open.
   read-only:
     enforcement: prompt-only
     args:
@@ -48,24 +49,46 @@ profiles:
   workspace-write:
     enforcement: prompt-only
     args:
+      - "--tools"
+      - "run_terminal_cmd,read_file,search_replace,write,grep,list_dir"
       - "--deny"
       - "MCPTool"
       - "--permission-mode"
-      - "acceptEdits"
+      - "dontAsk"
+      # Nobody can be asked, so the first command that is not allowed ends the
+      # WHOLE run without an answer. These rules tell the agent beforehand.
+      - "--rules"
+      - >-
+        In this session the shell runs only these commands: git status, git diff, git log,
+        git rev-parse, git add and git commit. Any other command ends the session at once and
+        loses the work, a test runner, a command substitution and a here-document included: do
+        not try one, and say in your answer that the tests were not run. Run one command per
+        call, without `&&`, and give the commit message as one plain -m string. Edit files with
+        the file tools.
+      - "--allow"
+      - "Edit({cwd}/**)"
+      - "--allow"
+      - "Write({cwd}/**)"
       - "--allow"
       - "Bash(git add *)"
       - "--allow"
       - "Bash(git commit *)"
+      - "--allow"
+      - "Bash(git rev-parse *)"
+      - "--deny"
+      - "Edit(**/.git/**)"
+      - "--deny"
+      - "Write(**/.git/**)"
       - "--sandbox"
       - "workspace"
 auth:
   api_key_env: [XAI_API_KEY]
   config_home_env: GROK_HOME
   # The command line reads `.grok/config.toml` from the checkout, which a pull
-  # request controls. The documentation says most of it waits until the folder
-  # is trusted; that was not checked, so Hail uses this agent only for pull
-  # requests whose content is trusted.
-  subscription: { requires_trusted_repo_config: true }
+  # request controls. Hooks and tool servers planted there were not started in
+  # the sessions tried; other settings were not checked, so Hail uses this agent
+  # only for pull requests whose content is trusted.
+  subscription: { requires_trusted_repo_config: true, sign_in: { command: grok login } }
   api-key: { isolate_config_home: true, requires_trusted_repo_config: true }
 output:
   format: jsonl
@@ -95,14 +118,22 @@ output:
     - when: { type: result }
       emit: usage
       fields:
-        inputTokens: usage.input_tokens
+        # `input_tokens` is the uncached part only.
+        inputTokens: usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens
         outputTokens: usage.output_tokens
         cachedInputTokens: usage.cache_read_input_tokens
         turns: num_turns
-    - { when: { type: result }, emit: final, fields: { text: result, isError: is_error } }
+    - {
+        when: { type: result },
+        emit: final,
+        fields: { text: "result|errors.0", isError: is_error },
+      }
   final: { from: [event] }
 failures:
-  # The only failure wording the documentation gives. The text of a used-up
-  # allowance is not documented, so there is no `usage-exhausted` rule: such a
-  # run counts as an ordinary failure and does not pause the agent.
+  # The text of a used-up allowance is not documented, so there is no
+  # `usage-exhausted` rule: such a run counts as an ordinary failure and does
+  # not pause the agent.
   - { class: auth, self_exited_only: true, pattern: "^(?:error: )?not signed in\\b" }
+  # Ordinary failures, but the notice can say what happened.
+  - { class: failed, pattern: "^(?:error: )?couldn't set model\\b" }
+  - { class: failed, pattern: "^permission required:" }
