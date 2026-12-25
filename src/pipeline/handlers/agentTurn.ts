@@ -30,6 +30,8 @@ export interface TurnInput {
   readonly repoConfigTrusted: boolean;
   /** Runners that may not take the turn, failover included: those that wrote the change under review. */
   readonly exclude?: readonly string[];
+  /** When no other runner can run now, one of `exclude` takes the turn after all. */
+  readonly excludeIsPreference?: boolean;
   readonly now: Date;
   readonly log: Logger;
 }
@@ -79,7 +81,7 @@ export async function openTicket(
   input: TurnInput,
 ): Promise<Ticket | TicketRefusal> {
   const { settings, role, threadKey, repo } = input;
-  const decision = await assignFromStore(deps.breakers, { threadKey, repo }, input.now, {
+  const candidates = {
     assignment: settings.assignment,
     round: input.round,
     enforcement: enforcementTable(deps.runners, input.profile),
@@ -88,8 +90,19 @@ export async function openTicket(
       (id) => deps.runnerAuth(id).mode,
     ),
     repoConfigTrusted: input.repoConfigTrusted,
-    ...(input.exclude === undefined ? {} : { exclude: input.exclude }),
+  };
+  const { exclude = [] } = input;
+  const subject = { threadKey, repo };
+  let decision = await assignFromStore(deps.breakers, subject, input.now, {
+    ...candidates,
+    exclude,
   });
+  if (decision.kind !== "run" && exclude.length > 0 && input.excludeIsPreference === true) {
+    decision = await assignFromStore(deps.breakers, subject, input.now, candidates);
+    if (decision.kind === "run") {
+      input.log.event("assignment.same-agent", { role, runner: decision.runnerId });
+    }
+  }
   const logged = assignmentLogEvent(role, decision);
   if (logged !== null) input.log.event(logged.event, logged.fields);
   if (decision.kind === "paused") throw new RunnersPausedError(decision.reason, decision.retryAt);

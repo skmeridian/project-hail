@@ -108,10 +108,33 @@ test("with one agent the review stops with one notice that says what to change",
 });
 
 test("with the setting off, the author reviews its own change", async () => {
-  const w = await afterFix({ distinctFromFixer: false });
+  const w = await afterFix({ distinctFromFixer: "off" });
   w.agents.script(reviewed("pass"));
   assert.equal((await review(w)).reason, "review-pass");
   assert.deepEqual(ranOn(w), ["alpha", "alpha", "alpha"]);
+});
+
+test("prefer: another agent reviews when one can run, else the author, with one log line", async () => {
+  const same = (w: World) =>
+    w.log.events.filter((entry) => entry.name === "assignment.same-agent");
+  const two = await afterFix({ runners: TWO, distinctFromFixer: "prefer" });
+  two.agents.script(reviewed("pass"));
+  await review(two);
+  assert.deepEqual(ranOn(two), ["alpha", "alpha", "beta"]);
+  assert.equal(same(two).length, 0);
+
+  const one = await afterFix({ distinctFromFixer: "prefer" });
+  one.agents.script(reviewed("pass"));
+  assert.equal((await review(one)).reason, "review-pass");
+  assert.deepEqual(ranOn(one), ["alpha", "alpha", "alpha"]);
+  assert.equal(same(one).length, 1);
+
+  const paused = await afterFix({ runners: TWO, distinctFromFixer: "prefer" });
+  const pause = { reason: "usage-exhausted", until: null, nextProbeAt: null, detail: {} };
+  await paused.breakers.open({ scope: "runner", scopeId: "beta", ...pause });
+  paused.agents.script(reviewed("pass"));
+  await review(paused);
+  assert.deepEqual(ranOn(paused), ["alpha", "alpha", "alpha"], "it does not wait for beta");
 });
 
 test("a head a person pushed excludes nobody, even after an earlier fix", async () => {

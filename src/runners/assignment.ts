@@ -125,7 +125,7 @@ export function assign(input: AssignmentInput): AssignmentDecision {
         reason:
           `Every agent that could take role "${role}" wrote the change under review (${names}). ` +
           'Add another agent to the role\'s "agents" or "failover" list, or set ' +
-          "review.distinct_from_fixer to false to accept a review by the change's own author.",
+          "review.distinct_from_fixer to prefer to accept a review by the change's own author then.",
       };
     }
     return {

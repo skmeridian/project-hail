@@ -15,6 +15,16 @@ import {
 } from "./primitives.js";
 
 /**
+ * `require`: never the same agent. `prefer`: another agent when one can run
+ * now, else the same one. `off`: no rule. The older booleans still read:
+ * `true` as `require`, `false` as `off`.
+ */
+const distinctFromFixer = z.union([
+  z.enum(["require", "prefer", "off"]),
+  z.boolean().transform((value): "require" | "off" => (value ? "require" : "off")),
+]);
+
+/**
  * Who is trusted. `maintainers` has no default on purpose: Hail refuses to
  * start for a repository without an explicit allowlist.
  */
@@ -114,8 +124,8 @@ export const review = z
     categories: z.array(id).min(1).default(["security", "data-loss", "correctness", "ci-gate"]),
     /** When every changed file matches, no model is called and the review passes by rule. */
     skip_paths: globs.default([]),
-    /** The reviewer may not be the agent that wrote the change under review. */
-    distinct_from_fixer: z.boolean().default(true),
+    /** Whether the reviewer may be the agent that wrote the change under review. */
+    distinct_from_fixer: distinctFromFixer.default("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
   })

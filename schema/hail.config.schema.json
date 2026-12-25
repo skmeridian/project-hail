@@ -1037,7 +1037,12 @@
           "items": { "$ref": "#/$defs/__schema13" }
         },
         "skip_paths": { "default": [], "$ref": "#/$defs/__schema48" },
-        "distinct_from_fixer": { "default": true, "type": "boolean" },
+        "distinct_from_fixer": {
+          "anyOf": [
+            { "type": "string", "enum": ["require", "prefer", "off"] },
+            { "type": "boolean" }
+          ]
+        },
         "max_diff_size": { "default": "256KB", "$ref": "#/$defs/__schema33" }
       },
       "additionalProperties": false

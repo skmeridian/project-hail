@@ -339,8 +339,8 @@ export interface AgentFakeOptions {
   readonly minEnforcement?: Enforcement;
   readonly maxDataChars?: number;
   readonly advisoryFindings?: "fix" | "post-only";
-  /** Default: true, as in the configuration. */
-  readonly distinctFromFixer?: boolean;
+  /** Default: `require`, as in the configuration. */
+  readonly distinctFromFixer?: AgentRepoSettings["distinctFromFixer"];
 }
 
 /** The agent-step ports of a handler bundle, with the fakes behind them for seeding and assertions. */
@@ -403,7 +403,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       review: role("review", "read-only", REVIEWER_TEMPLATE),
       advisoryFindings: options.advisoryFindings ?? "post-only",
       fixSeverities: ["BLOCKER", "MAJOR"],
-      distinctFromFixer: options.distinctFromFixer ?? true,
+      distinctFromFixer: options.distinctFromFixer ?? "require",
       maxAutoRetries: 1,
     },
     fixSettings: {

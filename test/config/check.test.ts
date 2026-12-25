@@ -129,10 +129,16 @@ describe("checkConfig", () => {
     assert.equal(warned(roles({ ...helper, failover: ["second"] }, helper)), false);
     assert.equal(warned(roles({ agents: ["second"] }, helper)), false);
     assert.equal(warned({ ...roles(helper, helper), fix: { enabled: false } }), false);
-    assert.equal(
-      warned({ ...roles(helper, helper), review: { distinct_from_fixer: false } }),
-      false,
-    );
+    for (const [value, warns] of [
+      ["require", true],
+      [true, true],
+      ["prefer", false],
+      ["off", false],
+      [false, false],
+    ] as const) {
+      const settings = { ...roles(helper, helper), review: { distinct_from_fixer: value } };
+      assert.equal(warned(settings), warns, String(value));
+    }
   });
 
   it("warns about a declared secret nothing refers to and a repository this instance does not own", () => {

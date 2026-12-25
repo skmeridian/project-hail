@@ -68,9 +68,10 @@ export interface AgentRepoSettings {
   readonly fixSeverities: readonly Severity[];
   /**
    * `review.distinct_from_fixer`: a head Hail's own fixer pushed is never
-   * reviewed by an agent that worked on it.
+   * reviewed by an agent that worked on it (`require`), or only when no other
+   * agent can run now (`prefer`).
    */
-  readonly distinctFromFixer: boolean;
+  readonly distinctFromFixer: "require" | "prefer" | "off";
   /** Automatic re-runs of a step that produced no usable result, per head. */
   readonly maxAutoRetries: number;
 }
