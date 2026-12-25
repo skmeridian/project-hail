@@ -374,12 +374,18 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     (spec.changes.changesRequestedReviews && answer.changesRequested) ||
     (changes !== null && changes.test(answer.text));
 
-  /** An answer that approves and states findings is findings: in doubt it is no approval. */
+  /**
+   * In doubt an answer is no approval. The approving words count only outside quotes, because the
+   * author of the pull request can choose what is quoted. Findings, a refusal or a sign of work in
+   * progress take the approval away wherever they stand in the text.
+   */
   const isApproval = (answer: Answer): boolean =>
     approved !== null &&
     approvedIn.has(answer.source) &&
-    approved.test(answer.text) &&
-    !statesFindings(answer);
+    approved.test(unquoted(answer.text)) &&
+    !statesFindings(answer) &&
+    !declined.some(({ pattern }) => pattern.test(answer.text)) &&
+    pending?.test(answer.text) !== true;
 
   /**
    * Whether the answer raises findings that count for `head`. In doubt they

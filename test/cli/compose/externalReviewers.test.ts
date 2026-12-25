@@ -259,6 +259,30 @@ describe("composeExternalReviewers", () => {
     assert.equal(says(after), "approved", "its own words after a closed code block count");
   });
 
+  it("quoted approving words approve nothing, although the reviewer names the commit itself", () => {
+    // Not anchored, so that only the quote decides.
+    const reviewer = reviewerOf({ ...SERVICE, approve_pattern: "No issues found" });
+    const says = (body: string) =>
+      verdict(reviewer, {
+        comments: [comment(HELPER, `${body}\n\nReviewed commit: ${HEAD}`, 5)],
+      });
+    assert.equal(says("No issues found."), "approved");
+    for (const quote of ["> No issues found.", "```ts\n// No issues found.\n```"]) {
+      assert.equal(says(`I could not finish.\n${quote}`), "declined", quote);
+      assert.equal(says(`Found 1 issue.\n${quote}`), "changes", quote);
+    }
+  });
+
+  it("a refusal is no approval, and hides no findings", () => {
+    const reviewer = reviewerOf(SERVICE);
+    const says = (body: string) =>
+      verdict(reviewer, {
+        comments: [comment(HELPER, `${body}\nReviewed commit: ${HEAD}`, 5)],
+      });
+    assert.equal(says("Usage limit reached.\nNo issues found."), "declined");
+    assert.equal(says("Usage limit reached.\nFound 1 issue."), "changes");
+  });
+
   it("an answer that approves and raises findings is findings", () => {
     const reviewer = reviewerOf(SERVICE);
     const clean = `No issues found.\nReviewed commit: ${HEAD}`;
