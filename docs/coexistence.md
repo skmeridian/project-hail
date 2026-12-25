@@ -37,7 +37,7 @@ How the lease behaves:
 - An instance takes the lease when nobody holds it, extends it while it works, and releases it on a clean stop. Extending is an idempotent `hail tick` task; no in-process timer holds it.
 - **Another instance gets the repository only after the lease has expired.** A crashed instance therefore blocks its repositories for at most one lease length; a clean stop frees them at once.
 - Extending and releasing are checked against the instance id. An instance whose lease was taken over learns it on its next attempt and must stop.
-- Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it. The stores for thread state, waits, effects and holds require it; the queue and budget stores follow.
+- Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it. The stores for thread state, waits, effects, holds, retry budgets, preserved work, verdicts, consent, limit grants and step budgets require it, and so does the job queue for writes made without a job lease (`src/core/README.md` lists them).
 - Expiry is judged by the database clock, so hosts whose clocks disagree still agree on who holds a lease.
 - Before work for a repository, and again before each side effect, the instance reads the lease and asks `mayActOn`. The answer is yes only when the repository is listed, routed to this instance, not `off`, and the lease names this instance. No lease, another instance's lease, or a lease that could not be read all mean no.
 
@@ -55,12 +55,25 @@ Credentials are held back as well, so that no code Hail runs through the guard i
 
 What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
 
+### Switching the mode
+
+**Drain the workers before you change a repository's `mode`.** Stop them so that they finish the job they hold and exit, change the configuration, then start them again.
+
+A process reads the mode from the configuration it loaded at start and keeps it, so the mode does not change under a running job. Two processes can still disagree: during a rolling restart, or while a supervised old generation finishes its jobs (up to `supervisor.drain_timeout`, two hours by default, before an operator is told), the old process works in the old mode beside the new one. A repository you have just switched to `shadow` or `off` can then still receive a comment, a push or a merge from a job that started before.
+
+Hail does not depend on the drain to keep its own records right:
+
+- A job reads the mode once, when it starts, and keeps it. Should the mode change inside the process, the job stops before its next write to the code host and starts over in the new mode; it never holds a push back and then announces it.
+- What a job held back is recorded as held back, so it is done for real once the repository is live.
+
+A write that was already sent stays sent.
+
 ## Moving a repository to Hail
 
 1. **Name the old system.** Add its accounts to `foreign_bots`. Give Hail its own consent label and command words.
 2. **Shadow.** List the repository with `mode: shadow`. Leave the old system in charge. Compare Hail's `effect.would` events with what the old system actually did on the same pull requests: the same verdicts at the same commits, the same merges, no notice the old system would not have posted.
 3. **Drain.** Stop the old system from starting new work on the repository and let what it has in flight finish. Two systems must never both be live on one pull request; there is no lease between Hail and a foreign bot, so this step is the operator's.
-4. **Go live.** Remove the repository from the old system's configuration, then set `mode: live`. Hail starts from the pull requests' current state on the forge; it does not import the old system's history.
-5. **Back out** by setting `mode: shadow` or `off` again. `off` refuses writes outright.
+4. **Go live.** Remove the repository from the old system's configuration, drain Hail's workers (see [Switching the mode](#switching-the-mode)), then set `mode: live`. Hail starts from the pull requests' current state on the forge; it does not import the old system's history.
+5. **Back out** by draining the workers and setting `mode: shadow` or `off` again. `off` refuses writes outright.
 
 Moving a repository from one Hail instance to another is the same shape with the lease doing step 3: take the repository out of the old instance's `owned_repos` and stop it cleanly (it releases the lease), or let its lease expire; the new instance takes the lease on its next tick.

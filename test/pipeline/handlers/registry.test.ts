@@ -200,7 +200,7 @@ describe("effect and scope helpers", () => {
   });
 
   it("settles a live attempt by reading the forge when the mode flipped to shadow, and never sends it twice", async () => {
-    const { harness, pr, post, threadKey, scope } = setup();
+    const { harness, pr, post, threadKey } = setup();
     const target = { kind: "pr" as const, ...pr.ref };
     const rows = () => harness.effects.all().map((row) => [row.key, row.state, row.detail]);
     // Sent while live, then the process died before recording it; an operator switches to shadow.
@@ -258,7 +258,7 @@ describe("effect and scope helpers", () => {
       [false, "live", { from: "b" }],
       [false, "shadow", { from: "b", shadow: true }],
     ] as const) {
-      const { harness, threadKey, scope } = setup();
+      const { harness, threadKey } = setup();
       const key = { threadKey, kind: "test.state", key: "k1" };
       // Worker A died between its request and the record of it.
       harness.effects.seed(threadKey, key.kind, key.key, "attempted");
@@ -303,7 +303,7 @@ describe("effect and scope helpers", () => {
   it("never confirms over a key another worker has just reserved", async () => {
     for (const mode of ["live", "shadow"] as const) {
       // Worker A holds the key; worker B wants to record the same state.
-      const { harness, threadKey, scope } = setup();
+      const { harness, threadKey } = setup();
       harness.mode = mode;
       const key = { threadKey, kind: "test.state", key: "k1" };
       await harness.effects.reserve(threadKey, key.kind, key.key);

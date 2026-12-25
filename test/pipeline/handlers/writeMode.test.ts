@@ -42,3 +42,28 @@ it("a handler learns the write mode from its scope and nowhere else", () => {
       assert.match(codeOf(owner), name, `${owner} no longer uses it: update the list`);
   }
 });
+
+/** Stores that ask for the mode themselves when a call starts, and flag the row by the answer. */
+const FLAGGED_BY_STORE =
+  /\b(?:steps\s*\.\s*spend|verdicts\s*\.\s*record|limitGrants\s*\.\s*grant|optIns\s*\.\s*open)\(/gu;
+
+it("a store that flags its rows itself is called in the breath that checked the mode", () => {
+  let calls = 0;
+  for (const file of readdirSync(HANDLERS).filter((name) => name.endsWith(".ts"))) {
+    const code = codeOf(file);
+    for (const call of code.matchAll(FLAGGED_BY_STORE)) {
+      calls += 1;
+      const before = code.slice(0, call.index);
+      const since = before.slice(before.lastIndexOf("assertSameMode("));
+      const at = `${file}: ${call[0]}`;
+      assert.ok(before.includes("assertSameMode("), `${at} has no assertSameMode(scope) before it`);
+      // The one `await` allowed is the call's own; after another one the mode may have changed.
+      assert.ok((since.match(/\bawait\b/gu)?.length ?? 0) <= 1, `${at}: check right before it`);
+      assert.ok(
+        !/\n(?:export )?(?:async )?function\b/u.test(since),
+        `${at}: check in its function`,
+      );
+    }
+  }
+  assert.ok(calls >= 4, `only ${String(calls)} calls were found`);
+});

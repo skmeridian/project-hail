@@ -29,6 +29,8 @@ export interface FakeCodeHostOptions {
   readonly botId?: string;
   readonly operatorLogin?: string;
   readonly webhookSecret?: string;
+  /** Clone URL of every repository, for tests over a real git repository. */
+  readonly cloneUrl?: string;
   /** Source of timestamps. Without it each stamped event is one second after the previous one. */
   readonly now?: () => Date;
   /** Optional services that no capability flag governs. All default to true. */
