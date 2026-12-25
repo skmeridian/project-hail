@@ -25,7 +25,7 @@ export function bytes(size: string): number {
 const days = (duration: string): number => Math.ceil(parseDuration(duration) / DAY_MS);
 
 /**
- * Maps `workspace` and `cleanup` onto the janitor's policy. Settings the
+ * Maps `workspace`, `cleanup` and the job lease onto the janitor's policy. Settings the
  * configuration does not have (owner-gone grace, release retry, host-gone
  * age, log and dependency-store limits) keep the janitor's defaults.
  */
@@ -33,6 +33,7 @@ export function toJanitorPolicy(config: HailConfig): JanitorPolicy {
   const { workspace, cleanup } = config;
   return {
     ...DEFAULT_JANITOR_POLICY,
+    runLostAfterMs: parseDuration(config.jobs.lease),
     orphanGraceMs: parseDuration(cleanup.orphan_grace),
     transcripts: {
       maxAgeMs: parseDuration(cleanup.transcripts.max_age),
