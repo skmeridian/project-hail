@@ -42,6 +42,8 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 | `handlers/gate.ts`           | The gate handler of `run.merge`: evaluates the one predicate list and acts on every stop kind: enqueue the merge, route to a stage, wait or park with an expiry that never moves, retry, or one notice                                                                                                             |
 | `handlers/reviewAtHead.ts`   | The one rule for which record speaks for the internal review at a head (newest review or accepted declines), shared by the gate and the fixer                                                                                                                                                                      |
 
+`stores/` holds the handlers' durable state on Postgres: opt-ins, limit grants, command consent and step budgets, plus the verdict log from `src/core`. `createStateStores(db, forges, fence?)` builds them all. Each row records whether it was written in shadow mode, by the write guard's own answer, and counts only in that mode: a repository that goes live starts clean. What takes permission away crosses modes: closing an opt-in ends it in both, and refreshing command consent in one mode makes the other mode's entry unreadable until it is refreshed too. Consent refreshes are numbered and only the newest may store its result, so an older `on` never overwrites a newer `off`.
+
 Handlers return their follow-up jobs with the outcome, so the next step is stored in the same write as the ending. `test/pipeline/handlers/harness.ts` builds the bundle from the in-memory fakes and runs one job through the real job runner.
 
 Rules the agent steps keep:
