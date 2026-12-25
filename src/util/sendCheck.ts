@@ -14,11 +14,39 @@ export function withSendCheck<T>(check: () => Promise<void>, work: () => Promise
 }
 
 /**
+ * Runs a part of that work with one check more: before anything is sent, the
+ * check of the work around it is asked first, then this one.
+ */
+export function withFurtherSendCheck<T>(
+  check: () => Promise<void>,
+  work: () => Promise<T>,
+): Promise<T> {
+  const around = current.getStore();
+  return current.run(async () => {
+    await around?.();
+    await check();
+  }, work);
+}
+
+/** What a check threw. Kept apart, because a check may throw an error that also has other causes. */
+const refusals = new WeakSet<object>();
+
+/** True for an error that a send check threw: what it was asked for was not sent. */
+export function isSendRefusal(error: unknown): boolean {
+  return typeof error === "object" && error !== null && refusals.has(error);
+}
+
+/**
  * Asks the check of the work this runs in; does nothing outside one, as in a
  * command a person started. Call it immediately before something leaves the host.
  *
  * @throws whatever the check throws; nothing may be sent then.
  */
 export async function assertMaySend(): Promise<void> {
-  await current.getStore()?.();
+  try {
+    await current.getStore()?.();
+  } catch (error) {
+    if (typeof error === "object" && error !== null) refusals.add(error);
+    throw error;
+  }
 }
