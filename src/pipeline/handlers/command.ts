@@ -295,6 +295,12 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     return ignore(ctx, "command.ignored", "pr-closed", "the pull request is not open");
   }
 
+  // The first event after a rename may be a command. The thread takes its new key first, or
+  // what it already did, this comment included, would not be found.
+  if (pr.ref.repo.id !== undefined && (await deps.threads.get(threadKey)) === null) {
+    await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
+  }
+
   // Recorded BEFORE acting. A second job for the same comment finds the key and stops;
   // a retry of this job finds its own id and continues.
   const key = commandEffectKey(commentId);

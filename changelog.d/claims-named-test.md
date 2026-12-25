@@ -1,0 +1,1 @@
+Changed: a `fixed` claim is verified only by the test it names, by file (`test`) and name (`testName`), and only when the runner reports that very test as run and passed. A test the runner does not report is `test-not-found`. A claim that names no test is `unproven`: the finding stays open for a person.
