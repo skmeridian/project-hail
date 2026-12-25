@@ -13,6 +13,7 @@ import {
 import {
   toJanitorPolicy,
   toPolicyPlugins,
+  toQueueLimits,
   toRetentionDays,
   toRetryPolicy,
   toSecretDeclarations,
@@ -31,6 +32,7 @@ import {
 import { parseConfig, parseConfigText } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { RepoConfig } from "../../../src/config/types.js";
+import { DEFAULT_MAX_REQUEUES } from "../../../src/core/storeTypes.js";
 import type { ForgeCapabilities } from "../../../src/forge/types.js";
 import { isTrustedAuthor } from "../../../src/pipeline/trust.js";
 import { minimal } from "../../config/fixtures.js";
@@ -318,6 +320,9 @@ describe("host mappers", () => {
       ],
       [6, 45, 300, 200],
     );
+    // One limit, not two: the queue stops a job where the retry policy does.
+    assert.deepEqual(toQueueLimits(config), { maxAttempts: 6, maxRequeues: 200 });
+    assert.equal(DEFAULT_MAX_REQUEUES, 200);
   });
 
   it("gives short jobs their own slots beside the agent slots, and maps the memory minimum", () => {

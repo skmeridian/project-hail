@@ -81,6 +81,8 @@ describe("createConsentReader", () => {
       assert.equal(decision.granted, false);
       assert.equal(decision.authorTrusted, false);
       assert.equal(decision.reason, "unreadable");
+      const lasting = failure instanceof HostError && failure.kind !== "transient";
+      assert.equal(decision.lasting, lasting ? true : undefined, "what will be the same next time");
     }
   });
 

@@ -291,6 +291,11 @@ export interface PushRequest {
    */
   readonly mergedBase?: Sha;
   /**
+   * The commit the caller examined. When the agent's head is another one by
+   * now, the push is refused (`commit-changed`).
+   */
+  readonly commit?: Sha;
+  /**
    * Reads the tip of the base branch from the remote. With it, what the run
    * merged in from the base branch is not judged as the run's own change.
    */
