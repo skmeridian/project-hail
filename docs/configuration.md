@@ -511,16 +511,16 @@ How a human opts one pull request in. Whatever the mode, consent is read fresh b
 
 Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ.
 
-| Key                | Default                | Meaning                                                                                                           |
-| ------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                             |
-| `review`           | `bot:review`           | Asks for a review.                                                                                                |
-| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                                     |
-| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                                 |
-| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                             |
-| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md).         |
-| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit.                   |
-| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id. **No effect yet.** |
+| Key                | Default                | Meaning                                                                                                                                                                                 |
+| ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                                                                                                   |
+| `review`           | `bot:review`           | Asks for a review.                                                                                                                                                                      |
+| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                                                                                                           |
+| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                                                                                                       |
+| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                                                                                                   |
+| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md).                                                                               |
+| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. A commit may follow it; see [authorization.md](authorization.md#when-a-command-counts). |
+| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id. **No effect yet.**                                                                       |
 
 **Holding a pull request.** Start a line of the description with the `hold` tag. Whatever follows on that line is the reason. All of these hold it:
 

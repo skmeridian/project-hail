@@ -343,6 +343,19 @@ export function mentionsTag(body: string, tag: string): boolean {
   return scanLines(body).some((line) => !line.inert && lineStartsWithTag(line.text, tag));
 }
 
+/**
+ * The word after `tag` on each line that issues it (see {@link mentionsTag}),
+ * without the lines on which the tag stands alone. The words are what their
+ * author typed: data to compare, never a path, a query or an instruction.
+ */
+export function wordsAfterTag(body: string, tag: string): string[] {
+  if (!usableTag(tag)) return [];
+  return scanLines(body)
+    .filter((line) => !line.inert && lineStartsWithTag(line.text, tag))
+    .map((line) => line.text.trimStart().slice(tag.length).trim().split(/\s+/u)[0] ?? "")
+    .filter((word) => word !== "");
+}
+
 function defangOnce(text: string, tags: readonly string[]): string {
   return scanLines(text)
     .map((line) => {
