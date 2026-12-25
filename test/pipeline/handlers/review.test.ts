@@ -5,6 +5,7 @@ import { RateLimitedError, RunnersPausedError, TransientError } from "../../../s
 import type { NoncedRunRequest } from "../../../src/pipeline/handlers/ports.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { REVIEW_POST_EFFECT } from "../../../src/pipeline/handlers/reviewPost.js";
+import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import type { StageMode } from "../../../src/pipeline/handlers/deps.js";
 import { answer, fails, fakeRunner, followUpKinds, notices, THREAD, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
@@ -249,6 +250,8 @@ test("a result block missing twice re-runs once, then stops with exactly one not
   assert.equal(w.agents.calls.length, 4, "the brake holds without another model call");
   assert.equal(notices(third).length, 1);
   assert.equal(third.followUps?.[0]?.dedupeKey, second.followUps?.[0]?.dedupeKey);
+  const rounds = await w.steps.byHead(THREAD, ROUND_STEPS.review);
+  assert.deepEqual(Object.values(rounds), [2], "each run is a round, its repair turn is not");
 });
 
 test("an exhausted budget stops before any model call with one notice", async () => {
@@ -306,6 +309,7 @@ test("an overloaded provider is transient, never a verdict", async () => {
   w.agents.script(fails("capacity"));
   await assert.rejects(run(w), TransientError);
   assert.equal(w.verdicts.rows.length, 0);
+  assert.deepEqual(await w.steps.byHead(THREAD, ROUND_STEPS.review), {}, "no answer, no round");
   assert.equal(w.checkouts.released, 1);
 });
 

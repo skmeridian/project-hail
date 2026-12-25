@@ -11,7 +11,7 @@ import type { HostRunRequest } from "../../../src/runners/process/executorTypes.
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import { lineRunner } from "./lineRunner.js";
-import { CHILD_SCRIPT, assertAllGone, tempDir } from "./support.js";
+import { CHILD_SCRIPT, assertAllGone, noteStarted, tempDir } from "./support.js";
 
 const work = tempDir("hail-executor-");
 const host = createNodeProcessHost({
@@ -53,7 +53,7 @@ const executor = createAgentExecutor({
     const attached = ledger.journal.filter((entry) => entry.startsWith("attach:")).at(-1);
     const pid = Number(attached?.split("=")[1]);
     assert.ok(Number.isInteger(pid) && pid > 1, "the run's pid was recorded");
-    pids.push(pid);
+    pids.push(noteStarted(pid));
     preservedWhileAlive.push(host.isAlive(pid));
     return Promise.resolve(undefined);
   },
