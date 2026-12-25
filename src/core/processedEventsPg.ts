@@ -1,6 +1,6 @@
 /**
  * The Postgres store of processed object versions. Requires
- * `migrations/140_processed_event.sql`.
+ * `migrations/140_processed_event.sql` and `142_processed_event_thread.sql`.
  *
  * Invariants protected here: one row per `(forge, repository, object, edit
  * version)` (primary key); `record` is a single INSERT that does nothing on
@@ -17,7 +17,7 @@ import type { ProcessedEventKey, ProcessedEventStore } from "./types.js";
  * (`Db`), one of its transactions and a driver pool all satisfy it.
  */
 export interface ProcessedEventDb {
-  query(text: string, values: (string | Date)[]): Promise<{ rows: unknown[] }>;
+  query(text: string, values: (string | Date | null)[]): Promise<{ rows: unknown[] }>;
 }
 
 function values(key: ProcessedEventKey): string[] {
@@ -36,14 +36,14 @@ export function createProcessedEventStore(db: ProcessedEventDb): ProcessedEventS
       return result.rows.length > 0;
     },
 
-    async record(key: ProcessedEventKey, deliveryId: string, at: Date): Promise<boolean> {
+    async record(key, deliveryId, at, threadKey): Promise<boolean> {
       const result = await db.query(
         `INSERT INTO processed_event
-           (forge_id, repo, object_id, edit_version, first_delivery_id, recorded_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
+           (forge_id, repo, object_id, edit_version, first_delivery_id, recorded_at, thread_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (forge_id, repo, object_id, edit_version) DO NOTHING
          RETURNING 1`,
-        [...values(key), deliveryId, at],
+        [...values(key), deliveryId, at, threadKey],
       );
       return result.rows.length > 0;
     },
