@@ -1,4 +1,5 @@
 import type { JobKind } from "../../core/types.js";
+import type { ReviewThread } from "../../forge/types.js";
 import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
@@ -31,6 +32,24 @@ function block(
   stop: Exclude<StopKind, "route">,
 ): StrictBlocker {
   return { predicate, reason, message, stop };
+}
+
+const MAX_PLACES = 5;
+
+/**
+ * Where the threads are, as `file:line`, for a notice. Pure.
+ *
+ * Invariant: a path comes from the pull request, so every character outside a
+ * plain set becomes `?`; no comment text and no author is named.
+ */
+function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
+  const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
+    if (path === null) return "one not tied to a file";
+    const safe = path.replace(/[^A-Za-z0-9._/+-]/gu, "?").slice(0, 160);
+    return `\`${safe}${line === null ? "" : `:${String(line)}`}\``;
+  });
+  const more = threads.length - places.length;
+  return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
 }
 
 /**
@@ -362,12 +381,12 @@ export const threadsResolved: Predicate = {
       if (trustedIds.includes(id)) return true;
       return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
     };
-    const open = threads.filter((thread) => !thread.resolved).length;
-    if (open > 0) {
+    const open = threads.filter((thread) => !thread.resolved);
+    if (open.length > 0) {
       return block(
         "threads-resolved",
         "threads-unresolved",
-        `${String(open)} review thread(s) are unresolved.`,
+        `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}. Read each one on the code host, then resolve it there. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.`,
         "refuse",
       );
     }
@@ -453,7 +472,15 @@ export const checksGreen: Predicate = {
       case "green":
         return "pass";
       case "pending":
-        return block(id, "checks-pending", "Required checks are still running.", "park");
+        // One reason code for both, so a check that starts late does not start a new waiting time.
+        return block(
+          id,
+          "checks-pending",
+          checks.reason === "checks-not-reported"
+            ? "A required check has not reported yet."
+            : "Required checks are still running.",
+          "park",
+        );
       case "missing":
         if (checks.reason === "required-unbound") {
           // Waiting cannot fix this: it is a configuration problem, so a person is told now.

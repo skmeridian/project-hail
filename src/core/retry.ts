@@ -102,7 +102,13 @@ export function errorText(err: unknown): string {
  * - `lease-lost`: another worker owns the job; write nothing at all.
  */
 export type ErrorDisposition =
-  | { readonly action: "retry"; readonly delaySeconds: number; readonly error: string }
+  | {
+      readonly action: "retry";
+      readonly delaySeconds: number;
+      readonly error: string;
+      /** What the job waits for, when it is not simply tried again. */
+      readonly reason?: string;
+    }
   | {
       readonly action: "requeue";
       readonly availableAt: Date;
@@ -141,6 +147,7 @@ function spendAttempt(
   error: string,
   delaySeconds: number,
   exhaustedReason: string,
+  waitedFor?: string,
 ): ErrorDisposition {
   const limit =
     input.agentStep === true
@@ -150,10 +157,20 @@ function spendAttempt(
     return {
       action: "fail",
       error,
-      outcome: { kind: "failed", summary: error, reason: exhaustedReason },
+      outcome: {
+        kind: "failed",
+        summary: error,
+        reason: exhaustedReason,
+        ...(waitedFor === undefined ? {} : { waitedFor }),
+      },
     };
   }
-  return { action: "retry", delaySeconds, error };
+  return {
+    action: "retry",
+    delaySeconds,
+    error,
+    ...(waitedFor === undefined ? {} : { reason: waitedFor }),
+  };
 }
 
 /**
@@ -226,7 +243,7 @@ export function decideAfterError(
       const overCount =
         input.notNowCount !== undefined && input.notNowCount > policy.maxNotNowRequeues;
       if (overCount || ageSeconds >= policy.notNowBudgetSeconds) {
-        return spendAttempt(input, policy, error, delaySeconds, `${reason}-too-long`);
+        return spendAttempt(input, policy, error, delaySeconds, `${reason}-too-long`, reason);
       }
       return {
         action: "requeue",

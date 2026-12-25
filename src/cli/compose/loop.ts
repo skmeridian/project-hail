@@ -33,7 +33,9 @@ export function toChecksConfig(repo: RepoConfig): ChecksConfig {
   const { checks } = repo;
   const deadlineMs = parseDuration(checks.wait_timeout);
   return {
-    required: checks.required.map((entry) => (typeof entry === "string" ? { name: entry } : entry)),
+    required: checks.required.map((entry) =>
+      typeof entry === "string" ? { name: entry } : { name: entry.name, sourceId: entry.source },
+    ),
     ignore: checks.ignore,
     scope: "required",
     allowNoChecks: checks.allow_no_checks,

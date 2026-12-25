@@ -11,6 +11,7 @@ import type {
 } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import type { ReviewRound } from "../../../src/pipeline/limits/progress.js";
+import type { UnmeasuredSize } from "../../../src/pipeline/limits/sizeTypes.js";
 import { limitNoticeKind, toLoopVerdict } from "../../../src/pipeline/limits/verdict.js";
 import { buildNotice } from "../../../src/pipeline/notices.js";
 import { LIMIT_BOUNDS } from "../../../src/util/limitBounds.js";
@@ -27,6 +28,8 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   headSha: "h1",
   roundsAtHead: 0,
   roundsForPr: 0,
+  checks: { review: 0, external: null },
+  fixedHeads: [],
   history: [],
   size: { pr: lines(10) },
   loopStartedAt: T0,
@@ -118,6 +121,67 @@ describe("decideLoop", () => {
     assert.equal(decision.limit, "external.max_rounds_per_head");
   });
 
+  describe("a fix and the review that checks it", () => {
+    const reviews = CONFIG.rounds.review.perPr.max;
+    const externals = CONFIG.rounds.external.perPr.max;
+
+    it("no fix starts when no review round is left to check it", () => {
+      const last = { checks: { review: reviews - 1, external: null } };
+      assert.equal(decideLoop(state(last), CONFIG).kind, "continue");
+      const decision = decideLoop(state({ checks: { review: reviews, external: null } }), CONFIG);
+      assert.equal(decision.kind, "park");
+      assert.equal(decision.limit, "review.max_rounds_per_pr");
+      assert.match(decision.notice.what, /No review round is left/u);
+      const required = decideLoop(state({ checks: { review: 0, external: externals } }), CONFIG);
+      assert.ok(required.kind !== "continue");
+      assert.equal(required.limit, "external.max_rounds_per_pr");
+      // Only a fix needs a review after it.
+      const review = state({ step: "review", checks: { review: 0, external: externals } });
+      assert.equal(decideLoop(review, CONFIG).kind, "continue");
+    });
+
+    it("a grant of the fix limit buys the fix and the reviews of the head it pushes", () => {
+      const grants = [grant({ used: 1, headSha: "h1" })];
+      const checks = { review: reviews, external: externals };
+      const fixedHeads = [{ head: "h2", from: "h1", review: false, external: false }];
+      const base = { checks, grants, fixedHeads };
+      const atFix = { ...base, headSha: "h1", roundsForPr: CONFIG.rounds.fix.perPr.max };
+      const kind = (over: Partial<LoopState>) => decideLoop(state(over), CONFIG).kind;
+      assert.equal(kind(atFix), "continue");
+      for (const [step, roundsForPr] of [
+        ["review", reviews],
+        ["external", externals],
+      ] as const) {
+        const atCheck = { ...base, step, roundsForPr, headSha: "h2" };
+        assert.equal(kind(atCheck), "continue");
+        assert.equal(kind({ ...atCheck, headSha: "h9" }), "park", "another head cannot use it");
+        assert.equal(kind({ ...atCheck, roundsForPr: roundsForPr + 1 }), "park");
+      }
+      const optional = { ...base, checks: { review: reviews, external: null } };
+      const external = { step: "external", roundsForPr: externals, headSha: "h2" } as const;
+      assert.equal(kind({ ...optional, ...external }), "park");
+    });
+
+    it("a grant for one commit raises no limit of the whole pull request", () => {
+      const perHead = grant({ limit: "fix.max_rounds_per_head", used: 1, headSha: "h1" });
+      const over = { grants: [perHead], headSha: "h1" };
+      const atFix = state({ ...over, roundsForPr: CONFIG.rounds.fix.perPr.max });
+      assert.equal(decideLoop(atFix, CONFIG).kind, "park");
+      const unchecked = state({ ...over, checks: { review: reviews, external: null } });
+      assert.equal(decideLoop(unchecked, CONFIG).kind, "park");
+    });
+
+    it("the text of a limit for the whole pull request does not send anyone to push a commit", () => {
+      for (const step of ["review", "fix", "external"] as const) {
+        const { max } = CONFIG.rounds[step].perPr;
+        const decision = decideLoop(state({ step, roundsForPr: max }), CONFIG);
+        assert.ok(decision.kind !== "continue");
+        assert.match(decision.notice.why, /New commits do not reset this count/u);
+        assert.doesNotMatch(decision.notice.actions.join(" "), /push/iu);
+      }
+    });
+  });
+
   it("parks when the time limit has passed, and fails closed on an unreadable clock", () => {
     const late = decideLoop(state({ now: after(2 * 24 * 60 + 1) }), CONFIG);
     assert.equal(late.kind, "park");
@@ -150,10 +214,69 @@ describe("decideLoop", () => {
     );
   });
 
-  it("an unmeasured change never continues", () => {
-    assert.equal(decide(state({ size: null }), CONFIG).kind, "unmeasured");
-    const over = state({ size: null, roundsForPr: CONFIG.rounds.fix.perPr.max });
-    assert.equal(decide(over, CONFIG).kind, "park");
+  describe("a change that could not be measured", () => {
+    const LINES = LIMIT_BOUNDS["pr.max_changed_lines"].ceiling;
+    const FILES = LIMIT_BOUNDS["pr.max_files"].ceiling;
+    const unread = (
+      changedLines: number | null,
+      files: number | null,
+      unmeasured: UnmeasuredSize["unmeasured"] = "file-list-unreadable",
+    ) => ({ unmeasured, totals: { changedLines, files } }) as const;
+    const warnOnly = { action: "warn" } as const;
+    const pr = {
+      maxChangedLines: { max: LINES, ...warnOnly },
+      maxFiles: { max: FILES, ...warnOnly },
+    };
+    const lenient = { ...CONFIG, size: { ...CONFIG.size, pr } };
+
+    it("never continues below the hard ceiling, whatever the limits are set to", () => {
+      for (const size of [unread(null, null), unread(1, 1), unread(LINES, FILES)]) {
+        for (const config of [CONFIG, lenient]) {
+          const { kind } = decide(state({ size }), config);
+          assert.equal(kind, "unmeasured");
+        }
+      }
+    });
+
+    it("stops when the totals alone are past a hard ceiling, and no grant helps", () => {
+      const grants = [grant({ limit: "pr.max_files", amount: 10 ** 6 })];
+      for (const [size, limit] of [
+        [unread(LINES + 1, 1), "pr.max_changed_lines"],
+        [unread(null, FILES + 1), "pr.max_files"],
+      ] as const) {
+        const decision = decideLoop(state({ size, grants }), lenient);
+        assert.equal(decision.kind, "stop");
+        assert.equal(decision.limit, limit);
+        assert.match(decision.notice.why, /own total is \d+/u);
+        assert.doesNotMatch(decision.notice.actions.join(" "), /excluded_paths|bot:extend/u);
+      }
+    });
+
+    it("stops at once when the code host lists only part of the files: trying again cannot help", () => {
+      for (const size of [
+        unread(null, null, "file-list-truncated"),
+        unread(1, 1, "file-list-truncated"),
+      ]) {
+        const decision = decideLoop(state({ size }), lenient);
+        assert.equal(decision.kind, "stop");
+        assert.equal(decision.notice.reason, "size-unmeasurable");
+        assert.match(decision.notice.why, /lists only part of the files/u);
+        assert.match(decision.notice.actions.join(" "), /Split the change/u);
+        assert.doesNotMatch(decision.notice.actions.join(" "), /bot:extend/u);
+      }
+    });
+
+    it("stops at once when the code host and the checkout name different files", () => {
+      const decision = decideLoop(state({ size: unread(null, null, "sources-disagree") }), lenient);
+      assert.equal(decision.kind, "stop");
+      assert.equal(decision.notice.reason, "size-unmeasurable");
+      assert.match(decision.notice.actions.join(" "), /Merge the base branch/u);
+    });
+
+    it("another limit that is reached still stops the loop", () => {
+      const at = { size: unread(null, null), roundsForPr: CONFIG.rounds.fix.perPr.max };
+      assert.equal(decideLoop(state(at), CONFIG).kind, "park");
+    });
   });
 
   it("parks when the loop is not converging", () => {

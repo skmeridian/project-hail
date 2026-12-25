@@ -30,6 +30,32 @@ const requiredCheck = z.union([glob, z.strictObject({ name: glob, source: text }
 });
 
 /**
+ * How to run ONE test, named by file and name, and get a report of it in a
+ * file. The host fills the placeholders; the first entry whose `files` match
+ * the test's file is used.
+ */
+const claimTest = z
+  .strictObject({
+    files: globs.min(1),
+    run: argv,
+    report: z.enum(["junit", "jest-json"]),
+    timeout: duration.default("10m"),
+  })
+  .refine(({ run }) => run[0]?.includes("{") !== true, {
+    message: "run must start with a fixed program",
+  })
+  .refine(
+    ({ run }) => {
+      const text = run.slice(1).join(" ");
+      return (
+        ["{file}", "{report}"].every((part) => text.includes(part)) &&
+        /\{name(?:_pattern)?\}/u.test(text)
+      );
+    },
+    { message: "run must contain {file}, {report} and either {name} or {name_pattern}" },
+  );
+
+/**
  * Checks: which must be green, how long to wait, and what the host runs
  * itself. A required check that never reported is missing, and missing is
  * not green.
@@ -56,6 +82,8 @@ export const checks = z
     setup: z.array(namedCommand).default([]),
     /** Commands the host runs to verify a fix before pushing, such as lint and tests. */
     commands: z.array(namedCommand).default([]),
+    /** How the host runs the one test a fix claim names. Without a matching entry a claim stays unproven. */
+    claim_tests: z.array(claimTest).default([]),
   })
   .prefault({});
 

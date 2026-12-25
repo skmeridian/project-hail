@@ -465,8 +465,13 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     }
 
     case "retry": {
-      const { delaySeconds, error } = disposition;
-      const written = await write(() => store.fail(lease, { error, retry: true, delaySeconds }));
+      const { delaySeconds, error, reason } = disposition;
+      const written = await write(() =>
+        store.fail(lease, {
+          ...{ error, retry: true, delaySeconds },
+          ...(reason === undefined ? {} : { reason }),
+        }),
+      );
       await spend(written);
       if (written !== "ok") return written;
       log.event("job.retry", { delay_s: delaySeconds, error, duration_ms: elapsed() });

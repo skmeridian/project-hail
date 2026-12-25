@@ -223,6 +223,54 @@ describe("polling tick task", () => {
     }
   });
 
+  it("starts over when another repository has the name, and keeps the cursor of the same one", async () => {
+    const { source, cursors, deps } = setup();
+    let id = "101";
+    const poll = (minute: number) =>
+      pollRepo(
+        {
+          ...deps,
+          sourceFor: () => Object.assign(source, { stableId: () => Promise.resolve(id) }),
+        },
+        widgets,
+        new Date(at(minute)),
+      );
+    source.prs.set(widgets.slug, [pull(7), pull(8)]);
+    assert.equal((await poll(30)).events, 2);
+    assert.equal((await poll(31)).events, 0, "the same repository");
+    assert.equal((await cursors.load(widgets.slug))?.cursor.repoId, "101");
+
+    id = "202";
+    source.prs.set(widgets.slug, [pull(7, { updatedAt: at(32) })]);
+    source.gets = [];
+    assert.equal((await poll(33)).events, 1, "its pull request 7 is a new one");
+    assert.deepEqual(source.gets, [], "pull request 8 is not looked for in the new repository");
+    const { cursor } = (await cursors.load(widgets.slug)) ?? {};
+    assert.deepEqual([cursor?.repoId, Object.keys(cursor?.prs ?? {})], ["202", ["7"]]);
+  });
+
+  it("does not ask a rate-limited forge for the id, and keeps the cursor it had", async () => {
+    const { source, cursors, clock, tick } = setup();
+    let asked = 0;
+    let failure: Error | null = null;
+    Object.assign(source, {
+      stableId: () => {
+        asked += 1;
+        return failure === null ? Promise.resolve("101") : Promise.reject(failure);
+      },
+    });
+    source.prs.set(widgets.slug, [pull(7)]);
+    await tick();
+    failure = new RateLimited("slow down", "primary", new Date(at(50)));
+    await tick();
+    assert.equal(asked, 2);
+    const { cursor } = (await cursors.load(widgets.slug)) ?? {};
+    assert.deepEqual([cursor?.repoId, Object.keys(cursor?.prs ?? {})], ["101", ["7"]]);
+    clock.advance(60_000);
+    await tick();
+    assert.equal(asked, 2, "left alone until the limit ends");
+  });
+
   it("collapses with a webhook that reported the same change", async () => {
     const { source, jobs, tick } = setup();
     source.prs.set(widgets.slug, [pull(7)]);
