@@ -330,11 +330,13 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
-    const claims = findings.flatMap(({ id, fingerprint }) => {
+    const claims = findings.map(({ id, fingerprint }) => {
       const claim = judged.find((item) => item.finding === id);
-      return claim === undefined
-        ? []
-        : [{ fingerprint: { ...fingerprint }, claimed: claim.claimed, judged: claim.judgement }];
+      return {
+        fingerprint: { ...fingerprint },
+        claimed: claim?.claimed ?? null,
+        judged: claim?.judgement ?? "unanswered",
+      };
     });
     await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
     const again = await readConsentOrRetry(kit, pr);

@@ -63,44 +63,75 @@ function blockingOf(row: VerdictRecord, severities: readonly string[]): FindingF
   });
 }
 
-/** Claims by which the fixer says a finding needs no more work. A deferred one stays open. */
-const HANDLED: readonly unknown[] = ["fixed", "declined"];
+/** What the host judged of the answers of one fix round, for the no-progress detector. */
+export interface FixAnswers {
+  /** Findings the round was an attempt at, whatever came of it. */
+  readonly attempted: readonly FindingFingerprint[];
+  /** Findings whose claimed fix the host could not test. */
+  readonly untested: readonly FindingFingerprint[];
+}
 
 /**
- * The findings the fixer reported as handled, from the detail of one
- * `fix-claims` effect row. What the host judged of a claim is left aside: a
- * finding that comes back after any such claim is one the two do not agree on.
+ * The judgements that make an attempt. A deferral, a refused claim and a
+ * finding left without an answer are among them: a fixer that defers
+ * everything goes round in the same circle as one whose fixes do not hold.
  */
-export function handledFindings(detail: JsonObject | null): FindingFingerprint[] {
+const ATTEMPTED: readonly unknown[] = [
+  "verified",
+  "accepted",
+  "refuted",
+  "rejected",
+  "deferred",
+  "unanswered",
+];
+
+/**
+ * Reads the detail of one `fix-claims` effect row.
+ *
+ * Invariant: only the host's own judgement (`judged`) is used. What the agent
+ * claimed is never read, so no choice of words changes what is counted. A
+ * judgement this code does not know counts for nothing.
+ */
+export function fixAnswers(detail: JsonObject | null): FixAnswers {
   const raw: unknown = detail?.["claims"];
   const claims: readonly unknown[] = Array.isArray(raw) ? raw : [];
-  return claims.flatMap((claim) => {
-    if (typeof claim !== "object" || claim === null) return [];
-    const { claimed, fingerprint } = claim as Record<string, unknown>;
-    const print = HANDLED.includes(claimed) ? fingerprintOf(fingerprint) : null;
-    return print === null ? [] : [print];
-  });
+  const where = (wanted: readonly unknown[]): FindingFingerprint[] =>
+    claims.flatMap((claim) => {
+      if (typeof claim !== "object" || claim === null) return [];
+      const { judged, fingerprint } = claim as Record<string, unknown>;
+      const print = wanted.includes(judged) ? fingerprintOf(fingerprint) : null;
+      return print === null ? [] : [print];
+    });
+  return { attempted: where(ATTEMPTED), untested: where(["infra-error"]) };
 }
 
 /**
  * The review history the no-progress detector reads, from the verdict log in
  * `seq` order.
  *
- * Invariant: nothing is inferred. A claim counts only when the caller read
+ * `checksConfigured`: the repository has commands with which the host can test
+ * a claim. With them, an untested claim is a fault of the run and counts for
+ * nothing; without them no claim can ever be tested, which is a finding of
+ * its own (`claims-untestable`).
+ *
+ * Invariant: nothing is inferred. An answer counts only when the caller read
  * it from a store, and a malformed finding is dropped, never guessed.
  */
 export function reviewHistory(
   log: readonly VerdictRecord[],
-  claims: Readonly<Record<string, readonly FindingFingerprint[]>>,
+  answers: Readonly<Record<string, FixAnswers>>,
   blockingSeverities: readonly string[],
+  checksConfigured: boolean,
 ): ReviewRound[] {
   return log.filter(isReview).map((row) => {
     const findings = blockingOf(row, blockingSeverities);
+    const answer = Object.hasOwn(answers, row.headSha) ? answers[row.headSha] : undefined;
     return {
       headSha: row.headSha,
       source: row.source,
       findings,
-      claimedFixed: Object.hasOwn(claims, row.headSha) ? (claims[row.headSha] ?? []) : [],
+      attempted: answer?.attempted ?? [],
+      untestable: checksConfigured ? [] : (answer?.untested ?? []),
       ...(row.verdict === "changes" && findings.length === 0 ? { minorOnly: true as const } : {}),
     };
   });

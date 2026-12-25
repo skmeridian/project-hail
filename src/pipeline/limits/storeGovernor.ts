@@ -7,9 +7,9 @@ import { FIX_CLAIMS_EFFECT } from "../handlers/fix.js";
 import { FIX_PUSH_EFFECT } from "../handlers/fixPush.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
-import type { FindingFingerprint } from "../types.js";
 import { decideLoop } from "./governor.js";
-import { handledFindings, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
+import { fixAnswers, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
+import type { FixAnswers } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
@@ -26,6 +26,8 @@ export interface ThreadLimits {
   readonly blockingSeverities: readonly string[];
   /** Which reviews the repository runs: they decide what must be left before a fix may start. */
   readonly stages: StagePolicy;
+  /** Whether the repository names commands (`checks.commands`) that can test a claimed fix. */
+  readonly checksConfigured: boolean;
 }
 
 /** The stores and readers behind the governor. Each is read afresh for every question. */
@@ -87,19 +89,19 @@ async function fixedHeads(
 }
 
 /**
- * Per head the fixer ran at, the findings it reported as handled. The fix
+ * Per head the fixer ran at, what the host judged of its answers. The fix
  * handler keeps one row per head, that of the first round it finished there.
  */
-async function handledByHead(
+async function answersByHead(
   effects: StoreGovernorDeps["effects"],
   threadKey: string,
   heads: readonly string[],
-): Promise<Record<string, FindingFingerprint[]>> {
-  const byHead: Record<string, FindingFingerprint[]> = {};
+): Promise<Record<string, FixAnswers>> {
+  const byHead: Record<string, FixAnswers> = {};
   for (const head of heads) {
     const effect = { threadKey, kind: FIX_CLAIMS_EFFECT, key: head, head };
     const row = await effects.get(threadKey, effect.kind, await liveKeyOf({ effects }, effect));
-    byHead[head] = handledFindings(row?.detail ?? null);
+    byHead[head] = fixAnswers(row?.detail ?? null);
   }
   return byHead;
 }
@@ -188,7 +190,7 @@ export function storeGovernor(
       // Without it the limit per base tip could not be checked, and nobody would notice.
       throw new Error("a question about an update must name the tip of the base branch");
     }
-    const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
+    const { limits, blockingSeverities, stages, checksConfigured } = deps.limitsFor(threadKey);
     const [log, reviews, fixes, externals, updates, clean, unanswered, optIn, work, grants, size] =
       await Promise.all([
         deps.verdicts.history(threadKey),
@@ -214,7 +216,7 @@ export function storeGovernor(
         forPr: resolved.forPr + reviewedUpdates(clean, [reviews, externals]),
       },
     };
-    const claims = await handledByHead(deps.effects, threadKey, Object.keys(fixes));
+    const answers = await answersByHead(deps.effects, threadKey, Object.keys(fixes));
     const fixed = await fixedHeads(deps.effects, question, grants, {
       review: reviews,
       external: externals,
@@ -231,7 +233,7 @@ export function storeGovernor(
       },
       unanswered: roundCount(unanswered, headSha),
       fixedHeads: fixed,
-      history: reviewHistory(log, claims, blockingSeverities),
+      history: reviewHistory(log, answers, blockingSeverities, checksConfigured),
       size,
       work,
       loopStartedAt: new Date(optIn.at),

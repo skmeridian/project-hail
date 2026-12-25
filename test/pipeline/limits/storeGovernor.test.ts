@@ -50,6 +50,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       limits: DEFAULT_LOOP_LIMITS,
       blockingSeverities: ["BLOCKER", "MAJOR"],
       stages: { internal: "required", external: "off" },
+      checksConfigured: true,
     }),
     verdicts,
     steps,
@@ -91,10 +92,10 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       await effects.record(THREAD, "fix-push", pushed, { startHead: headSha, files: 1 });
     }
   };
-  /** What the fix handler records about finding `a` when a round is finished. */
-  const claim = (headSha: string, claimed: string) =>
+  /** What the fix handler records about finding `a` when a round is finished: the host's judgement of the claim. */
+  const answered = (headSha: string, judged: string, claimed: string | null = "fixed") =>
     effects.record(THREAD, "fix-claims", headSha, {
-      claims: [{ fingerprint: { ...print("a") }, claimed, judged: "verified" }],
+      claims: [{ fingerprint: { ...print("a") }, claimed, judged }],
     });
   const may = async (step: LoopStep, headSha: string): Promise<string> => {
     const base = step === "update" ? { baseSha: "base0" } : {};
@@ -105,7 +106,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     clock,
     steps,
     effects,
-    claim,
+    answered,
     cleanUpdate,
     optIns,
     grants,
@@ -247,30 +248,67 @@ describe("storeGovernor", () => {
     assert.equal(await t.may("fix", "h-d"), "park no-progress-findings-not-decreasing");
   });
 
-  for (const claimed of ["fixed", "declined"] as const) {
-    it(`parks when a finding comes back after the fixer reported it as ${claimed}`, async () => {
+  /** Finding `a` at four heads, with a fix round after each of the first three; what the governor says then. */
+  const comesBack = async (
+    s: Awaited<ReturnType<typeof setup>>,
+    judged: string,
+    claimed: string | null = "fixed",
+  ): Promise<string> => {
+    for (const head of ["h1", "h2", "h3"]) {
+      await s.review(head, found("a"));
+      await s.fix(head);
+      await s.answered(head, judged, claimed);
+    }
+    await s.review("h4", found("a"));
+    return s.may("fix", "h4");
+  };
+
+  for (const [judged, claimed] of [
+    ["verified", "fixed"],
+    ["accepted", "declined"],
+    ["refuted", "fixed"],
+    ["rejected", "declined"],
+    ["deferred", "deferred"],
+    ["unanswered", null],
+  ] as const) {
+    it(`parks when a finding comes back after three rounds that left it ${judged}`, async () => {
       const s = await setup();
-      for (const head of ["h1", "h2", "h3"]) {
-        await s.review(head, found("a"));
-        await s.fix(head);
-        await s.claim(head, claimed);
-      }
-      await s.review("h4", found("a"));
-      assert.equal(await s.may("fix", "h4"), "park no-progress-repeated-finding");
+      assert.equal(await comesBack(s, judged, claimed), "park no-progress-repeated-finding");
     });
   }
 
-  it("a deferred finding, or a claim nobody can read, is not a repeated fix", async () => {
+  it("reads what the host judged and never what the agent claimed", async () => {
+    // The host could not test the claims, and the checks exist: a fault that passes, not an attempt.
+    // It stops for another reason: the findings do not go down.
+    const s = await setup();
+    const stalled = "park no-progress-findings-not-decreasing";
+    assert.equal(await comesBack(s, "infra-error"), stalled);
+    const unknown = await setup();
+    assert.equal(await comesBack(unknown, "fixed"), stalled, "a claim is no judgement");
+  });
+
+  it("without configured checks says so, instead of blaming the loop", async () => {
+    const s = await setup({
+      limitsFor: () => ({
+        limits: DEFAULT_LOOP_LIMITS,
+        blockingSeverities: ["BLOCKER", "MAJOR"],
+        stages: { internal: "required", external: "off" },
+        checksConfigured: false,
+      }),
+    });
+    assert.equal(await comesBack(s, "infra-error"), "park checks-not-configured");
+  });
+
+  it("a row nobody can read counts for nothing", async () => {
     const s = await setup();
     for (const head of ["h1", "h2", "h3"]) {
       await s.review(head, found("a"));
       await s.fix(head);
     }
-    await s.claim("h1", "deferred");
-    await s.claim("h3", "fixed");
-    await s.effects.record(THREAD, "fix-claims", "h2", { claims: [null, { claimed: "fixed" }] });
+    await s.answered("h1", "verified");
+    await s.answered("h3", "verified");
+    await s.effects.record(THREAD, "fix-claims", "h2", { claims: [null, { judged: "verified" }] });
     await s.review("h4", found("a"));
-    // It stops for another reason: the findings do not go down.
     assert.equal(await s.may("fix", "h4"), "park no-progress-findings-not-decreasing");
   });
 

@@ -159,6 +159,9 @@ function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt
   return actual <= max ? null : { limit, actual, max, atCeiling: actual > ceiling };
 }
 
+/** Reasons an extension can always answer, however often they came up. */
+const UNCAPPED: readonly string[] = ["oscillation", "claims-untestable"];
+
 /** The highest thresholds configuration can set. A loop stuck by these is stuck whatever was configured or granted. */
 const NO_PROGRESS_CEILING = {
   maxRepeatedFindings: LIMIT_BOUNDS["no_progress.max_repeated_findings"].ceiling,
@@ -320,9 +323,9 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
 
   const progress = detectNoProgress(state.history, config.noProgress);
   if (progress.kind === "no-progress") {
-    // Oscillation has no threshold and so no ceiling; the round limits bound it.
+    // Oscillation has no threshold, and a missing setting can be added: neither has a ceiling. The round limits bound both.
     const worst = detectNoProgress(state.history, { ...config.noProgress, ...NO_PROGRESS_CEILING });
-    const atCeiling = worst.kind === "no-progress" && worst.reason !== "oscillation";
+    const atCeiling = worst.kind === "no-progress" && !UNCAPPED.includes(worst.reason);
     if (atCeiling || (!grants.coversLap() && grants.take("no_progress", 1) === 0)) {
       const halt = { limit: "no_progress", actual: 0, max: 0, atCeiling, progress } as const;
       halts.push({ ...halt, action: actionOf(halt, config.noProgress.action) });
