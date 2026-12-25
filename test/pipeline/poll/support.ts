@@ -1,8 +1,10 @@
-import type { IngestResult, JobStore, NewDelivery, NewJob } from "../../../src/core/types.js";
+import type { IngestAdmission, IngestResult } from "../../../src/core/types.js";
+import type { JobStore, NewDelivery, NewJob } from "../../../src/core/types.js";
 import type { Comment, PullRequest, RepoRef, Review } from "../../../src/forge/types.js";
 import type { ObservedPr, PrActivityRead } from "../../../src/pipeline/poll/index.js";
 import type { RepoCursor, RepoObservation } from "../../../src/pipeline/poll/index.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
+import { inMemoryTransaction } from "../../fakes/memoryTx.js";
 
 export const DEFAULT_FORGE = "main";
 export const widgets: RepoRef = { forgeId: DEFAULT_FORGE, slug: "octo-org/widgets" };
@@ -81,21 +83,28 @@ export class IngestRecorder implements Pick<JobStore, "ingest"> {
   /** Rejects the next `ingest` call. */
   failNext = false;
 
-  ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult> {
-    if (this.failNext) {
-      this.failNext = false;
-      return Promise.reject(new Error("store unavailable"));
-    }
-    const deliveryId = delivery.deliveryId;
-    if (this.deliveries.has(deliveryId)) {
-      return Promise.resolve({ duplicate: true, deliveryId, jobs: [] });
-    }
-    this.deliveries.add(deliveryId);
-    const results = jobs.map((job) => {
-      const created = !this.queued.has(job.dedupeKey);
-      this.queued.set(job.dedupeKey, job);
-      return { jobId: job.dedupeKey, created };
+  ingest(
+    delivery: NewDelivery,
+    jobs: readonly NewJob[],
+    admit?: IngestAdmission,
+  ): Promise<IngestResult> {
+    return inMemoryTransaction(async (tx) => {
+      if (admit !== undefined && !(await admit(tx))) {
+        return { duplicate: true, deliveryId: delivery.deliveryId, jobs: [] };
+      }
+      if (this.failNext) {
+        this.failNext = false;
+        throw new Error("store unavailable");
+      }
+      const deliveryId = delivery.deliveryId;
+      if (this.deliveries.has(deliveryId)) return { duplicate: true, deliveryId, jobs: [] };
+      this.deliveries.add(deliveryId);
+      const results = jobs.map((job) => {
+        const created = !this.queued.has(job.dedupeKey);
+        this.queued.set(job.dedupeKey, job);
+        return { jobId: job.dedupeKey, created };
+      });
+      return { duplicate: false, deliveryId, jobs: results };
     });
-    return Promise.resolve({ duplicate: false, deliveryId, jobs: results });
   }
 }

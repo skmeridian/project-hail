@@ -17,6 +17,7 @@ export const DEFAULT_PERMISSION_MATRIX: PermissionMatrix = {
   retry: "maintainer",
   "approve-merge": "maintainer",
   "override-finding": "maintainer",
+  waive: "maintainer",
   "change-budget": "operator",
   "resume-breaker": "operator",
 };
@@ -28,6 +29,7 @@ const MAINTAINER_FLOOR: readonly Action[] = [
   "unhold",
   "approve-merge",
   "override-finding",
+  "waive",
   "change-budget",
   "resume-breaker",
 ];

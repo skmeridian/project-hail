@@ -254,6 +254,9 @@ function parseComment(envelope: Envelope, body: Wire, comment: Wire): Normalised
       pr: number,
       ...(pull === undefined ? {} : headFields(pull)),
       commentId: String(id),
+      // The comment's update time (its creation time when never edited): the
+      // same field the comments API reports, so a polled copy has the same version.
+      editVersion: optStr(comment, "updated_at") ?? optStr(comment, "created_at"),
       ...who(optWire(comment, "user"), optWire(body, "sender")),
       body: optStr(comment, "body"),
     }),

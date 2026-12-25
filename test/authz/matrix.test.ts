@@ -87,6 +87,7 @@ describe("buildPermissionMatrix", () => {
       { unhold: "contributor" },
       { "approve-merge": "contributor" },
       { "override-finding": "contributor" },
+      { waive: "contributor" },
       { "change-budget": "contributor" },
       { "resume-breaker": "contributor" },
     ];

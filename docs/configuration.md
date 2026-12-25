@@ -466,7 +466,7 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 | `rate_limits.per_pr`       | 30 an hour | Commands per pull request: `max` and `window`.                                                                                                                                                                                       |
 | `denial_notice`            | `once`     | A refused command gets one terse notice per account and pull request (`once`) or none (`silent`).                                                                                                                                    |
 
-`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge` and `override-finding` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
+`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge`, `override-finding` and `waive` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `waive`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
 
 ### `consent`
 
@@ -492,6 +492,7 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                               |
 | `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                           |
 | `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. |
+| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.  |
 
 ### `markers`
 
@@ -529,7 +530,7 @@ Each stage is `required`, `advisory` or `off`:
 - `advisory`: the stage runs and its verdict is posted, but it does not block a merge.
 - `off`: the stage never runs. No model and no reviewer is called.
 
-Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. With both stages `off`, Hail merges on checks and the other gate conditions alone, so the configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`. `hail config check` warns about every stage that is `advisory` or `off`.
+Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. With both stages `off`, Hail merges on checks and the other gate conditions alone, so the configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`. `hail config check` warns about every stage that is `advisory` or `off`, except an external stage that is off only because no reviewer is configured.
 
 | Key                     | Default                                       | Meaning                                                                                                                                                                                       |
 | ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -586,6 +587,34 @@ The merge gate is a fixed, ordered list of conditions: `consent`, `trusted-autho
 | `on_unreadable` | `{}`    | A map from a condition to `refuse` or `wait`: what to do when its input cannot be read. `pass` is not accepted. |
 | `max_attempts`  | `5`     | Evaluations of a waiting gate before it stops with one notice.                                                  |
 | `retry_delay`   | `2m`    | The delay between those evaluations.                                                                            |
+
+### `rules`
+
+The optional rules of the repository: host-computed conditions that need no model call, each off unless named here. [rules.md](rules.md) describes every rule, its parameters and how the rules differ from the built-in gate conditions.
+
+Each key is a rule id. Its value is a mode (`off`, `advisory` or `required`) or a mapping with `mode` and the rule's parameters. An unknown rule id or parameter stops loading.
+
+| Key                               | Parameters                         |
+| --------------------------------- | ---------------------------------- |
+| `conventional-title`              | `types`, `require_scope`, `scopes` |
+| `description-not-empty`           | `min_length`                       |
+| `linked-issue`                    | `require_keyword`                  |
+| `required-labels`                 | `labels`, `match`                  |
+| `branch-naming`                   | `patterns`                         |
+| `human-approvals`                 | `count`                            |
+| `tests-changed-with-source`       | `source`, `tests`                  |
+| `changelog-fragment-required`     | `paths`, `exempt`                  |
+| `forbidden-paths`                 | `paths`                            |
+| `dependency-added-needs-approval` | `manifests`, `approvals`           |
+| `lockfile-only-change`            | `lockfiles`, `manifests`           |
+| `no-new-skip-markers`             | `patterns`, `paths`                |
+| `commit-signoff`                  | `ignore_merges`                    |
+
+```yaml
+rules:
+  conventional-title: required
+  changelog-fragment-required: { mode: advisory, exempt: ["docs/**"] }
+```
 
 ### `checks`
 
