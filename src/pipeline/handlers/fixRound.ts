@@ -5,6 +5,7 @@
  * mode differ there and nowhere else.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { failureLogText } from "../checks/failureText.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import { parseResult } from "../protocol/parse.js";
@@ -12,14 +13,17 @@ import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { runTurn } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
+import { LOG_NOT_AVAILABLE } from "./checkLogs.js";
 import { markDone } from "./effect.js";
 import { FIX_CLAIMS_EFFECT, fixClaimsKey } from "./fixClaims.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import { answerable, finishInCheckout } from "./fixPush.js";
-import type { FixScene, Pushed } from "./fixPush.js";
+import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
+import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
+import type { FailedCheck, FixPromptInput } from "./fixPrompt.js";
 import type { AgentStepDeps } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
-import { refusalStop } from "./shared.js";
+import { governRound, refusalStop } from "./shared.js";
 
 /** The turn of a fix round: whose it is and which round of the pull request it is. */
 export function fixTurn(
@@ -38,6 +42,13 @@ export function fixTurn(
   };
 }
 
+/** The check's output goes to a model: redacted and cut like the log of a code host's check. */
+function shownCheck({ name, output }: FailedCheck, { checkLog, fix }: FixSettings): FailedCheck {
+  const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.maxDataChars));
+  const text = failureLogText(output, { check: name, maxBytes, locate: checkLog.locateSecrets });
+  return { name, output: text ?? LOG_NOT_AVAILABLE };
+}
+
 /** A round that finished, with the ids of the findings nobody answered. */
 export interface FinishedRound extends Pushed {
   readonly unanswered: readonly string[];
@@ -45,28 +56,36 @@ export interface FinishedRound extends Pushed {
 
 /**
  * Runs the fixer in the checkout, asks once more for an answer that cannot be
- * read, and hands the tree to the host (`finishInCheckout`).
+ * read, and hands the tree to the host (`finishInCheckout`). When a configured
+ * check fails on the commits, the fixer gets its output and corrects them in
+ * the same checkout.
  *
  * Invariants:
+ * - A correction is a round like any other: the governor is asked before it,
+ *   about the commit the round started from, and it is counted there.
+ * - A commit whose check failed is neither pushed nor stored, here and in
+ *   shadow mode alike.
  * - The ticket's budget is given back when no checkout can be made.
  * - A run that gave a final answer is spent once in the step ledger, at the
  *   commit the round started from, before anything is judged.
  * - What the host judged is recorded once per round, at that same commit, be
- *   it a head or a stored commit (`fixClaimsKey`).
+ *   it a head or a stored commit (`fixClaimsKey`). A round that ended in a
+ *   failed check has its number and no record: nothing it claimed was judged,
+ *   so its findings are not answered. A correction is recorded under its own
+ *   number.
  * - Work is preserved unless it was pushed, stored or refused, and the
  *   checkout is released on every path.
  */
 export async function runFixRound(
   deps: AgentStepDeps,
   scene: FixScene,
-  start: { readonly prompt: string; readonly nonce: string },
+  input: FixPromptInput,
   turn: TurnInput,
   ticket: Ticket,
   acquire: () => Promise<FixCheckout>,
 ): Promise<OutcomeWithFollowUps | FinishedRound> {
   const { ctx, scope, threadKey, pull, startSha: headSha } = scene;
   const { log } = ctx;
-  const { prompt, nonce } = start;
   const at = { threadKey, head: pull.headSha };
   let checkout: FixCheckout;
   try {
@@ -78,12 +97,19 @@ export async function runFixRound(
   }
 
   const keep = { work: true };
-  let ended: OutcomeWithFollowUps | Pushed;
-  let round = 1;
-  try {
+  const authors: string[] = [];
+  /** The number the step ledger gave the latest round at this commit: the one whose answer is judged below. */
+  let number = 1;
+  /** One round: the agent's turn, a repair of an unreadable answer, and the host's half. */
+  const round = async (
+    prompted: FixPromptInput,
+    turn: TurnInput,
+    ticket?: Ticket,
+  ): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> => {
     await ctx.heartbeat();
+    const { nonce } = prompted;
     const run = {
-      ...{ prompt, nonce },
+      ...{ prompt: renderFixPrompt(prompted).text, nonce },
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
       headSha,
@@ -98,7 +124,7 @@ export async function runFixRound(
       detail: "the run did not reach a final answer",
     };
     let answer = first.result;
-    const authors = [...first.started];
+    authors.push(...first.started);
     let parsed = answer.ok ? parseResult("fix", answer.finalMessage, { nonce }) : unfinished;
     if (!parsed.ok && answer.ok) {
       log.event("fix.repair", { why: parsed.why });
@@ -114,9 +140,39 @@ export async function runFixRound(
     }
     if (first.result.ok) {
       // Before anything is judged: an answer that is refused later has cost its tokens all the same.
-      round = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+      number = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
     }
-    ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
+    const { lineAllowance } = prompted;
+    return finishInCheckout(deps, { ...scene, lineAllowance }, checkout, parsed, keep, authors);
+  };
+
+  let ended: OutcomeWithFollowUps | Pushed;
+  try {
+    let done = await round(input, turn, ticket);
+    for (let more = 1; "failedCheck" in done; more += 1) {
+      const { failedCheck } = done;
+      const next = await governRound(
+        deps,
+        {
+          ...{ threadKey, headSha: pull.headSha, step: "fix" },
+          ...(headSha === pull.headSha ? {} : { unpushedSha: headSha }),
+        },
+        log,
+        `The check "${failedCheck.name}" failed on the fixer's last attempt, which was not pushed.`,
+      );
+      if (next.stopped !== null) {
+        done = next.stopped;
+        break;
+      }
+      done = await round(
+        {
+          ...{ ...input, lineAllowance: next.lineAllowance },
+          failedCheck: shownCheck(failedCheck, scene.fix),
+        },
+        { ...turn, round: turn.round + more, now: ctx.clock.now() },
+      );
+    }
+    ended = done;
   } finally {
     if (keep.work) {
       try {
@@ -150,7 +206,7 @@ export async function runFixRound(
       judged: judgement,
     };
   });
-  const key = fixClaimsKey(headSha, round);
+  const key = fixClaimsKey(headSha, number);
   const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key, head: headSha };
   await markDone(deps.kit, scope, record, { claims });
   return { ...ended, unanswered };
