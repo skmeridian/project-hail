@@ -240,7 +240,7 @@ A map from a reviewer id to one external reviewer: a second opinion outside the 
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
-Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
+Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id. A comment that only mentions an account and names no command is refused, because some services take a bare mention as a request to change code. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
 
 `source` is required and says who must have reported the check, because anyone who can report a check can choose its name. It is a stable id, never a name: `app:<id>`, `app:<id>:workflow:<path>` for a check that a GitHub Actions workflow reports, or `user:<id>` for a status that an account posted. A check with the right name from anyone else is ignored. [reviewers.md](reviewers.md#1-find-the-account-id) shows how to look it up.
 

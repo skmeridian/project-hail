@@ -90,6 +90,7 @@ export interface FixCheckout extends Checkout {
   observeClaim(claim: {
     readonly sha: string;
     readonly test?: string;
+    readonly testName?: string;
   }): Promise<FixClaimObservation>;
 }
 

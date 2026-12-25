@@ -1,3 +1,18 @@
+import type { ClassifiedError } from "./types.js";
+
+/**
+ * The thread has another key since its repository was renamed. The rename took
+ * the job's lease and queued it again under the new key, so the job that gets
+ * this error stops and writes nothing more.
+ */
+export class ThreadRenamedError extends Error implements ClassifiedError {
+  readonly retryClass = "lease-lost" as const;
+  constructor() {
+    super("the thread was renamed while the job ran");
+    this.name = "ThreadRenamedError";
+  }
+}
+
 /** The one database capability needed here; a connection, a transaction and a driver pool all satisfy it. */
 export interface NameDb {
   query(text: string, values: string[]): Promise<{ rows: unknown[] }>;
@@ -38,4 +53,31 @@ export async function currentThread(db: NameDb, threadKey: string): Promise<Curr
     forge: String(row["forge"]),
     repoId: typeof row["repo_id"] === "string" ? row["repo_id"] : null,
   };
+}
+
+/**
+ * Refuses a write under a key its thread no longer has, and holds the key
+ * until the caller's transaction ends: a rename waits for the write, or the
+ * write finds that the rename came first. So nothing is written where nobody
+ * looks, or where the next repository with the name would find it.
+ *
+ * A job claimed under the key after the rename may write: the repository has
+ * its old name back, or another one took it, and that job is about to say so.
+ *
+ * @throws {ThreadRenamedError}
+ */
+export async function holdThreadKey(
+  tx: { query(text: string, params: readonly string[]): Promise<{ rows: readonly unknown[] }> },
+  threadKey: string,
+): Promise<void> {
+  const own = await tx.query(`SELECT 1 FROM thread WHERE thread_key = $1 FOR KEY SHARE`, [
+    threadKey,
+  ]);
+  if (own.rows.length > 0) return;
+  const renamed = await tx.query(
+    `SELECT 1 FROM thread WHERE former_keys @> ARRAY[$1]::text[]
+       AND NOT EXISTS (SELECT 1 FROM job WHERE thread_key = $1 AND state = 'claimed') LIMIT 1`,
+    [threadKey],
+  );
+  if (renamed.rows.length > 0) throw new ThreadRenamedError();
 }
