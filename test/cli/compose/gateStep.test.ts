@@ -43,14 +43,10 @@ function step(config: HailConfig) {
   const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
   const scans = { scans: both, runScans: both };
   const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
+  const registry = { spans: () => [] };
   return composeGateStep({
-    config,
-    forges,
-    db: {} as Db,
-    clock: new FakeClock(),
-    log: new MemoryLogger(),
-    scans,
-    runtimeConfig,
+    ...{ config, forges, db: {} as Db, clock: new FakeClock(), log: new MemoryLogger() },
+    ...{ scans, runtimeConfig, registry },
   });
 }
 

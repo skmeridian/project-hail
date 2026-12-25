@@ -43,8 +43,28 @@ export interface CheckLogInput {
  *   runs in a check can print anything. It belongs in a data block.
  */
 export async function readCheckLogs(input: CheckLogInput): Promise<string> {
+  const outputs = await readCheckOutputs(input);
+  return input.checks
+    .map((check, index) => {
+      const text = outputs[index] ?? null;
+      return text === null
+        ? `${titleOf(check)} ${LOG_NOT_AVAILABLE}`
+        : `${titleOf(check)}\n${text}`;
+    })
+    .join("\n\n");
+}
+
+function titleOf(check: FailingCheck): string {
+  return `Output of check "${check.name}":`;
+}
+
+/**
+ * The output of each failing check, in the order given; null where it is not
+ * available. The invariants of {@link readCheckLogs} hold for each of them.
+ */
+export async function readCheckOutputs(input: CheckLogInput): Promise<readonly (string | null)[]> {
   const { host, repo, checks, log } = input;
-  if (checks.length === 0) return "";
+  if (checks.length === 0) return [];
   const late = new AbortController();
   const signal = AbortSignal.any([input.signal, late.signal]);
   // An adapter may ignore the signal, so the wait itself ends with it.
@@ -62,7 +82,7 @@ export async function readCheckLogs(input: CheckLogInput): Promise<string> {
 
   const share = Math.floor(input.maxBytes / checks.length);
   const runs = new Map<string, string | null>();
-  const parts: string[] = [];
+  const outputs: (string | null)[] = [];
   try {
     for (const check of checks) {
       const id = check.pipelineId;
@@ -82,20 +102,19 @@ export async function readCheckLogs(input: CheckLogInput): Promise<string> {
         runs.set(id, raw);
       }
       const raw = id === undefined ? null : (runs.get(id) ?? null);
-      const title = `Output of check "${check.name}":`;
-      const room = share - Buffer.byteLength(title) - 4;
-      const text =
+      const room = share - Buffer.byteLength(titleOf(check)) - 4;
+      outputs.push(
         raw === null || room <= 0
           ? null
           : failureLogText(raw, {
               check: check.name,
               maxBytes: room,
               locate: input.settings.locateSecrets,
-            });
-      parts.push(text === null ? `${title} ${LOG_NOT_AVAILABLE}` : `${title}\n${text}`);
+            }),
+      );
     }
   } finally {
     timer.cancel();
   }
-  return parts.join("\n\n");
+  return outputs;
 }
