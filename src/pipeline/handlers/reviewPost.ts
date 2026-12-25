@@ -10,7 +10,7 @@ import type { Scope } from "./common.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
-import { isSizeFinding, nextStageKind, stopNotice, stopWith } from "./shared.js";
+import { isSizeFinding, nextStageKind, ownershipLost, stopNotice, stopWith } from "./shared.js";
 import { stepJob } from "./stages.js";
 
 /** The effect kind under which a posted review is recorded: one per thread and head. */
@@ -127,9 +127,9 @@ export function postReview(
  * Publishes a verdict and routes the thread onward.
  *
  * Invariants:
- * - Consent is read again immediately before the post; without it, or when
- *   the repository is no longer this installation's, nothing is posted and
- *   nothing is queued.
+ * - Consent is read again immediately before the post; without it nothing is
+ *   posted and nothing is queued. When the repository is no longer this
+ *   installation's, nothing is posted and the job comes back later (paused).
  * - The review is posted through the effect ledger, at most once per head.
  * - A size finding is never handed to the fixer. When only size findings
  *   block, a human is told once instead.
@@ -147,11 +147,13 @@ export async function publish(
   const { threadKey, settings } = scene;
   const advisory = settings.stages.internal === "advisory";
   const posted = await postReview(deps, scene, { headSha, verdict, advisory, summary, findings });
-  if (posted === "no-consent" || posted === "not-owned") {
+  // The verdict is recorded: the job that comes back only posts it and routes on.
+  if (posted === "not-owned") throw ownershipLost();
+  if (posted === "no-consent") {
     return {
       kind: "ignored",
       reason: posted,
-      summary: `the review was not posted (${posted}); nothing was queued`,
+      summary: "the review was not posted (no-consent); nothing was queued",
     };
   }
   const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
