@@ -60,4 +60,3 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 - `schemaStatus` in the same file compares the database with the shipped migrations without changing anything (`current`, `behind`, `ahead`, `changed`). A process that must not migrate uses it to refuse to start on a schema that is not exactly current.
 - A file with a lower number that appears after higher ones were applied is still applied (once). Do not rely on that for anything but independent tables.
 - **Every table of block `150`, and `agent_run`, has a `shadow` column** saying whether the row was written while the repository was not live. The stores of block `150` read only the rows of the current mode, so a repository that goes live starts with none of what shadow mode recorded.
-- The status queries in `src/observability/snapshotQueries.ts` read parked threads from a table `wait`; the table here is `thread_wait`, so that section is reported as unreadable.
