@@ -92,6 +92,9 @@ export function toAgentRepoSettings(
   };
 }
 
+/** What the fix settings read at run time. */
+export type FixReads = Pick<FixSettings, "failingChecks">;
+
 /**
  * The fix settings of a repository, or null when it wants no fixer.
  *
@@ -107,6 +110,7 @@ export function toFixSettings(
   config: HailConfig,
   repo: RepoConfig,
   fixerTemplate: string,
+  reads: FixReads,
 ): FixSettings | null {
   const role = repo.roles.fix;
   if (!repo.fix.enabled || role === undefined) return null;
@@ -122,6 +126,7 @@ export function toFixSettings(
     scanPush: (diff) => decidePush(scanDiff(diff, secrets)),
     // The configuration has no key for either. Nothing runs a claimed test yet, so no claim is verified.
     claimPolicy: { requireTest: false, requireFailFirst: false },
+    failingChecks: reads.failingChecks,
     mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
   };
 }

@@ -910,6 +910,7 @@
             "test/pipeline/handlers/review.test.ts",
             "test/pipeline/handlers/distinctReviewer.test.ts",
             "test/cli/compose/agentStep.dbtest.ts",
+            "test/cli/compose/requiredChecks.test.ts",
             "test/e2e/workerReview.dbtest.ts"
           ],
           "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. `hail worker --capabilities agent` composes it. **No review runs yet:** the handler asks the loop governor first, and the worker still composes the one that refuses, until a change can be measured. One end-to-end test runs a review through the worker with a governor put in its place, and one shows what the command does today: a labelled pull request ends in one failure notice. No model has ever produced a review for it. `review.distinct_from_fixer` is enforced here, but the fixer that records who wrote a head is not composed yet.",

@@ -142,10 +142,11 @@ describe("settings and instructions", () => {
   it("maps the fix role, and gives a repository that wants no fixer no settings", () => {
     const config = parseConfig(minimal());
     const repo = widgets(minimal());
-    const settings = toFixSettings(config, repo, "template");
+    const reads = { failingChecks: () => Promise.resolve([]) };
+    const settings = toFixSettings(config, repo, "template", reads);
     assert.equal(settings?.fix.assignment.profile, "workspace-write");
     const off = { ...repo, fix: { ...repo.fix, enabled: false } };
-    assert.equal(toFixSettings(config, off, "template"), null);
+    assert.equal(toFixSettings(config, off, "template", reads), null);
 
     const thread = (id: string | null) =>
       settings.mayResolveThread({

@@ -17,7 +17,7 @@ const pull = new FakeCodeHost().addPr({ slug: "octo-org/widgets" });
 const HEAD = pull.headSha;
 const run = (over: Partial<CheckRun> = {}): CheckRun => ({
   ...{ name: "unit", status: "completed", conclusion: "failure", headSha: HEAD, sourceId: CI },
-  ...{ pipelineId: "77", url: "https://ci.example.test/77" },
+  url: "https://ci.example.test/77",
   ...over,
 });
 const hostWith = (atCommit: () => Promise<CheckRun[]>) =>
@@ -30,11 +30,9 @@ const failing = (...runs: CheckRun[]) =>
   );
 
 describe("the required checks that fail at a head", () => {
-  it("are those of the gate's verdict, with what names their log", async () => {
+  it("are those of the gate's verdict, with their links", async () => {
     const found = await failing(run(), run({ name: "optional" }));
-    assert.deepEqual(found, [
-      { name: "unit", pipelineId: "77", url: "https://ci.example.test/77" },
-    ]);
+    assert.deepEqual(found, [{ name: "unit", url: "https://ci.example.test/77" }]);
     const verdict = requiredChecksOf(repo, HEAD, { ok: true, value: [run()] });
     assert.equal(verdict.verdict, "red");
   });
