@@ -375,7 +375,8 @@ export async function verifyGitHubReads(
 
 /** Renders the report as a Markdown table. */
 export function formatVerifyTable(rows: readonly VerifyRow[]): string {
-  const cell = (text: string): string => text.replace(/\|/gu, "\\|").replace(/\r?\n/gu, " ");
+  const cell = (text: string): string =>
+    text.replace(/[\\|]/gu, (char) => `\\${char}`).replace(/\r?\n/gu, " ");
   return [
     "| Capability | Call | Result | Detail |",
     "| --- | --- | --- | --- |",

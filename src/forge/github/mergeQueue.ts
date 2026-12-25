@@ -8,6 +8,7 @@ import { withoutUndefined } from "./json.js";
 import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullVariables } from "./pulls.js";
+import { ownValue } from "../../util/ownValue.js";
 
 const WHAT = "GitHub response";
 
@@ -138,7 +139,7 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<Me
           pr,
           // Not the entry's own `headCommit`: that is the batch commit the queue built and tests.
           headSha: head,
-          state: STATES[reqString(raw, "state", WHAT)] ?? "unknown",
+          state: ownValue(STATES, reqString(raw, "state", WHAT)) ?? "unknown",
           enqueuedAt: optString(raw, "enqueuedAt", WHAT),
           id: optString(raw, "id", WHAT),
           enqueuedBy: graphqlActor(raw["enqueuer"]) ?? undefined,

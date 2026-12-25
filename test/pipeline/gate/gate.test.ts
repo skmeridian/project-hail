@@ -301,6 +301,17 @@ describe("universalGate", () => {
     });
   }
 
+  it("says whether a required check is late or none is required at all", () => {
+    const textFor = (reason: string): string => {
+      const checks = { head: HEAD, verdict: "missing", reason, hostRules: NO_HOST_RULES } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ checks }));
+      const decision = decideStop(result);
+      return decision.kind === "merge" ? "" : decision.blocker.message;
+    };
+    assert.match(textFor("checks-missing"), /has not reported/u);
+    assert.match(textFor("no-checks-configured"), /^No check is required.*checks\.required/u);
+  });
+
   it("passes with an external approval at the head and with resolved threads", () => {
     assert.equal(
       gate({
@@ -620,6 +631,18 @@ describe("evaluation order", () => {
     );
     const ids = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
     assert.equal(new Set(ids).size, ids.length);
+  });
+
+  it("names where a secret was found, when the scan says it", () => {
+    const messageWith = (found?: readonly string[]) => {
+      const secrets = { head: HEAD, outcome: "blocked", ...(found && { found }) } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ secrets }));
+      assert.ok(result.kind === "blocked");
+      return result.blockers.map((blocker) => blocker.message);
+    };
+    const line = "- src/a.ts:3 [github-token] GitHub token";
+    assert.deepEqual(messageWith([line]), [`The secret scan stops this pull request:\n${line}`]);
+    assert.deepEqual(messageWith(), ["The secret scan found a credential in the pull request."]);
   });
 
   it("writes blocker messages without untrusted text", () => {
