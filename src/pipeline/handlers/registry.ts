@@ -3,6 +3,7 @@ import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/type
 
 import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
+import { measureHandler } from "./externalLimit.js";
 import { externalReviewHandler } from "./externalReview.js";
 import { createFixHandler } from "./fix.js";
 import { gateHandler } from "./gate.js";
@@ -64,6 +65,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
 
   "run.internal-review": createReviewHandler,
 
+  "run.measure": measureHandler,
   "run.external-review": (deps) => externalReviewHandler(gateDepsOf(deps)),
   // The gate decides; its pass is carried out by the merge executor under the same kind.
   "run.merge": (deps) => {

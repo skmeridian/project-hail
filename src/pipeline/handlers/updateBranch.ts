@@ -116,7 +116,11 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
       if (merged.kind === "up-to-date") return await idle(update, settings, "contains-base");
       const conflict = merged.kind === "conflict";
       const question = { threadKey, headSha, step: "update", baseSha: merged.baseSha } as const;
-      const governed = await governRound(deps, { ...question, conflict }, ctx.log);
+      const governed = await governRound(
+        deps,
+        { ...question, conflict, ...(conflict ? { planning: true } : {}) },
+        ctx.log,
+      );
       if (governed.stopped !== null) return governed.stopped;
       if (conflict) {
         ctx.log.event("update.conflict", { head: headSha, base: merged.baseSha });

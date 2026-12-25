@@ -6,20 +6,22 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice } from "../notices.js";
+import { buildNotice, tagHint } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
-import type { LoopQuestion } from "./deps.js";
+import type { HandlerDeps, LoopQuestion } from "./deps.js";
+import { holdsInForce } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { firstStage, stageAfter } from "./stages.js";
-import type { StageKind } from "./stages.js";
+import type { FirstStep } from "./stages.js";
 
 export { INTERNAL_SOURCE };
 
@@ -41,7 +43,7 @@ export function isSizeFinding(finding: { readonly category?: string }): boolean 
  * behind it. A stage that is `off` is never routed to, and the gate is
  * always there.
  */
-export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): StageKind {
+export function nextStageKind(after: "fix" | "internal", stages: ReviewStagePolicy): FirstStep {
   if (after === "fix") return firstStage(stages);
   return stageAfter("run.internal-review", stages) ?? "run.merge";
 }
@@ -99,6 +101,54 @@ export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps 
     reason: "no-consent",
     summary: `consent is absent (${decision.reason}); nothing was done`,
   };
+}
+
+/**
+ * The stop for a pull request on hold, or null when no hold is in force. Reads
+ * the hold store now and the description from `pull`, which must be fresh; ask at the start of a round and again before its push.
+ *
+ * Invariants: a hold store that cannot be read throws, so the job comes back
+ * and nothing runs or is pushed on a guess. The notice has the kind and reason
+ * of the gate's own, so one hold is told once per head, whichever step met it.
+ */
+export async function heldStop(
+  kit: Pick<HandlerDeps, "holds">,
+  scope: Scope,
+  at: { readonly threadKey: string; readonly head: string },
+  log: Pick<Logger, "event">,
+  when: "start" | "push",
+  pull: Pick<PullRequest, "body">,
+): Promise<OutcomeWithFollowUps | null> {
+  const { byCommand, inBody } = await holdsInForce(kit, scope, at.threadKey, pull);
+  if (byCommand.length + inBody.length === 0) return null;
+  log.event("fix.held", { when, head: at.head });
+  const what =
+    when === "start"
+      ? "A hold is in force, so the fixer did not run."
+      : "A hold was placed while the fixer ran, so its work was kept aside and not pushed.";
+  const ways = [
+    ...(byCommand.length > 0
+      ? [`Lift the hold with ${tagHint(scope.settings.tags.unhold)}, and Hail goes on.`]
+      : []),
+    ...(inBody.length > 0
+      ? [
+          `Remove the \`${scope.settings.holdMarker}\` marker from the description, then ask with ${tagHint(scope.settings.tags.fix)}.`,
+        ]
+      : []),
+  ];
+  const notice = buildNotice({
+    kind: "gate-blocked",
+    ...at,
+    reason: "hold",
+    what: "This pull request is on hold.",
+    // The notice job carries this sentence and no actions, so the way out is said here.
+    why: [what, ...ways].join(" "),
+    actions: ways,
+  });
+  return stopWith(
+    notice,
+    `the pull request is on hold; nothing was ${when === "start" ? "run" : "pushed"}`,
+  );
 }
 
 /**

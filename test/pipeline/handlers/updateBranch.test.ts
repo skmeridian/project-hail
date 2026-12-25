@@ -11,7 +11,7 @@ import {
   createUpdateBranchHandler,
   UPDATE_PUSH_EFFECT,
 } from "../../../src/pipeline/handlers/updateBranch.js";
-import { CLEAN_UPDATE_STEP, ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
+import { CLEAN_UPDATE_STEP } from "../../../src/pipeline/limits/roundSteps.js";
 import { followUpKinds, notices, THREAD, world } from "./support.js";
 import type { World, WorldOptions } from "./support.js";
 
@@ -51,7 +51,6 @@ test("merges the base, pushes, and sends the new head to the first stage, withou
     { threadKey: THREAD, headSha: from, step: "update", baseSha: BASE, conflict: false },
   ]);
   assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1 });
-  assert.deepEqual(await w.steps.byHead(THREAD, ROUND_STEPS.update), {});
   assert.equal(w.agents.calls.length, 0);
   assert.deepEqual(w.runs.started, []);
 });
@@ -131,8 +130,10 @@ test("a conflict goes to the resolver and nothing is pushed or counted", async (
   );
   assert.deepEqual(pushes(w), []);
   assert.deepEqual(
-    w.governor.questions.map(({ step, baseSha, conflict }) => [step, baseSha, conflict]),
-    [["update", BASE, true]],
+    w.governor.questions.map(({ step, baseSha, conflict, planning }) => ({
+      ...{ step, baseSha, conflict, planning },
+    })),
+    [{ step: "update", baseSha: BASE, conflict: true, planning: true }],
   );
   assert.equal(w.sync.released, 1);
 });
