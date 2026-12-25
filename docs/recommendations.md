@@ -174,7 +174,7 @@ Keep the list of `maintainers` short, use account ids, and keep the opt-in per p
 
 ## Starting configurations
 
-Complete files that pass `hail config check --strict`. Names, ids and models are placeholders. The figures are starting points, not measured optimums.
+Complete files. For a first trial take `single-developer.yaml`: a worker starts with it. The others leave one choice to you, which `hail config check` names: `workspace.accept_detection_only`, explained in each file. Names, ids and models are placeholders. The figures are starting points, not measured optimums.
 
 | File                                                         | For                              | What differs, and why                                                                                                                                                   |
 | ------------------------------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

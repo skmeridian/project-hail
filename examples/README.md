@@ -32,7 +32,7 @@ Other examples:
 
 Every setting is described in [`docs/configuration.md`](../docs/configuration.md).
 
-**Only `try-shadow-mode.yaml` is a tried set-up;** it was run with a simulated GitHub and simulated agents. The others are starting points that no worker has run with. Most of them lack `routing.instance_id`, `workspace` and `mode: shadow`, without which a worker does not start. Hail is pre-alpha. The test suite checks that each configuration file is valid and that `hail config check` prints no warning for it (a file that is meant to show a warning says "demonstrates a warning" in its row above), that each reviewer definition parses and that each policy plugin loads.
+**These are starting points, not tested setups.** Hail is pre-alpha and `hail worker` runs in shadow mode only, so every repository here has `mode: shadow`. A worker starts with `try-shadow-mode.yaml` and `single-developer.yaml`, the files for a trial. The others leave one choice to you: `workspace.accept_detection_only`, explained in each file. The test suite checks that each configuration file is valid, that nothing else in it keeps `hail worker` from starting and that `hail config check` prints no warning for it (a file that is meant to show a warning says "demonstrates a warning" in its row above), that each reviewer definition parses and that each policy plugin loads. Nobody has run a loop with one of them yet.
 
 All values are invented placeholders: organisation and repository names, logins, hosts, agent adapter ids and every model id. Hail has no built-in model name; replace the placeholders with your own. No file here contains a secret, and none ever should: a secret is declared under `secrets` as the place it lives and referenced as `${secret:NAME}`.
 

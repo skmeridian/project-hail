@@ -1,0 +1,3 @@
+Fixed: Token usage of `claude-code` and of the Grok example now counts cached input. Only the uncached part was recorded, a handful of tokens for a run that read thousands, so token budgets hardly noticed these agents. **Behaviour change:** the same work now uses more of a configured budget. A `usage` field of an adapter file may add paths up with `a + b`.
+
+Changed: An unknown model is named as the reason in the failure detail of `claude-code`, `codex` and the Grok example. The Grok example was tried in live sessions and its write profile corrected; fixing with it stays fragile. `docs/runners.md` records what was observed, and that `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME` must be set for the worker when an agent uses a subscription.

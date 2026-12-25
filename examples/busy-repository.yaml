@@ -3,9 +3,9 @@
 # Merge conflicts and merging set the pace here, so this file is built against
 # both. It assumes you already ran the repository in shadow mode, and that the
 # merge queue is turned on at the code host. All values are invented
-# placeholders, and the figures are starting points. Hail is pre-alpha and no
-# worker has run with this file. For a first trial take
-# docs/try-shadow-mode.md. The reasons are in docs/recommendations.md.
+# placeholders, and the figures are starting points. Hail is pre-alpha: this
+# file validates, but the loop is not runnable yet. The reasons are in
+# docs/recommendations.md.
 
 version: 1
 
@@ -53,6 +53,19 @@ jobs:
   # Per worker. More agents do not help while conflicts set the pace.
   concurrency: 4
 
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
 defaults:
   trust:
     maintainers:
@@ -96,4 +109,4 @@ defaults:
       - { name: test, run: [pnpm, test] }
 
 repos:
-  octo-org/widgets: {}
+  octo-org/widgets: { mode: shadow }

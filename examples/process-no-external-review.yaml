@@ -2,9 +2,9 @@
 #
 # No external reviewer is asked, waited for or needed for a merge.
 #
-# All values are invented placeholders. Hail is pre-alpha and no worker has
-# run with this file. For a first trial take docs/try-shadow-mode.md. Every
-# combination of stages is described in docs/stages.md.
+# All values are invented placeholders. Hail is pre-alpha: this file validates,
+# but the loop is not runnable yet. Every combination of stages is described in
+# docs/stages.md.
 
 version: 1
 
@@ -38,6 +38,19 @@ budgets:
     - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
     - { scope: global, window: per_day, unit: agent_runs, limit: 60 }
 
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
 defaults:
   trust:
     maintainers:
@@ -67,4 +80,4 @@ defaults:
       - { name: test, run: [pnpm, test] }
 
 repos:
-  octo-org/widgets: {}
+  octo-org/widgets: { mode: shadow }
