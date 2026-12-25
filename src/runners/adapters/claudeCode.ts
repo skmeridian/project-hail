@@ -258,6 +258,15 @@ export const claudeCode: AdapterSpecInput = {
           "not logged in",
           "please run /login",
           "(?:your )?oauth token (?:has )?expired",
+          // From the CLI's error reference. Only these endings: a network fault says "failed to authenticate" too.
+          "failed to authenticate: oauth (?:token revoked|session expired)",
+          "failed to authenticate: this login reached its time limit",
+          "failed to authenticate: your claude\\.ai login expired",
+          "failed to authenticate\\. api error: 401\\b",
+          "login (?:expired|reached its time limit) ·",
+          "oauth token revoked ·",
+          "401 (?:oauth access token has expired|invalid authentication credentials)",
+          "your account does not have access to claude\\.",
         ),
         afterStatus("authentication_error"),
       ),
@@ -278,6 +287,8 @@ export const claudeCode: AdapterSpecInput = {
       pattern: anyOf(
         atLineStart(
           "(?:the )?(?:service|server|model|api) is (?:overloaded|at capacity|temporarily unavailable)",
+          // Two runs on one sign-in: the other one is renewing it, so a retry is all it takes.
+          "(?:could not refresh your login because|failed to refresh oauth token:) another claude code process",
         ),
         afterStatus("overloaded_error|rate_limit_error"),
       ),

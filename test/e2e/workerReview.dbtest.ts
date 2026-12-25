@@ -28,6 +28,7 @@ const SLUG = "octo-org/widgets";
 const BRANCH = "feature/widget";
 const SOURCE = "const widget = 1;\nconst size = 2;\n";
 const CREDENTIAL = "invented-bot-credential-value";
+const READER = "invented-read-only-value";
 const PAGE = { hasNextPage: false, endCursor: null };
 
 /** A comment as GraphQL returns it. */
@@ -65,6 +66,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   /** Comments on the pull request, as GraphQL nodes. A test adds one to play the reviewer. */
   const comments: CommentNode[] = [];
   let pull: Record<string, unknown>;
+  /** What git must send; undefined while the repository is public. */
+  let gitPassword: string | undefined;
 
   before(async () => {
     root = await makeTempRoot();
@@ -102,6 +105,9 @@ describe("hail worker with an agent, in shadow mode", () => {
     const diff = `diff --git a/src/widget.ts b/src/widget.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/widget.ts\n${patch}\n`;
     github = await startFakeGitHub({
       gitDir: origin.url,
+      get gitPassword() {
+        return gitPassword;
+      },
       rest: (requested, accept) =>
         ({
           [`/repos/${SLUG}`]: { id: 11, full_name: SLUG, default_branch: "main" },
@@ -202,6 +208,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     );
     await writeFile(record, "");
     github.seen.splice(0);
+    github.gitPasswords.splice(0);
   });
   after(async () => {
     await github.close();
@@ -215,6 +222,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       env: {
         ...process.env,
         HAIL_BOT_CREDENTIAL: CREDENTIAL,
+        HAIL_READ_CREDENTIAL: READER,
         HAIL_DATABASE_URL: testDatabaseUrl(),
       },
       files: nodeConfigFiles,
@@ -254,7 +262,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       [],
     );
     assert.deepEqual(github.unknown, []);
-    assert.ok(!text.includes(CREDENTIAL));
+    for (const secret of [CREDENTIAL, READER]) assert.ok(!text.includes(secret));
   };
 
   it("refuses to start when an agent cannot be run, naming the agent", async () => {
@@ -352,6 +360,45 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text + later);
   });
 
+  describe("a private repository", () => {
+    const review = async (): Promise<string> => {
+      gitPassword = READER;
+      try {
+        assert.equal((await hail("poll", "--once")).code, 0);
+        return (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
+      } finally {
+        gitPassword = undefined;
+      }
+    };
+
+    it("is cloned with the read-only token", async () => {
+      const good = await readFile(configFile, "utf8");
+      const one = '"token":"${secret:bot}"';
+      const both = `${one},"read_token":"\${env:HAIL_READ_CREDENTIAL}"`;
+      assert.ok(good.includes(one));
+      try {
+        await writeFile(
+          configFile,
+          good.replace(one, () => both),
+        );
+        const text = await review();
+        assert.deepEqual([...new Set(github.gitPasswords)], [READER]);
+        assert.equal((await agentRuns())[0]?.["file"], SOURCE, text);
+        assertNothingWritten(text);
+      } finally {
+        await writeFile(configFile, good);
+      }
+    });
+
+    it("is not cloned with a token that could push, and the log says why", async () => {
+      const text = await review();
+      assert.match(text, /"event":"credential\.withheld"/u);
+      assert.deepEqual([...new Set(github.gitPasswords)], [undefined]);
+      assert.deepEqual(await agentRuns(), []);
+      assertNothingWritten(text);
+    });
+  });
+
   it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {
     const good = await readFile(configFile, "utf8");
     const drain = () => hail("worker", "--mode", "drain", "--capabilities", "agent");
@@ -422,6 +469,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       // Not JSON: an answer other than 401 would mean that it was parsed.
       assert.deepEqual(await send("not json", "another-invented-value"), [401, "rejected"]);
       assert.deepEqual(await send("not json", secret), [400, "rejected"]);
+      const foreign = opened.replaceAll(SLUG, "octo-org/unlisted");
+      assert.notEqual(foreign, opened);
+      assert.deepEqual(await send(foreign, secret, "delivery-2"), [200, "ignored"]);
+      const deliveries = await scratch.db.query("SELECT 1 FROM delivery");
+      assert.equal(deliveries.rowCount, 0, "an event of a repository not configured leaves no row");
       assert.deepEqual(await jobs(), []);
       assert.deepEqual(await send(opened, secret), [202, "accepted"]);
       assert.deepEqual(await send(opened, secret), [200, "duplicate"]);

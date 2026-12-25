@@ -37,6 +37,8 @@ export function forgeIdOf(path: string): string | undefined {
  *   job that `deliveryOf` and `jobOf` derive, recorded in one store call,
  *   unless the comment or review version it reports was already taken in
  *   (by an earlier delivery or by polling); that is answered as a duplicate.
+ * - An event of a repository that is not served leaves one log line and no
+ *   row, so whoever may sign events cannot fill the queue with foreign ones.
  * - It keeps no state between calls and touches no file, so any number of
  *   copies can run anywhere, including inside a serverless function.
  * - It never throws and never puts an error message, a stack trace or request
@@ -89,6 +91,13 @@ export function createWebhookHandler(deps: WebhookDeps): HandleWebhook {
 
     let result: IngestResult;
     try {
+      if (!(await deps.serves(event.repo))) {
+        log.event("repo.unconfigured.warn", {
+          repo: event.repo.slug,
+          delivery: event.deliveryId,
+        });
+        return jsonResponse(200, { status: "ignored" });
+      }
       result = await ingestOnce(
         { jobs: deps.store, processed: deps.processedEvents, now: () => deps.clock.now() },
         deliveryOf(event),

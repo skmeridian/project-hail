@@ -701,10 +701,10 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default | Meaning                                                                                                                                            |
-| --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`     | Approvals by humans required on the current commit. **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
-| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                         |
+| Key                   | Default | Meaning                                                                                                                                                                                                               |
+| --------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `human_approvals`     | `0`     | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
+| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
 
 ### `gate`
 
@@ -855,7 +855,7 @@ Each entry of `risky_changes`:
 | `id`       | none    | Required and unique. Appears in findings and notices.                                                        |
 | `paths`    | none    | Globs. The rule matches a change to any matching file.                                                       |
 | `detect`   | none    | A built-in detector: `lockfile-without-manifest` or `dependency-added`. Exactly one of `paths` and `detect`. |
-| `action`   | none    | Required. `require-approval` (a human must approve) or `finding` (raise a finding).                          |
+| `action`   | none    | Required. `require-approval` (a person who may `approve-merge` must approve) or `finding` (raise a finding). |
 | `severity` | `MAJOR` | The severity of the finding.                                                                                 |
 
 ### `merge`
