@@ -29,7 +29,7 @@
   ],
   "summary": [
     "**Hail is pre-alpha. Nothing on this page is usable as a product yet.**",
-    "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review and run the fixer is a placeholder that ends a job as unhandled, and the worker composes no loop governor, without which no review or fix may start, so no pull request has ever been reviewed, fixed or merged by Hail.",
+    "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review, run the fixer, ask for an external review, evaluate the merge gate and carry out the merge is a placeholder that ends a job as unhandled, and the worker composes no loop governor, without which no review or fix may start, so no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
     "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
@@ -930,7 +930,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/pipeline/handlers/externalReview.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host. Registered, but no composition code supplies its reviewer chain, no reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` composes no reviewer: a repository with a configured chain ends in a failure notice. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
           "covers": ["job:run.external-review"]
         },
         {
@@ -941,9 +941,11 @@
           "evidence": [
             "test/pipeline/handlers/gate.test.ts",
             "test/pipeline/handlers/merge.test.ts",
-            "test/pipeline/handlers/mergeRecheck.test.ts"
+            "test/pipeline/handlers/mergeRecheck.test.ts",
+            "test/cli/compose/gateStep.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. Registered, but no composition code supplies the gate and its facts, and no merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
+          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it with a stand-in loop governor. **It passes no pull request yet:** no secret or vulnerability scan is composed, so it waits for both and then ends in one notice. The merge step would refuse as well, because the global stop for merges has no source. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub's branch protection requires are not read; only the configured ones count. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
           "covers": ["job:run.merge"]
         },
         {
@@ -955,7 +957,7 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "Placeholder: fails as unhandled. The loop governor refuses the step (`conflict-resolution-unbounded`) until repeated resolutions have a limit. The handler must spend `update-run`.",
           "covers": ["job:run.resolve-conflict"]
         },
         {
@@ -967,7 +969,7 @@
             "src/pipeline/handlers/registry.ts",
             "test/pipeline/handlers/registry.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "Placeholder: fails as unhandled. It is the one that must record `update-clean`, so `limits.update` cannot apply.",
           "covers": ["job:run.update-branch"]
         },
         {
@@ -1111,9 +1113,11 @@
             "test/workspace/changeFacts.test.ts",
             "test/pipeline/limits/progress.test.ts",
             "test/pipeline/limits/governor.test.ts",
-            "test/pipeline/limits/storeGovernor.test.ts"
+            "test/pipeline/limits/storeGovernor.test.ts",
+            "test/cli/compose/governor.dbtest.ts",
+            "test/core/workLog.dbtest.ts"
           ],
-          "limits": "Tested on invented figures and in-memory stores. `storeGovernor` builds the governor's state from the stores, but the worker still runs with `unavailableGovernor`, which starts no round. `measurePullRequest` was tested with real `git` against a local repository and a fake code host; no pull request on a real code host has been measured or stopped. Nothing feeds the two fixer limits (`fix.max_changed_lines_per_round`, `fix.max_growth`), so they cannot trip. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
+          "limits": "Tested on invented figures and in-memory stores, and as composed (`composeLoopGovernor`) over Postgres and real `git` with a fake code host. The worker still runs with `unavailableGovernor`, which starts no round. `measurePullRequest` was tested with real `git` against a local repository and a fake code host; no pull request on a real code host has been measured or stopped. Nothing feeds the two fixer limits (`fix.max_changed_lines_per_round`, `fix.max_growth`), so they cannot trip. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
         }
       ]
     },
@@ -1502,7 +1506,7 @@
             "test/cli/worker.test.ts",
             "test/cli/compose/root.test.ts"
           ],
-          "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; only the router, command, notice, internal-review and fix handlers are real, and no loop governor is composed, so an event that would start a review ends as a failed job with a notice. Tested against Postgres 17 with an in-memory network; never run against github.com.",
+          "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; only the router, command, notice, internal-review, fix, external-review and gate handlers are real, and no loop governor is composed, so an event that would start a review ends as a failed job with a notice. Tested against Postgres 17 with an in-memory network; never run against github.com.",
           "covers": ["command:worker"]
         },
         {
