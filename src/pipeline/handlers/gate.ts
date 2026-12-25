@@ -1,18 +1,18 @@
 import { RateLimitedError, TransientError } from "../../core/types.js";
-import type { Handler, HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
+import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
+import { limitNoticeKind } from "../limits/verdict.js";
 import { buildNotice, gateBlockedNotice, roundBrakeNotice } from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
 import { ignore, isOutcome } from "./common.js";
-import type { LoopState } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { postOnce } from "./post.js";
-import { stepJob } from "./stages.js";
+import { loopStepOf, stepJob } from "./stages.js";
 import { openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
@@ -39,12 +39,6 @@ export function executeJob(threadKey: string, head: string): NewJob {
 export function isExecuteJob(payload: Readonly<Record<string, unknown>>): boolean {
   return payload["execute"] === true;
 }
-
-const LOOP_STEP: Readonly<Partial<Record<JobKind, LoopState["step"]>>> = {
-  "run.internal-review": "internal-review",
-  "run.fixer": "fix",
-  "run.external-review": "external-review",
-};
 
 /** What wakes a wait, by what it waits for. A trusted command and a push always do. */
 function triggersFor(reason: string): WaitTrigger[] {
@@ -272,7 +266,7 @@ async function act(
     }
     case "route": {
       const to = decision.routeTo;
-      const step = LOOP_STEP[to];
+      const step = loopStepOf(to);
       const off =
         (to === "run.internal-review" && on.stages.internal === "off") ||
         (to === "run.external-review" && on.stages.external === "off");
@@ -290,15 +284,16 @@ async function act(
           }),
         );
       }
-      if (step !== undefined) {
-        const cycle = (await deps.threads.get(threadKey))?.cycle ?? 0;
-        const loop = await deps.loopGovernor({ threadKey, head, step, cycle });
+      if (step !== null) {
+        const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
         if (loop.action === "park" && loop.until > deps.clock.now()) {
           await park(loop.reason, loop.until);
           return done(`parked by the loop governor: ${loop.reason}`);
         }
         if (loop.action !== "continue") {
-          return refuse(roundBrakeNotice(on, loop.reason, loop.detail));
+          return refuse(
+            roundBrakeNotice(on, loop.reason, loop.detail, limitNoticeKind(loop.action)),
+          );
         }
       }
       const next = stepJob(to, threadKey, head);

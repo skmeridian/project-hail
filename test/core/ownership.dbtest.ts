@@ -14,9 +14,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import pg from "pg";
 
+import { connectDb } from "../../src/core/db.js";
+import type { Db } from "../../src/core/db.js";
+import { fencedTransaction, OwnershipLostError } from "../../src/core/ownershipFence.js";
 import { mayActOn, readOwnership } from "../../src/core/ownership.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
-import type { RepoOwnershipStore } from "../../src/core/types.js";
+import type { OwnershipFence, RepoOwnershipStore } from "../../src/core/types.js";
 import type { Queryable } from "../../src/core/usageStore.js";
 import { repoOwnershipContract } from "./repoOwnership.contract.js";
 
@@ -24,6 +27,8 @@ const schema = `hail_ownership_test_${randomBytes(6).toString("hex")}`;
 const REPO = "https://forge.example#id:101";
 
 let pool: pg.Pool | undefined;
+/** The database as Hail's stores see it: real transactions, one connection each. */
+let hail: Db | undefined;
 
 /** A store over the shared pool: each statement may run on a different connection, as two hosts would. */
 function db(): Queryable {
@@ -52,13 +57,20 @@ before(async () => {
     await admin.end();
   }
   pool = new pg.Pool({ connectionString, max: 8, options: `-c search_path=${schema}` });
-  const migration = await readFile(join("migrations", "113_repo_ownership.sql"), "utf8");
-  await db().query(migration);
-  // Applying it twice must be harmless.
-  await db().query(migration);
+  hail = connectDb({ connectionString, schema, maxConnections: 16 });
+  for (const file of ["113_repo_ownership.sql", "114_repo_ownership_epoch.sql"]) {
+    const migration = await readFile(join("migrations", file), "utf8");
+    await db().query(migration);
+    // Applying it twice must be harmless.
+    await db().query(migration);
+  }
+  await db().query(
+    "CREATE TABLE fenced_write (writer text NOT NULL, epoch bigint NOT NULL, seen bigint)",
+  );
 });
 
 after(async () => {
+  await hail?.close();
   if (pool === undefined) return;
   await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
   await pool.end();
@@ -129,5 +141,123 @@ describe("postgres ownership store: two instances racing", () => {
       query: () => Promise.reject(new Error("connection refused")),
     });
     assert.deepEqual(await readOwnership(broken, REPO), { readable: false });
+  });
+});
+
+describe("ownership fence: Hail's own writes", () => {
+  const LONG = 60_000;
+
+  async function fresh(): Promise<{ store: RepoOwnershipStore; hail: Db }> {
+    assert.ok(hail, "hail is connected in before()");
+    await db().query("TRUNCATE fenced_write");
+    return { store: await empty(), hail };
+  }
+
+  async function take(store: RepoOwnershipStore, id: string, ttl: number): Promise<OwnershipFence> {
+    const claim = await store.claim(REPO, id, ttl);
+    assert.ok(claim.held, `${id} takes the lease`);
+    return claim.ownership;
+  }
+
+  /** One of Hail's own writes: it stores the epoch it ran under and the epoch in force. */
+  function write(on: Db, fence: OwnershipFence, before: () => Promise<unknown>): Promise<void> {
+    return fencedTransaction(on, fence, async (tx) => {
+      await before();
+      await tx.query(
+        `INSERT INTO fenced_write (writer, epoch, seen)
+         VALUES ($1, $2::bigint, (SELECT epoch FROM repo_ownership WHERE repo_id = $3))`,
+        [fence.instanceId, fence.epoch, fence.repoId],
+      );
+    });
+  }
+  const now = (): Promise<void> => Promise.resolve();
+  const written = async (): Promise<unknown[]> =>
+    (await db().query("SELECT writer FROM fenced_write")).rows.map((row) => row["writer"]);
+
+  it("commits the holder's write and refuses a stale holder's after a takeover", async () => {
+    const { store, hail: on } = await fresh();
+    const old = await take(store, "hail-a", 1_000);
+    await write(on, old, now);
+    await sleep(1_100);
+    await assert.rejects(write(on, old, now), OwnershipLostError, "expired, not yet taken over");
+    const next = await take(store, "hail-b", LONG);
+    await assert.rejects(write(on, old, now), OwnershipLostError);
+    await write(on, next, now);
+    assert.deepEqual(await written(), ["hail-a", "hail-b"]);
+  });
+
+  it("refuses an earlier epoch of the same instance, a made-up epoch and an unknown repository", async () => {
+    const { store, hail: on } = await fresh();
+    const old = await take(store, "hail-a", LONG);
+    await store.release(REPO, "hail-a");
+    await assert.rejects(write(on, old, now), OwnershipLostError, "released");
+    const again = await take(store, "hail-a", LONG);
+    await assert.rejects(write(on, old, now), OwnershipLostError, "an older epoch");
+    for (const epoch of [null, undefined, 0, Number.NaN, again.epoch + 1]) {
+      const vague = { ...again, epoch } as OwnershipFence;
+      await assert.rejects(write(on, vague, now), OwnershipLostError, String(epoch));
+    }
+    const elsewhere = { ...again, repoId: "https://forge.example#id:999" };
+    await assert.rejects(write(on, elsewhere, now), OwnershipLostError);
+    assert.deepEqual(await written(), []);
+    await assert.rejects(db().query("UPDATE repo_ownership SET epoch = NULL"), /not-null/u);
+  });
+
+  it("makes a takeover wait for a write that is already past the fence", async () => {
+    const { store, hail: on } = await fresh();
+    const old = await take(store, "hail-a", 1_000);
+    const order: string[] = [];
+    let entered = (): void => undefined;
+    const inside = new Promise<void>((resolve) => (entered = resolve));
+    const slow = write(on, old, async () => {
+      entered();
+      await sleep(1_600);
+      order.push("write");
+    });
+    await inside;
+    await sleep(1_100);
+    // The lease has expired, but the transaction holding the fence is still open.
+    const next = await store.claim(REPO, "hail-b", LONG);
+    order.push("takeover");
+    await slow;
+    assert.ok(next.held && next.ownership.epoch === old.epoch + 1);
+    assert.deepEqual(order, ["write", "takeover"]);
+    await assert.rejects(write(on, old, now), OwnershipLostError);
+  });
+
+  it("never commits a stale holder's write while two instances race over the repository", async () => {
+    const { store, hail: on } = await fresh();
+    for (let round = 0; round < 5; round += 1) {
+      const old = await take(store, `hail-old-${String(round)}`, 300);
+      let taken = false;
+      let refused = 0;
+      const writer = async (): Promise<void> => {
+        // Keeps writing under its old epoch well past the takeover, as a stalled worker would.
+        for (let after = 0; after < 3; after += taken ? 1 : 0) {
+          await write(on, old, () => sleep(2)).catch((error: unknown) => {
+            assert.ok(error instanceof OwnershipLostError);
+            refused += 1;
+          });
+        }
+      };
+      const challenger = async (): Promise<OwnershipFence> => {
+        for (;;) {
+          const claim = await store.claim(REPO, `hail-new-${String(round)}`, LONG);
+          if (claim.held) {
+            taken = true;
+            return claim.ownership;
+          }
+          await sleep(5);
+        }
+      };
+      const [next] = await Promise.all([challenger(), writer(), writer(), writer(), writer()]);
+      assert.equal(next.epoch, old.epoch + 1);
+      assert.ok(refused >= 12, "every write after the takeover was refused");
+      await store.release(REPO, next.instanceId);
+    }
+    const all = await db().query("SELECT count(*)::int AS n FROM fenced_write");
+    assert.ok(Number(all.rows[0]?.["n"]) > 0, "the holder's writes went through");
+    const stale = await db().query("SELECT * FROM fenced_write WHERE epoch IS DISTINCT FROM seen");
+    assert.deepEqual(stale.rows, [], "each write committed under the epoch in force");
   });
 });

@@ -1,9 +1,11 @@
-import { HostError } from "../types.js";
-import type { RepoRef, Sha } from "../types.js";
-import { repoPath } from "./api.js";
+import { HostError, isHostError } from "../types.js";
+import type { PrRef, RepoRef, Sha } from "../types.js";
+import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { optInt, optString, reqArray, reqInt, reqString } from "./json.js";
-import { mapCheckRun, mapCommitStatus } from "./map.js";
+import { at, optInt, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
+import { ACTOR_FIELDS, mapCheckRun, mapCommitStatus, mapRollupContext } from "./map.js";
+import type { WorkflowOrigin } from "./map.js";
+import { pullNode, pullVariables } from "./pulls.js";
 import type { GitHubCheckRun } from "./types.js";
 
 const WHAT = "GitHub response";
@@ -11,36 +13,97 @@ const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /** The check read operations. */
 export interface GitHubChecks {
-  atCommit(repo: RepoRef, sha: Sha): Promise<GitHubCheckRun[]>;
+  /**
+   * The checks at a commit. `baseSha` is the commit a workflow file is
+   * compared with (a pull request's base); without it the default branch's
+   * head is used.
+   */
+  atCommit(
+    repo: RepoRef,
+    sha: Sha,
+    options?: { readonly baseSha?: Sha },
+  ): Promise<GitHubCheckRun[]>;
+  /**
+   * The checks at a pull request's current head, each marked with whether
+   * branch protection requires it for this pull request, plus the head they
+   * belong to. A caller that decided on another head must discard the answer.
+   * A check produced by a workflow also says whether that workflow file is
+   * identical at the base commit (`workflowMatchesBase`).
+   */
+  atPullRequestHead(pr: PrRef): Promise<{ headSha: Sha; checks: GitHubCheckRun[] }>;
 }
 
-/**
- * Keeps the newest check run per (App id, name). A re-run creates a new check
- * run with the same name; only the newest counts. Two Apps reporting the same
- * name stay two results, so a check cannot be satisfied by another App using
- * its name. The App is identified by its id, never by its display name.
- */
-export function latestCheckRuns(raw: readonly unknown[]): unknown[] {
-  const newest = new Map<string, { item: unknown; started: number; id: number }>();
-  for (const item of raw) {
-    const key = `${String(optInt(item, "app.id", WHAT) ?? "")}\u0000${reqString(item, "name", WHAT)}`;
-    const started = Date.parse(optString(item, "started_at", WHAT) ?? "");
-    const candidate = {
-      item,
-      started: Number.isNaN(started) ? 0 : started,
-      id: reqInt(item, "id", WHAT),
-    };
-    const current = newest.get(key);
-    if (
-      current === undefined ||
-      candidate.started > current.started ||
-      (candidate.started === current.started && candidate.id > current.id)
-    ) {
-      newest.set(key, candidate);
+const ROLLUP_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid baseRefOid
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              contexts(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    databaseId name status conclusion startedAt completedAt permalink
+                    isRequired(pullRequestNumber: $number)
+                    checkSuite { databaseId app { databaseId slug } workflowRun { runAttempt file { path } } }
+                  }
+                  ... on StatusContext {
+                    context state createdAt targetUrl
+                    isRequired(pullRequestNumber: $number)
+                    creator { ${ACTOR_FIELDS} }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
+  }
+}`;
+
+/**
+ * Keeps the newest check run per (App id, workflow, name). A re-run creates
+ * a new check run with the same name; only the newest counts. Two Apps, or
+ * two workflows, reporting the same name stay separate results, so a check
+ * cannot be satisfied by another producer using its name.
+ *
+ * "Newest" is the highest check-run id, which GitHub assigns in creation
+ * order. Start times are not used: a re-run that is still queued has none,
+ * and must not lose to the older completed run it replaces.
+ */
+export function latestCheckRuns(
+  raw: readonly unknown[],
+  workflowOf: (item: unknown) => WorkflowOrigin | undefined = () => undefined,
+): unknown[] {
+  const newest = new Map<string, { item: unknown; id: number }>();
+  for (const item of raw) {
+    const key = JSON.stringify([
+      optInt(item, "app.id", WHAT) ?? null,
+      workflowOf(item)?.path ?? null,
+      reqString(item, "name", WHAT),
+    ]);
+    const id = reqInt(item, "id", WHAT);
+    const current = newest.get(key);
+    if (current === undefined || id > current.id) newest.set(key, { item, id });
   }
   return [...newest.values()].map((entry) => entry.item);
 }
+
+const BLOBS_QUERY = `query($owner: String!, $name: String!, $head: String!, $base: String!) {
+  repository(owner: $owner, name: $name) {
+    head: object(expression: $head) { __typename oid }
+    base: object(expression: $base) { __typename oid }
+  }
+}`;
+
+const DEFAULT_HEAD_QUERY = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { defaultBranchRef { target { oid } } }
+}`;
 
 /**
  * Builds the check reads.
@@ -53,8 +116,117 @@ export function latestCheckRuns(raw: readonly unknown[]): unknown[] {
  * and is for the caller's policy to judge; it is not success.
  */
 export function createChecks(api: GitHubApi): GitHubChecks {
+  /**
+   * The workflow run behind each check suite at a commit. Without permission
+   * to read workflow runs the map is empty, and an Actions check then has no
+   * `sourceId`: it is reported, but cannot satisfy a bound requirement.
+   */
+  async function workflowsAt(repo: RepoRef, commit: Sha): Promise<Map<number, WorkflowOrigin>> {
+    const found = new Map<number, { origin: WorkflowOrigin; attempt: number }>();
+    let runs: unknown[];
+    try {
+      runs = await api.paginate(
+        {
+          method: "GET",
+          path: `${repoPath(repo)}/actions/runs`,
+          repo,
+          query: { head_sha: commit },
+        },
+        (page) => reqArray(page, "workflow_runs", WHAT),
+      );
+    } catch (err) {
+      if (isHostError(err, "forbidden") || isHostError(err, "not_found")) return new Map();
+      throw err;
+    }
+    for (const run of runs) {
+      const suite = optInt(run, "check_suite_id", WHAT);
+      if (suite === undefined) continue;
+      const attempt = optInt(run, "run_attempt", WHAT) ?? 0;
+      const path = optString(run, "path", WHAT);
+      if ((found.get(suite)?.attempt ?? -1) >= attempt) continue;
+      found.set(suite, {
+        attempt,
+        origin: {
+          // A path may carry an `@ref` suffix for a workflow from another repository.
+          ...(path === undefined ? {} : { path }),
+          ...(attempt > 0 ? { runAttempt: attempt } : {}),
+        },
+      });
+    }
+    return new Map([...found].map(([suite, entry]) => [suite, entry.origin]));
+  }
+
+  /**
+   * True when the file at `path` is byte-for-byte the same at both commits
+   * (same blob id). False when it is missing on either side or differs.
+   */
+  async function sameFile(repo: RepoRef, head: Sha, base: Sha, path: string): Promise<boolean> {
+    const data = await api.graphql(
+      BLOBS_QUERY,
+      { ...ownerAndName(repo), head: `${head}:${path}`, base: `${base}:${path}` },
+      { repo },
+    );
+    const oid = (side: string): string | undefined =>
+      at(data, `repository.${side}.__typename`) === "Blob"
+        ? optString(data, `repository.${side}.oid`, WHAT)
+        : undefined;
+    const atHead = oid("head");
+    return atHead !== undefined && atHead === oid("base");
+  }
+
+  /**
+   * Marks each workflow check with whether its workflow file at `head` is
+   * identical to the one at the base commit, and withholds the `sourceId` of
+   * one that is not. A pull request run uses the pull request's copy of the
+   * workflow, so a workflow that the pull request added or edited proves
+   * nothing: its result must not satisfy a requirement bound to a source.
+   * Without a base the default branch's head is used, which can only be
+   * stricter. A workflow from another repository never matches.
+   */
+  async function bindToBase(
+    repo: RepoRef,
+    head: Sha,
+    base: Sha | undefined,
+    checks: readonly GitHubCheckRun[],
+  ): Promise<GitHubCheckRun[]> {
+    if (!checks.some((check) => check.workflowPath !== undefined)) return [...checks];
+    let against = base;
+    if (against === undefined) {
+      const data = await api.graphql(DEFAULT_HEAD_QUERY, ownerAndName(repo), { repo });
+      against = optSha(data, "repository.defaultBranchRef.target.oid", WHAT);
+    }
+    const matches = new Map<string, boolean>();
+    const out: GitHubCheckRun[] = [];
+    for (const check of checks) {
+      const path = check.workflowPath;
+      if (path === undefined) {
+        out.push(check);
+        continue;
+      }
+      let same = matches.get(path);
+      if (same === undefined) {
+        same =
+          against !== undefined &&
+          !path.includes("@") &&
+          (await sameFile(repo, head, against, path));
+        matches.set(path, same);
+      }
+      const { sourceId, ...rest } = check;
+      out.push({
+        ...rest,
+        ...(same && sourceId !== undefined ? { sourceId } : {}),
+        workflowMatchesBase: same,
+      });
+    }
+    return out;
+  }
+
   return {
-    async atCommit(repo: RepoRef, sha: Sha): Promise<GitHubCheckRun[]> {
+    async atCommit(
+      repo: RepoRef,
+      sha: Sha,
+      options: { readonly baseSha?: Sha } = {},
+    ): Promise<GitHubCheckRun[]> {
       const commit = sha.toLowerCase();
       if (!FULL_SHA.test(commit)) {
         throw new HostError("validation", "checks are read at a full commit id");
@@ -80,10 +252,81 @@ export function createChecks(api: GitHubApi): GitHubChecks {
         seen.add(key);
         return true;
       });
+      const workflows = await workflowsAt(repo, commit);
+      const workflowOf = (run: unknown): WorkflowOrigin | undefined =>
+        workflows.get(optInt(run, "check_suite.id", WHAT) ?? -1);
+      const baseSha = options.baseSha?.toLowerCase();
+      if (baseSha !== undefined && !FULL_SHA.test(baseSha)) {
+        throw new HostError("validation", "the base is a full commit id");
+      }
       return [
-        ...latestCheckRuns(runs).map(mapCheckRun),
+        ...(await bindToBase(
+          repo,
+          commit,
+          baseSha,
+          latestCheckRuns(runs, workflowOf).map((run) => mapCheckRun(run, workflowOf(run))),
+        )),
         ...current.map((status) => mapCommitStatus(status, commit)),
       ];
+    },
+
+    async atPullRequestHead(pr: PrRef): Promise<{ headSha: Sha; checks: GitHubCheckRun[] }> {
+      let headSha: string | undefined;
+      let baseSha: string | undefined;
+      const nodes = await api.graphqlAll(
+        ROLLUP_QUERY,
+        pullVariables(pr),
+        (data) => {
+          const pull = pullNode(data);
+          const head = reqSha(pull, "headRefOid", WHAT);
+          const [last] = reqArray(pull, "commits.nodes", WHAT);
+          // The last commit and the head are read in one query; if they differ,
+          // or the head moved between pages, the answer is for no single commit.
+          if (optString(last, "commit.oid", WHAT)?.toLowerCase() !== head) {
+            throw new HostError("transient", "the head moved while its checks were read");
+          }
+          if (headSha !== undefined && headSha !== head) {
+            throw new HostError("transient", "the head moved while its checks were read");
+          }
+          headSha = head;
+          baseSha = reqSha(pull, "baseRefOid", WHAT);
+          // No rollup at all means nothing has reported for this commit.
+          return (
+            at(last, "commit.statusCheckRollup.contexts") ?? {
+              nodes: [],
+              pageInfo: { hasNextPage: false },
+            }
+          );
+        },
+        { repo: pr.repo },
+      );
+      if (headSha === undefined || baseSha === undefined) {
+        throw new HostError("transient", "the head could not be read");
+      }
+      const head = headSha;
+      const base = baseSha;
+      const newest = new Map<string, { check: GitHubCheckRun; order: number }>();
+      for (const node of nodes) {
+        const check = mapRollupContext(node, head);
+        const key = JSON.stringify([
+          check.origin,
+          check.sourceId ?? check.source ?? null,
+          check.workflowPath ?? null,
+          check.name,
+        ]);
+        // Check runs order by id (a queued re-run has no start time yet);
+        // statuses have no id and order by creation time.
+        const order = optInt(node, "databaseId", WHAT) ?? (Date.parse(check.createdAt ?? "") || 0);
+        const current = newest.get(key);
+        if (current === undefined || order >= current.order) newest.set(key, { check, order });
+      }
+      const checks = await bindToBase(
+        pr.repo,
+        head,
+        base,
+        [...newest.values()].map((entry) => entry.check),
+      );
+      return { headSha: head, checks };
     },
   };
 }

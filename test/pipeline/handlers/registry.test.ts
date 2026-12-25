@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { JOB_KINDS } from "../../../src/core/types.js";
 import type { JobKind } from "../../../src/core/types.js";
 import { effect, markDone } from "../../../src/pipeline/handlers/effect.js";
+import type { OwnershipGrant } from "../../../src/pipeline/handlers/deps.js";
 import { HANDLER_FACTORIES, UNHANDLED_REASON } from "../../../src/pipeline/handlers/registry.js";
 import { notImplemented, registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import { firstStage, stageAfter, stepJob } from "../../../src/pipeline/handlers/stages.js";
@@ -237,6 +238,16 @@ describe("effect and scope helpers", () => {
     assert.equal(await taken.post(), "not-owned");
     assert.deepEqual(taken.harness.host.writes(), []);
     assert.deepEqual(taken.harness.effects.all(), [], "the key is free for the new owner");
+    // A seam that knows no epoch grants nothing: two missing epochs are not "the same epoch".
+    for (const epoch of [null, undefined, 0, Number.NaN]) {
+      const grant = { allowed: true, epoch } as unknown as OwnershipGrant;
+      const vague = setup({ overrides: { mayAct: () => Promise.resolve(grant) } });
+      const scope = { ...vague.scope, epoch: epoch as unknown as number };
+      const key = { threadKey: vague.threadKey, kind: "test.post", key: "k1" };
+      const send = () => Promise.reject(new Error("must not run"));
+      const result = await effect(vague.harness.deps, { lease }, scope, key, send);
+      assert.deepEqual(result, { status: "not-owned" });
+    }
     const reaped = setup();
     reaped.harness.effects.leaseLost = true;
     await assert.rejects(reaped.post(), { name: "LeaseLostError" });
