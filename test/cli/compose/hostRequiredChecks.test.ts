@@ -65,6 +65,7 @@ function gate(
     clock: new FakeClock(),
     log,
     scans: { scans: unasked, runScans: unasked },
+    registry: { spans: () => [] },
     runtimeConfig: { get: unasked },
   });
   const read = (...runs: CheckRun[]): Promise<ChecksInput> =>

@@ -22,10 +22,12 @@ import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
+import type { SecretValueRegistry } from "../../secrets/registry.js";
+import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { requiredChecksOf } from "./requiredChecks.js";
+import { failingQueueChecks, requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -48,6 +50,8 @@ export interface GateStepInput {
   readonly scans: Pick<GateFactSources, "scans" | "runScans">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
+  /** Finds known credentials in the output of a check before a notice quotes it. */
+  readonly registry: Pick<SecretValueRegistry, "spans">;
 }
 
 /**
@@ -207,6 +211,9 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
+    queueChecks: (repo, commit, baseBranch) =>
+      failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+    checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),
     killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
 

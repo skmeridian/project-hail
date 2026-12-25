@@ -239,18 +239,27 @@ export async function isDone(
 type ModeTarget = { readonly host: CodeHost; readonly repo: RepoRef };
 
 /**
- * The ledger row that stands for `key` in the repository's current mode, in
- * any state, or null: the shadow row counts only while in shadow mode, and
- * the live row is found wherever {@link liveKeyOf} put it.
+ * The ledger row that stands for `key` in the given mode, in any state, or
+ * null: the shadow row counts only while in shadow mode, and the live row is
+ * found wherever {@link liveKeyOf} put it.
  */
+export async function rowInMode(
+  effects: Pick<HandlerDeps["effects"], "get">,
+  key: EffectKey,
+  shadow: boolean,
+): Promise<EffectRecord | null> {
+  const row = await effects.get(key.threadKey, key.kind, key.key);
+  if (!isShadowRow(row) || shadow) return row;
+  return effects.get(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
+}
+
+/** {@link rowInMode} for the repository's current mode. */
 export async function standingRow(
   deps: HandlerDeps,
   target: ModeTarget,
   key: EffectKey,
 ): Promise<EffectRecord | null> {
-  const row = await deps.effects.get(key.threadKey, key.kind, key.key);
-  if (!isShadowRow(row) || writeModeOf(target.host, target.repo) === "shadow") return row;
-  return deps.effects.get(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
+  return rowInMode(deps.effects, key, writeModeOf(target.host, target.repo) === "shadow");
 }
 
 /**

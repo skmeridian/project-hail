@@ -188,6 +188,25 @@ describe("every mix of stages ends in the merge step, a wait or one notice", () 
   }
 });
 
+describe("in shadow mode every pull request that stops has a row that says why", () => {
+  const events: readonly Event[] = ["reviews ask for changes", "a required check fails"];
+  for (const mix of MIXES.filter(({ merge }) => merge === "direct")) {
+    it(label(mix), async () => {
+      for (const event of events) {
+        const h = setUp(mix, (own) => (own.mode = "shadow"));
+        const end = await play(h, mix, event);
+        endsOnce(end, mix);
+        assert.deepEqual(end.writes, []);
+        const rows = [...h.shadowDecisions.rows.values()];
+        if (end.notices === 0) continue;
+        assert.equal(rows.length, 1, `${event}: ${end.reasons.join(", ")}`);
+        assert.ok(["would-not-merge", "undecided"].includes(rows[0]?.outcome ?? ""));
+        assert.ok(end.reasons.includes(rows[0]?.notice?.reason ?? "none"));
+      }
+    });
+  }
+});
+
 describe("with both reviews off every other protection holds", () => {
   const mix: Mix = { internal: "off", external: "off", fixer: true, merge: "manual" };
   const RED = "a required check fails";

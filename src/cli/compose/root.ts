@@ -240,6 +240,7 @@ export async function composeWorker(
       optIns: state.optIns,
       limitGrants: state.limitGrants,
       commandConsent: state.commandConsent,
+      shadowDecisions: state.shadowDecisions,
     },
     ownership,
     identities,
@@ -248,7 +249,9 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? loopGovernor,
     agentStep,
-    mergeStep: composeGateStep({ config, forges, db, clock, log, scans, runtimeConfig }),
+    mergeStep: composeGateStep({
+      ...{ config, forges, db, clock, log, scans, runtimeConfig, registry: secrets },
+    }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);

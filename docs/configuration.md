@@ -242,7 +242,7 @@ A map from a reviewer id to one external reviewer: a second opinion outside the 
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
-Patterns are regular expressions. Without `approve_pattern` a reviewer can raise findings but never approve; `hail config check` warns when a required review could then never pass. `commit_pattern` is the reviewer's own wording around the commit it reviewed, with exactly one capture group: without it, an approval in a comment does not count and every finding stands ([reviewers.md](reviewers.md#2-describe-the-reviewer)). In `summon_comment`, `{head}` (or `{head_sha}`) is replaced by the commit id. A comment that only mentions an account and names no command is refused, because some services take a bare mention as a request to change code. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
+Patterns are regular expressions. Without `approve_pattern` a reviewer can raise findings but never approve; `hail config check` warns when a required review could then never pass. `commit_pattern` is the reviewer's own wording around the commit it reviewed, from the start of a line (`^`), with exactly one capture group; quoted lines and code blocks do not count. Without it, an approval in a comment does not count and every finding stands ([reviewers.md](reviewers.md#2-describe-the-reviewer)). In `summon_comment`, `{head}` (or `{head_sha}`) is replaced by the commit id. A comment that only mentions an account and names no command is refused, because some services take a bare mention as a request to change code. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
 
 `source` is required and says who must have reported the check, because anyone who can report a check can choose its name. It is a stable id, never a name: `app:<id>`, `app:<id>:workflow:<path>` for a check that a GitHub Actions workflow reports, or `user:<id>` for a status that an account posted. A check with the right name from anyone else is ignored. [reviewers.md](reviewers.md#1-find-the-account-id) shows how to look it up.
 
@@ -511,16 +511,16 @@ How a human opts one pull request in. Whatever the mode, consent is read fresh b
 
 Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ.
 
-| Key                | Default                | Meaning                                                                                                           |
-| ------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                             |
-| `review`           | `bot:review`           | Asks for a review.                                                                                                |
-| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                                     |
-| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                                 |
-| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                             |
-| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md).         |
-| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit.                   |
-| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id. **No effect yet.** |
+| Key                | Default                | Meaning                                                                                                                                                                                 |
+| ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                                                                                                   |
+| `review`           | `bot:review`           | Asks for a review.                                                                                                                                                                      |
+| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                                                                                                           |
+| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                                                                                                       |
+| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                                                                                                   |
+| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md).                                                                               |
+| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. A commit may follow it; see [authorization.md](authorization.md#when-a-command-counts). |
+| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id. **No effect yet.**                                                                       |
 
 **Holding a pull request.** Start a line of the description with the `hold` tag. Whatever follows on that line is the reason. All of these hold it:
 
