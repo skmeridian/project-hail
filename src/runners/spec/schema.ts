@@ -100,6 +100,13 @@ const outputSchema = z.strictObject({
   final_signal: z.strictObject({ stream: z.enum(["stdout", "stderr"]), pattern }).optional(),
 });
 
+const optionSchema = z.strictObject({
+  /** Whether the option is on when the runner's configuration does not say. */
+  default: z.boolean(),
+  /** Arguments spliced in where the argument list says `{option:<name>}`, when the option is on. */
+  args: z.array(z.string()).min(1),
+});
+
 const failureClass = z.enum(["usage-exhausted", "capacity", "auth", "outdated", "failed"]);
 
 const failureRuleSchema = z
@@ -159,6 +166,14 @@ export const adapterSpecSchema = z
      * `["{profile}"]` and `["{auth}"]` splice in the profile's and the auth mode's arguments.
      */
     args: z.array(z.array(z.string()).min(1)),
+    /**
+     * Named switches an installation can turn on or off per runner, each a
+     * group of arguments spliced in at `["{option:<name>}"]`. For a flag
+     * that only some versions of the CLI accept, or that an operator may
+     * need to drop: the default is stated here and the choice is visible in
+     * configuration, instead of a copy of the whole spec.
+     */
+    options: z.record(z.string().regex(/^[a-z][a-z0-9_]*$/u), optionSchema).default({}),
     profiles: z.strictObject({
       "read-only": profileSchema.optional(),
       "workspace-write": profileSchema.optional(),
@@ -194,6 +209,7 @@ export const adapterSpecSchema = z
       fail("`output.final.from: file` needs `output.final.file`");
     }
     const nested = [
+      ...Object.values(spec.options).flatMap((option) => option.args),
       ...Object.values(spec.profiles).flatMap((profile) => profile?.args ?? []),
       ...(spec.auth.subscription?.args ?? []),
       ...(spec.auth["api-key"]?.args ?? []),
@@ -217,10 +233,23 @@ export const adapterSpecSchema = z
         if ((use.name === "profile" || use.name === "auth") && template !== `{${use.name}}`) {
           fail(`{${use.name}} must be a whole argument`);
         }
+        if (use.name === "option") {
+          const optionName = use.argument ?? "";
+          if (template !== `{option:${optionName}}`) fail("{option:…} must be a whole argument");
+          if (!Object.hasOwn(spec.options, optionName)) {
+            fail(`{option:${optionName}} names an option that is not declared under \`options\``);
+          }
+        }
       }
     }
     for (const template of nested) {
       if (/\{(?:profile|auth)\}/u.test(template)) fail("{profile} and {auth} cannot nest");
+      if (/\{option:/u.test(template)) fail("{option:…} cannot nest");
+    }
+    for (const group of spec.args) {
+      if (group.length > 1 && group.some((template) => /\{option:/u.test(template))) {
+        fail("{option:…} must be a group of its own");
+      }
     }
     const fixed = [
       ...Object.values(spec.profiles).flatMap((profile) => Object.values(profile?.env ?? {})),

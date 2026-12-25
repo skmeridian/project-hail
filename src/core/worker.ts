@@ -1,0 +1,303 @@
+import { claimableKinds } from "./handlers.js";
+import { DEFAULT_HEARTBEAT_MS, runJob } from "./jobRunner.js";
+import type { FailureNoticeOf, JobRunnerDeps } from "./jobRunner.js";
+import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
+import { errorText } from "./retry.js";
+import type { RetryPolicy } from "./retry.js";
+import type {
+  Clock,
+  HandlerRegistry,
+  JobErrorHook,
+  JobKind,
+  JobNeed,
+  JobStore,
+  JsonValue,
+  Logger,
+  ReapResult,
+  RuntimeConfigStore,
+  WorkerMode,
+} from "./types.js";
+import { startClaimLoop } from "./workerLoop.js";
+import type { ClaimHold, ClaimLoopEnd, WorkerCaps } from "./workerLoop.js";
+
+/** Idle wait between claim attempts unless configured otherwise. */
+export const DEFAULT_POLL_MS = 2000;
+
+/**
+ * A claimed job whose heartbeat is older than this is considered abandoned.
+ * Several missed heartbeats, so one slow write does not cost a job its lease.
+ */
+export const DEFAULT_STALE_SECONDS = 120;
+
+/** Concurrency used when neither the options nor the runtime configuration say otherwise. */
+export const DEFAULT_WORKER_CAPS: WorkerCaps = { total: 4, long: 2 };
+
+/** Runtime-configuration key: jobs one worker runs at once (a non-negative integer; 0 pauses claiming). */
+export const RUNTIME_KEY_MAX_JOBS = "worker.max_jobs";
+
+/** Runtime-configuration key: long (agent) jobs one worker runs at once. */
+export const RUNTIME_KEY_MAX_LONG_JOBS = "worker.max_long_jobs";
+
+function capFrom(value: JsonValue | null, fallback: number | null): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
+/**
+ * Reads the worker caps from the runtime configuration, falling back to
+ * `defaults` for a key that is unset or not a non-negative integer. It reads
+ * through on every call and caches nothing, so an operator's change reaches
+ * every worker on every host within one poll.
+ */
+export async function readWorkerCaps(
+  config: Pick<RuntimeConfigStore, "get">,
+  defaults: WorkerCaps = DEFAULT_WORKER_CAPS,
+): Promise<WorkerCaps> {
+  const [total, long] = await Promise.all([
+    config.get(RUNTIME_KEY_MAX_JOBS),
+    config.get(RUNTIME_KEY_MAX_LONG_JOBS),
+  ]);
+  return { total: capFrom(total, defaults.total), long: capFrom(long, defaults.long) };
+}
+
+/**
+ * Builds a worker id, `<host>:<pid>:<generation>`. The generation makes the
+ * id unique per process start, so a restarted process with a recycled pid can
+ * never be mistaken for the holder of an old lease.
+ */
+export function makeWorkerId(host: string, pid: number, generation: string): string {
+  return `${workerIdPrefix(host)}${String(pid)}:${generation}`;
+}
+
+/** The prefix shared by every worker id of one host; scopes dead-holder reaping to that host. */
+export function workerIdPrefix(host: string): string {
+  return `${host}:`;
+}
+
+/** Dependencies of {@link startWorker}. Every IO boundary is passed in. */
+export interface WorkerDeps {
+  /** Must declare `transactionalFollowUps`; {@link startWorker} refuses any other store. */
+  readonly store: JobStore;
+  readonly registry: HandlerRegistry;
+  readonly clock: Clock;
+  readonly log: Logger;
+  /** Builds the notice job stored with a failure; see `JobRunnerDeps.failureNotice`. */
+  readonly failureNotice?: FailureNoticeOf;
+  /** Called once per durably failed job, for metrics and logs; the notice is a job, not this hook. */
+  readonly onJobError?: JobErrorHook;
+  /** When given, the caps are re-read from it before every claim. */
+  readonly runtimeConfig?: Pick<RuntimeConfigStore, "get">;
+  /** Overload protection; see `createMemoryGate`. */
+  readonly holdClaims?: (inFlight: number) => ClaimHold;
+  /** Kinds to leave queued right now, decided outside core (for example while every runner is paused). */
+  readonly excludeKinds?: () => readonly JobKind[] | Promise<readonly JobKind[]>;
+  /** Threads to serve first, read before every claim. */
+  readonly priorityThreads?: () => readonly string[];
+  /** Polled before every claim; true stops claiming. See `ClaimLoopDeps.drainRequested`. */
+  readonly drainRequested?: () => boolean | Promise<boolean>;
+  /** Counts retries per `(thread, head, step)`; see `RetryBudgetStore`. */
+  readonly retryBudget?: RetryBudgetStore;
+  /** Reads a thread's head from the host's snapshot, for the retry scope. */
+  readonly headReader?: HeadReader;
+  /** May end a job before its handler runs; see `JobRunnerDeps.preflight`. */
+  readonly preflight?: JobRunnerDeps["preflight"];
+  /** Worker ids alive on this host, for start-up reaping of jobs held by dead processes. */
+  readonly liveWorkerIds?: () => Promise<readonly string[]>;
+  /**
+   * Every worker id this host has issued, as recorded for its worker
+   * generations. With `liveWorkerIds`: jobs held by one of these ids that is
+   * no longer alive are reaped at start. The match is exact, so one host
+   * never reaps another host's work.
+   */
+  readonly hostWorkerIds?: () => Promise<readonly string[]>;
+  /** See `JobRunnerDeps.replanJob`. */
+  readonly replanJob?: JobRunnerDeps["replanJob"];
+}
+
+/** Settings of one worker process. */
+export interface WorkerOptions {
+  /** Unique per process start; see {@link makeWorkerId}. */
+  readonly workerId: string;
+  readonly mode: WorkerMode;
+  /** What this host offers. Only kinds whose needs are covered are claimed. */
+  readonly capabilities: ReadonlySet<JobNeed>;
+  readonly pollMs?: number;
+  readonly heartbeatMs?: number;
+  /** Fallback caps; the runtime configuration overrides them when present. */
+  readonly caps?: WorkerCaps;
+  readonly retryPolicy?: RetryPolicy;
+  /** Reap stale leases before the first claim. Default true. */
+  readonly reapOnStart?: boolean;
+  readonly staleSeconds?: number;
+  /** Stop claiming at this time; see `ClaimLoopOptions.claimUntil`. */
+  readonly claimUntil?: Date;
+  /**
+   * After `stop()`, wait this long for in-flight jobs, then abort their
+   * signal. Omitted means wait for as long as they take.
+   */
+  readonly shutdownGraceMs?: number;
+}
+
+/** What a worker reports when it has fully stopped. */
+export interface WorkerSummary {
+  readonly workerId: string;
+  readonly end: ClaimLoopEnd;
+  /** Jobs this worker claimed and ran to their end. */
+  readonly claimed: number;
+}
+
+/** A running worker. */
+export interface Worker {
+  /** Resolves when claiming stopped and every in-flight job ended. Never rejects. */
+  readonly done: Promise<WorkerSummary>;
+  /**
+   * Stops claiming and lets in-flight jobs finish. With `abortInFlight` their
+   * signal is aborted at once; an interrupted job returns to the queue with
+   * its attempt refunded. Safe to call more than once.
+   */
+  stop(options?: { readonly abortInFlight?: boolean }): void;
+  /**
+   * Stops claiming and ends once in-flight jobs finish, without ever aborting
+   * them. The hook a supervisor calls to retire this worker generation.
+   */
+  requestDrain(): void;
+}
+
+/**
+ * Narrows a job store to one that stores follow-ups with the ending, or
+ * throws. Checked at start-up so the refusal is loud and immediate rather
+ * than a thread found stuck days later.
+ */
+export function requireTransactionalStore<S extends JobStore>(
+  store: S,
+): S & { readonly transactionalFollowUps: true } {
+  if (store.transactionalFollowUps !== true) {
+    throw new Error(
+      "this job store does not store follow-up jobs in the same transaction as the ending " +
+        "(transactionalFollowUps); the worker does not start without it",
+    );
+  }
+  return store as S & { readonly transactionalFollowUps: true };
+}
+
+function reapCounts(result: ReapResult): { requeued: number; superseded: number } {
+  return { requeued: result.requeued.length, superseded: result.superseded.length };
+}
+
+/**
+ * Starts a worker: reaps abandoned leases, then claims and runs jobs in the
+ * requested mode until stopped (`loop`), after one job (`once`), or until
+ * nothing is runnable (`drain`).
+ *
+ * Invariants:
+ * - It refuses to start on a store that does not store follow-ups with the
+ *   ending in one transaction: without that a finished or failed job can
+ *   leave its thread with nothing queued, or a superseded job can leave its
+ *   follow-ups behind.
+ * - It claims only kinds that have a handler AND that its capabilities can
+ *   run; starting with nothing claimable is an error, not a silent idle loop.
+ * - It keeps no state between jobs and assumes no long-lived process: every
+ *   decision input is read from the store at the point of use.
+ * - A failed start-up reap is logged and does not prevent the worker from
+ *   running; the periodic `queue.reap` tick covers it.
+ * - Shutdown is graceful first: claiming stops, in-flight jobs finish, and
+ *   only an explicit request or the grace period aborts them.
+ */
+export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Promise<Worker> {
+  const { clock } = deps;
+  const store = requireTransactionalStore(deps.store);
+  const log = deps.log.child({ worker_id: options.workerId });
+  const includeKinds = claimableKinds(deps.registry, options.capabilities);
+  if (includeKinds.length === 0) {
+    throw new Error(
+      "this worker can claim nothing: no registered handler matches its capabilities",
+    );
+  }
+  const staleSeconds = options.staleSeconds ?? DEFAULT_STALE_SECONDS;
+  const fallbackCaps = options.caps ?? DEFAULT_WORKER_CAPS;
+
+  if (options.reapOnStart !== false) {
+    try {
+      log.event("worker.reap", { source: "stale", ...reapCounts(await store.reap(staleSeconds)) });
+      if (deps.liveWorkerIds !== undefined && deps.hostWorkerIds !== undefined) {
+        const live = [...(await deps.liveWorkerIds()), options.workerId];
+        const result = await store.reapDeadHolders(await deps.hostWorkerIds(), live);
+        log.event("worker.reap", { source: "dead-holders", ...reapCounts(result) });
+      }
+    } catch (err) {
+      log.event("worker.reap.error", { error: errorText(err) });
+    }
+  }
+
+  const shutdown = new AbortController();
+  const runtimeConfig = deps.runtimeConfig;
+  const loop = startClaimLoop(
+    {
+      claim: (excludeKinds) => {
+        const priorityThreads = deps.priorityThreads?.();
+        return store.claim({
+          workerId: options.workerId,
+          includeKinds,
+          excludeKinds,
+          ...(priorityThreads === undefined ? {} : { priorityThreads }),
+        });
+      },
+      runJob: (claimed) =>
+        runJob(
+          {
+            store,
+            registry: deps.registry,
+            clock,
+            log,
+            heartbeatMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
+            shutdown: shutdown.signal,
+            ...(deps.onJobError === undefined ? {} : { onJobError: deps.onJobError }),
+            ...(options.retryPolicy === undefined ? {} : { retryPolicy: options.retryPolicy }),
+            ...(deps.retryBudget === undefined ? {} : { retryBudget: deps.retryBudget }),
+            ...(deps.headReader === undefined ? {} : { headReader: deps.headReader }),
+            ...(deps.failureNotice === undefined ? {} : { failureNotice: deps.failureNotice }),
+            ...(deps.preflight === undefined ? {} : { preflight: deps.preflight }),
+          },
+          claimed,
+        ),
+      caps: () =>
+        runtimeConfig === undefined ? fallbackCaps : readWorkerCaps(runtimeConfig, fallbackCaps),
+      clock,
+      log,
+      ...(deps.holdClaims === undefined ? {} : { holdClaims: deps.holdClaims }),
+      ...(deps.excludeKinds === undefined ? {} : { excludeKinds: deps.excludeKinds }),
+      ...(deps.drainRequested === undefined ? {} : { drainRequested: deps.drainRequested }),
+    },
+    {
+      mode: options.mode,
+      pollMs: options.pollMs ?? DEFAULT_POLL_MS,
+      ...(options.claimUntil === undefined ? {} : { claimUntil: options.claimUntil }),
+    },
+  );
+  log.event("worker.start", { mode: options.mode, kinds: includeKinds });
+
+  let graceTimer: { cancel(): void } | undefined;
+  let ended = false;
+  const done = loop.done.then((summary) => {
+    ended = true;
+    graceTimer?.cancel();
+    log.event("worker.stop", { end: summary.end, claimed: summary.claimed });
+    return { workerId: options.workerId, end: summary.end, claimed: summary.claimed };
+  });
+
+  return {
+    done,
+    requestDrain(): void {
+      loop.requestDrain();
+    },
+    stop(stopOptions): void {
+      loop.stop();
+      if (stopOptions?.abortInFlight === true) {
+        shutdown.abort();
+      } else if (!ended && options.shutdownGraceMs !== undefined && graceTimer === undefined) {
+        graceTimer = clock.setTimer(() => {
+          shutdown.abort();
+        }, options.shutdownGraceMs);
+      }
+    },
+  };
+}

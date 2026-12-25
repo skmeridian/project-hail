@@ -197,6 +197,8 @@ describe("forge contracts", () => {
         commentId: "991",
         author: "alice",
         body: "bot:fix",
+        // One key per comment, whichever ingest path carried it.
+        commandKey: "comment:991",
         forgeId: "main",
         repo: "octo-org/widgets",
         action: "created",

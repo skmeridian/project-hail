@@ -1,8 +1,14 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
 import { atLineStart } from "./anchor.js";
 
-/** An error that begins with an HTTP status, such as "Request failed with status code 401"; group 1 is the status. */
-const STATUS = atLineStart("(?:[a-z ]{0,24} )?status(?: code)?[: ]{1,2}(\\d{3})\\b");
+/**
+ * An error that begins with an HTTP status; group 1 is the status. Only
+ * these openings count: "Request failed with status code 401", "provider
+ * returned status: 429", "unexpected status 503", "status code 402".
+ */
+const STATUS = atLineStart(
+  "(?:request failed with |provider returned |unexpected )?status(?: code)?[: ]{1,2}(\\d{3})\\b",
+);
 
 /**
  * opencode (`opencode run`), an agent CLI that works with many model

@@ -31,7 +31,10 @@ export const DEFAULT_MEMORY_GATE: MemoryGatePolicy = {
 /** Result of {@link decideMemoryGate}; `reason` is a stable code for the log. */
 export type MemoryGateDecision =
   | { readonly hold: false }
-  | { readonly hold: true; readonly reason: "low-available-bytes" | "low-available-fraction" };
+  | {
+      readonly hold: true;
+      readonly reason: "low-available-bytes" | "low-available-fraction" | "memory-unreadable";
+    };
 
 /**
  * Decides whether the worker should hold off claiming another job. Pure.
@@ -39,8 +42,11 @@ export type MemoryGateDecision =
  * Invariants:
  * - An idle worker (`inFlight` 0) is never held, so low memory can slow the
  *   worker down but can never stop it for good.
- * - An unreadable sample (non-finite or non-positive numbers) never holds:
- *   the gate protects against overload and must not become an outage.
+ * - An unreadable sample (a non-finite or negative figure, or no usable
+ *   total when the fraction check is on) HOLDS a busy worker: the gate fails
+ *   closed, because "could not measure" is not evidence of free memory. The
+ *   first invariant keeps that from becoming an outage: the worker still
+ *   runs one job at a time until memory is readable again.
  */
 export function decideMemoryGate(
   sample: MemorySample,
@@ -49,17 +55,22 @@ export function decideMemoryGate(
 ): MemoryGateDecision {
   if (inFlight <= 0) return { hold: false };
   const { availableBytes, totalBytes } = sample;
-  if (!Number.isFinite(availableBytes) || availableBytes < 0) return { hold: false };
-  if (policy.minAvailableBytes > 0 && availableBytes < policy.minAvailableBytes) {
+  const checksBytes = policy.minAvailableBytes > 0;
+  const checksFraction = policy.minAvailableFraction > 0;
+  if (!checksBytes && !checksFraction) return { hold: false };
+  if (!Number.isFinite(availableBytes) || availableBytes < 0) {
+    return { hold: true, reason: "memory-unreadable" };
+  }
+  if (checksBytes && availableBytes < policy.minAvailableBytes) {
     return { hold: true, reason: "low-available-bytes" };
   }
-  if (
-    policy.minAvailableFraction > 0 &&
-    Number.isFinite(totalBytes) &&
-    totalBytes > 0 &&
-    availableBytes / totalBytes < policy.minAvailableFraction
-  ) {
-    return { hold: true, reason: "low-available-fraction" };
+  if (checksFraction) {
+    if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+      return { hold: true, reason: "memory-unreadable" };
+    }
+    if (availableBytes / totalBytes < policy.minAvailableFraction) {
+      return { hold: true, reason: "low-available-fraction" };
+    }
   }
   return { hold: false };
 }
@@ -82,7 +93,8 @@ export function systemMemoryProbe(): MemoryProbe {
 
 /**
  * Binds a probe and a policy into the `(inFlight) => decision` function the
- * claim loop calls before each claim. A probe that throws never holds.
+ * claim loop calls before each claim. A probe that throws holds a busy
+ * worker (`memory-unreadable`) and never an idle one.
  */
 export function createMemoryGate(
   probe: MemoryProbe,
@@ -93,7 +105,7 @@ export function createMemoryGate(
     try {
       return decideMemoryGate(probe.sample(), inFlight, policy);
     } catch {
-      return { hold: false };
+      return { hold: true, reason: "memory-unreadable" };
     }
   };
 }

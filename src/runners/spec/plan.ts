@@ -69,10 +69,18 @@ export function planEnv(spec: AdapterSpec, request: RunRequest): ChildEnvPlan {
 /**
  * Builds the launch plan for one run.
  *
+ * `options` overrides the spec's option defaults for this runner; a name it
+ * does not mention keeps the spec's default.
+ *
  * @throws {Error} when the profile or the auth mode is not offered; the host
  * must then choose another runner rather than run with weaker settings.
  */
-export function planLaunch(spec: AdapterSpec, command: string, request: RunRequest): LaunchPlan {
+export function planLaunch(
+  spec: AdapterSpec,
+  command: string,
+  request: RunRequest,
+  options: Readonly<Record<string, boolean | undefined>> = {},
+): LaunchPlan {
   const profile = spec.profiles[request.profile];
   if (profile === undefined) {
     throw new Error(`This adapter does not offer the "${request.profile}" profile.`);
@@ -118,8 +126,16 @@ export function planLaunch(spec: AdapterSpec, command: string, request: RunReque
 
   const args: string[] = [];
   for (const group of spec.args) {
-    if (group.length === 1 && group[0] === "{profile}") args.push(...expandGroup(profile.args));
-    else if (group.length === 1 && group[0] === "{auth}") {
+    const optionName =
+      group.length === 1 ? /^\{option:([^{}]*)\}$/u.exec(group[0] ?? "")?.[1] : undefined;
+    if (optionName !== undefined) {
+      const option = spec.options[optionName];
+      if (option !== undefined && (options[optionName] ?? option.default)) {
+        args.push(...expandGroup(option.args));
+      }
+    } else if (group.length === 1 && group[0] === "{profile}") {
+      args.push(...expandGroup(profile.args));
+    } else if (group.length === 1 && group[0] === "{auth}") {
       args.push(...expandGroup(authMode?.args ?? []));
     } else args.push(...expandGroup(group));
   }

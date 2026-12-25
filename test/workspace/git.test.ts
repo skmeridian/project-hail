@@ -40,6 +40,10 @@ describe("buildGitEnv", () => {
     assert.equal(env["GIT_SSH_COMMAND"], undefined);
     assert.equal(env["GIT_TERMINAL_PROMPT"], "0");
     assert.equal(env["GIT_CONFIG_NOSYSTEM"], "1");
+    assert.equal(env["GIT_CONFIG_GLOBAL"], "/dev/null");
+    // History is what the objects say: replacement refs and grafts are off.
+    assert.equal(env["GIT_NO_REPLACE_OBJECTS"], "1");
+    assert.equal(env["GIT_GRAFT_FILE"], "/dev/null");
     assert.equal(env["GIT_CONFIG_COUNT"], undefined);
   });
 

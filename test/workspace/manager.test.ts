@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { MirrorCache } from "../../src/workspace/cache.js";
 import { KeyedLock } from "../../src/workspace/lock.js";
 import { GitWorkspaceManager } from "../../src/workspace/manager.js";
-import { resolveWorkRoot } from "../../src/workspace/paths.js";
+import { isInside, resolveWorkRoot } from "../../src/workspace/paths.js";
 import { pathExists } from "../../src/workspace/remove.js";
 import type { WorkspacePolicy, WorkspaceRequest } from "../../src/workspace/types.js";
 import { HeadMovedError } from "../../src/workspace/types.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import type { Origin, TempRoot } from "./support/harness.js";
-import { makeOrigin, makeTempRoot, MemoryTracker, systemClock } from "./support/harness.js";
+import {
+  makeOrigin,
+  makeTempRoot,
+  memoryAdvisory,
+  MemoryTracker,
+  systemClock,
+} from "./support/harness.js";
 
 const REPO = { forgeId: "main", slug: "octo-org/widgets" };
 
@@ -22,6 +28,7 @@ interface Rig {
   readonly tracker: MemoryTracker;
   readonly log: MemoryLogger;
   readonly workRoot: string;
+  readonly hostRoot: string;
 }
 
 async function makeRig(
@@ -31,24 +38,42 @@ async function makeRig(
   cacheEnabled: boolean,
 ): Promise<Rig> {
   const workRoot = path.join(root.dir, name);
+  const hostRoot = path.join(root.dir, `${name}-host`);
   await mkdir(workRoot);
-  const layout = await resolveWorkRoot(workRoot);
+  await mkdir(hostRoot);
+  const layout = await resolveWorkRoot(workRoot, hostRoot);
   const tracker = new MemoryTracker();
   const log = new MemoryLogger();
-  const lock = new KeyedLock();
+  const lock = new KeyedLock(memoryAdvisory());
   const shared = { git: root.git, layout, lock, tracker, clock: systemClock, log, host: "host-a" };
   const cache = new MirrorCache({
     ...shared,
     policy: { enabled: cacheEnabled, maxAgeMs: 0, ttlMs: 3_600_000 },
   });
   const manager = new GitWorkspaceManager({ ...shared, cache, policy });
-  return { manager, cache, tracker, log, workRoot };
+  return { manager, cache, tracker, log, workRoot, hostRoot };
 }
 
 /** Entries under a directory of the work root; empty when the directory does not exist. */
 async function listing(workRoot: string, sub: string): Promise<string[]> {
   return readdir(path.join(workRoot, sub)).catch(() => []);
 }
+
+describe("resolveWorkRoot", () => {
+  it("refuses a host root that is the work root, inside it, or around it", async () => {
+    const root = await makeTempRoot();
+    try {
+      const work = path.join(root.dir, "work");
+      await mkdir(path.join(work, "nested"), { recursive: true });
+      await assert.rejects(resolveWorkRoot(work, work), TypeError);
+      await assert.rejects(resolveWorkRoot(work, path.join(work, "nested")), TypeError);
+      await assert.rejects(resolveWorkRoot(path.join(work, "nested"), work), TypeError);
+      await assert.rejects(resolveWorkRoot(path.join(work, "nested"), root.dir), TypeError);
+    } finally {
+      await root.dispose();
+    }
+  });
+});
 
 describe("GitWorkspaceManager", () => {
   let root: TempRoot;
@@ -90,11 +115,29 @@ describe("GitWorkspaceManager", () => {
         "topic",
       );
       assert.equal(await readFile(path.join(workspace.path, "src", "widget.txt"), "utf8"), "v1\n");
+      // The host's git directory is outside the working tree; the agent gets its own repository.
+      assert.equal(path.relative(workspace.agentDir, workspace.gitDir).startsWith(".."), true);
+      // It is under the host root, which is outside the work root, and has its own ledger row.
+      assert.equal(isInside(rig.hostRoot, workspace.gitDir), true);
+      assert.equal(isInside(rig.workRoot, workspace.hostDir), false);
+      assert.deepEqual(
+        rig.tracker
+          .active()
+          .map((entry) => entry.locator)
+          .sort(),
+        [workspace.agentDir, workspace.hostDir].sort(),
+      );
+      assert.equal(path.relative(workspace.agentDir, workspace.path), "repo");
+      assert.equal(await pathExists(path.join(workspace.path, ".git", "HEAD")), true);
+      assert.equal(
+        (await root.git.run(["status", "--porcelain"], { cwd: workspace.path })).stdout,
+        "",
+      );
       assert.equal(await pathExists(workspace.homeDir), true);
       assert.equal(await pathExists(workspace.tempDir), true);
       const row = rig.tracker.records.get(workspace.resourceId);
       assert.equal(row?.kind, "workspace");
-      assert.equal(row?.locator, workspace.container);
+      assert.equal(row?.locator, workspace.agentDir);
       assert.deepEqual(row?.owner, { kind: "job", id: "job-1" });
       return workspace;
     });
@@ -102,6 +145,7 @@ describe("GitWorkspaceManager", () => {
     assert.equal(seen.reused, false);
     assert.equal(seen.fromCache, false);
     assert.deepEqual(await listing(rig.workRoot, "jobs"), []);
+    assert.deepEqual(await listing(rig.hostRoot, "jobs"), []);
     assert.deepEqual(rig.tracker.active(), []);
     assert.deepEqual(rig.log.names(), ["workspace.acquired", "workspace.released"]);
   });
@@ -177,12 +221,11 @@ describe("GitWorkspaceManager", () => {
       assert.equal(workspace.fromCache, true);
       assert.equal(await root.git.text(["rev-parse", "HEAD"], { cwd: workspace.path }), topicSha);
       // No alternates file: removing the mirror can never corrupt this checkout.
-      const alternates = path.join(workspace.path, ".git", "objects", "info", "alternates");
+      const alternates = path.join(workspace.gitDir, "objects", "info", "alternates");
       assert.equal(await pathExists(alternates), false);
-      assert.equal(
-        await root.git.text(["remote", "get-url", "origin"], { cwd: workspace.path }),
-        origin.url,
-      );
+      // Nothing in the host's git directory names another repository.
+      const config = await readFile(path.join(workspace.gitDir, "config"), "utf8");
+      assert.equal(config.includes("remote"), false);
     });
     // The workspace is gone; the mirror stays, registered with a time-to-live.
     assert.deepEqual(await listing(rig.workRoot, "jobs"), []);
@@ -207,7 +250,7 @@ describe("GitWorkspaceManager", () => {
   it("falls back to a direct fetch when the mirror cannot be used", async () => {
     const rig = await makeRig(root, "cache-broken", { mode: "ephemeral" }, true);
     // A file where the cache directory should be makes every mirror step fail.
-    await writeFile(path.join(rig.workRoot, "cache"), "in the way", "utf8");
+    await writeFile(path.join(rig.hostRoot, "cache"), "in the way", "utf8");
     await rig.manager.withWorkspace(request(), async (workspace) => {
       assert.equal(workspace.fromCache, false);
       assert.equal(await root.git.text(["rev-parse", "HEAD"], { cwd: workspace.path }), topicSha);
@@ -235,7 +278,7 @@ describe("GitWorkspaceManager", () => {
       [rig.cache.mirrorPath(other)],
     );
     assert.equal((await rig.cache.prune({ maxBytes: 0 })).length, 1);
-    assert.deepEqual(await listing(rig.workRoot, "cache"), []);
+    assert.deepEqual(await listing(rig.hostRoot, "cache"), []);
     assert.deepEqual(rig.tracker.active(), []);
   });
 
@@ -249,7 +292,10 @@ describe("GitWorkspaceManager", () => {
     // Leave a mess: an edit, a stray file and a stale lock from a killed git.
     await writeFile(path.join(first.workspace.path, "src", "widget.txt"), "edited\n", "utf8");
     await writeFile(path.join(first.workspace.path, "stray.txt"), "left over\n", "utf8");
-    await writeFile(path.join(first.workspace.path, ".git", "index.lock"), "", "utf8");
+    const staleLock = path.join(first.workspace.gitDir, "index.lock");
+    await writeFile(staleLock, "", "utf8");
+    const longAgo = new Date(Date.now() - 3_600_000);
+    await utimes(staleLock, longAgo, longAgo);
     await first.release();
     await first.release(); // idempotent
 
@@ -269,8 +315,42 @@ describe("GitWorkspaceManager", () => {
     } finally {
       await second.release();
     }
-    assert.equal(rig.tracker.active().length, 1);
+    // One row for the agent's directory and one for the host's.
+    assert.equal(rig.tracker.active().length, 2);
     assert.deepEqual(await listing(rig.workRoot, "jobs"), []);
+  });
+
+  it("trusts nothing left in a kept checkout's git directory between jobs", async () => {
+    const rig = await makeRig(root, "kept-dirty", { mode: "per-thread", ttlMs: 60_000 }, false);
+    const first = await rig.manager.acquire(request());
+    const gitDir = first.workspace.gitDir;
+    const cleanConfig = await readFile(path.join(gitDir, "config"), "utf8");
+    await first.release();
+    // Between jobs, something rewrites the host's git directory.
+    await writeFile(
+      path.join(gitDir, "config"),
+      `${cleanConfig}[core]\n\tsshCommand = evil\n`,
+      "utf8",
+    );
+    await mkdir(path.join(gitDir, "hooks"), { recursive: true });
+    await writeFile(path.join(gitDir, "hooks", "post-checkout"), "#!/bin/sh\nexit 1\n", {
+      mode: 0o755,
+    });
+    await writeFile(path.join(gitDir, "config.worktree"), "[core]\n\tfsmonitor = evil\n", "utf8");
+    await mkdir(path.join(gitDir, "info"), { recursive: true });
+    await writeFile(path.join(gitDir, "info", "attributes"), "* filter=evil\n", "utf8");
+
+    const second = await rig.manager.acquire(request());
+    try {
+      assert.equal(second.workspace.reused, true);
+      assert.equal(await readFile(path.join(gitDir, "config"), "utf8"), cleanConfig);
+      assert.equal(await pathExists(path.join(gitDir, "hooks")), false);
+      assert.equal(await pathExists(path.join(gitDir, "config.worktree")), false);
+      assert.equal(await pathExists(path.join(gitDir, "info", "attributes")), false);
+      assert.equal(second.workspace.gitDirSeal, first.workspace.gitDirSeal);
+    } finally {
+      await second.release();
+    }
   });
 
   it("replaces a kept checkout the ledger no longer knows", async () => {
@@ -285,7 +365,8 @@ describe("GitWorkspaceManager", () => {
     } finally {
       await second.release();
     }
-    assert.equal(rig.tracker.active().length, 1);
+    // One row for the agent's directory and one for the host's.
+    assert.equal(rig.tracker.active().length, 2);
   });
 
   it("serialises two jobs that want the same kept checkout", async () => {

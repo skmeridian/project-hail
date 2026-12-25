@@ -41,3 +41,13 @@ Webhook adapters must use the same dedupe keys for the same changes. While a job
 - Pushes to branches, check results and workflow runs are not synthesised. Waits on checks are swept by their own deadline tick.
 - A pull request is noticed only when the forge moves its update time. An adapter whose forge does not do that for labels, comments or new commits must say so in its documentation.
 - The Postgres implementation of `PollCursorStore` is not written yet; `test/fakes/pollCursorStore.ts` is the in-memory fake.
+
+## Who caused an event
+
+A comment, a review and the opening of a pull request carry the login and, when the forge reports one, the stable account id of their author (`author`, `authorId`), exactly as a webhook event does. The self-event guard in `src/core` compares account ids first and logins without the `[bot]` suffix otherwise, so the bot's own polled comments and reviews are dropped like its webhook ones.
+
+A listing does not say who moved a head, changed a label or edited the description. Polled `pr.synchronize`, `pr.labeled`, `pr.unlabeled`, `pr.edited`, `pr.closed` and `pr.reopened` events therefore carry no author and the self-event guard cannot drop them. Their handlers must be safe to run after the bot's own write: they re-read the pull request and find nothing to do.
+
+## A command runs once
+
+A comment seen by a webhook and by a poll has two delivery ids, and the dedupe key only collapses jobs that are still queued. Every `comment` job therefore carries `commandKey` (`commandEffectKey` in `src/forge/types`), the same for both paths and for an edit of the comment. The command handler records it in the effect store before acting and does nothing when it is already there.

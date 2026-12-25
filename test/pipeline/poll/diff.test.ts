@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { isSelfCaused } from "../../../src/core/selfEvents.js";
+import { commandEffectKey, deliveryOf, jobOf } from "../../../src/forge/types.js";
+import type { NormalisedEvent } from "../../../src/forge/types.js";
 import { diffRepo, needsActivity, parseRepoCursor } from "../../../src/pipeline/poll/index.js";
 import type { RepoCursor, RepoObservation } from "../../../src/pipeline/poll/index.js";
 import { DEFAULT_FORGE, SHA_A, SHA_B, at, comment, observe, pull, review } from "./support.js";
@@ -145,6 +148,74 @@ describe("diffRepo: comments and reviews", () => {
       ["octo-org/widgets#7:comment:c2"],
     );
     assert.deepEqual(two.cursor.prs["7"]?.comments, { at: at(21), ids: ["c1", "c2"] });
+  });
+
+  it("carries the author's stable account id on comments, reviews and the opening", () => {
+    const bot = { login: "hail-bot", id: "4100" };
+    const opened = pull(9, { updatedAt: at(40), author: { login: "alice", id: "77" } });
+    const result = diff(
+      base(),
+      observe(
+        [
+          seen(opened, {
+            comments: [comment("c5", at(40), { author: bot })],
+            reviews: [review("r5", at(40), { author: bot })],
+          }),
+        ],
+        41,
+      ),
+    );
+    assert.deepEqual(
+      result.events.map((event) => [event.kind, event.payload.author, event.payload.authorId]),
+      [
+        ["pr.opened", "alice", "77"],
+        ["comment", "hail-bot", "4100"],
+        ["review", "hail-bot", "4100"],
+      ],
+    );
+    // So the bot's own polled comment is dropped although its login lacks the suffix a webhook shows.
+    const own = result.events.filter((event) =>
+      isSelfCaused(jobOf(event), { logins: ["hail-bot[bot]"], accountIds: ["4100"] }),
+    );
+    assert.deepEqual(
+      own.map((event) => event.kind),
+      ["comment", "review"],
+    );
+  });
+
+  it("gives a polled comment the command key a webhook for the same comment gets", () => {
+    const polled = diff(
+      base(),
+      observe([seen(pull(7, { updatedAt: at(21) }), { comments: [comment("c1", at(21))] })]),
+    ).events[0];
+    assert.ok(polled !== undefined);
+    // The same comment as a webhook adapter reports it: another delivery id, another event name.
+    const hooked: NormalisedEvent = {
+      ...polled,
+      deliveryId: "0f3c-delivery",
+      event: "issue_comment",
+    };
+    assert.notEqual(deliveryOf(polled).deliveryId, deliveryOf(hooked).deliveryId);
+    const key = jobOf(polled).payload["commandKey"];
+    assert.equal(key, commandEffectKey("c1"));
+    assert.equal(jobOf(hooked).payload["commandKey"], key);
+    assert.equal(jobOf(polled).threadKey, jobOf(hooked).threadKey);
+    // An edit is the same command: the key does not move with the delivery or the time.
+    const edited = diff(
+      base(),
+      observe([
+        seen(pull(7, { updatedAt: at(23) }), {
+          comments: [comment("c1", at(21), { updatedAt: at(23) })],
+        }),
+      ]),
+    ).events[0];
+    assert.ok(edited !== undefined);
+    assert.equal(jobOf(edited).payload["commandKey"], key);
+    // Only comments carry one.
+    const opened = diff(base(), observe([seen(pull(9, { updatedAt: at(40) }))], 41)).events[0];
+    assert.ok(opened !== undefined);
+    assert.equal(opened.kind, "pr.opened");
+    assert.equal("commandKey" in jobOf(opened).payload, false);
   });
 
   it("reports an edited comment under the same key with a new delivery id", () => {
