@@ -56,10 +56,14 @@ async function withServer(use: (base: string, seen: Seen[]) => Promise<void>): P
   }
 }
 
-const run = (baseUrl: string, context: Partial<InProcessContext>) =>
+const run = (
+  baseUrl: string,
+  context: Partial<InProcessContext>,
+  headers: Readonly<Record<string, string>> = {},
+) =>
   createDirectRunner({
     ...{ id: "local-review", mode: "single-shot", model: "example-model" },
-    provider: { kind: "anthropic", baseUrl, stream: false },
+    provider: { kind: "anthropic", baseUrl, headers, stream: false },
   }).run(makeRequest({ auth: { mode: "api-key", apiKeyEnv: ["EXAMPLE_API_KEY"] } }), {
     emit: () => undefined,
     signal: new AbortController().signal,
@@ -100,5 +104,14 @@ test("through a host's model client the version arrives, and the key is the host
     assert.equal(result.finalMessage, resultBlock());
     assert.equal(seen[0]?.headers["anthropic-version"], DEFAULT_ANTHROPIC_VERSION);
     assert.equal(given[0]?.["x-api-key"], undefined, "the runner holds no key to hand over");
+  });
+});
+
+test("a configured header in another letter case is sent once, and the client's own value wins", async () => {
+  await withServer(async (base, seen) => {
+    const headers = { "Content-Type": "text/plain", "Anthropic-Beta": "invented-feature" };
+    await run(base, { fetch, secret: () => "invented-key" }, headers);
+    assert.equal(seen[0]?.headers["content-type"], "application/json");
+    assert.equal(seen[0]?.headers["anthropic-beta"], "invented-feature");
   });
 });

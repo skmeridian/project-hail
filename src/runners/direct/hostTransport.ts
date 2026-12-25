@@ -1,13 +1,9 @@
 import type { ModelClient } from "../types.js";
 import { ProviderProtocolError } from "./errors.js";
+import { PROTOCOL_HEADERS } from "./http.js";
 
 /** Statuses for which a response must not carry a body. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
-
-/** Headers that carry a credential, by the lowercase name `Headers` gives. */
-const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
-  ...["authorization", "proxy-authorization", "x-api-key", "api-key", "cookie"],
-]);
 
 /**
  * Presents the host-mediated {@link ModelClient} as the `fetch` shape the
@@ -16,8 +12,9 @@ const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
  *
  * What changes when the host mediates:
  * - Only the path below the configured endpoint, the JSON body and the
- *   protocol headers are passed on. A header that carries a credential is
- *   dropped: the host attaches that itself, so this code never holds a key.
+ *   headers in `PROTOCOL_HEADERS` are passed on. Every other header is
+ *   dropped: the host attaches the credential itself, so this code never
+ *   holds a key.
  * - A URL outside the configured base is refused before anything is sent.
  * - Only `POST` exists. The response body arrives whole, so a streamed reply
  *   is parsed after the fact and gives no incremental activity.
@@ -36,7 +33,7 @@ export function fetchThroughModelClient(model: ModelClient, baseUrl: string): ty
     }
     const signal = init.signal ?? undefined;
     const headers = Object.fromEntries(
-      [...new Headers(init.headers)].filter(([name]) => !CREDENTIAL_HEADERS.has(name)),
+      [...new Headers(init.headers)].filter(([name]) => PROTOCOL_HEADERS.includes(name)),
     );
     const response = await model.post(url.slice(base.length), JSON.parse(init.body) as unknown, {
       headers,
