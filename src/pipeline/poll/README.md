@@ -57,15 +57,19 @@ For a repository with N open pull requests:
 
 Azure DevOps adds at least one request per listed pull request with a long description or without labels in the listing. Bitbucket adds one per commit id it has to complete, remembered only while the process runs, so a process that polls once and ends pays one per listed pull request every time. On Gitea the threads cost one request per review with comments. These counts are read from the adapters, not measured against a live forge.
 
-`test/pipeline/poll/requests.test.ts` counts the requests of the GitHub adapter against a fake API with 400 open pull requests, 40 of them opted in, polled every 2 minutes for an hour in which nothing changes:
+**What a new process costs.** `hail poll --once` and `hail tick` start a new process each time, with nothing cached: every page of every listing counts against the rate limit. Polled every 2 minutes, 400 open pull requests cost 120 REST requests an hour, 1,000 cost 300 and 5,000 cost 1,500. The primary limit of a GitHub token is 5,000 an hour at least. The hourly re-read of 40 opted-in pull requests adds 40 REST and 80 GraphQL requests; GraphQL has a limit of its own.
 
-| Requests in the hour        | Count | Of these answered 304                     |
-| --------------------------- | ----- | ----------------------------------------- |
-| Listing (4 pages, 30 polls) | 120   | 120                                       |
-| Reviews (REST)              | 40    | 0 (their first read)                      |
-| Comments, threads (GraphQL) | 80    | none: GraphQL has no conditional requests |
+**Inside one process** the listing can be conditional, on every page, when the transport has an `etagCache`. GitHub does not count a 304 against the primary REST limit. `test/pipeline/poll/requests.test.ts` counts this with the GitHub adapter, one long-lived process and a fake API: 400 open pull requests, 40 opted in, polled every 2 minutes for an hour in which nothing changes.
 
-GitHub does not count a 304 against the primary REST limit. A listing is conditional on every page when the transport has an `etagCache`, one entry per page URL; without one every page counts. The cache lives in the process, so a process that polls once and ends starts without it. A page of 100 pull requests is about 2 million characters on GitHub, and `MemoryEtagCache` keeps 64 million by default. A listing is ordered by update time, so a changed pull request moves the rows before it and those pages are sent again.
+| Requests in the hour        | Sent | Answered 304         | Count against the limit in one process | In a new process each time |
+| --------------------------- | ---- | -------------------- | -------------------------------------- | -------------------------- |
+| Listing (4 pages, 30 polls) | 120  | 120                  | 0 (the first poll cost 4)              | 120                        |
+| Reviews (REST)              | 40   | 0 (their first read) | 40                                     | 40                         |
+| Comments, threads (GraphQL) | 80   | not possible         | 80 (GraphQL limit)                     | 80 (GraphQL limit)         |
+
+- An ETag of GitHub belongs to the credential that asked: the same page has another ETag for another credential. A GitHub App's installation token is replaced about every hour, and every new process asks for its own, so ETags are expected to stop matching then. With a personal access token they keep matching.
+- A page of 100 pull requests is about 2 million characters on GitHub, and `MemoryEtagCache` keeps 64 million by default.
+- A listing is ordered by update time, so a changed pull request moves the rows before it and those pages are sent again.
 
 | Open pull requests | Suggested `polling.interval`                                       |
 | ------------------ | ------------------------------------------------------------------ |
