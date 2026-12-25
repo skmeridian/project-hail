@@ -208,13 +208,13 @@ describe("a hold on a pull request in the merge queue", () => {
     const s = scene();
     await s.merge();
     s.h.host.editPr(s.pr.ref, { body: HELD });
-    const { reserve } = s.h.effects;
+    const reserve = s.h.effects.reserve.bind(s.h.effects);
     s.h.effects.reserve = (...args) => {
       s.h.host.editQueueEntry(s.pr.ref, {
         id: "entry-other",
         enqueuedBy: { login: "bob", id: "u-bob" },
       });
-      return reserve.apply(s.h.effects, args);
+      return reserve(...args);
     };
     await s.merge();
     assert.equal(s.sent("mergeQueue.dequeue"), 0);
