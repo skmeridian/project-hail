@@ -89,6 +89,12 @@ export interface ExtendGrant {
   readonly expiresAt: Date;
   /** Required for a per-head limit: the head the grant was given at. It applies to no other head. */
   readonly headSha?: string;
+  /**
+   * For a used `no_progress` grant: how many recorded reviews (`history`)
+   * there were when it was used. It stays in force until another review is
+   * recorded, so it buys one lap, however often the governor is asked in it.
+   */
+  readonly usedAtHistory?: number;
   /** Stable account id of the human who granted it. For the audit record; never compared here. */
   readonly grantedBy: string;
 }

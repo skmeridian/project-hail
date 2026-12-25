@@ -55,6 +55,14 @@ class Grants {
     return 0;
   }
 
+  /** True when a `no_progress` grant was used in the present lap: no review has been recorded since. */
+  coversLap(): boolean {
+    const now = this.state.history.length;
+    return this.matching("no_progress").some(
+      (grant) => whole(grant.used) > 0 && grant.usedAtHistory === now,
+    );
+  }
+
   uses(): GrantUse[] {
     return [...this.spent].map(([grantId, units]) => ({ grantId, units }));
   }
@@ -177,7 +185,7 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     // Oscillation has no threshold and so no ceiling; the round limits bound it.
     const worst = detectNoProgress(state.history, { ...config.noProgress, ...NO_PROGRESS_CEILING });
     const atCeiling = worst.kind === "no-progress" && worst.reason !== "oscillation";
-    if (atCeiling || grants.take("no_progress", 1) === 0) {
+    if (atCeiling || (!grants.coversLap() && grants.take("no_progress", 1) === 0)) {
       const halt = { limit: "no_progress", actual: 0, max: 0, atCeiling, progress } as const;
       halts.push({ ...halt, action: actionOf(halt, config.noProgress.action) });
     }

@@ -2,7 +2,9 @@
 
 Hail's loop of review and fix rounds always ends. This page lists every limit that ends it, what each one does when reached, and what a person can do then. Token and cost budgets are a separate mechanism, described in [budgets.md](budgets.md).
 
-> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), and the `limits` section loads from the configuration file. They are **not yet wired** into the job handlers, and the `extend` command is not handled yet: its command word, its permission and the shape of a grant exist, nothing writes a grant.
+> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. They are **not yet wired** into the job handlers, and the `extend` command is not handled yet: its command word, its permission and the use of a grant exist, nothing writes a grant.
+>
+> Two inputs have no source yet: nothing measures a real pull request (its size limits are then not judged, and the log says `size.unmeasured`), and nothing stores what the fixer claimed to have fixed, so `no_progress.max_repeated_findings` cannot trip.
 
 ## Principles
 
@@ -62,9 +64,11 @@ What was left out is reported beside the counted figures.
 
 After a stop or park at a limit, a maintainer can raise that limit once for that pull request with the `extend` command (`commands.extend`, default `bot:extend`). It needs the `extend` permission, which is `maintainer` by default and cannot be set lower; see [authorization.md](authorization.md).
 
-- An extension has an amount and an expiry. For round limits and for "not converging", one unit buys one more round. For size limits and for `max_elapsed` (in minutes), the whole extension is used the first time it is needed.
-- An extension for a per-commit limit belongs to the commit it was given at.
-- An extension is consumed when used and stays in force for what it bought; an unused one is void after its expiry.
+- The command names no limit. It extends the limit that stopped the loop; when two limits are reached, it takes two commands.
+- For round limits it buys one more round. For size limits and `max_elapsed` it adds the configured limit once more: a pull request held at 1500 lines may then reach 3000.
+- For "not converging" it buys one more lap: it lasts until the next review is recorded.
+- It is given at one commit. It must be needed at that commit, within `park_timeout`, or it is void. Once used, it stays in force for what it bought; an extension of a per-commit limit applies to that commit only.
+- An extension that is not enough is not used up: it waits for a second one.
 - **No extension lifts a limit past its hard ceiling.** At the ceiling the notice says the limit cannot be extended.
 
 ## Older keys
