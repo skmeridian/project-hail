@@ -30,7 +30,11 @@ export function launchWith(
 
 /** Something the operator should know about, beyond the log. */
 export interface OperatorNotice {
-  readonly kind: "generation-rejected";
+  /**
+   * - `generation-rejected`: a new generation failed to start or failed its probe.
+   * - `drain-overdue`: a generation has been draining past the drain deadline.
+   */
+  readonly kind: "generation-rejected" | "drain-overdue";
   readonly supervisor: string;
   readonly generationId: string;
   readonly version: string;
@@ -42,8 +46,9 @@ export interface OperatorNotice {
 
 /**
  * Delivers operator notices (a chat webhook, an e-mail gateway, a pager). The
- * supervisor calls it exactly once per rejected generation; a delivery
- * failure is logged and never affects the reload decision.
+ * supervisor calls it exactly once per rejected generation and once per
+ * generation whose drain passed its deadline; a delivery failure is logged
+ * and never affects what the supervisor does.
  */
 export interface OperatorNotifier {
   notify(notice: OperatorNotice): Promise<void>;
@@ -72,6 +77,26 @@ export interface SupervisorOptions {
    * supervisor stop can never cut off a running agent.
    */
   readonly stopTimeoutMs?: number;
+  /**
+   * How long the live generation may go without a heartbeat before the
+   * supervisor starts a replacement. Default five minutes. Set it well above
+   * the worker's heartbeat interval and any clock difference between this
+   * host and the database. A value that is not a positive finite number
+   * turns the watch off.
+   */
+  readonly heartbeatTimeoutMs?: number;
+  /**
+   * How long a generation may drain before the operator is told, once.
+   * Default six hours; set it above the longest agent run you expect. A
+   * value that is not a positive finite number turns the deadline off.
+   */
+  readonly drainDeadlineMs?: number;
+  /**
+   * True: a worker this supervisor started is also killed when its drain
+   * deadline passes. Default false, the only setting under which a drain
+   * can never cut off a running agent. An adopted worker is never killed.
+   */
+  readonly killAfterDrainDeadline?: boolean;
 }
 
 /** Everything the supervisor touches, injected. */
