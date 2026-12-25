@@ -195,6 +195,7 @@ describe("run.external-review handler", () => {
     const { queued } = await s.run();
     assert.deepEqual(kinds(queued), ["run.notice"]);
     assert.equal(queued[0]?.payload["reason"], "max-fix-rounds");
+    assert.equal(queued[0]?.payload["notice"], "limit-reached", "a limit is never a failed fix");
     await s.run();
     const after = await s.h.store.list({ states: ["queued"] });
     assert.deepEqual(kinds(after), ["run.notice"], "one notice job per (reason, head)");

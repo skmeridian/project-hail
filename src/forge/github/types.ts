@@ -77,25 +77,50 @@ export interface GitHubPullRequest extends PullRequest {
 
 /**
  * A check result that always names its commit, with the identity needed to
- * tell a real result from a stale or spoofed one. `sourceId` is `app:<id>`
- * for a check run and `user:<id>` for a commit status: a stable id, never a
- * display name, because anyone with status permission can reuse a name.
+ * tell a real result from a stale or spoofed one. `sourceId` is
+ * `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for a
+ * check run of any other App and `user:<id>` for a commit status: stable
+ * ids, never a display name, because anyone with status permission can reuse
+ * a name. An Actions check whose workflow could not be read, or whose
+ * workflow file differs from the base commit's, has no `sourceId` at all,
+ * so it can never satisfy a bound requirement.
  */
 export interface GitHubCheckRun extends CheckRun {
   readonly headSha: Sha;
   /** `check-run`: the Checks API. `status`: a commit status. */
   readonly origin: "check-run" | "status";
+  /**
+   * For a check produced by a GitHub Actions workflow: the workflow file's
+   * path (`.github/workflows/ci.yml`). It is part of `sourceId`, because every
+   * workflow reports through the same App and a job name alone can be reused
+   * by any workflow, including one the pull request itself adds.
+   */
+  readonly workflowPath?: string;
+  /**
+   * Whether the workflow file at this commit is identical (same blob) to the
+   * one at the base commit. False means the workflow was added or edited on
+   * the way to this commit, for example by the pull request itself, whose
+   * own copy is what a pull request run executes; such a check carries no
+   * `sourceId` and must not satisfy a required check. Undefined means "not a
+   * workflow check" or "not determined", never "yes".
+   */
+  readonly workflowMatchesBase?: boolean;
 }
 
 /**
  * A refusal by branch protection or a ruleset (required reviews, required
- * checks, a restricted branch). It is a `not_mergeable` for code that only
- * knows the shared kinds, and a distinct class for code that wants to tell
- * "protection said no" from "GitHub could not merge".
+ * checks, a restricted branch). It is a `not_mergeable` (or, for a refused
+ * branch deletion, a `protected_branch`) for code that only knows the shared kinds,
+ * and a distinct class for code that wants to tell "protection said no" from
+ * "GitHub could not do it".
  */
 export class ProtectedBranchRefused extends HostError {
-  constructor(message: string, status?: number, options?: ErrorOptions) {
-    super("not_mergeable", message, status, options);
+  constructor(
+    message: string,
+    status?: number,
+    options?: ErrorOptions & { kind?: "not_mergeable" | "protected_branch" },
+  ) {
+    super(options?.kind ?? "not_mergeable", message, status, options);
     this.name = "ProtectedBranchRefused";
   }
 }

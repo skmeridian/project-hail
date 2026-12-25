@@ -29,8 +29,8 @@
   ],
   "summary": [
     "**Hail is pre-alpha. Nothing on this page is usable as a product yet.**",
-    "**No full loop has ever run end to end.** There is no worker command and no end-to-end test in the tree. Every job handler except the ones that post notices and run the internal review is a placeholder that ends a job as unhandled, so no pull request has ever been reviewed, fixed or merged by Hail.",
-    "**No write has ever been sent to a real code host,** and the tree records no read against one either. Every code-host adapter was written from documentation and is tested against stubs.",
+    "**No full loop has ever run end to end.** There is no worker command and no end-to-end test in the tree. Every job handler except the ones that route events, post notices and run the internal review is a placeholder that ends a job as unhandled, so no pull request has ever been reviewed, fixed or merged by Hail.",
+    "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
     "**The only command that does anything is `hail config check`** (besides `--version` and `--help`). There is no `serve`, `worker`, `tick`, `gc`, `migrate`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
@@ -41,29 +41,37 @@
     {
       "id": "code-hosts",
       "title": "Code hosts",
-      "intro": "One group of rows per adapter under `src/forge`. No adapter has been run against a real instance, and none is composed into a command. To raise any row here to Live-verified, run the adapter against a real instance and record in the adapter's page under `docs/forges/` which instance and version, the date, the calls made and whether any of them wrote.",
+      "intro": "One group of rows per adapter under `src/forge`. Only the read paths of the GitHub adapter have been run against a real instance, and no adapter is composed into a command. To raise any row here to Live-verified, run the adapter against a real instance and record in the adapter's page under `docs/forges/` which instance and version, the date, the calls made and whether any of them wrote.",
       "rows": [
         {
           "item": "GitHub: reads (pull requests, comments, labels, reviews, repository facts)",
-          "level": "docs",
+          "level": "live",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": [
-            "src/forge/github/README.md",
+            "docs/forges/github.md",
+            "scripts/verify-github.mjs",
             "test/forge/github/reads.test.ts",
             "test/forge/github/pulls.test.ts",
-            "test/forge/github/api.test.ts"
+            "test/forge/github/history.test.ts",
+            "test/forge/github/conformance.test.ts"
           ],
-          "limits": "Stub transport and invented fixtures only. Never run against github.com or GitHub Enterprise Server. No page records which documentation was read or when; there is no `docs/forges/github.md`. Does not run the shared conformance suite.",
+          "limits": "Read-only run against github.com on 2026-12-24, with a user token, on public repositories; nothing was written. The compare call was not exercised. Never run with an App installation token or against GitHub Enterprise Server. In CI: stub transport and invented fixtures, including the shared conformance suite, whose tests that read back after a write are skipped.",
           "covers": ["forge:github"]
         },
         {
           "item": "GitHub: writes, review threads, merge, merge queue, the assembled `CodeHost`",
-          "level": "not-built",
+          "level": "docs",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": ["src/forge/github/README.md"],
-          "limits": "Absent. GitHub is the intended reference adapter and is the least complete one: nothing can post, resolve, label or merge on GitHub."
+          "evidence": [
+            "docs/forges/github.md",
+            "test/forge/github/writes.test.ts",
+            "test/forge/github/threads.test.ts",
+            "test/forge/github/queue.test.ts",
+            "test/forge/github/conformance.test.ts"
+          ],
+          "limits": "No write was ever sent to GitHub: request shapes were checked against the documentation only. Reading review threads and the merge queue ran live but met only empty answers."
         },
         {
           "item": "GitHub: webhooks (signature verification and event mapping)",
@@ -87,19 +95,27 @@
         },
         {
           "item": "GitHub: checks at a commit (check runs and commit statuses)",
-          "level": "docs",
+          "level": "live",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": ["src/forge/github/README.md", "test/forge/github/reads.test.ts"],
-          "limits": "Stub transport only. Re-running a check is not built."
+          "evidence": [
+            "docs/forges/github.md",
+            "scripts/verify-github.mjs",
+            "test/forge/github/checks.test.ts"
+          ],
+          "limits": "Read-only run against github.com on 2026-12-24, with a user token, on a public repository. Never run with an App installation token. Re-running a check is not built."
         },
         {
           "item": "GitHub: consent modes",
-          "level": "not-built",
+          "level": "docs",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": ["src/forge/github/README.md"],
-          "limits": "Labels can be read, but nothing reads who applied a label, so `label` consent grants nothing on GitHub. `reviewer`, `command` and `branch` consent have no GitHub-specific code and no assembled host to run on."
+          "evidence": [
+            "docs/forges/github.md",
+            "test/forge/github/history.test.ts",
+            "test/forge/github/conformance.test.ts"
+          ],
+          "limits": "Who applied a label, and when, is read from label events; that read ran live, read-only, on 2026-12-24. No consent decision was ever made on a real pull request, and `reviewer`, `command` and `branch` consent have no GitHub-specific code."
         },
         {
           "item": "GitHub: permission lookup",
@@ -363,7 +379,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/forge/fakeCodeHost.conformance.test.ts", "test/forge/conformance.ts"],
-          "limits": "The suite runs against the fake, GitLab, Gitea/Forgejo and Azure DevOps. GitHub and Bitbucket Cloud do not run it."
+          "limits": "The suite runs against the fake, GitHub, GitLab, Gitea/Forgejo and Azure DevOps. Bitbucket Cloud does not run it."
         }
       ]
     },
@@ -801,20 +817,16 @@
     {
       "id": "pipeline",
       "title": "Pipeline",
-      "intro": "The loop itself. Every job kind except `run.notice` and `run.internal-review` is registered with a placeholder that ends the job as unhandled; a test proves the placeholder fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command.",
+      "intro": "The loop itself. Every job kind except `run.notice`, `run.internal-review` and the pull request, review and check events the router handles is registered with a placeholder that ends the job as unhandled; a test proves the placeholder fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command.",
       "rows": [
         {
-          "item": "Routing handlers for code-host events",
-          "level": "not-built",
+          "item": "Router (pull request, review and check events)",
+          "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts"
-          ],
-          "limits": "Placeholder. An event is recorded and ends ignored; nothing starts.",
+          "evidence": ["test/pipeline/handlers/route.test.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. No composition code builds its dependencies and no command runs it. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
           "covers": [
-            "job:comment",
             "job:review",
             "job:pr.opened",
             "job:pr.synchronize",
@@ -823,10 +835,21 @@
             "job:pr.edited",
             "job:pr.labeled",
             "job:pr.unlabeled",
-            "job:push",
             "job:check_suite",
             "job:workflow_run"
           ]
+        },
+        {
+          "item": "Comment and push events",
+          "level": "not-built",
+          "wired": "no",
+          "date": "2026-12-24",
+          "evidence": [
+            "src/pipeline/handlers/registry.ts",
+            "test/pipeline/handlers/registry.test.ts"
+          ],
+          "limits": "Placeholder. The event is recorded and ends ignored; no command in a comment does anything.",
+          "covers": ["job:comment", "job:push"]
         },
         {
           "item": "Internal review handler",
@@ -1401,7 +1424,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["src/cli/README.md"],
-          "limits": "Would claim and run jobs. The worker engine exists as a library; all handlers but the notice handler are placeholders.",
+          "limits": "Would claim and run jobs. The worker engine exists as a library; the fixer, external review, merge and several other handlers are placeholders.",
           "covers": ["planned-command:worker"]
         },
         {
