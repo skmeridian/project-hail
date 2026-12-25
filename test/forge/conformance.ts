@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { normaliseEditVersion } from "../../src/core/processedEvents.js";
 import { classifyError } from "../../src/core/types.js";
 import { HostError, RateLimited, commandAuthors, currentChecks } from "../../src/forge/types.js";
 import type { Actor, CodeHost, ForgeCapabilities, HostErrorKind } from "../../src/forge/types.js";
-import type { PrRef, RepoRef, Target } from "../../src/forge/types.js";
+import type { Comment, PrRef, RepoRef, Target } from "../../src/forge/types.js";
+import type { WebhookHeaders } from "../../src/forge/types.js";
 
 /**
  * The shared conformance suite for `CodeHost` implementations.
@@ -95,9 +97,22 @@ export const CONFORMANCE = {
 /** A forge-side failure a subject can arrange for its next request. */
 export type ConformanceFailure = "rate_limited" | "transient" | "forbidden" | "truncated";
 
+/** One webhook request as the forge would send it. */
+export interface ConformanceDelivery {
+  readonly rawBody: Uint8Array;
+  readonly headers: WebhookHeaders;
+}
+
 /** One freshly built implementation under test, serving the {@link CONFORMANCE} world. */
 export interface ConformanceSubject {
   readonly host: CodeHost;
+  /**
+   * The authentic webhook request the forge would send for this comment on
+   * this pull request, in the forge's own wire format and signed the way the
+   * subject's webhook source expects. The comment is one the suite read from
+   * the host, so the request must state the same author, id and times.
+   */
+  commentDelivery(comment: Comment, pr: PrRef): ConformanceDelivery;
   /**
    * Makes the next forge request fail the way the forge itself would: a rate
    * limit answer, a server error, a permission error, or (for `truncated`) a
@@ -449,6 +464,30 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
             assert.equal(run.sourceId, undefined, `check ${run.name} names a producer`);
           }
         }
+      });
+
+      it("normalises a comment webhook with the author's account id and the version polling would see", async () => {
+        const { host, repo, open, target, subject } = await setup();
+        const [first] = await host.comments.list(target);
+        assert.ok(first !== undefined);
+        const delivery = subject.commentDelivery(first, open);
+        assert.equal(host.webhooks.verify(delivery.rawBody, delivery.headers), true);
+        const event = host.webhooks.parse(delivery.rawBody, delivery.headers);
+        assert.ok(event !== null, "a comment on a pull request is an event");
+        assert.equal(event.kind, "comment");
+        assert.deepEqual(event.repo, repo);
+        assert.equal(event.payload.pr, open.number);
+        assert.equal(event.payload.commentId, first.id, "the id a read of the comment has");
+        // Without the id the event is ignored as `author-unidentified`.
+        assert.equal(event.payload.authorId, idOf(first.author, "the comment author"));
+        // Polling versions a comment by its update time, else its creation time. The
+        // webhook must state the same instant, or one comment is taken in twice.
+        const version = event.payload.editVersion;
+        assert.ok(version !== undefined && version !== "", "the event carries no editVersion");
+        assert.equal(
+          normaliseEditVersion(version),
+          normaliseEditVersion(first.updatedAt ?? first.createdAt),
+        );
       });
 
       it("says who applied a label, and nothing for a label that is not there", async (t) => {

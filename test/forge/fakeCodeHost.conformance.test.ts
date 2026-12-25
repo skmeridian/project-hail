@@ -1,5 +1,6 @@
-import { FULL_CAPABILITIES, FakeCodeHost } from "../fakes/fakeCodeHost.js";
-import type { Actor, ForgeCapabilities } from "../../src/forge/types.js";
+import { FAKE_WEBHOOK_HEADER, FULL_CAPABILITIES, FakeCodeHost } from "../fakes/fakeCodeHost.js";
+import { threadKeyFor } from "../../src/forge/types.js";
+import type { Actor, ForgeCapabilities, NormalisedEvent } from "../../src/forge/types.js";
 import { CONFORMANCE, describeCodeHostConformance } from "./conformance.js";
 import type { ConformanceSubject } from "./conformance.js";
 
@@ -8,6 +9,7 @@ import type { ConformanceSubject } from "./conformance.js";
  * world gives every account one: the suite holds the fake to the trust
  * fields like any adapter.
  */
+const WEBHOOK_SECRET = "invented-conformance-secret";
 const account = (login: string): Actor => ({ login, id: `account-${login}` });
 
 /** Builds a fake serving the conformance world. Adapter suites do the same through their stub transport. */
@@ -15,7 +17,11 @@ function fakeSubject(
   capabilities: Partial<ForgeCapabilities>,
   checkProducer = "app:ci",
 ): ConformanceSubject {
-  const host = new FakeCodeHost({ capabilities, botId: "account-hail-bot" });
+  const host = new FakeCodeHost({
+    capabilities,
+    botId: "account-hail-bot",
+    webhookSecret: WEBHOOK_SECRET,
+  });
   const repo = host.addRepo(CONFORMANCE.slug, { defaultBranch: CONFORMANCE.defaultBranch });
   host.setBranch(repo, CONFORMANCE.defaultBranch, CONFORMANCE.baseSha);
   const open = host.addPr({
@@ -44,7 +50,36 @@ function fakeSubject(
     host.setCheck(repo, open.headSha, { ...check, ...producer });
   }
   host.enableMergeQueue(repo, CONFORMANCE.defaultBranch);
-  return { host, failNext: (failure) => host.fail("*", failure, { times: 1 }) };
+  return {
+    host,
+    failNext: (failure) => host.fail("*", failure, { times: 1 }),
+    // The fake's wire format is the normalised event itself.
+    commentDelivery: (comment, pr) => {
+      const threadKey = threadKeyFor(pr, host.forgeId);
+      const event: NormalisedEvent = {
+        deliveryId: `delivery-${comment.id}`,
+        event: "comment",
+        action: "created",
+        kind: "comment",
+        repo: pr.repo,
+        threadKey,
+        concurrencyKey: threadKey,
+        dedupeKey: `${threadKey}:comment:${comment.id}`,
+        payload: {
+          pr: pr.number,
+          commentId: comment.id,
+          author: comment.author.login,
+          ...(comment.author.id === undefined ? {} : { authorId: comment.author.id }),
+          editVersion: comment.updatedAt ?? comment.createdAt,
+          body: comment.body,
+        },
+      };
+      return {
+        rawBody: new TextEncoder().encode(JSON.stringify(event)),
+        headers: { [FAKE_WEBHOOK_HEADER]: WEBHOOK_SECRET },
+      };
+    },
+  };
 }
 
 describeCodeHostConformance({

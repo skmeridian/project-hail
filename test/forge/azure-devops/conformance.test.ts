@@ -216,6 +216,43 @@ function subject(): ConformanceSubject {
     failNext: (failure) => {
       transport.next = failure;
     },
+    commentDelivery: (read, pr) => {
+      // A comment id is `<thread>-<comment>`; the event names the thread in a link.
+      const [threadId = "", commentId = ""] = read.id.split("-");
+      const authors: Record<string, unknown> = { alice: ALICE, bob: BOB };
+      const rawBody = new TextEncoder().encode(
+        JSON.stringify({
+          id: "e0e00000-0000-4000-8000-00000000000e",
+          eventType: "ms.vss-code.git-pullrequest-comment-event",
+          publisherId: "tfs",
+          resource: {
+            comment: {
+              id: Number(commentId),
+              parentCommentId: 0,
+              author: authors[read.author.login],
+              content: read.body,
+              publishedDate: read.createdAt,
+              lastUpdatedDate: read.updatedAt ?? read.createdAt,
+              _links: {
+                threads: {
+                  href: `https://ado.example/octo-org/_apis/git/repositories/widgets/pullRequests/${String(pr.number)}/threads/${threadId}`,
+                },
+              },
+            },
+            pullRequest: wirePr({
+              pullRequestId: pr.number,
+              repository: {
+                id: "4e900000-0000-4000-8000-000000000005",
+                name: "widgets",
+                project: { id: PROJECT_ID, name: "widgets-project" },
+              },
+            }),
+          },
+          resourceContainers: { account: { id: "acct", baseUrl: "https://ado.example/octo-org/" } },
+        }),
+      );
+      return { rawBody, headers: { [SECRETS.header.name]: SECRETS.header.value } };
+    },
   };
 }
 

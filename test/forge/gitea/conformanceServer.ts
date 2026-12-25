@@ -43,7 +43,7 @@ const STATUSES: Readonly<Record<number, ConformanceFailure>> = {
 const time = (n: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
 /** Invented accounts: every user object the instance serves carries the account's numeric id. */
 const ACCOUNT_IDS: Readonly<Record<string, number>> = { alice: 11, bob: 12, [BOT]: 13 };
-const account = (login: string): { id: number; login: string } => ({
+export const account = (login: string): { id: number; login: string } => ({
   id: ACCOUNT_IDS[login] ?? 99,
   login,
 });

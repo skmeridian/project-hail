@@ -174,7 +174,34 @@ function subject(): ConformanceSubject {
   };
   const tokens = createGitLabTokenProvider({ bot: () => "invented-token-value" });
   const host = createGitLabCodeHost(config, { transport, tokens, now: () => new Date(0) });
-  return { host, failNext: (next) => void (failure = next) };
+  return {
+    host,
+    failNext: (next) => void (failure = next),
+    commentDelivery: (comment, pr) => ({
+      rawBody: new TextEncoder().encode(
+        JSON.stringify({
+          object_kind: "note",
+          user: user(comment.author.login),
+          project: { id: 31, path_with_namespace: pr.repo.slug },
+          object_attributes: {
+            id: Number(comment.id),
+            note: comment.body,
+            noteable_type: "MergeRequest",
+            system: false,
+            action: "create",
+            created_at: comment.createdAt,
+            updated_at: comment.updatedAt ?? comment.createdAt,
+          },
+          merge_request: { iid: pr.number, last_commit: { id: world.open.headSha } },
+        }),
+      ),
+      headers: {
+        "x-gitlab-event": "Note Hook",
+        "x-gitlab-token": config.webhook.secretToken,
+        "idempotency-key": "0a1b2c3d-0000-4000-8000-000000000001",
+      },
+    }),
+  };
 }
 
 describeCodeHostConformance({
