@@ -13,6 +13,7 @@
 | `load.ts`                           | Choosing the source (explicit path, `HAIL_CONFIG`, `HAIL_CONFIG_FILE`, default file), `readSecret`          |
 | `nodeFiles.ts`                      | The only file-system access, behind the `ConfigFiles` interface                                             |
 | `check.ts`                          | `checkConfig`: the logic of `hail config check` (problems, warnings, effective values per repository), pure |
+| `stages.ts`                         | `stagesOf`: which stages run for a repository and who merges, in words, for the report (pure)               |
 | `jsonSchema.ts`                     | The schema as JSON Schema; `pnpm schema:write` writes it to `schema/hail.config.schema.json`                |
 
 **Rules:**
