@@ -5,7 +5,8 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
-import { composeScans, scanPushFor } from "../../../src/cli/compose/scans.js";
+import { toFixSettings } from "../../../src/cli/compose/agentSettings.js";
+import { composeScans } from "../../../src/cli/compose/scans.js";
 import type { ComposeScansInput } from "../../../src/cli/compose/scans.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
@@ -238,8 +239,11 @@ describe("composeScans", () => {
   it("checks a push with the operator's rules, whether or not pull requests are scanned", () => {
     const base = minimal();
     const security = { secret_scan: { scan_pull_requests: false } };
-    const repo = widgets({ ...base, defaults: { ...(base["defaults"] as Raw), security } });
-    const scanPush = scanPushFor(repo.security);
+    const raw = { ...base, defaults: { ...(base["defaults"] as Raw), security } };
+    const reads = { failingChecks: () => Promise.resolve([]) };
+    const settings = toFixSettings(parseConfig(raw), widgets(raw), "template", reads);
+    assert.ok(settings);
+    const scanPush = (text: string) => settings.scanPush(text);
     const add = (line: string): string =>
       `commit ${"a".repeat(40)}\n\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1 @@\n+${line}\n`;
     assert.deepEqual(scanPush(add("clean")), { push: true });

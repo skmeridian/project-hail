@@ -40,7 +40,9 @@ function step(config: HailConfig) {
   const outcome = { head: HEAD, outcome: "blocked" } as const;
   const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
   const scans = { scans: both, runScans: both };
-  return composeGateStep({ config, forges, db: {} as Db, clock: new FakeClock(), scans });
+  const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
+  const db = {} as Db;
+  return composeGateStep({ config, forges, db, clock: new FakeClock(), scans, runtimeConfig });
 }
 
 describe("uncomposedConditions", () => {
@@ -144,7 +146,7 @@ describe("composeGateStep", () => {
     assert.throws(() => step(config).externalReview(REPO), GatePartUnavailableError);
   });
 
-  it("answers the scans from the composed source, and refuses to say that merging is not stopped", async () => {
+  it("answers the scans from the composed source", async () => {
     const { facts } = step(configured());
     const composed = { head: HEAD, outcome: "blocked" };
     const job = {
@@ -155,6 +157,5 @@ describe("composeGateStep", () => {
     for (const answer of [await facts.scans(pull()), await facts.runScans(pull(), job)]) {
       assert.deepEqual(answer, { secrets: composed, vulnerabilities: composed });
     }
-    await assert.rejects(facts.killSwitch(), GatePartUnavailableError);
   });
 });

@@ -18,11 +18,8 @@ import { createTreeKiller } from "../../runners/process/tree.js";
 import type { ProcessHost } from "../../runners/types.js";
 import type { SecuritySettings } from "../../security/fromConfig.js";
 import { securitySettingsFromConfig } from "../../security/fromConfig.js";
-import { decidePush } from "../../security/gate.js";
-import type { PushDecision } from "../../security/gate.js";
 import { matchesPath } from "../../security/pathMatch.js";
 import { DEPENDENCY_LOCKFILES, DEPENDENCY_MANIFESTS } from "../../security/riskyChanges.js";
-import { scanDiff } from "../../security/scan.js";
 import { createCommandVulnSource } from "../../security/vuln/commandSource.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import type { Exec } from "../../workspace/exec.js";
@@ -292,20 +289,4 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
         ? Promise.reject(new Error("this worker has no workspace to scan in"))
         : answer(pull, job),
   };
-}
-
-/**
- * The check of what Hail is about to push, for the fix role
- * (`FixSettings.scanPush`): `text` is the pending work commit by commit, and
- * the rules and allowances are those of the operator's configuration.
- *
- * Invariant: it cannot be switched off; `scan_pull_requests` does not touch it.
- *
- * @throws {Error} for a security section that cannot be honoured, before anything is pushed
- */
-export function scanPushFor(
-  section: Parameters<typeof securitySettingsFromConfig>[0],
-): (text: string) => PushDecision {
-  const { secrets } = securitySettingsFromConfig(section);
-  return (text) => decidePush(scanDiff(text, secrets));
 }

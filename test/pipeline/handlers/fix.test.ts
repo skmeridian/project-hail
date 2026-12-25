@@ -151,6 +151,18 @@ test("a fix is committed, scanned and pushed by the host, then the thread goes b
   });
 });
 
+test("an unproven fix of the internal review leaves no thread open; the review of the new head decides", async () => {
+  const w = await ready();
+  w.fixCheckouts.observation = { shaOnBranch: true, testExists: true, run: { kind: "not-run" } };
+  w.agents.script(fixed());
+  const outcome = await run(w);
+
+  assert.match(w.posted()[0] ?? "", /F1: claimed fixed, unproven/u);
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"], "and no notice to a person");
+  assert.equal(outcome.followUps?.[0]?.payload["headSha"], w.head());
+  assert.deepEqual(w.host.peekThreads(w.pr), []);
+});
+
 test("the fixer is handed the findings and the starting commit, as data and host values", async () => {
   const w = await ready();
   w.host.addThread(w.pr, { author: MONA, body: "Please rename this." });
@@ -314,6 +326,29 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.match(await notice("harness-changed"), /harness-changed.*yours to settle/u);
   assert.match(await notice("test-expectation-changed"), /yours to settle/u);
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
+});
+
+type Helper = NonNullable<
+  Extract<FixPushOutcome, { kind: "refused" }>["violations"][number]["helper"]
+>;
+
+test("a refused helper is named with the reason, and a person is told what to do", async () => {
+  const path = "src/routes/a`\n# b.ts";
+  const by = { importedBy: "test/routes.test.ts" };
+  const notice = async (helper: Helper) => {
+    const w = await ready();
+    const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, helper }] };
+    w.agents.script(fixed());
+    const text = JSON.stringify((await run(w)).followUps);
+    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`fix\.allow: \[harness-changes\]`/u);
+    return text;
+  };
+  const only = await notice({ path, basis: "only-tests", ...by });
+  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  const unclear = await notice({ path, basis: "unclear", ...by });
+  assert.match(unclear, /import in `test\/routes\.test\.ts` could not be resolved and may mean/u);
+  assert.match(await notice({ path, basis: "limit" }), /could not be determined/u);
 });
 
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {

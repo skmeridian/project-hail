@@ -37,7 +37,7 @@ export interface ScanReading {
 
 /** What the gate knows about both scans, and the scan it has to ask for. */
 export interface ScanFacts extends ScanReading {
-  /** The job to queue: a result is missing, and no job for this head is waiting to make it. */
+  /** The job to queue: a result is missing, and no job for this head waits or runs to make it. */
   readonly ask: NewJob | null;
 }
 
@@ -65,8 +65,8 @@ const endedKey = (threadKey: string, head: string, request: string) => ({
  * - A scan without a result is `pending`, or what its job recorded when it
  *   gave up. It is never clean.
  * - At most one scan job per head and request is asked for: not while one
- *   waits in the queue, and not after one gave up. One that is running holds
- *   the thread, so the gate cannot be asking at the same time.
+ *   waits in the queue or runs, and not after one gave up. One whose worker
+ *   died counts as running until the queue takes it back.
  */
 export async function readScans(
   deps: GateDeps,
@@ -82,10 +82,10 @@ export async function readScans(
     return { ...reading, ask: null };
   }
   const ended = (await standingRow(deps, scope, endedKey(threadKey, head, request)))?.detail;
-  const queued = (
-    await deps.jobs.list({ threadKey, states: ["queued"], kinds: ["run.scan"] })
+  const live = (
+    await deps.jobs.list({ threadKey, states: ["queued", "claimed"], kinds: ["run.scan"] })
   ).find((job) => job.payload["headSha"] === head);
-  const tried = queued !== undefined && attemptOf(queued.payload) > 1;
+  const tried = live !== undefined && attemptOf(live.payload) > 1;
   const settled = (scan: ScanInput, recorded: unknown): ScanInput => {
     if (!isPending(scan)) return scan;
     if (recorded === "unreadable") return { ...scan, outcome: recorded, tried: true };
@@ -94,7 +94,7 @@ export async function readScans(
   const secrets = settled(reading.secrets, ended?.["secrets"]);
   const vulnerabilities = settled(reading.vulnerabilities, ended?.["vulnerabilities"]);
   const missing = isPending(secrets) || isPending(vulnerabilities);
-  const ask = missing && queued === undefined ? scanJob(threadKey, head) : null;
+  const ask = missing && live === undefined ? scanJob(threadKey, head) : null;
   return { secrets, vulnerabilities, request, ask };
 }
 

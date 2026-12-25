@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) keeps secrets and known vulnerabilities out of the pull requests it drives. Everything on this page is decided by code on the host. No model is asked whether something is a secret, a vulnerability or a risky change.
 
-**Status: pre-alpha.** The logic described here exists in `src/security` as pure functions with tests. `hail worker` runs both scans on a pull request as a job of their own (`run.scan`) and the merge gate waits for their results, in shadow mode only, and no event reaches that gate in a deployment until the loop governor is composed. The scan before a push is written (`scanPushFor`), but the fix role that would use it is not composed. The repository does scan itself with the secret scanner in CI.
+**Status: pre-alpha.** The logic described here exists in `src/security` as pure functions with tests. `hail worker` runs both scans on a pull request as a job of their own (`run.scan`) and the merge gate waits for their results, in shadow mode only. The scan before a push is composed with the fix role. The repository does scan itself with the secret scanner in CI.
 
 ## What it does
 

@@ -30,7 +30,8 @@ import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/harness.js";
 
 const FILE = "src/widget.ts";
-const TABLES = "effect, limit_grant, opt_in, resource, step_budget, verdict, work_log";
+const TABLES =
+  "conflict_try, effect, limit_grant, opt_in, resource, step_budget, verdict, work_log";
 const A = { source: "internal", path: FILE, line: 1, titleHash: "hash-a" };
 const HOUR = 3_600_000;
 
