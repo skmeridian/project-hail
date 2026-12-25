@@ -340,6 +340,7 @@ export function fakeMergeQueue(world: World): MergeQueue {
         headSha: expectedHead,
         state: "queued",
         enqueuedAt: world.now(),
+        enqueuedBy: world.config.bot,
       };
       return Promise.resolve();
     },

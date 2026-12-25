@@ -56,7 +56,7 @@ async function stopOf(deps: GateDeps, scope: Scope): Promise<QueueStop | "unread
  * is in shadow mode, or the kill switch is on. Null when Hail follows no
  * entry of this head or nothing ended.
  *
- * This is the one write Hail makes without consent (ADR 0009): the queue
+ * This is the one write Hail makes without consent (ADR 0010): the queue
  * would otherwise merge after a person said stop.
  *
  * Invariants:
@@ -64,6 +64,7 @@ async function stopOf(deps: GateDeps, scope: Scope): Promise<QueueStop | "unread
  *   answer (who queued it) both call Hail's. Any other is left alone.
  * - The repository's ownership is read immediately before the write, under
  *   the epoch the job started with; an instance that lost it writes nothing.
+ * - A repository that is off is refused: this instance gave up its lease.
  * - Nothing else is written to the code host here. A removal that failed or
  *   cannot be confirmed is tried again; the second time a person is told,
  *   once, and Hail keeps trying.

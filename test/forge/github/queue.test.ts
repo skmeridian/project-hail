@@ -15,6 +15,7 @@ describe("GitHub merge queue", () => {
     state: "AWAITING_CHECKS",
     enqueuedAt: "2026-01-02T00:00:00Z",
     headCommit: { oid: BASE },
+    enqueuer: { __typename: "Bot", login: "hail-bot", databaseId: 41 },
   };
 
   it("reads the queue entry and whether a branch has a queue", async () => {
@@ -31,6 +32,7 @@ describe("GitHub merge queue", () => {
       headSha: BASE,
       state: "awaiting_checks",
       enqueuedAt: "2026-01-02T00:00:00Z",
+      enqueuedBy: { login: "hail-bot[bot]", id: "41", isBot: true },
     });
     assert.equal(await host.mergeQueue.entry(pr), null);
     assert.equal(await host.mergeQueue.enabledFor(repo, "main"), true);

@@ -395,6 +395,14 @@ export class FakeCodeHost implements CodeHost {
       state === null ? null : { ...(record.queue ?? { pr, headSha: record.pr.headSha }), state };
   }
 
+  /** Sets who queued the pull request, or with null that the forge does not say. */
+  setEnqueuer(pr: PrRef, by: Actor | null): void {
+    const record = this.world.pr(pr);
+    if (record.queue === null) throw new Error("the pull request is not in the queue");
+    const { enqueuedBy: _was, ...rest } = record.queue;
+    record.queue = by === null ? rest : { ...rest, enqueuedBy: by };
+  }
+
   /** Sets what `identity.rateBudget` reports. */
   setRateBudget(budgets: readonly RateBudget[]): void {
     this.world.budgets = [...budgets];

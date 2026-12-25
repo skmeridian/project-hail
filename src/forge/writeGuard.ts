@@ -206,7 +206,7 @@ function requestedInQueue(made: EffectRecord, pr: PrRef): boolean {
 }
 
 /**
- * The single exception to the write mode (ADR 0009): takes a pull request
+ * The single exception to the write mode (ADR 0010): takes a pull request
  * out of the merge queue after the permission to merge ended, in shadow mode
  * too. It can do nothing else: the operation is fixed, and `made` must be the
  * ledger row that says Hail itself put this pull request into the queue.

@@ -1,0 +1,1 @@
+Fixed: **Safety:** Hail takes its own entry out of the merge queue when consent is withdrawn, the author is no longer allowed, the repository goes to shadow mode or the kill switch is switched on. Before, the queue could merge after the stop.
