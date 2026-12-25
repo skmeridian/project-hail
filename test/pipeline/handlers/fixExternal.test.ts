@@ -1,0 +1,322 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { JsonObject, VerdictRecord } from "../../../src/core/types.js";
+import type { ReviewThread } from "../../../src/forge/types.js";
+import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { externalFindingId, externalRefsAt } from "../../../src/pipeline/handlers/fixWork.js";
+import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import type { Finding } from "../../../src/pipeline/types.js";
+import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
+import type { ScriptedStep, World, WorldOptions } from "./support.js";
+
+const COMMIT = "c".repeat(40);
+const SPEC = "Spec: keep the loop bound as it is";
+const F1: Finding = {
+  id: "F1",
+  severity: "MAJOR",
+  title: "Off by one",
+  body: "The loop stops early.",
+  file: "src/widget.ts",
+  line: 2,
+};
+
+const run = (w: World) => createFixHandler(w.deps)(w.context("run.fixer"));
+
+const fix = (finding: string): JsonObject => ({
+  finding,
+  kind: "fixed",
+  sha: COMMIT,
+  test: "test/widget.test.ts",
+});
+const decline = (finding: string): JsonObject => ({
+  finding,
+  kind: "declined",
+  reason: "As told.",
+  specRef: SPEC,
+});
+const defer = (finding: string): JsonObject => ({
+  finding,
+  kind: "deferred",
+  note: "Needs a design.",
+  tracking: "#12",
+});
+
+/** A fixer's answer with these dispositions, and a resolving reply to each named thread. */
+function says(dispositions: readonly JsonObject[], replies: readonly string[] = []): ScriptedStep {
+  return answer((request) => ({
+    summary: "Answered.",
+    startHead: request.headSha,
+    commits: [],
+    dispositions,
+    evidence: [],
+    threadReplies: replies.map((threadId) => ({ threadId, body: "Done.", resolves: true })),
+  }));
+}
+
+function internal(w: World, findings: readonly Finding[]): Promise<void> {
+  return w.verdicts.record({
+    threadKey: THREAD,
+    headSha: w.head(),
+    source: "internal",
+    verdict: findings.length === 0 ? "pass" : "changes",
+    cycle: 0,
+    detail: verdictDetail("Reviewed.", findings, false),
+  });
+}
+
+/** Records what the external stage records for a reviewer that asks for changes (or approves). */
+function external(w: World, findings: readonly JsonObject[], source = "second-reader") {
+  return w.verdicts.record({
+    threadKey: THREAD,
+    headSha: w.head(),
+    source,
+    verdict: findings.length === 0 ? "pass" : "changes",
+    cycle: 0,
+    detail: { findings },
+  });
+}
+
+const refOf = (thread: ReviewThread): JsonObject => ({
+  source: "thread",
+  id: thread.id,
+  ...(thread.path === null ? {} : { path: thread.path }),
+  ...(thread.line === null ? {} : { line: thread.line }),
+});
+
+/** An internal verdict and one open thread by an external reviewer, on record as its finding. */
+async function asked(
+  own: readonly Finding[],
+  options: WorldOptions = {},
+): Promise<{ readonly w: World; readonly thread: ReviewThread }> {
+  const w = world(options);
+  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  await internal(w, own);
+  await external(w, [refOf(thread)]);
+  w.agent.instructions = { specLines: [SPEC] };
+  return { w, thread };
+}
+
+const answersOnly = (w: World): void => {
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: w.head() };
+};
+
+test("internal pass, external changes: the external finding is the fixer's work", async () => {
+  const { w, thread } = await asked([]);
+  w.agents.script(says([fix(thread.id)], [thread.id]));
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"], "the new head is reviewed");
+  const prompt = w.agents.calls[0]?.request.prompt ?? "";
+  assert.ok(prompt.indexOf("Leaks a handle.") > prompt.indexOf("## Data"), "quoted as data");
+  assert.equal(prompt.split("Leaks a handle.\n").length - 1, 2, "title and body, not a third time");
+  // The thread is its own finding: the claim that names it answers and resolves it.
+  const [after] = w.host.peekThreads(w.pr);
+  assert.equal(after?.resolved, true);
+  assert.match(after?.replies[0]?.body ?? "", /^Fixed in c{40}\. Test: /u);
+});
+
+test("both ask: one run is given both, and both need an answer", async () => {
+  const { w, thread } = await asked([F1]);
+  answersOnly(w);
+  w.agents.script(says([decline("F1")]));
+  const half = await run(w);
+  assert.equal(half.reason, "no-change", "an unanswered external finding is not a finished round");
+
+  const both = await asked([F1]);
+  both.w.agents.script(says([fix("F1"), fix(both.thread.id)]));
+  assert.equal((await run(both.w)).reason, "fix-pushed");
+  assert.equal(both.w.agents.calls.length, 1);
+  assert.match(both.w.posted()[0] ?? "", /F1: claimed fixed, verified/u);
+  assert.notEqual(thread.id, "F1");
+});
+
+test("a declined external finding ends the loop: the stage looks once more, then one notice", async () => {
+  const { w, thread } = await asked([]);
+  const head = w.head();
+  answersOnly(w);
+  w.agents.script(says([decline(thread.id)]));
+  const first = await run(w);
+  assert.equal(first.reason, "fix-answered");
+  assert.deepEqual(followUpKinds(first), ["run.external-review"]);
+  assert.deepEqual(
+    (await w.verdicts.atHead(THREAD, head)).map((row) => row.source),
+    ["internal", "second-reader"],
+    "no pass is recorded in the reviewer's place",
+  );
+
+  // The reviewer still asks for changes, so the external stage sends the head back.
+  const second = await run(w);
+  assert.equal(second.reason, "external-declined");
+  assert.deepEqual(followUpKinds(second), ["run.notice"]);
+  assert.equal(notices(second)[0]?.["notice"], "gate-blocked");
+  assert.equal(w.agents.calls.length, 1, "no model is asked again");
+});
+
+test("a reviewer that withdraws after the decline lets the thread move on", async (t) => {
+  await t.test("its thread was resolved", async () => {
+    const { w, thread } = await asked([]);
+    answersOnly(w);
+    w.agents.script(says([decline(thread.id)]));
+    await run(w);
+    await w.host.threads.setResolved?.(w.pr, thread.id, true);
+    const next = await run(w);
+    assert.equal(next.reason, "nothing-to-fix");
+    assert.deepEqual(followUpKinds(next), ["run.external-review"]);
+  });
+  await t.test("it approved", async () => {
+    const { w } = await asked([]);
+    await external(w, []);
+    const next = await run(w);
+    assert.equal(next.reason, "nothing-to-fix");
+    assert.equal(w.agents.calls.length, 0);
+  });
+});
+
+test("both declined: the internal pass is recorded, the external one never is", async () => {
+  const { w, thread } = await asked([F1]);
+  answersOnly(w);
+  w.agents.script(says([decline("F1"), decline(thread.id)]));
+  assert.equal((await run(w)).reason, "fix-answered");
+  const pass = (await w.verdicts.atHead(THREAD, w.head())).find((row) => row.source === "decline");
+  assert.deepEqual(pass?.detail["declined"], [
+    { finding: "F1", answer: `Declined. Spec: ${SPEC}` },
+  ]);
+  assert.equal((await run(w)).reason, "external-declined");
+});
+
+test("a deferred external finding stays open: a person is told once", async () => {
+  const { w, thread } = await asked([F1]);
+  answersOnly(w);
+  w.agents.script(says([decline("F1"), defer(thread.id)]));
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "findings-open");
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+});
+
+test("a decline made in shadow mode does not count once the repository is live", async () => {
+  const { w, thread } = await asked([]);
+  answersOnly(w);
+  w.harness.mode = "shadow";
+  w.agents.script(says([decline(thread.id)]));
+  await run(w);
+  assert.equal((await run(w)).reason, "external-declined");
+  w.harness.mode = "live";
+  w.agents.script(says([decline(thread.id)]));
+  assert.equal((await run(w)).reason, "fix-answered");
+});
+
+test("an advisory external finding is passed on only when asked for, and never blocks", async (t) => {
+  const stages = { internal: "required", external: "advisory" } as const;
+  await t.test("post-only: left out", async () => {
+    const { w } = await asked([], { stages, advisoryFindings: "post-only" });
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "nothing-to-fix");
+    assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
+  });
+  await t.test("a severity the repository does not have fixed: left out", async () => {
+    const { w } = await asked([], { stages, advisoryFindings: "fix" });
+    const { settings } = w.agent;
+    assert.ok(settings);
+    w.agent.settings = { ...settings, fixSeverities: ["BLOCKER"] };
+    assert.equal((await run(w)).reason, "nothing-to-fix");
+  });
+  await t.test("covered: fixed once, and deferring it stops nothing", async () => {
+    const { w, thread } = await asked([], { stages, advisoryFindings: "fix" });
+    answersOnly(w);
+    w.agents.script(says([defer(thread.id)]));
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "fix-answered");
+    assert.equal(notices(outcome).length, 0);
+    assert.equal((await run(w)).reason, "nothing-to-fix", "not handed out twice at one head");
+    assert.equal(w.agents.calls.length, 1);
+  });
+});
+
+test("internal review off: the external findings are the work", async () => {
+  const w = world({ stages: { internal: "off", external: "required" } });
+  const thread = w.host.addThread(w.pr, { author: "second-reader" });
+  await external(w, [refOf(thread)]);
+  w.agents.script(says([fix(thread.id)]));
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
+});
+
+test("comments, reviews, checks and stored text are read; an empty one stops with a notice", async (t) => {
+  await t.test("each source", async () => {
+    const w = world();
+    await internal(w, []);
+    const comment = w.host.addComment({ kind: "pr", ...w.pr }, "second-reader", "Race in close.");
+    const review = w.host.addReview(w.pr, {
+      author: "second-reader",
+      state: "changes_requested",
+      body: "Missing test.",
+    });
+    w.host.setCheck(w.pr.repo, w.head(), {
+      name: "deep scan",
+      status: "completed",
+      conclusion: "failure",
+    });
+    await external(w, [
+      { source: "comment", id: comment.id },
+      { source: "review", id: review.id },
+      { source: "check", id: "deep scan" },
+      { source: "comment", id: "agent-1", body: "Stored text." },
+    ]);
+    w.agents.script(
+      () => ({ finalMessage: "" }),
+      () => ({ finalMessage: "" }),
+    );
+    await run(w);
+    const prompt = w.agents.calls[0]?.request.prompt ?? "";
+    for (const text of ["Race in close.", "Missing test.", "concluded failure", "Stored text."]) {
+      assert.ok(prompt.includes(text), text);
+    }
+  });
+  await t.test("no text to act on", async () => {
+    const w = world();
+    await internal(w, []);
+    const review = w.host.addReview(w.pr, { author: "second-reader", state: "changes_requested" });
+    await external(w, [{ source: "review", id: review.id }]);
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "external-unreadable");
+    assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+    assert.equal(w.agents.calls.length, 0);
+  });
+  await t.test("a failed read is retried, never taken for nothing open", async () => {
+    const { w } = await asked([]);
+    w.host.fail("threads.list", "transient", { times: 1 });
+    await assert.rejects(run(w));
+  });
+});
+
+test("only the newest row of each reviewer at the head counts; malformed entries are dropped", () => {
+  const row = (seq: number, source: string, findings: unknown, headSha = COMMIT) =>
+    ({
+      threadKey: THREAD,
+      headSha,
+      source,
+      verdict: findings === null ? "pass" : "changes",
+      cycle: 0,
+      recordedAt: new Date(0),
+      seq,
+      detail: { findings } as JsonObject,
+    }) satisfies VerdictRecord;
+  const one = { source: "thread", id: "T1" };
+  const refs = externalRefsAt(
+    [
+      row(1, "a", [one]),
+      row(2, "a", null),
+      row(3, "b", [{ source: "thread", id: "T2" }, { source: "elsewhere", id: "x" }, null, {}]),
+      row(4, "c", [one], "d".repeat(40)),
+      row(5, "internal", [one]),
+    ],
+    COMMIT,
+  );
+  assert.deepEqual(refs, [{ source: "thread", id: "T2" }]);
+  assert.equal(externalFindingId({ source: "thread", id: "T2" }), "T2");
+  assert.equal(externalFindingId({ source: "review", id: "55" }), "review:55");
+  assert.match(externalFindingId({ source: "check", id: "deep scan" }), /^check:[0-9a-f]{16}$/u);
+});
