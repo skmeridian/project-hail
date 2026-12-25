@@ -181,11 +181,18 @@ export function safePath(path: string): string {
   return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
 }
 
-function safeLine(finding: SecretFinding): string {
+function safeLine(finding: Omit<SecretFinding, "origin">): string {
   return describeFinding({ ...finding, path: safePath(finding.path) });
 }
 
 const MAX_LISTED = 20;
+
+/** The findings as lines for a notice: file, line and rule, never a value. At most 20, then how many more. */
+export function listFindings(findings: readonly Omit<SecretFinding, "origin">[]): string[] {
+  const listed = findings.slice(0, MAX_LISTED).map((finding) => `- ${safeLine(finding)}`);
+  const more = findings.length - listed.length;
+  return more > 0 ? [...listed, `- and ${String(more)} more`] : listed;
+}
 
 /** The decision on pushing an agent's commits. */
 export type PushDecision =
@@ -219,16 +226,13 @@ export function decidePush(scan: SecretScanResult): PushDecision {
     };
   }
   if (scan.findings.length === 0) return { push: true };
-  const listed = scan.findings.slice(0, MAX_LISTED).map(safeLine);
-  const more = scan.findings.length - listed.length;
   return {
     push: false,
     reason: "secrets-in-commit",
     what: "The fix was not pushed.",
     why: [
-      `The secret scan found ${plural(scan.findings.length, "possible secret")} in the commits an agent produced:`,
-      ...listed.map((line) => `- ${line}`),
-      ...(more > 0 ? [`- and ${String(more)} more`] : []),
+      `The secret scan has ${plural(scan.findings.length, "finding")} in the commits an agent produced:`,
+      ...listFindings(scan.findings),
     ].join("\n"),
     actions: [
       "Nothing was pushed and the commits were discarded on the host.",

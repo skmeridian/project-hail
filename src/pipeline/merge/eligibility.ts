@@ -158,7 +158,7 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   "threads-unresolved": ["Answer and resolve the open review threads."],
   "secrets-found": [
     "Remove the value from the change and rotate the credential if it was real.",
-    "If it is a false positive, add an allow-list entry on the base branch.",
+    "If it is a false positive, or a generated file with a line that is too long to scan, add an allow-list entry on the base branch.",
   ],
   "vulns-blocked": ["Update or replace the affected dependency."],
   "checks-red": [
