@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { duration, positiveInt, text } from "./primitives.js";
+import { account, duration, positiveInt, text } from "./primitives.js";
 
 /** Everything a human can make Hail do. Mirrors `Action` in the authorization contract. */
 export const AUTHZ_ACTIONS = [
@@ -57,10 +57,10 @@ export const MAINTAINER_FLOOR: readonly string[] = [
   "resume-breaker",
 ];
 
-/** Who holds one role: explicit logins and forge teams or groups, never display names or e-mail addresses. */
+/** Who holds one role: explicit accounts (by stable id) and forge teams or groups. Never logins, display names or e-mail addresses. */
 const grant = z
   .strictObject({
-    users: z.array(text).default([]),
+    users: z.array(account).default([]),
     teams: z.array(text).default([]),
   })
   .prefault({});
@@ -92,11 +92,9 @@ const rateLimit = (max: number) =>
 export const authz = z
   .strictObject({
     roles: z.strictObject({ contributor: grant, maintainer: grant, operator: grant }).prefault({}),
-    /** Logins that never hold a role, whatever another source says. */
-    blocked: z.array(text).default([]),
+    /** Accounts that never hold a role, whatever another source says. */
+    blocked: z.array(account).default([]),
     forge_permission: forgePermission,
-    /** Compare logins exactly. Off: logins that differ only by letter case are one account. */
-    case_sensitive_logins: z.boolean().default(false),
     /** The minimum role per action, over the safe defaults. */
     permissions: z.partialRecord(z.enum(AUTHZ_ACTIONS), z.enum(GRANTABLE_ROLES)).default({}),
     /** A comment edited after it was posted: never a command, or a command when its last editor also holds the role. */

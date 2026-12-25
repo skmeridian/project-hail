@@ -5,6 +5,7 @@ import { checkSecrets } from "./checks/secrets.js";
 import { IssueList } from "./issues.js";
 import { deepFreeze, hasPath, isPlainObject, mergeOverrides } from "./merge.js";
 import { DEFAULT_PERMISSIONS } from "./schema/access.js";
+import { uniqueAccounts } from "./schema/primitives.js";
 import { repoSettings } from "./schema/root.js";
 import type { root } from "./schema/root.js";
 import type { AuthzConfig, HailConfig, RepoConfig } from "./types.js";
@@ -94,7 +95,10 @@ export function resolveConfig(
       owned: owned === undefined || owned.includes(slug.toLowerCase()),
       trust: {
         maintainers: authz.roles.maintainer.users,
-        command_authors: settings.trust.command_authors ?? authz.roles.maintainer.users,
+        command_authors:
+          settings.trust.command_authors === undefined
+            ? authz.roles.maintainer.users
+            : uniqueAccounts(settings.trust.command_authors),
         body_trust: settings.trust.body_trust,
       },
       authz,
@@ -105,8 +109,6 @@ export function resolveConfig(
   const installation = omit(parsed, ["defaults", "repos", "default_forge"]);
   return { config: deepFreeze({ ...installation, default_forge: defaultForge, repos }) };
 }
-
-const unique = (...lists: readonly (readonly string[])[]): string[] => [...new Set(lists.flat())];
 
 /**
  * Folds the `trust` shorthand into roles and fills in the permission matrix.
@@ -127,13 +129,18 @@ function resolveAuthz(settings: z.output<typeof repoSettings>): AuthzConfig {
       ...authz.roles,
       contributor: {
         ...authz.roles.contributor,
-        users: unique(authz.roles.contributor.users, authors ?? []),
+        users: uniqueAccounts(authz.roles.contributor.users, authors ?? []),
+      },
+      operator: {
+        ...authz.roles.operator,
+        users: uniqueAccounts(authz.roles.operator.users),
       },
       maintainer: {
         ...authz.roles.maintainer,
-        users: unique(trust.maintainers ?? [], authz.roles.maintainer.users),
+        users: uniqueAccounts(trust.maintainers ?? [], authz.roles.maintainer.users),
       },
     },
+    blocked: uniqueAccounts(authz.blocked),
     permissions: { ...DEFAULT_PERMISSIONS, ...lowered, ...authz.permissions },
   };
 }

@@ -14,7 +14,9 @@ import type { repoSettings, root } from "./schema/root.js";
 
 export { ConfigError } from "./errors.js";
 export type { ConfigIssue } from "./errors.js";
-export type { SecretRef } from "./schema/primitives.js";
+export { accountOf } from "./schema/primitives.js";
+export type { AccountEntry, AccountInput, SecretRef } from "./schema/primitives.js";
+import type { AccountEntry } from "./schema/primitives.js";
 
 /** Makes a type read-only all the way down. A loaded configuration is frozen. */
 export type DeepReadonly<T> = T extends (infer Item)[]
@@ -63,16 +65,28 @@ export type SecretsConfig = DeepReadonly<Root["secrets"]>;
  * forge's permission levels. Authorization decisions read {@link AuthzConfig}.
  */
 export interface TrustConfig {
-  readonly maintainers: readonly string[];
-  readonly command_authors: readonly string[];
+  readonly maintainers: readonly AccountEntry[];
+  readonly command_authors: readonly AccountEntry[];
   readonly body_trust: Settings["trust"]["body_trust"];
+}
+
+/** Who holds one role after resolution. Accounts are stable ids; a login beside one is display only. */
+export interface RoleGrantConfig {
+  readonly users: readonly AccountEntry[];
+  readonly teams: readonly string[];
 }
 
 /**
  * Authorization for one repository, with the `trust` shorthand folded into
- * the roles and every action of the permission matrix filled in.
+ * the roles, every account normalised to `{ id, login? }` and every action
+ * of the permission matrix filled in. Nothing here maps a login to an id:
+ * the id is what the operator wrote.
  */
-export type AuthzConfig = DeepReadonly<Omit<Settings["authz"], "permissions">> & {
+export type AuthzConfig = DeepReadonly<
+  Omit<Settings["authz"], "permissions" | "roles" | "blocked">
+> & {
+  readonly roles: Readonly<Record<GrantableRole, RoleGrantConfig>>;
+  readonly blocked: readonly AccountEntry[];
   readonly permissions: Readonly<Record<(typeof AUTHZ_ACTIONS)[number], GrantableRole>>;
 };
 

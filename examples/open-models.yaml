@@ -81,7 +81,9 @@ agents:
 defaults:
   trust:
     # Required, and there is no default: whose pull requests Hail may act on.
-    maintainers: [alice, bob]
+    maintainers:
+      - { id: "1001", login: alice }
+      - { id: "1002", login: bob }
   roles:
     # Fully local: both roles on your own hardware.
     #   review: { agents: [local-review] }

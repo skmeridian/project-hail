@@ -34,6 +34,20 @@ Setting both `HAIL_CONFIG` and `HAIL_CONFIG_FILE` is an error; Hail does not gue
 - **YAML** is read as YAML 1.2: `on`, `off`, `yes` and `no` are text, not booleans. Duplicate keys and merge keys (`<<`) are rejected.
 - **Model ids are always your configuration.** Hail has no built-in model name. The ids in the examples are placeholders.
 
+## Accounts
+
+Wherever the configuration names an account that holds trust (`trust.maintainers`, `trust.command_authors`, `authz.roles.<role>.users`, `authz.blocked`, `forges.<id>.foreign_bots`, `forges.<id>.bot_id`), it takes the forge's **stable account id**, never a login. A login can be renamed, and a deleted login can be registered again by someone else; the id cannot. Write an entry in one of two ways:
+
+```yaml
+maintainers:
+  - "1001" # the id alone, as a quoted string
+  - { id: "1002", login: bob } # the id, with the login for people reading the file
+```
+
+The id decides. The login is display only: it grants nothing, Hail never looks an id up from it, and it may be out of date without any effect. A bare login is refused when the file is loaded.
+
+An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without braces, exactly as the forge reports it (Azure DevOps, Bitbucket). Quote it, so YAML reads it as text. To find one, ask the forge's user API for the account (on GitHub, `GET /users/<login>` returns `id`), or read the `sender` of a webhook delivery from that account. See [authorization.md](authorization.md).
+
 ## Top-level keys
 
 | Key             | Required | Holds                                                        |
@@ -102,21 +116,22 @@ The id of the forge whose pull requests are identified without a forge suffix (`
 
 A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one code-host instance. At least one is required.
 
-| Key                    | Default | Meaning                                                                                                                                   |
-| ---------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`                 | none    | Required. `github`, `gitlab`, `azure-devops`, `bitbucket` or `gitea`.                                                                     |
-| `base_url`             | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                                           |
-| `auth`                 | none    | Required. How Hail proves its identity; see below.                                                                                        |
-| `bot_login`            | none    | The bot account's login. Needed for `reviewer` consent and to recognise the bot's own activity.                                           |
-| `operator_token`       | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.                      |
-| `foreign_bots`         | `[]`    | Accounts of other bots on this forge. Their writes never start work, their comments are never commands, and nothing they post is trusted. |
-| `webhook.enabled`      | `true`  | Receive webhooks from this forge.                                                                                                         |
-| `webhook.secret`       | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                               |
-| `polling.enabled`      | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                |
-| `polling.interval`     | `2m`    | How often to poll.                                                                                                                        |
-| `polling.lookback`     | `1h`    | How far back each poll looks.                                                                                                             |
-| `pacing.write_spacing` | `1s`    | Minimum gap between two writes to the forge.                                                                                              |
-| `pacing.min_remaining` | `100`   | Below this many remaining rate-limit calls, optional reads are postponed.                                                                 |
+| Key                    | Default | Meaning                                                                                                                                                                                                                                                                                |
+| ---------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                 | none    | Required. `github`, `gitlab`, `azure-devops`, `bitbucket` or `gitea`.                                                                                                                                                                                                                  |
+| `base_url`             | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                                                                                                                                                                                        |
+| `auth`                 | none    | Required. How Hail proves its identity; see below.                                                                                                                                                                                                                                     |
+| `bot_login`            | none    | The bot account's login. Needed for `reviewer` consent and shown in logs. It identifies nothing for authorization.                                                                                                                                                                     |
+| `bot_id`               | none    | The bot account's stable id. Hail recognises its own writes and comments by this.                                                                                                                                                                                                      |
+| `operator_token`       | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.                                                                                                                                                                   |
+| `foreign_bots`         | `[]`    | Accounts of other bots on this forge, each by its stable id (see [Accounts](#accounts)). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. Their writes never start work, their comments are never commands, and nothing they post is trusted. |
+| `webhook.enabled`      | `true`  | Receive webhooks from this forge.                                                                                                                                                                                                                                                      |
+| `webhook.secret`       | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                            |
+| `polling.enabled`      | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                             |
+| `polling.interval`     | `2m`    | How often to poll.                                                                                                                                                                                                                                                                     |
+| `polling.lookback`     | `1h`    | How far back each poll looks.                                                                                                                                                                                                                                                          |
+| `pacing.write_spacing` | `1s`    | Minimum gap between two writes to the forge.                                                                                                                                                                                                                                           |
+| `pacing.min_remaining` | `100`   | Below this many remaining rate-limit calls, optional reads are postponed.                                                                                                                                                                                                              |
 
 Each forge needs `webhook` or `polling` enabled; otherwise no event would ever arrive.
 
@@ -202,10 +217,11 @@ Keys for every type:
 
 Hail's own limits. Reaching one never passes silently: what happens next is decided by `exhaustion`.
 
-| Key          | Default | Meaning                                                 |
-| ------------ | ------- | ------------------------------------------------------- |
-| `soft_ratio` | `0.8`   | The fraction of a limit at which one warning is issued. |
-| `limits`     | `[]`    | The list of limits.                                     |
+| Key                        | Default | Meaning                                                                                                                                                    |
+| -------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `soft_ratio`               | `0.8`   | The fraction of a limit at which one warning is issued.                                                                                                    |
+| `limits`                   | `[]`    | The list of limits.                                                                                                                                        |
+| `unpriced_reservation_usd` | `5`     | The cost, in US dollars, reserved for a run that has no price estimate (an unpriced model). Without it such a run would hold nothing against a cost limit. |
 
 Each entry of `limits`:
 
@@ -396,11 +412,11 @@ Per-repository settings, applied to every repository unless its entry overrides 
 
 ### `trust`
 
-| Key               | Default       | Meaning                                                                                       |
-| ----------------- | ------------- | --------------------------------------------------------------------------------------------- |
-| `maintainers`     | **none**      | Shorthand for `authz.roles.maintainer.users`: the logins that hold the `maintainer` role.     |
-| `command_authors` | `maintainers` | Shorthand: logins that hold the `contributor` role and may issue the review and fix commands. |
-| `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`.                 |
+| Key               | Default       | Meaning                                                                                                                                                                                              |
+| ----------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maintainers`     | **none**      | Shorthand for `authz.roles.maintainer.users`: the accounts, by stable id, that hold the `maintainer` role. Each entry is an id, or a mapping with `id` and an optional `login` that is display only. |
+| `command_authors` | `maintainers` | Shorthand: accounts, by stable id, that hold the `contributor` role and may issue the review and fix commands.                                                                                       |
+| `body_trust`      | `last-editor` | Whose pull request description is trusted: `last-editor`, `author` or `none`.                                                                                                                        |
 
 There is deliberately no default allowlist. A repository that ends up without any source of maintainers (`trust.maintainers`, `authz.roles.maintainer`, or a forge permission level mapped to `maintainer`) is rejected.
 
@@ -410,20 +426,19 @@ There is deliberately no default allowlist. A repository that ends up without an
 
 Who may make Hail do work. Deny by default: an account holds a role only when a source that could be read says so, and an unreadable source grants nothing. Roles, lowest first: `contributor`, `maintainer`, `operator`; a higher role includes the lower.
 
-| Key                        | Default    | Meaning                                                                                                                                        |
-| -------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `roles.<role>.users`       | `[]`       | Logins that hold the role (`roles.contributor`, `roles.maintainer`, `roles.operator`). Never display names.                                    |
-| `roles.<role>.teams`       | `[]`       | Forge teams or groups whose members hold the role, read live.                                                                                  |
-| `blocked`                  | `[]`       | Logins that never hold a role, whatever another source says.                                                                                   |
-| `forge_permission.enabled` | `false`    | Use the forge's own permission level as a source, read live.                                                                                   |
-| `forge_permission.<level>` | see text   | The role for `admin` and `maintain` (default `maintainer`), `write` (`contributor`), `triage` and `read` (`none`). No level makes an operator. |
-| `case_sensitive_logins`    | `false`    | Compare logins exactly.                                                                                                                        |
-| `permissions`              | see text   | The minimum role per action.                                                                                                                   |
-| `edited_commands`          | `ignore`   | `ignore`: an edited comment is never a command. `trusted-editor`: it is when its last editor also holds the role.                              |
-| `fork_policy`              | `ignore`   | Pull requests from forks and from authors without a role: `ignore` or `review-only-after-maintainer-opt-in`.                                   |
-| `rate_limits.per_actor`    | 10 an hour | Commands per account: `max` and `window`.                                                                                                      |
-| `rate_limits.per_pr`       | 30 an hour | Commands per pull request: `max` and `window`.                                                                                                 |
-| `denial_notice`            | `once`     | A refused command gets one terse notice per account and pull request (`once`) or none (`silent`).                                              |
+| Key                        | Default    | Meaning                                                                                                                                                                                                                              |
+| -------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `roles.<role>.users`       | `[]`       | Accounts that hold the role (`roles.contributor`, `roles.maintainer`, `roles.operator`), each by its stable id. See [Accounts](#accounts). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. |
+| `roles.<role>.teams`       | `[]`       | Forge teams or groups whose members hold the role, read live.                                                                                                                                                                        |
+| `blocked`                  | `[]`       | Accounts, by stable id, that never hold a role, whatever another source says.                                                                                                                                                        |
+| `forge_permission.enabled` | `false`    | Use the forge's own permission level as a source, read live.                                                                                                                                                                         |
+| `forge_permission.<level>` | see text   | The role for `admin` and `maintain` (default `maintainer`), `write` (`contributor`), `triage` and `read` (`none`). No level makes an operator.                                                                                       |
+| `permissions`              | see text   | The minimum role per action.                                                                                                                                                                                                         |
+| `edited_commands`          | `ignore`   | `ignore`: an edited comment is never a command. `trusted-editor`: it is when its last editor also holds the role.                                                                                                                    |
+| `fork_policy`              | `ignore`   | Pull requests from forks and from authors without a role: `ignore` or `review-only-after-maintainer-opt-in`.                                                                                                                         |
+| `rate_limits.per_actor`    | 10 an hour | Commands per account: `max` and `window`.                                                                                                                                                                                            |
+| `rate_limits.per_pr`       | 30 an hour | Commands per pull request: `max` and `window`.                                                                                                                                                                                       |
+| `denial_notice`            | `once`     | A refused command gets one terse notice per account and pull request (`once`) or none (`silent`).                                                                                                                                    |
 
 `permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge` and `override-finding` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
 
