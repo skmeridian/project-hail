@@ -20,6 +20,7 @@ import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
 import { fixTurn, FIX_CLAIMS_EFFECT, runFixRound } from "./fixRound.js";
+import { finishLostRound } from "./fixRecovery.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
@@ -133,6 +134,11 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       return { kind: "ignored", reason: answer, summary: "consent is absent; nothing was queued" };
     };
 
+    // A round that pushed this head and died before it posted its answer is finished first.
+    await finishLostRound(deps, {
+      ...{ ctx, scope, threadKey, head: headSha, settings },
+      specLines: async () => (await deps.instructionsFor(pull)).specLines,
+    });
     const history = await deps.verdicts.history(threadKey);
     const recorded = internalAt(history, headSha).at(-1);
     if (recorded === undefined && settings.stages.internal !== "off") {
@@ -330,6 +336,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const scene: FixScene = {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings, startSha: headSha },
       specLines: instructions.specLines,
+      internalIds: work.internalIds,
       threadIds: readable.map((thread) => thread.id),
       lineAllowance: governed.lineAllowance,
     };

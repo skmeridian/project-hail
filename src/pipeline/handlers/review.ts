@@ -22,6 +22,7 @@ import type { HandlerDeps } from "./deps.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
+import { finishLostRound } from "./fixRecovery.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
@@ -180,6 +181,11 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       if (event !== null) log.event(event.name, event.fields);
     };
 
+    // A round that pushed this head and died before it posted its answer is finished first.
+    await finishLostRound(deps, {
+      ...{ ctx, scope, threadKey, head: pull.headSha, settings },
+      specLines: async () => (await deps.instructionsFor(pull)).specLines,
+    });
     if (settings.stages.internal === "off") {
       skipped("stage-off");
       const commit = unpushedCommitOf(scene, pull);

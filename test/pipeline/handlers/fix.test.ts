@@ -1190,10 +1190,10 @@ test("a mode that leaves live right before the push: no push is recorded and the
   w.fixCheckouts.pushOutcome = { kind: "would-push", head: COMMIT, files: 1 };
   w.agents.script(fixed());
   await assert.rejects(run(w), TransientError);
-  // Only who wrote the commit that was about to leave, which no pull request has as its head.
+  // Only what belongs to the commit that was about to leave, which no pull request has as its head.
   assert.deepEqual(
     w.effects.all().map((row) => row.kind),
-    ["fix-author"],
+    ["fix-author", "fix-answer"],
   );
   assert.deepEqual(w.posted(), []);
 });

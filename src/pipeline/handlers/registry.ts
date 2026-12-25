@@ -12,6 +12,7 @@ import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
+import { scanHandler } from "./scan.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
 export type HandlerFactory = (deps: HandlerDeps) => Handler;
@@ -66,6 +67,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
 
   "run.measure": measureHandler,
   "run.external-review": (deps) => externalReviewHandler(gateDepsOf(deps)),
+  "run.scan": (deps) => scanHandler(gateDepsOf(deps)),
   // The gate decides; its pass is carried out by the merge executor under the same kind.
   "run.merge": (deps) => {
     const stage = gateDepsOf(deps);

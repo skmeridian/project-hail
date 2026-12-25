@@ -118,6 +118,7 @@ export async function runShadowFix(
     const round: FixScene = {
       ...{ ...scene, fix, pull, findings, startSha: commit },
       ...{ specLines: instructions.specLines, threadIds: [], lineAllowance },
+      internalIds: findings.map(({ id }) => id),
     };
     const start = { prompt: prompt.text, nonce };
     const ended = await runFixRound(deps, round, start, turn, ticket, () =>
