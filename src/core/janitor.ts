@@ -11,11 +11,13 @@
  *   "alive", an unreadable or unmarked root is not swept, an incompletely
  *   measured entry is not swept on age.
  * - Nothing younger than its grace period is removed for being unowned.
+ * - A path is never removed while a process or container that could be
+ *   writing to it stays, and when both go the process goes first.
  * - Everything else that is expired, ownerless, untracked or over budget is
  *   removed, so repeated runs converge on an empty disk.
  */
 import type { DiskSpace } from "../util/diskSpace.js";
-import { Planning } from "./janitorPlanning.js";
+import { isRunningKind, Planning } from "./janitorPlanning.js";
 import {
   pruneStores,
   pruneFiles,
@@ -103,29 +105,47 @@ function forgetGoneHosts(plan: Planning): void {
   }
 }
 
-/** Unselects anything still needed by a resource that is staying. */
+/**
+ * Unselects anything still needed by a resource that is staying, and any
+ * path whose possible writer (a process or container) is staying. Repeats
+ * until nothing changes, because each unselection can strand another row.
+ */
 function keepWhatIsNeeded(plan: Planning): void {
   for (let changed = true; changed;) {
     changed = false;
     for (const row of plan.local) {
-      if (!plan.selected.has(row.id) || plan.unneeded(row)) continue;
+      if (!plan.selected.has(row.id)) continue;
+      if (!plan.unneeded(row)) {
+        plan.warn("needed-by-live", `${row.kind} ${row.locator} is needed by a resource`, row.id);
+      } else if (plan.writerStaying(row)) {
+        const detail = `${row.kind} ${row.locator} may still be written by a process that is not being stopped`;
+        plan.warn("writer-alive", detail, row.id);
+      } else {
+        continue;
+      }
       plan.selected.delete(row.id);
-      plan.warn("needed-by-live", `${row.kind} ${row.locator} is needed by a resource`, row.id);
       changed = true;
     }
   }
 }
 /**
- * Among unrelated resources: stop processes and containers first (a live
- * process keeps files open and rewrites what is being deleted), then remove
- * credential files (the shortest-lived secret-bearing thing), then the rest.
+ * Processes and containers are stopped before ANYTHING else is removed,
+ * whatever the dependency depths say: a live process keeps files open,
+ * rewrites what is being deleted, and can swap a directory for a link under
+ * the removal. After them come credential files (the shortest-lived
+ * secret-bearing thing), then the rest.
  */
 function kindRank(row: ResourceRecord): number {
-  if (row.kind === "process" || row.kind === "container") return 0;
+  if (isRunningKind(row)) return 0;
   return row.kind === "credential-file" ? 1 : 2;
 }
 
-/** Orders releases so that a resource always precedes the one it depends on. */
+/**
+ * Orders releases: everything that runs first, then by dependency so that a
+ * resource precedes the one it depends on. The one case where the two rules
+ * disagree (a path that depends on a process) is settled for stopping the
+ * process first.
+ */
 function orderReleases(plan: Planning): ResourceRecord[] {
   const chosen = plan.local.filter((row) => plan.selected.has(row.id));
   const byId = new Map(chosen.map((row) => [row.id, row]));
@@ -135,8 +155,10 @@ function orderReleases(plan: Planning): ResourceRecord[] {
     return 1 + depth(parent, new Set([...seen, row.id]));
   };
   const depths = new Map(chosen.map((row) => [row.id, depth(row, new Set())]));
+  const running = (row: ResourceRecord): number => (isRunningKind(row) ? 0 : 1);
   return chosen.sort(
     (a, b) =>
+      running(a) - running(b) ||
       (depths.get(b.id) ?? 0) - (depths.get(a.id) ?? 0) ||
       kindRank(a) - kindRank(b) ||
       a.createdAt.getTime() - b.createdAt.getTime() ||
