@@ -151,13 +151,14 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   // A wait that runs out after a stop was announced at this head tells nobody anything new: the
   // human already has the next move, and one stop is one notice.
   const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
-  const announced = await isDone(deps, scope, terminal);
-  const own = announced ? (await standingRow(deps, scope, terminal))?.detail : null;
-  // This very stop may be repeated, to finish what an earlier try did not get to.
-  const same = own?.["kind"] === notice.kind && own["reason"] === notice.reason;
-  if (notice.kind === "wait-expired" && announced && !same) {
-    ctx.log.event("notice.duplicate", { notice: notice.kind, reason: notice.reason, head });
-    return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
+  if (notice.kind === "wait-expired" && (await isDone(deps, scope, terminal))) {
+    const own = (await standingRow(deps, scope, terminal))?.detail;
+    // This very stop may be repeated, to finish what an earlier try did not get to.
+    const same = own?.["kind"] === notice.kind && own["reason"] === notice.reason;
+    if (!same) {
+      ctx.log.event("notice.duplicate", { notice: notice.kind, reason: notice.reason, head });
+      return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
+    }
   }
 
   if (writeModeOf(scope.host, scope.repo) === "off") {
@@ -165,7 +166,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
       return ignore(ctx, "notice.skipped", "no-consent", "the pull request is not opted in");
     }
-    if (!announced) {
+    if (!(await isDone(deps, scope, terminal))) {
       ctx.log.event("notice.withheld", { notice: notice.kind, reason: notice.reason, head });
       // Flagged whatever the mode is by now: nobody was told.
       await recordShadow(deps, terminal, { kind: notice.kind, reason: notice.reason });
