@@ -251,21 +251,27 @@ export type MergeOutcome =
 /** A file git could not merge by itself. The path and the text are untrusted. */
 export interface ConflictedFile {
   readonly path: string;
-  /** Both sides between git's conflict markers. Null when it is not text: binary, a link or a submodule. */
+  /**
+   * Both sides between git's conflict markers. Null when a side or the merged
+   * file is not text (binary, a link or a submodule): nobody can combine it.
+   */
   readonly text: string | null;
 }
 
 /** A conflicted merge laid out in the working tree for somebody to finish. */
 export interface OpenConflict {
   readonly files: readonly ConflictedFile[];
-  /** Conflicted lockfiles. The host regenerates them; nobody merges them by hand. */
+  /**
+   * Lockfiles that conflict, or that both sides changed: also when their lines
+   * merged, the result may fit neither manifest. The host regenerates them.
+   */
   readonly lockfiles: readonly string[];
   /** Git's own account of each conflict, such as a file one side deleted. Untrusted: it names paths. */
   readonly messages: string;
 }
 
 /** Why a conflicted merge could not be concluded. */
-export type UnresolvedReason = "markers-left" | "outside-conflict" | "lockfile";
+export type UnresolvedReason = "markers-left" | "outside-conflict" | "not-text" | "lockfile";
 
 /**
  * What concluding a conflicted merge did. `merged`: one merge commit with
@@ -409,7 +415,7 @@ export interface HostGit {
   openConflict(workspace: Workspace, theirs: Sha, signal?: AbortSignal): Promise<OpenConflict>;
   /**
    * Concludes that merge from what the working tree holds now, as the host:
-   * regenerates conflicted lockfiles, checks that no marker is left and that
+   * regenerates the lockfiles of `openConflict`, checks that no marker is left and that
    * nothing but the conflicted files differs from git's own merge, and makes
    * the one merge commit. Commits an agent made itself are not used.
    */
