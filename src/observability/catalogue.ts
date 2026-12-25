@@ -68,6 +68,13 @@ export const METRIC_CATALOGUE = [
     labels: ["forge", "result"],
   },
   {
+    name: "hail_unconfigured_repo_events_total",
+    type: "counter",
+    unit: "count",
+    help: "Jobs ended because their repository is not in the configuration. The log event repo.unconfigured.warn names it.",
+    labels: [],
+  },
+  {
     name: "hail_agent_runs_total",
     type: "counter",
     unit: "count",
