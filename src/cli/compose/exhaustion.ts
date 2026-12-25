@@ -1,6 +1,12 @@
 import type { ProbingBreakerStore } from "../../core/breakers.js";
 import { probeAttempts } from "../../core/breakers.js";
-import type { BreakerRecord, Clock, ExhaustionEvent, Logger } from "../../core/types.js";
+import type {
+  BreakerRecord,
+  Clock,
+  ExhaustionEvent,
+  Logger,
+  NewBreaker,
+} from "../../core/types.js";
 import { decideExhaustion } from "../../pipeline/exhaustion.js";
 import type {
   ExhaustionConfig,
@@ -8,7 +14,6 @@ import type {
   RunnerAvailability,
 } from "../../pipeline/exhaustion.js";
 
-type NewBreaker = Omit<BreakerRecord, "openedAt">;
 type ProviderEvent = ExhaustionEvent & { readonly kind: "provider" };
 
 /**
@@ -38,7 +43,8 @@ export function breakerToOpen(event: ProviderEvent, decision: ExhaustionDecision
   const { breaker } = decision;
   if (breaker === null) {
     return {
-      ...{ scope: "runner", scopeId: event.runner, reason: event.reason },
+      scope: "runner",
+      ...{ scopeId: event.runner, reason: event.reason },
       ...{ until: null, nextProbeAt: null, detail: { code: `provider-${event.reason}` } },
     };
   }
@@ -85,6 +91,7 @@ export function createOnExhaustion(
       event,
       {
         now,
+        threadKey: subject.threadKey,
         runner: event.runner,
         roleFailover: runners.map((runner) => runner.id),
         runners,

@@ -66,12 +66,13 @@ Sources: Codex [reviews][codex] and [pricing][codex-pricing]; Claude [overview][
 
 </details>
 
-[codex]: https://learn.chatgpt.com/docs/third-party/github
-[codex-pricing]: https://learn.chatgpt.com/docs/pricing
+[codex]: https://developers.openai.com/codex/third-party/github
+[codex-pricing]: https://developers.openai.com/codex/pricing
 [claude]: https://code.claude.com/docs/en/code-review
 [claude-pr]: https://code.claude.com/docs/en/code-review-pull-requests
 [claude-trouble]: https://code.claude.com/docs/en/code-review-troubleshooting
 [claude-costs]: https://code.claude.com/docs/en/code-review-costs
+[claude-action]: https://code.claude.com/docs/en/github-actions
 [bugbot]: https://docs.grok.com/build/agents-window/bugbot
 [grok-github]: https://docs.grok.com/build/agents-window/integrations/github
 [copilot]: https://docs.github.com/en/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review
@@ -173,6 +174,8 @@ These go under `reviewers.<id>`.
 | `allow_time_bound_approval` | `false`        | Accepts an approval that names no commit if it came after the newest push. Weaker: the reviewer may have read an older commit. Keep it off if you can.                                      |
 
 An approval counts for one commit. After a push, the reviewer has to approve again.
+
+**Always write the whole command, never only the mention.** A bare mention can start work on the code instead of a review: with Anthropic's GitHub Action installed, for example, a comment that mentions `@claude` can have Claude [implement changes][claude-action]. Hail refuses a `summon_comment` that is only a mention. The check cannot tell whether the words after the mention are the right command, so copy them from the maker's page.
 
 ### 3. Use several reviewers
 

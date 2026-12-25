@@ -39,16 +39,23 @@ export function etagCacheKey(parts: {
 /**
  * A bounded in-memory {@link EtagCache}. When full it drops the entry used
  * least recently, and it refuses a body larger than `maxEntryBytes`, so its
- * memory use has a hard ceiling.
+ * memory use has a hard ceiling (`maxTotalBytes`). Sizes are counted in
+ * characters. A page of 100 pull requests is about 2 million of them on
+ * GitHub, so the limit for one entry has to be well above that.
  */
 export class MemoryEtagCache implements EtagCache {
   private readonly entries = new Map<string, CachedResponse>();
   private readonly maxEntries: number;
   private readonly maxEntryBytes: number;
+  private readonly maxTotalBytes: number;
+  private total = 0;
 
-  constructor(options: { maxEntries?: number; maxEntryBytes?: number } = {}) {
+  constructor(
+    options: { maxEntries?: number; maxEntryBytes?: number; maxTotalBytes?: number } = {},
+  ) {
     this.maxEntries = Math.max(1, options.maxEntries ?? 500);
-    this.maxEntryBytes = Math.max(0, options.maxEntryBytes ?? 1_000_000);
+    this.maxEntryBytes = Math.max(0, options.maxEntryBytes ?? 8_000_000);
+    this.maxTotalBytes = Math.max(0, options.maxTotalBytes ?? 64_000_000);
   }
 
   get(key: string): CachedResponse | undefined {
@@ -61,17 +68,19 @@ export class MemoryEtagCache implements EtagCache {
   }
 
   set(key: string, entry: CachedResponse): void {
-    this.entries.delete(key);
-    if (entry.text.length > this.maxEntryBytes) return;
+    this.delete(key);
+    if (entry.text.length > Math.min(this.maxEntryBytes, this.maxTotalBytes)) return;
     this.entries.set(key, entry);
-    while (this.entries.size > this.maxEntries) {
+    this.total += entry.text.length;
+    while (this.entries.size > this.maxEntries || this.total > this.maxTotalBytes) {
       const oldest = this.entries.keys().next();
       if (oldest.done === true) break;
-      this.entries.delete(oldest.value);
+      this.delete(oldest.value);
     }
   }
 
   delete(key: string): void {
+    this.total -= this.entries.get(key)?.text.length ?? 0;
     this.entries.delete(key);
   }
 
