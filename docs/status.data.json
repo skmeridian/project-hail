@@ -1110,11 +1110,13 @@
             "test/pipeline/limits/measure.test.ts",
             "test/pipeline/limits/measurePullRequest.test.ts",
             "test/pipeline/limits/size.test.ts",
+            "test/cli/compose/changeSource.test.ts",
+            "test/workspace/changeFacts.test.ts",
             "test/pipeline/limits/progress.test.ts",
             "test/pipeline/limits/governor.test.ts",
             "test/pipeline/limits/storeGovernor.test.ts"
           ],
-          "limits": "Tested on invented figures and in-memory stores. `storeGovernor` builds the governor's state from the stores, but the worker still runs with `unavailableGovernor`, which starts no round. `measurePullRequest` needs a checkout reader that does not exist yet, so no real pull request has been measured or stopped. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
+          "limits": "Tested on invented figures and in-memory stores. `storeGovernor` builds the governor's state from the stores, but the worker still runs with `unavailableGovernor`, which starts no round. `measurePullRequest` was tested with real `git` against a local repository and a fake code host; no pull request on a real code host has been measured or stopped. Nothing feeds the two fixer limits (`fix.max_changed_lines_per_round`, `fix.max_growth`), so they cannot trip. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
         }
       ]
     },

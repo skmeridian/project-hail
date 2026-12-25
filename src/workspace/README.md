@@ -45,6 +45,7 @@
 | `glob.ts`        | Path patterns for policy rules                                                                                                                         |
 | `carry.ts`       | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                                    |
 | `store.ts`       | `DependencyStore`: bounded shared directories for package-manager stores                                                                               |
+| `changeFacts.ts` | `readChangeFacts`: lines, file lengths, base attributes and manifests of a change, for the size limits                                                 |
 
 Layout under the work root:
 
