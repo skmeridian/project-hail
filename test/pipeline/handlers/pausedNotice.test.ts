@@ -43,7 +43,7 @@ test("a wait only a person can end is announced once per head, with the agent, c
   const [text = ""] = w.posted();
   assert.match(text, /runner:alpha is paused since/u);
   assert.match(text, /signed out or its key was refused/u);
-  assert.match(text, /hail breaker clear runner:alpha/u);
+  assert.match(text, /`hail breaker clear runner:alpha` where Hail runs\. Work resumes by itself/u);
 
   w.host.pushHead(w.pr, "9".repeat(40));
   await waits(w);
@@ -86,6 +86,32 @@ test("nothing is said while a pause ends by itself or another agent can work", a
   other.agents.script(pass);
   await review(other);
   assert.ok(!other.posted().some((text) => text.includes("breaker clear")));
+});
+
+test("a wider pause is named in the form the command takes", async () => {
+  for (const [scope, scopeId, name] of [
+    ["global", "", "global"],
+    ["repo", "octo-org/widgets", "repo:octo-org/widgets"],
+    ["thread", THREAD, `thread:${THREAD}`],
+  ] as const) {
+    const w = world();
+    const manual = { reason: "manual", until: null, nextProbeAt: null, detail: {} };
+    await w.breakers.open({ scope, scopeId, ...manual });
+    await waits(w);
+    assert.ok(w.posted()[0]?.includes(`\`hail breaker clear ${name}\``), name);
+  }
+});
+
+test("a probe that is due and was never made is announced; one still ahead is not", async () => {
+  const w = world();
+  const due = new Date(w.clock.now().getTime() + 60_000);
+  const probe = { reason: "usage-exhausted", until: null, nextProbeAt: due, detail: {} };
+  await w.breakers.open({ scope: "runner", scopeId: "alpha", ...probe });
+  await waits(w);
+  assert.deepEqual(w.posted(), []);
+  w.clock.advance(120_000);
+  await waits(w);
+  assert.equal(w.posted().length, 1);
 });
 
 test("shadow mode posts nothing, and a post that fails leaves the job waiting", async () => {

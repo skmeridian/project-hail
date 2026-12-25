@@ -69,7 +69,7 @@ export type AssignmentDecision =
       readonly kind: "paused";
       readonly retryAt?: Date;
       readonly reason: string;
-      /** Set when none of the pauses ends by itself: the breakers a person has to clear. */
+      /** The breakers that pause the role; absent when they could not be read. */
       readonly held?: readonly Breaker[];
     }
   | { readonly kind: "halt"; readonly reason: string };

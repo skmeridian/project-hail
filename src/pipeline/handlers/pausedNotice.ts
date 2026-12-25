@@ -41,7 +41,7 @@ export function pausedNotice(
     actions: [
       "Fix the cause, or wait until the allowance is back.",
       `Then run ${names.map((name) => `\`hail breaker clear ${name}\``).join(" or ")} where Hail runs. ` +
-        "Waiting pull requests continue after that.",
+        "Work resumes by itself afterwards.",
     ],
   });
 }

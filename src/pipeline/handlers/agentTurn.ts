@@ -73,8 +73,9 @@ type TurnDeps = Pick<
  *
  * Invariants:
  * - A paused role is "not now": it throws `RunnersPausedError`, so the job
- *   is re-queued without spending an attempt. When no pause ends by itself,
- *   `onHeld` is called first, so somebody is told.
+ *   is re-queued without spending an attempt. When no pause ends by itself
+ *   (none has an end, or the time of its probe went by), `onHeld` is called
+ *   first, so somebody is told.
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
  * - Nothing is reserved when a budget would be exceeded.
@@ -109,7 +110,10 @@ export async function openTicket(
   const logged = assignmentLogEvent(role, decision);
   if (logged !== null) input.log.event(logged.event, logged.fields);
   if (decision.kind === "paused") {
-    if (decision.held !== undefined) await input.onHeld?.(decision.held);
+    const { held, retryAt } = decision;
+    // A time that has passed and still pauses is a probe nobody made: it does not end by itself.
+    const ends = retryAt !== undefined && retryAt > input.now;
+    if (held !== undefined && !ends) await input.onHeld?.(held);
     throw new RunnersPausedError(decision.reason, decision.retryAt);
   }
   if (decision.kind === "halt") return { kind: "halt", reason: decision.reason };

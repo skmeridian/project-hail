@@ -165,7 +165,8 @@ export function assign(input: AssignmentInput): AssignmentDecision {
   return {
     kind: "paused",
     reason: what,
-    ...(retryAt === undefined ? { held: wide === undefined ? blocked : [wide] } : { retryAt }),
+    held: wide === undefined ? blocked : [wide],
+    ...(retryAt === undefined ? {} : { retryAt }),
   };
 }
 
