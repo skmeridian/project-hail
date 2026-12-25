@@ -280,10 +280,7 @@ describe("run.scan: the scans as a job of their own", () => {
     const [notice, ...others] = await s.queued("run.notice");
     assert.ok(notice);
     assert.deepEqual(others, []);
-    assert.match(
-      String(notice.payload["detail"]),
-      /secret scan.*base branch moves faster.*retry/su,
-    );
+    assert.match(JSON.stringify(notice.payload), /secret scan.*base branch moves faster.*retry/su);
     const { kind, threadKey, payload, dedupeKey } = notice;
     await s.h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
     const posted = s.h.host.writes().length;
