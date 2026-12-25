@@ -10,9 +10,6 @@ CREATE TABLE IF NOT EXISTS thread (
   cycle      integer     NOT NULL DEFAULT 0 CHECK (cycle >= 0),
   phase      text        NOT NULL DEFAULT 'idle',
   head_sha   text,
-  -- Id of the call that last moved the cycle, so a call whose answer was lost
-  -- can tell its own write from another caller's.
-  cycle_op   text,
   -- Identity that survives a rename: the forge instance (the part of the key
   -- after '@', empty for the default forge) and the forge's immutable
   -- repository id, where the adapter reports one.

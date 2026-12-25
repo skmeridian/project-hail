@@ -38,10 +38,21 @@ export function issueCommentBody(action: string, extra: Record<string, unknown> 
   };
 }
 
-export function reviewBody(action: string, state: string): unknown {
+export function reviewBody(
+  action: string,
+  state: string,
+  review: Record<string, unknown> = {},
+): unknown {
   return {
     action,
-    review: { id: 4242, state, user: { login: "bob", id: 102 }, body: null, commit_id: OTHER },
+    review: {
+      id: 4242,
+      state,
+      user: { login: "bob", id: 102 },
+      body: null,
+      commit_id: OTHER,
+      ...review,
+    },
     pull_request: { number: 7, head: { ref: "feature/widget", sha: HEAD }, base: { ref: "main" } },
     repository,
     sender: { login: "bob", id: 102 },

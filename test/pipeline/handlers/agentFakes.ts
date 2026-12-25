@@ -1,0 +1,466 @@
+/**
+ * In-memory stand-ins for what the review and fix handlers need to run an
+ * agent: runners, a scripted executor, the verdict log, step counters, a
+ * budget ledger, checkouts. No database, no process, no model.
+ */
+import type {
+  AgentRunEnd,
+  BudgetReserveResult,
+  BudgetSubject,
+  NewAgentRun,
+  UsageAmount,
+  VerdictLog,
+  VerdictRecord,
+} from "../../../src/core/types.js";
+import type { ReviewThread } from "../../../src/forge/types.js";
+import type {
+  FixCheckout,
+  FixPushOutcome,
+  FixSettings,
+  PreserveOutcome,
+} from "../../../src/pipeline/handlers/fixPorts.js";
+import type {
+  AgentRepoSettings,
+  AgentStepPorts,
+  Checkout,
+  CheckoutRequest,
+  NoncedRunRequest,
+  RoleSettings,
+  StepLedger,
+} from "../../../src/pipeline/handlers/ports.js";
+import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
+import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
+import type { StepKey } from "../../../src/pipeline/stepBudget.js";
+import { stepKey } from "../../../src/pipeline/stepBudget.js";
+import type {
+  Enforcement,
+  FailureClass,
+  InProcessRunner,
+  RunResult,
+  Runner,
+  RunnerRegistry,
+} from "../../../src/runners/types.js";
+import { EMPTY_ALLOW_LIST } from "../../../src/security/allowList.js";
+import { decidePush } from "../../../src/security/gate.js";
+import { scanDiff } from "../../../src/security/scan.js";
+import { FakeBreakerStore } from "../../fakes/breakerStore.js";
+
+export const REVIEWER_TEMPLATE =
+  "# Role: reviewer\n\nReview the change and end with one result block.";
+export const FIXER_TEMPLATE = "# Role: fixer\n\nAnswer the findings and end with one result block.";
+
+const USAGE: UsageAmount = { inputTokens: 1_000, outputTokens: 200, estimated: false };
+
+/** A runner that is never actually run: the scripted agent answers for it. */
+export function fakeRunner(
+  id: string,
+  options: {
+    readonly readOnly?: Enforcement | null;
+    readonly write?: Enforcement | null;
+    readonly needsTrustedRepoConfig?: boolean;
+    readonly local?: boolean;
+  } = {},
+): InProcessRunner {
+  const readOnly = options.readOnly === undefined ? "sandboxed" : options.readOnly;
+  const write = options.write === undefined ? "sandboxed" : options.write;
+  return {
+    id,
+    family: "in-process",
+    profiles: {
+      ...(readOnly === null ? {} : { "read-only": readOnly }),
+      ...(write === null ? {} : { "workspace-write": write }),
+    },
+    authModes: ["api-key"],
+    defaults: { model: `${id}-model` },
+    local: options.local ?? false,
+    ...(options.needsTrustedRepoConfig === true ? { requiresTrustedRepoConfig: ["api-key"] } : {}),
+    run: () => Promise.reject(new Error("the fake runner is driven by the scripted agent")),
+    classify: () => ({ class: "failed" }),
+  };
+}
+
+/** What a scripted step returns: the final answer and anything else to override. */
+export type ScriptedStep = (
+  runner: Runner,
+  request: NoncedRunRequest,
+) => Partial<RunResult> | Promise<Partial<RunResult>>;
+
+/** A step that answers with a valid result block carrying the run's own nonce. */
+export function answer(value: (request: NoncedRunRequest) => unknown): ScriptedStep {
+  return (_runner, request) => ({
+    finalMessage: `Done.\n\n${formatResultBlock(value(request), request.resultNonce)}\n`,
+  });
+}
+
+/** A step whose run fails with a classified failure. */
+export function fails(failureClass: FailureClass, resetAt?: Date): ScriptedStep {
+  return () => ({
+    ok: false,
+    failure: { class: failureClass, ...(resetAt === undefined ? {} : { resetAt }) },
+    finalMessage: "",
+  });
+}
+
+/** The scripted stand-in for the agent executor. Steps are consumed in order. */
+export class ScriptedAgents {
+  readonly calls: { readonly runner: string; readonly request: NoncedRunRequest }[] = [];
+  private readonly steps: ScriptedStep[] = [];
+
+  script(...steps: ScriptedStep[]): void {
+    this.steps.push(...steps);
+  }
+
+  async run(runner: Runner, request: NoncedRunRequest): Promise<RunResult> {
+    this.calls.push({ runner: runner.id, request });
+    const step = this.steps.shift();
+    if (step === undefined) throw new Error("the agent was run more often than the test scripted");
+    const patch = await step(runner, request);
+    return {
+      runId: request.runId,
+      runner: runner.id,
+      role: request.role,
+      profile: request.profile,
+      model: request.model ?? null,
+      ok: true,
+      failure: { class: "none" },
+      exitCode: 0,
+      finalMessage: "",
+      durationMs: 1_000,
+      timedOut: false,
+      idleKilled: false,
+      postFinalKilled: false,
+      usage: USAGE,
+      ...(request.headSha === undefined ? {} : { headSha: request.headSha }),
+      ...patch,
+    };
+  }
+}
+
+/** An append-only verdict log in memory. */
+export class MemoryVerdictLog implements VerdictLog {
+  readonly rows: VerdictRecord[] = [];
+  constructor(private readonly now: () => Date) {}
+
+  record(verdict: Omit<VerdictRecord, "recordedAt" | "seq">): Promise<void> {
+    this.rows.push({ ...verdict, recordedAt: this.now(), seq: this.rows.length + 1 });
+    return Promise.resolve();
+  }
+  atHead(threadKey: string, headSha: string): Promise<VerdictRecord[]> {
+    const newest = new Map<string, VerdictRecord>();
+    for (const row of this.rows) {
+      if (row.threadKey === threadKey && row.headSha === headSha) newest.set(row.source, row);
+    }
+    return Promise.resolve([...newest.values()]);
+  }
+  latest(threadKey: string, source: string): Promise<VerdictRecord | null> {
+    const rows = this.rows.filter((row) => row.threadKey === threadKey && row.source === source);
+    return Promise.resolve(rows.at(-1) ?? null);
+  }
+  history(threadKey: string, source?: string): Promise<VerdictRecord[]> {
+    return Promise.resolve(
+      this.rows.filter(
+        (row) => row.threadKey === threadKey && (source === undefined || row.source === source),
+      ),
+    );
+  }
+}
+
+/** Step counters in memory. */
+export class MemorySteps implements StepLedger {
+  private readonly counts = new Map<string, { key: StepKey; count: number }>();
+
+  read(key: StepKey): Promise<number> {
+    return Promise.resolve(this.counts.get(stepKey(key))?.count ?? 0);
+  }
+  spend(key: StepKey): Promise<number> {
+    const entry = this.counts.get(stepKey(key)) ?? { key, count: 0 };
+    entry.count += 1;
+    this.counts.set(stepKey(key), entry);
+    return Promise.resolve(entry.count);
+  }
+  byHead(threadKey: string, step: string): Promise<Readonly<Record<string, number>>> {
+    const byHead: Record<string, number> = {};
+    for (const { key, count } of this.counts.values()) {
+      if (key.threadKey === threadKey && key.step === step) byHead[key.headSha] = count;
+    }
+    return Promise.resolve(byHead);
+  }
+}
+
+/** A budget ledger whose answers a test switches. */
+export class SwitchBudget {
+  refuse = false;
+  settleReturns = true;
+  readonly reserved: BudgetSubject[] = [];
+  readonly settled: { readonly id: string; readonly actual: UsageAmount }[] = [];
+  readonly released: string[] = [];
+  private readonly now: () => Date;
+
+  constructor(now: () => Date) {
+    this.now = now;
+  }
+
+  reserve(subject: BudgetSubject, estimate: UsageAmount): Promise<BudgetReserveResult> {
+    if (this.refuse) {
+      return Promise.resolve({
+        ok: false,
+        status: {
+          limit: {
+            scope: "thread",
+            scopeId: subject.threadKey,
+            window: { kind: "per_pr" },
+            unit: "tokens",
+            limit: 1_000,
+            softRatio: 0.8,
+          },
+          used: 1_000,
+          level: "exhausted",
+          resetsAt: null,
+        },
+      });
+    }
+    this.reserved.push(subject);
+    return Promise.resolve({
+      ok: true,
+      reservation: {
+        id: `res-${subject.runId}`,
+        runId: subject.runId,
+        estimate,
+        expiresAt: new Date(this.now().getTime() + 3_600_000),
+      },
+    });
+  }
+  settle(reservationId: string, actual: UsageAmount): Promise<boolean> {
+    this.settled.push({ id: reservationId, actual });
+    return Promise.resolve(this.settleReturns);
+  }
+  release(reservationId: string): Promise<void> {
+    this.released.push(reservationId);
+    return Promise.resolve();
+  }
+}
+
+/** Checkouts that exist only as counters. */
+export class FakeCheckouts {
+  readonly acquired: CheckoutRequest[] = [];
+  released = 0;
+  failWith: Error | null = null;
+
+  acquire(request: CheckoutRequest): Promise<Checkout> {
+    if (this.failWith !== null) return Promise.reject(this.failWith);
+    this.acquired.push(request);
+    return Promise.resolve({
+      cwd: `checkout-${String(this.acquired.length)}`,
+      scratchDir: `scratch-${String(this.acquired.length)}`,
+      release: () => {
+        this.released += 1;
+        return Promise.resolve();
+      },
+    });
+  }
+}
+
+const VERIFIED: FixClaimObservation = {
+  shaOnBranch: true,
+  testExists: true,
+  run: { kind: "passed", testsRun: 3 },
+};
+
+/** A checkout whose host git is a script. Every call is recorded in order. */
+export class FakeFixCheckouts {
+  readonly acquired: CheckoutRequest[] = [];
+  readonly calls: string[] = [];
+  released = 0;
+  /** What the diff of the agent's commits looks like. */
+  diff = "diff --git a/src/widget.ts b/src/widget.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n";
+  /** What `push` answers; a function is called at push time. */
+  pushOutcome: FixPushOutcome | (() => FixPushOutcome) = { kind: "pushed", head: "", files: 1 };
+  observation: FixClaimObservation | Error = VERIFIED;
+  preserveOutcome: PreserveOutcome | Error = { kind: "saved", id: "patch-1", bytes: 120 };
+  /** Called when the host pushes, so a test can move the forge's head as a real push would. */
+  onPushed: (head: string) => void = () => undefined;
+  private pushes = 0;
+
+  acquire(request: CheckoutRequest): Promise<FixCheckout> {
+    this.acquired.push(request);
+    const note = <T>(name: string, value: T | Error): Promise<T> => {
+      this.calls.push(name);
+      return value instanceof Error ? Promise.reject(value) : Promise.resolve(value);
+    };
+    return Promise.resolve({
+      cwd: "checkout",
+      scratchDir: "scratch",
+      release: () => {
+        this.released += 1;
+        return Promise.resolve();
+      },
+      commitLeftovers: () => note("commitLeftovers", true),
+      pendingDiff: () => note("pendingDiff", this.diff),
+      push: (mode) => {
+        this.calls.push(`push:${mode}`);
+        if (mode === "dry-run") {
+          const scripted =
+            typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
+          return Promise.resolve(
+            scripted.kind === "pushed"
+              ? { kind: "would-push" as const, head: "f".repeat(40), files: scripted.files }
+              : scripted,
+          );
+        }
+        this.pushes += 1;
+        const scripted =
+          typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
+        const outcome =
+          scripted.kind === "pushed" && scripted.head === ""
+            ? { ...scripted, head: String(this.pushes).repeat(40) }
+            : scripted;
+        if (outcome.kind === "pushed") this.onPushed(outcome.head);
+        return Promise.resolve(outcome);
+      },
+      preserve: () => note("preserve", this.preserveOutcome),
+      observeClaim: () => note("observeClaim", this.observation),
+    });
+  }
+}
+
+/** Options for {@link createAgentFakes}. */
+export interface AgentFakeOptions {
+  readonly runners?: readonly InProcessRunner[];
+  /** Runner ids of both roles, first choice first. Default: every runner, no failover. */
+  readonly roleRunners?: readonly string[];
+  readonly failover?: readonly string[];
+  readonly minEnforcement?: Enforcement;
+  readonly maxDataChars?: number;
+  readonly advisoryFindings?: "fix" | "post-only";
+}
+
+/** The agent-step ports of a handler bundle, with the fakes behind them for seeding and assertions. */
+export interface AgentFakes {
+  readonly ports: AgentStepPorts;
+  /** What `ports.settingsFor` returns; null makes the repository have no agent settings. */
+  settings: AgentRepoSettings | null;
+  /** What `ports.fixSettingsFor` returns. */
+  fixSettings: FixSettings | null;
+  readonly agents: ScriptedAgents;
+  readonly verdicts: MemoryVerdictLog;
+  readonly steps: MemorySteps;
+  readonly budget: SwitchBudget;
+  readonly breakers: FakeBreakerStore;
+  readonly checkouts: FakeCheckouts;
+  readonly fixCheckouts: FakeFixCheckouts;
+  readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
+  /** Provider exhaustions the handlers reported, as `runner:reason`. */
+  readonly exhaustions: string[];
+}
+
+/** Builds the agent-step ports from in-memory fakes. One runner, `alpha`, unless told otherwise. */
+export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}): AgentFakes {
+  const runners = options.runners ?? [fakeRunner("alpha")];
+  const registry: RunnerRegistry = {
+    get: (id) => runners.find((runner) => runner.id === id),
+    ids: () => runners.map((runner) => runner.id),
+  };
+  const role = (
+    name: string,
+    profile: "read-only" | "workspace-write",
+    template: string,
+  ): RoleSettings => ({
+    assignment: {
+      role: name,
+      profile,
+      runners: [...(options.roleRunners ?? runners.map((runner) => runner.id))],
+      failover: [...(options.failover ?? [])],
+      ...(options.minEnforcement === undefined ? {} : { minEnforcement: options.minEnforcement }),
+    },
+    template,
+    timeoutMs: 600_000,
+    maxDataChars: options.maxDataChars ?? 40_000,
+    estimate: { inputTokens: 2_000, outputTokens: 500, estimated: true },
+  });
+  const agents = new ScriptedAgents();
+  const verdicts = new MemoryVerdictLog(now);
+  const steps = new MemorySteps();
+  const budget = new SwitchBudget(now);
+  const breakers = new FakeBreakerStore(now);
+  const checkouts = new FakeCheckouts();
+  const fixCheckouts = new FakeFixCheckouts();
+  const runs: AgentFakes["runs"] = { started: [], finished: new Map() };
+  const exhaustions: string[] = [];
+  let nonces = 0;
+  const fakes: AgentFakes = {
+    settings: {
+      review: role("review", "read-only", REVIEWER_TEMPLATE),
+      advisoryFindings: options.advisoryFindings ?? "post-only",
+      maxAutoRetries: 1,
+    },
+    fixSettings: {
+      fix: role("fix", "workspace-write", FIXER_TEMPLATE),
+      scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
+      claimPolicy: { requireTest: false, requireFailFirst: false },
+      mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
+    },
+    agents,
+    verdicts,
+    steps,
+    budget,
+    breakers,
+    checkouts,
+    fixCheckouts,
+    runs,
+    exhaustions,
+    ports: {
+      settingsFor: () => fakes.settings,
+      fixSettingsFor: () => fakes.fixSettings,
+      instructionsFor: () => Promise.resolve({ specLines: [] }),
+      steps,
+      verdicts,
+      budget,
+      breakers,
+      runners: registry,
+      runnerAuth: () => ({ mode: "api-key" }),
+      onExhaustion: async (event) => {
+        if (event.kind !== "provider") return;
+        exhaustions.push(`${event.runner}:${event.reason}`);
+        await breakers.open({
+          scope: "runner",
+          scopeId: event.runner,
+          reason: event.reason,
+          until: event.resetAt ?? null,
+          nextProbeAt: null,
+          detail: {},
+        });
+      },
+      runs: {
+        start: (run) => {
+          runs.started.push(run);
+          const at = now();
+          return Promise.resolve({
+            ...run,
+            id: `run-${String(runs.started.length)}`,
+            pid: null,
+            state: "starting",
+            startedAt: at,
+            heartbeatAt: at,
+            lastActivityAt: null,
+            finishedAt: null,
+            exitCode: null,
+            failure: null,
+          });
+        },
+        finish: (runId, end) => {
+          runs.finished.set(runId, end);
+          return Promise.resolve();
+        },
+      },
+      agents,
+      checkouts,
+      fixCheckouts,
+      hostName: "test-host",
+      newNonce: () => {
+        nonces += 1;
+        return `nonce-${String(nonces).padStart(12, "0")}`;
+      },
+    },
+  };
+  return fakes;
+}

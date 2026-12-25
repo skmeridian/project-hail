@@ -6,7 +6,8 @@ import {
   normaliseEditVersion,
   processedEventKeyOf,
 } from "../../src/core/processedEvents.js";
-import type { IngestResult, NewDelivery, NewJob } from "../../src/core/types.js";
+import type { IngestAdmission, IngestResult, NewDelivery, NewJob } from "../../src/core/types.js";
+import { inMemoryTransaction } from "../fakes/memoryTx.js";
 import { MemoryProcessedEventStore } from "../fakes/processedEventStore.js";
 import { processedEventStoreContract } from "./processedEvents.suite.js";
 
@@ -46,19 +47,27 @@ class Queue {
   readonly enqueued: NewJob[] = [];
   failNext = false;
 
-  ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult> {
-    if (this.failNext) {
-      this.failNext = false;
-      return Promise.reject(new Error("queue unavailable"));
-    }
-    const deliveryId = delivery.deliveryId;
-    if (this.deliveries.has(deliveryId)) {
-      return Promise.resolve({ duplicate: true, deliveryId, jobs: [] });
-    }
-    this.deliveries.add(deliveryId);
-    this.enqueued.push(...jobs);
-    const results = jobs.map((_, n) => ({ jobId: `${deliveryId}-${String(n)}`, created: true }));
-    return Promise.resolve({ duplicate: false, deliveryId, jobs: results });
+  ingest(
+    delivery: NewDelivery,
+    jobs: readonly NewJob[],
+    admit?: IngestAdmission,
+  ): Promise<IngestResult> {
+    return inMemoryTransaction(async (tx) => {
+      if (admit !== undefined && !(await admit(tx))) {
+        return { duplicate: true, deliveryId: delivery.deliveryId, jobs: [] };
+      }
+      // The enqueue fails after the admission wrote its keys, as a lost connection would.
+      if (this.failNext) {
+        this.failNext = false;
+        throw new Error("queue unavailable");
+      }
+      const deliveryId = delivery.deliveryId;
+      if (this.deliveries.has(deliveryId)) return { duplicate: true, deliveryId, jobs: [] };
+      this.deliveries.add(deliveryId);
+      this.enqueued.push(...jobs);
+      const results = jobs.map((_, n) => ({ jobId: `${deliveryId}-${String(n)}`, created: true }));
+      return { duplicate: false, deliveryId, jobs: results };
+    });
   }
 }
 
@@ -146,7 +155,7 @@ describe("ingestOnce", () => {
     assert.equal(processed.rows.size, 0);
   });
 
-  it("records the version only after the queue accepted it, so a failed enqueue loses nothing", async () => {
+  it("records the version with the enqueue or not at all, so a failed enqueue loses nothing", async () => {
     const { jobs, processed, ingest } = rig();
     jobs.failNext = true;
     await assert.rejects(ingest(commentJob("d-1")), /queue unavailable/u);
@@ -156,21 +165,49 @@ describe("ingestOnce", () => {
     assert.equal(jobs.enqueued.length, 1);
   });
 
-  it("does not guess when the record cannot be read or written", async () => {
+  it("enqueues nothing when the record cannot be written", async () => {
     const { jobs, processed, ingest } = rig();
-    processed.failNext = "has";
-    await assert.rejects(ingest(commentJob("d-1")), /store unavailable/u);
-    assert.equal(jobs.enqueued.length, 0);
-
-    // Enqueued, then the record write failed: the caller is told, and a retry settles it.
     processed.failNext = "record";
     await assert.rejects(ingest(commentJob("d-1")), /store unavailable/u);
-    assert.equal(jobs.enqueued.length, 1);
-    const retry = await ingest(commentJob("d-1"));
-    assert.equal(retry.duplicate, true);
-    assert.equal(processed.rows.size, 1);
+    assert.equal(jobs.enqueued.length, 0);
+    assert.equal(processed.rows.size, 0);
+    // The delivery comes back and is taken in, once.
+    assert.equal((await ingest(commentJob("d-1"))).duplicate, false);
     assert.equal((await ingest(commentJob("d-3"))).duplicate, true);
     assert.equal(jobs.enqueued.length, 1);
+    assert.equal(processed.rows.size, 1);
+  });
+
+  it("decides inside the queue's transaction: simultaneous arrivals of one version enqueue once", async () => {
+    const { jobs, processed, ingest } = rig();
+    // A lookup that answers slowly is where a check-then-record sequence lets every arrival through.
+    const has = processed.has.bind(processed);
+    processed.has = async (key) => {
+      const known = await has(key);
+      await new Promise((resolve) => setImmediate(resolve));
+      return known;
+    };
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, n) =>
+        ingest(commentJob(n % 2 === 0 ? `guid-${String(n)}` : `poll:comment:9001:${String(n)}`)),
+      ),
+    );
+    assert.equal(results.filter((result) => !result.duplicate).length, 1);
+    assert.equal(jobs.enqueued.length, 1);
+    assert.equal(processed.rows.size, 1);
+  });
+
+  it("refuses a job store that ingests without consulting the admission", async () => {
+    const processed = new MemoryProcessedEventStore();
+    const ignoring = {
+      ingest: (delivery: NewDelivery): Promise<IngestResult> =>
+        Promise.resolve({ duplicate: false, deliveryId: delivery.deliveryId, jobs: [] }),
+    };
+    const job = commentJob("d-1");
+    await assert.rejects(
+      ingestOnce({ jobs: ignoring, processed, now: () => new Date(0) }, deliveryFor(job), [job]),
+      /atomic ingest required/u,
+    );
   });
 });
 

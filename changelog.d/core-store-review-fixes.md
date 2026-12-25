@@ -1,0 +1,1 @@
+Fixed: a parked thread's wait never has its expiry pushed out by a later park, an expired wait whose action is a notice enqueues that notice in the same transaction that removes the wait, and a cycle write whose answer was lost reports its stored result when replayed.
