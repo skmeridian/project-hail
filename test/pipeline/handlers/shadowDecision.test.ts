@@ -11,6 +11,7 @@ import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { judge, STOP_OUTCOME } from "../../../src/pipeline/handlers/shadowDecision.js";
 import { INFORMATIONAL_NOTICES } from "../../../src/pipeline/notices.js";
 import type { NoticeKind } from "../../../src/pipeline/types.js";
+import { BOT } from "./harness.js";
 import type { StageHarness } from "./stageHarness.js";
 import { createStageHarness } from "./stageHarness.js";
 
@@ -82,6 +83,44 @@ describe("the record of a shadow decision", () => {
     assert.equal(final?.outcome, "would-merge");
     assert.deepEqual([final.firstAt, final.decisions], [waiting.firstAt, 2]);
     assert.ok(final.decidedAt > waiting.decidedAt);
+  });
+
+  it("a wait that a notice announces stays an open condition, however late the notice job runs", async () => {
+    const s = scene((h) => {
+      const terms = {
+        approvals: 1,
+        extraForBotAuthor: false,
+        codeOwners: false,
+        methods: null,
+        queue: false,
+        signed: false,
+      };
+      h.world.hostRules = {
+        ...{ state: "read", hidden: null, lastPusher: { ok: true, value: BOT }, unsigned: null },
+        sources: [{ rules: [], terms, mayBypass: false, confirmable: true }],
+      };
+    });
+    await s.run();
+    const open = [{ condition: "host-rules", reason: "approvals-missing" }];
+    const seen = async (when: string): Promise<void> => {
+      const row = await s.row();
+      const found = [row?.outcome, row?.because, row?.onlyIf];
+      assert.deepEqual(found, ["would-merge-if", [], open], when);
+    };
+    await seen("told once, as a live run would after Hail's own push");
+    assert.equal((await s.row())?.notice?.reason, "approvals-missing");
+    const [told] = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+    assert.ok(told);
+    const tell = async (): Promise<void> => {
+      await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test");
+      await s.h.run(s.h.jobFor("run.notice", s.pr.ref, { ...told.payload }));
+    };
+    await tell();
+    await seen("the notice job ran");
+    await s.run();
+    await seen("the gate looked again");
+    await tell();
+    await seen("the notice job ran again");
   });
 
   it("would not merge: every reason, and the notice a live run would have posted", async () => {
@@ -295,8 +334,9 @@ describe("a stop before the gate", () => {
       const s = scene();
       await stop(s, kind, "some-reason");
       const row = await s.row();
-      const informs = INFORMATIONAL_NOTICES.includes(kind);
-      assert.equal(row === null, informs, kind);
+      // While its agents are paused the pull request waits: no stop, though a person has to act.
+      const noStop = INFORMATIONAL_NOTICES.includes(kind) || kind === "runner-paused";
+      assert.equal(row === null, noStop, kind);
       if (row === null) continue;
       assert.equal(row.outcome, STOP_OUTCOME[kind]);
       assert.deepEqual([row.notice?.kind, row.notice?.reason], [kind, "some-reason"]);
@@ -310,8 +350,8 @@ describe("a stop before the gate", () => {
     const callers = readdirSync(dir).filter((file) =>
       /(?<!function )\bpostNotice\(/u.test(readFileSync(new URL(file, dir), "utf8")),
     );
-    // The recovery of a lost answer tells about it and the pull request goes on: that is no stop.
-    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts"]);
+    // The recovery of a lost answer and a paused agent are told, and the pull request goes on: no stop.
+    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts", "pausedNotice.ts"]);
   });
 
   it("keeps the row of the gate, which knows every reason", async () => {

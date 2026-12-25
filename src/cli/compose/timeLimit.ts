@@ -90,6 +90,8 @@ export function jobBounds(config: HailConfig): ReadonlyMap<JobKind, number> {
 
 /** What a worker with a time limit may still claim. */
 export interface ClaimWindow {
+  /** When the host ends this process. */
+  readonly endsAt: Date;
   /** After this time not even the shortest job fits. */
   readonly claimUntil: Date;
   /** The kinds that no longer fit at `now`. */
@@ -135,6 +137,7 @@ export function claimWindow(
   const endsAt = startedAt.getTime() + limitMs;
   const tooLate = (bound: number, now: Date): boolean => now.getTime() + bound > endsAt;
   return {
+    endsAt: new Date(endsAt),
     claimUntil: new Date(endsAt - Math.min(...bounds.map(([, bound]) => bound))),
     excluded: (now) => bounds.filter(([, bound]) => tooLate(bound, now)).map(([kind]) => kind),
     fits: (kind, now) => bounds.some(([known, bound]) => known === kind && !tooLate(bound, now)),

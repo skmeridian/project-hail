@@ -187,7 +187,7 @@ describe("hail worker with an agent, in shadow mode", () => {
         },
         // The adapter is a path relative to this file, not to the working directory.
         agents: { helper: { type: "cli", adapter: "helper.json", auth: { mode: "api-key" } } },
-        workspace: { ...workspace, accept_detection_only: true },
+        workspace: { ...workspace, accept_detection_only: true, min_free_disk: "1B" },
         defaults: {
           trust: { maintainers: [{ id: "101", login: "alice" }] },
           roles: { review: { agents: ["helper"] } },
@@ -308,7 +308,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
     // Only the object cache outlives the job: measuring and the review shared it, and it has an expiry.
     assert.deepEqual(held.rows, [{ kind: "cache" }]);
-    assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+    assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
     assertNothingWritten(text);
   });
 
@@ -356,6 +356,34 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.equal(await fits(null), undefined);
   });
 
+  it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {
+    const good = await readFile(configFile, "utf8");
+    const drain = (...more: string[]) =>
+      hail("worker", "--mode", "drain", "--capabilities", "agent", ...more);
+    try {
+      await writeFile(configFile, good.replace('"min_free_disk":"1B"', '"min_free_disk":"8000TB"'));
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const full = await drain();
+      assert.equal(full.code, 0, full.text);
+      assert.deepEqual(await jobs(), [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+      ]);
+      const again = await drain("--time-limit", "24h");
+      assert.equal(again.code, 0, again.text);
+      const blocked = eventsOf(full.text + again.text).filter(
+        (line) => line["event"] === "disk.blocked",
+      );
+      assert.equal(blocked.length, 1);
+      assert.deepEqual(await agentRuns(), []);
+    } finally {
+      await writeFile(configFile, good);
+    }
+    const { text } = await drain();
+    assert.ok(eventsOf(text).some((line) => line["event"] === "disk.recovered"));
+    assert.equal((await agentRuns()).length, 1, "the job was only waiting");
+  });
+
   it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
     const good = await readFile(configFile, "utf8");
     const secret = "invented-webhook-secret-value";
@@ -400,6 +428,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       // Not JSON: an answer other than 401 would mean that it was parsed.
       assert.deepEqual(await send("not json", "another-invented-value"), [401, "rejected"]);
       assert.deepEqual(await send("not json", secret), [400, "rejected"]);
+      const foreign = opened.replaceAll(SLUG, "octo-org/unlisted");
+      assert.notEqual(foreign, opened);
+      assert.deepEqual(await send(foreign, secret, "delivery-2"), [200, "ignored"]);
+      const deliveries = await scratch.db.query("SELECT 1 FROM delivery");
+      assert.equal(deliveries.rowCount, 0, "an event of a repository not configured leaves no row");
       assert.deepEqual(await jobs(), []);
       assert.deepEqual(await send(opened, secret), [202, "accepted"]);
       assert.deepEqual(await send(opened, secret), [200, "duplicate"]);
@@ -538,7 +571,7 @@ describe("hail worker with an agent, in shadow mode", () => {
         "the refused fix is not tried again",
       );
       assertNothingWritten(text);
-      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
     } finally {
       await writeFile(configFile, good);
     }
@@ -612,7 +645,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
       const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
       assert.deepEqual(held.rows, [{ kind: "cache" }], "the shared object cache, which expires");
-      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
       assertNothingWritten(first);
 
       // A worker without a workspace judges the same head by the stored result.
