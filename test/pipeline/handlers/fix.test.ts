@@ -1077,6 +1077,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     "notice.terminal",
     "thread-reply",
     "thread-resolve",
+    "thread-would-resolve",
   ]);
   assert.ok(
     rows.every((row) => row.detail?.["shadow"] === true),
@@ -1130,7 +1131,10 @@ test("shadow mode: a commit too large to store ends in one notice, and the round
     outcome.followUps?.map((job) => job.kind),
     ["run.notice"],
   );
-  assert.equal((await run(w)).reason, "already-shadowed");
+  // A repeated job says it again: the first notice may have been lost. The notice handler posts one per head.
+  const repeated = await run(w);
+  assert.equal(repeated.reason, "shadow-commit-too-large");
+  assert.deepEqual(notices(repeated), notices(outcome));
   assert.equal(w.agents.calls.length, 1);
 });
 

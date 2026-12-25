@@ -1,0 +1,1 @@
+Added: In shadow mode the merge gate also decides about a fix that was stored and not pushed. The record says what a live run would do and names the facts that cannot be known for such a commit: the required checks, the external review and the vulnerability check. It replaces the log line `shadow.loop-ended`.

@@ -1,6 +1,7 @@
-import type { Actor, ApprovalSummary, PullRequest, RulesLeftToHost } from "../../forge/types.js";
-import type { StrictBlocker } from "../types.js";
-import type { ChecksInput, GateConfig, GateContext } from "./inputs.js";
+import type { Actor, ApprovalSummary, PullRequest } from "../../forge/types.js";
+import type { RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type { Readable, StrictBlocker } from "../types.js";
+import type { GateConfig, GateContext, HostRules } from "./inputs.js";
 import { block, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
@@ -11,6 +12,8 @@ const MAX_COMMITS = 5;
 
 /** Merge modes in which Hail writes no merge, so no method and no queue is at stake. */
 const WRITES_NOTHING: ReadonlySet<string> = new Set(["manual", "dry-run"]);
+
+type ReadRules = Extract<HostRules, { state: "read" }>;
 
 /** Whether an approval can count towards the host's rule at all, whoever pushed last. */
 export interface ApprovalFacts {
@@ -62,6 +65,19 @@ export function strictApprovals({ approval, pull, selfIds, lastPusher }: Approva
  */
 export function isBound(rules: Pick<RulesLeftToHost, "mayBypass">): boolean {
   return rules.mayBypass === false;
+}
+
+/**
+ * The refusal for rules of the code host that could not be read. Shared by
+ * `checks-green` and `host-rules`, so a notice says it once. Pure.
+ */
+export function unreadRules(predicate: string, parts: readonly UnreadRules[]): StrictBlocker {
+  const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
+  const text =
+    `What the code host requires could not all be read${which === "" ? "" : `: ${which}`}. ` +
+    "Hail does not merge, because the bot account may be able to bypass the rules it cannot see. " +
+    "Give the bot account that read permission. Naming the checks in checks.required does not lift this.";
+  return block(predicate, "required-unread", text, "refuse");
 }
 
 /** The notice about rules Hail cannot prove and may be able to bypass. Pure. */
@@ -123,7 +139,7 @@ function rebaseBlocker(
   plan: GateConfig["plannedMerge"],
 ): StrictBlocker | null {
   if (plan?.strategy !== "rebase" || plan.mode === "queue") return null;
-  if (!sources.some(({ terms }) => terms?.signed === true)) return null;
+  if (!signaturesAsked(sources)) return null;
   const others = (["squash", "merge"] as const).filter((method) =>
     sources.every(({ terms }) => terms?.methods?.includes(method) ?? true),
   );
@@ -139,21 +155,36 @@ function rebaseBlocker(
   );
 }
 
+/** Whether the rules ask for signed commits, whoever is held by them. The one place that decides it. */
+export function signaturesAsked(sources: readonly RulesLeftToHost[]): boolean {
+  return sources.some(({ terms }) => terms?.signed === true);
+}
+
 /**
- * The signatures the rules ask for, where the account may bypass them. Null:
- * the code host verified every commit, or no such rule is left to Hail.
+ * The signatures the rules ask for. Null: the code host verified every
+ * commit, or no rule asks. Asked for a bound account too: the host would
+ * refuse that merge, and in shadow mode no merge is tried that could tell.
+ *
+ * Hail signs nothing, so a commit of its own that was never pushed counts as
+ * unsigned, whatever is known of the others.
  */
 function signatureBlocker(
   sources: readonly RulesLeftToHost[],
-  { unsigned }: NonNullable<ChecksInput["hostRules"]>,
+  { unsigned, unpushed }: ReadRules,
+  headSha: string,
 ): StrictBlocker | null {
-  const asks = sources.some((source) => !isBound(source) && source.terms?.signed === true);
-  if (unsigned === null || !asks) return null;
-  if (!unsigned.ok) return unread(ID, unsigned, "Could not read which commits are signed.");
-  const { length } = unsigned.value;
-  if (length === 0) return null;
-  const named = unsigned.value.slice(0, MAX_COMMITS).map((sha) => sha.slice(0, 7));
-  const more = length > named.length ? ` and ${String(length - named.length)} more` : "";
+  if (!signaturesAsked(sources)) return null;
+  const own = unpushed === true ? [headSha] : [];
+  if (own.length === 0) {
+    // A host that never tells holds a bound account to the rule itself; any other was refused before.
+    if (unsigned === null) return null;
+    if (!unsigned.ok) return unread(ID, unsigned, "Could not read which commits are signed.");
+  }
+  const found = [...own, ...(unsigned?.ok === true ? unsigned.value : [])];
+  if (found.length === 0) return null;
+  const named = found.slice(0, MAX_COMMITS).map((sha) => sha.slice(0, 7));
+  const more =
+    found.length > named.length ? ` and ${String(found.length - named.length)} more` : "";
   return block(
     ID,
     "commits-not-signed",
@@ -162,10 +193,38 @@ function signatureBlocker(
   );
 }
 
+/**
+ * Who pushed last, as far as it was read; or why Hail can never tell which
+ * approvals count here, whoever gives them. Pure.
+ */
+function pusherOf(
+  { lastPusher }: ReadRules,
+  selfIds: readonly string[],
+  headIsFork: boolean,
+): { readonly read: Readable<Actor | null> } | { readonly never: StrictBlocker } {
+  if (selfIds.length === 0) {
+    const text =
+      "Hail does not know its own account id, so it cannot tell its own approval from another one.";
+    return { never: block(ID, "own-account-unknown", text, "refuse") };
+  }
+  if (headIsFork) {
+    const text =
+      "The head is in a fork, where Hail cannot see who pushed last, so it cannot tell which approvals count. A person can merge this pull request.";
+    return { never: block(ID, "last-pusher-unknown", text, "refuse") };
+  }
+  if (lastPusher === null) {
+    // Nothing to wait for: this code host never says it.
+    const text =
+      "This code host does not tell Hail who pushed last, so it cannot tell which approvals count. A person can merge this pull request.";
+    return { never: block(ID, "last-pusher-unknown", text, "refuse") };
+  }
+  return { read: lastPusher };
+}
+
 /** The approvals the rules ask for. Null: enough, or none are asked for. */
 function approvalBlocker(
   sources: readonly RulesLeftToHost[],
-  host: NonNullable<ChecksInput["hostRules"]>,
+  host: ReadRules,
   facts: Omit<ApprovalFacts, "lastPusher">,
   headIsFork: boolean,
 ): StrictBlocker | null {
@@ -181,6 +240,15 @@ function approvalBlocker(
       `The code host requires an approval that commit ${pull.headSha.slice(0, 7)} does not have. ${detail}`,
       "park",
     );
+  const strict = sources.filter((source) => !isBound(source) && (source.terms?.approvals ?? 0) > 0);
+  const pusher = pusherOf(host, facts.selfIds, headIsFork);
+  if (host.unpushed === true) {
+    // What would refuse with every approval refuses here too; the approvals themselves are open.
+    if (strict.length > 0 && "never" in pusher) return pusher.never;
+    const text =
+      "The code host requires approvals, and people can approve this commit only after it was pushed. Approvals of an earlier commit do not count for it.";
+    return block(ID, "approvals-after-push", text, "park");
+  }
   // The host's own verdict is needed in every case. It is never enough by itself where Hail may bypass the rule.
   if (approval.state !== "approved") {
     return missing(
@@ -189,34 +257,9 @@ function approvalBlocker(
         : "The code host still asks for a review.",
     );
   }
-  const strict = sources.filter((source) => !isBound(source) && (source.terms?.approvals ?? 0) > 0);
   if (strict.length === 0) return null;
-  if (facts.selfIds.length === 0) {
-    return block(
-      ID,
-      "own-account-unknown",
-      "Hail does not know its own account id, so it cannot tell its own approval from another one.",
-      "refuse",
-    );
-  }
-  if (headIsFork) {
-    return block(
-      ID,
-      "last-pusher-unknown",
-      "The head is in a fork, where Hail cannot see who pushed last, so it cannot tell which approvals count. A person can merge this pull request.",
-      "refuse",
-    );
-  }
-  const read = host.lastPusher;
-  if (read === null) {
-    // Nothing to wait for: this code host never says it.
-    return block(
-      ID,
-      "last-pusher-unknown",
-      "This code host does not tell Hail who pushed last, so it cannot tell which approvals count. A person can merge this pull request.",
-      "refuse",
-    );
-  }
+  if ("never" in pusher) return pusher.never;
+  const { read } = pusher;
   if (!read.ok) return unread(ID, read, "Could not read who pushed the current commit.");
   const lastPusher = read.value;
   if (lastPusher === null) {
@@ -255,13 +298,21 @@ function approvalBlocker(
  * - Where Hail may bypass a rule, its own approval never counts for it.
  * - Resolved conversations are not looked at here: `threads-resolved` asks
  *   for more than any host rule does.
+ * - Without facts it never passes: a read that failed waits, and rules the
+ *   host did not show refuse. Only a host that cannot tell its rules at all
+ *   passes, because there is nothing to ask for.
+ * - A commit that was never pushed has no approval. Those of the pushed head
+ *   are not looked at, and whatever refuses still refuses.
  */
 export const hostRules: Predicate = {
   id: ID,
   inputs: ["pr", "approval"],
   check: (snapshot, context: GateContext) => {
     const host = context.inputs.checks.hostRules;
-    if (host === undefined) return "pass";
+    if (host.state === "not-asked") return "pass";
+    if (host.state === "unread") {
+      return unread(ID, host.cause, "Could not read what the code host requires for a merge.");
+    }
     const { sources } = host;
     const unprovable = sources
       .filter((source) => !isBound(source))
@@ -277,6 +328,7 @@ export const hostRules: Predicate = {
     if (unprovable.length > 0) {
       return block(ID, "host-rules-bypass", bypassText(unprovable), "refuse");
     }
+    if (host.hidden !== null) return unreadRules(ID, host.hidden);
     const pull = need(snapshot.pr);
     const { selfIds, botId } = context.inputs.replyAuthors;
     const facts = {
@@ -286,7 +338,7 @@ export const hostRules: Predicate = {
     };
     return (
       planBlocker(sources, context.config.plannedMerge) ??
-      signatureBlocker(sources, host) ??
+      signatureBlocker(sources, host, pull.headSha) ??
       approvalBlocker(sources, host, facts, pull.headIsFork) ??
       "pass"
     );

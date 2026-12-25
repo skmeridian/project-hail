@@ -8,12 +8,13 @@ import type {
   RulesLeftToHost,
 } from "../../../src/forge/types.js";
 import { hostRules } from "../../../src/pipeline/gate/hostRules.js";
-import type { ChecksInput, GateConfig } from "../../../src/pipeline/gate/inputs.js";
+import { NO_HOST_RULES } from "../../../src/pipeline/gate/inputs.js";
+import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/inputs.js";
 import { rateLimited, readable, unreadable } from "../../../src/pipeline/types.js";
 import type { PrSnapshot } from "../../../src/pipeline/types.js";
 import { BOT_ID, HEAD, context, passingSnapshot } from "./fixtures.js";
 
-type Host = NonNullable<ChecksInput["hostRules"]>;
+type Host = Extract<HostRules, { state: "read" }>;
 
 const person = (id: string): Actor => ({ login: `user-${id}`, id, isBot: false });
 const AUTHOR = person("2001");
@@ -51,6 +52,8 @@ interface Case {
   readonly plan?: GateConfig["plannedMerge"];
   readonly pull?: Readonly<Record<string, unknown>>;
   readonly botId?: string | null;
+  readonly hidden?: Host["hidden"];
+  readonly unpushed?: true;
 }
 const DIRECT = { mode: "direct", strategy: "squash" };
 
@@ -62,9 +65,10 @@ function decide(c: Case): { readonly result: unknown; readonly message: string }
     pr: readable({ ...base.pr.value, author: AUTHOR, ...c.pull }),
     approval: readable({ state: c.state ?? "approved", approvers: c.approvers ?? [] }),
   };
-  const host = {
-    sources: c.sources,
+  const host: Host = {
+    ...{ state: "read", sources: c.sources, hidden: c.hidden ?? null },
     lastPusher: c.lastPusher ?? readable(PUSHER),
+    ...(c.unpushed === true ? { unpushed: true } : {}),
     unsigned: c.unsigned ?? null,
   };
   const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: host };
@@ -78,6 +82,10 @@ function decide(c: Case): { readonly result: unknown; readonly message: string }
     ? { result: "pass", message: "" }
     : { result: [found.reason, found.stop], message: found.message };
 }
+const HIDDEN = [{ rules: "rulesets", permission: "Metadata: read" }];
+const EMPTY: Host = {
+  ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+};
 const PARKED = ["approvals-missing", "park"];
 
 describe("the code host's rules, where Hail may be able to bypass them", () => {
@@ -140,7 +148,7 @@ describe("the code host's rules, where Hail may be able to bypass them", () => {
     const approvers = [approves("1"), approves("2")];
     const unknown = ["last-pusher-unknown", "wait"];
     const at = (lastPusher: Host["lastPusher"]) => {
-      const host = { sources: two, lastPusher, unsigned: null };
+      const host: Host = { state: "read", sources: two, hidden: null, lastPusher, unsigned: null };
       const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: host };
       const base = passingSnapshot({ approval: readable({ state: "approved", approvers }) });
       const found = hostRules.check(base, context({ checks }, { plannedMerge: DIRECT }));
@@ -190,7 +198,7 @@ describe("the code host's rules, where Hail may be able to bypass them", () => {
   });
 });
 
-describe("signed commits, where Hail may be able to bypass the rule", () => {
+describe("signed commits", () => {
   const sources = [source({ signed: true })];
   const sha = (digit: number) => String(digit).repeat(40);
 
@@ -211,9 +219,24 @@ describe("signed commits, where Hail may be able to bypass the rule", () => {
     assert.match(never.message, /`signed commits`/u);
   });
 
-  it("are the code host's own business where the account is bound", () => {
+  it("are looked at for a bound account too: in shadow mode no merge would tell", () => {
     const bound = [source({ signed: true }, { mayBypass: false })];
-    assert.equal(decide({ sources: bound, unsigned: readable([sha(1)]) }).result, "pass");
+    const at = (over: Partial<Case>) => decide({ sources: bound, ...over }).result;
+    assert.deepEqual(at({ unsigned: readable([sha(1)]) }), ["commits-not-signed", "refuse"]);
+    assert.deepEqual(at({ unsigned: unreadable() }), ["unreadable", "wait"]);
+    assert.equal(at({ unsigned: readable([]) }), "pass");
+    assert.equal(at({}), "pass", "a host that never tells holds the account to the rule itself");
+  });
+
+  it("are missing on a commit that was never pushed, because Hail signs nothing", () => {
+    for (const mayBypass of [false, null]) {
+      const asked = [source({ signed: true, approvals: 1 }, { mayBypass })];
+      for (const unsigned of [readable([]), readable([sha(1)]), unreadable()]) {
+        const { result, message } = decide({ sources: asked, unsigned, unpushed: true });
+        assert.deepEqual(result, ["commits-not-signed", "refuse"]);
+        assert.ok(message.includes(`verified: ${HEAD.slice(0, 7)}`));
+      }
+    }
   });
 
   it("refuse a rebase merge, which writes commits that nobody signed", () => {
@@ -284,9 +307,54 @@ describe("the merge Hail plans, held against the code host's rules", () => {
       }
     });
   }
+});
 
-  it("says nothing without rules", () => {
-    const checks: ChecksInput = { head: HEAD, verdict: "green" };
-    assert.equal(hostRules.check(passingSnapshot(), context({ checks })), "pass");
+describe("what is known of the code host's rules", () => {
+  const at = (rules: HostRules): unknown => {
+    const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: rules };
+    const found = hostRules.check(passingSnapshot(), context({ checks }));
+    return found === "pass" || !("stop" in found) ? found : [found.reason, found.stop];
+  };
+
+  it("passes when there are none, or when the host has no way to tell them", () => {
+    assert.equal(at(NO_HOST_RULES), "pass");
+    assert.equal(at({ state: "not-asked" }), "pass");
+  });
+
+  it("never passes when they could not be read: it waits, and refuses what stays hidden", () => {
+    assert.deepEqual(at({ state: "unread", cause: unreadable() }), ["unreadable", "wait"]);
+    const later = rateLimited(new Date("2026-01-01T01:00:00Z"));
+    assert.deepEqual(at({ state: "unread", cause: later }), ["rate-limited", "wait"]);
+    assert.deepEqual(at({ ...EMPTY, hidden: HIDDEN }), ["required-unread", "refuse"]);
+  });
+});
+
+describe("a commit that was never pushed", () => {
+  const approvers = [approves("1"), approves("2")];
+  const open = ["approvals-after-push", "park"];
+  const unpushed = { unpushed: true, approvers, state: "approved" } as const;
+
+  it("needs its approvals after the push, bound account or not, whoever approved before", () => {
+    for (const mayBypass of [false, null, true]) {
+      const sources = [source({ approvals: 1 }, { mayBypass })];
+      assert.deepEqual(decide({ sources, ...unpushed }).result, open, String(mayBypass));
+    }
+    const owners = [source({ codeOwners: true }, { mayBypass: false })];
+    assert.deepEqual(decide({ sources: owners, ...unpushed }).result, open);
+    assert.equal(decide({ sources: [source({})], ...unpushed }).result, "pass");
+  });
+
+  it("is refused by whatever refuses a pushed one", () => {
+    const refusals: readonly [Partial<Case>, string][] = [
+      [{ sources: [source({ approvals: 1, codeOwners: true })] }, "host-rules-bypass"],
+      [{ sources: [source({}, { rules: ["merge_queue"] })] }, "host-rules-bypass"],
+      [{ hidden: HIDDEN }, "required-unread"],
+      [{ botId: null }, "own-account-unknown"],
+      [{ pull: { headIsFork: true } }, "last-pusher-unknown"],
+    ];
+    for (const [over, reason] of refusals) {
+      const { result } = decide({ sources: [source({ approvals: 1 })], ...unpushed, ...over });
+      assert.deepEqual(result, [reason, "refuse"]);
+    }
   });
 });

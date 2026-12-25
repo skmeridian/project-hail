@@ -6,7 +6,7 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
-import { hostRules } from "./hostRules.js";
+import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
 import { block, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
@@ -418,16 +418,6 @@ function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string
   ].join(" ");
 }
 
-/** The notice about rules of the code host that could not be read. Pure. */
-function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
-  const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
-  return (
-    `The checks the code host requires could not all be read${which === "" ? "" : `: ${which}`}. ` +
-    "Hail does not merge, because the bot account may be able to bypass the rules it cannot see. " +
-    "Give the bot account that read permission. Naming the checks in checks.required does not lift this."
-  );
-}
-
 /**
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
@@ -483,7 +473,7 @@ export const checksGreen: Predicate = {
           );
         }
         if (checks.reason === "required-unread") {
-          return block(id, "required-unread", unreadRulesText(checks.unread ?? []), "refuse");
+          return unreadRules(id, checks.unread ?? []);
         }
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");

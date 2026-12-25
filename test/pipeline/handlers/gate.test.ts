@@ -291,9 +291,12 @@ describe("run.merge handler: the gate", () => {
         ...{ rules: [], mayBypass: false, confirmable: true },
         terms: { ...terms, methods: null, queue: false, signed: false },
       };
+      const lastPusher = { ok: true, value: pusher } as const;
       h.world.hostRules = {
+        state: "read",
         sources: [source],
-        lastPusher: { ok: true, value: pusher },
+        hidden: null,
+        lastPusher,
         unsigned: null,
       };
     };
@@ -345,11 +348,10 @@ describe("run.merge handler: the gate", () => {
     it("a push the code host does not list is waited for, and the wait ends in one notice", async () => {
       const s = scene((h) => {
         needs(BOT)(h);
-        const sources = (h.world.hostRules?.sources ?? []).map((source) => ({
-          ...source,
-          mayBypass: null,
-        }));
-        h.world.hostRules = { sources, lastPusher: { ok: true, value: null }, unsigned: null };
+        const rules = h.world.hostRules;
+        assert.equal(rules.state, "read");
+        const sources = rules.sources.map((source) => ({ ...source, mayBypass: null }));
+        h.world.hostRules = { ...rules, sources, lastPusher: { ok: true, value: null } };
       });
       const author = { login: "bob", id: "u-bob", isBot: false };
       s.h.host.addReview(s.pr.ref, { author, state: "approved", commit: s.pr.headSha });

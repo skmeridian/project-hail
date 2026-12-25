@@ -1,0 +1,336 @@
+// The one list of what shadow mode would have done: written by the gate and by the merge.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { describe, it } from "node:test";
+
+import type { StoredShadowDecision } from "../../../src/core/shadowDecisions.js";
+import type { PullRequest } from "../../../src/forge/types.js";
+import { noticeJob } from "../../../src/pipeline/handlers/common.js";
+import { judge, STOP_OUTCOME } from "../../../src/pipeline/handlers/shadowDecision.js";
+import { INFORMATIONAL_NOTICES } from "../../../src/pipeline/notices.js";
+import type { NoticeKind } from "../../../src/pipeline/types.js";
+import { BOT } from "./harness.js";
+import type { StageHarness } from "./stageHarness.js";
+import { createStageHarness } from "./stageHarness.js";
+
+interface Scene {
+  readonly h: StageHarness;
+  readonly pr: PullRequest;
+  /** Runs the gate and, when it passes, the merge. Returns the reason the last job ended with. */
+  run(): Promise<string | undefined>;
+  row(): Promise<StoredShadowDecision | null>;
+  logged(): Record<string, unknown>[];
+}
+
+function scene(change: (h: StageHarness) => void = () => undefined): Scene {
+  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+  h.mode = "shadow";
+  change(h);
+  const pr = h.addOptedInPr();
+  const key = h.threadKey(pr.ref);
+  const { headSha } = pr;
+  return {
+    ...{ h, pr },
+    run: async () => {
+      await h.store.supersedeQueued(key, "test");
+      const gate = await h.run(h.jobFor("run.merge", pr.ref, { headSha }));
+      if (gate.job.outcome?.reason !== "gate-pass") return gate.job.outcome?.reason;
+      await h.store.supersedeQueued(key, "test");
+      const execute = { headSha, execute: true };
+      return (await h.run(h.jobFor("run.merge", pr.ref, execute, "execute"))).job.outcome?.reason;
+    },
+    row: () => h.shadowDecisions.read(key, headSha),
+    logged: () =>
+      h.log.events.filter(({ name }) => name === "shadow.gate-decided").map(({ fields }) => fields),
+  };
+}
+
+describe("the record of a shadow decision", () => {
+  it("would merge: every condition held, and nothing was sent", async () => {
+    const s = scene((h) => {
+      h.stages = { internal: "required", external: "off" };
+      h.gateConfig = { ...h.gateConfig, internalReview: "required" };
+    });
+    const { headSha } = s.pr;
+    const review = { threadKey: s.h.threadKey(s.pr.ref), headSha, source: "internal" };
+    await s.h.verdicts.record({ ...review, verdict: "pass", cycle: 1, detail: {} });
+    assert.equal(await s.run(), "merge-shadowed");
+    const row = await s.row();
+    assert.equal(row?.outcome, "would-merge");
+    assert.deepEqual([row.because, row.onlyIf, row.notice, row.external], [[], [], null, null]);
+    assert.deepEqual(row.review, { source: "internal", commit: headSha, verdict: "pass" });
+    assert.equal(row.commitSha, headSha);
+    assert.equal(s.logged().length, 1);
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("would merge if: what is not there yet is named, and never read as a pass", async () => {
+    const s = scene((h) => (h.world.checks = "pending"));
+    await s.run();
+    const waiting = await s.row();
+    assert.equal(waiting?.outcome, "would-merge-if");
+    assert.deepEqual(waiting.onlyIf, [{ condition: "checks-green", reason: "checks-pending" }]);
+    assert.equal(waiting.notice, null, "a live run waits here and says nothing");
+    await s.run();
+    assert.equal(s.logged().length, 1, "the same wait is said once");
+
+    s.h.clock.advance(60_000);
+    s.h.world.checks = "green";
+    assert.equal(await s.run(), "merge-shadowed");
+    const final = await s.row();
+    assert.equal(final?.outcome, "would-merge");
+    assert.deepEqual([final.firstAt, final.decisions], [waiting.firstAt, 2]);
+    assert.ok(final.decidedAt > waiting.decidedAt);
+  });
+
+  it("a wait that a notice announces stays an open condition, however late the notice job runs", async () => {
+    const s = scene((h) => {
+      const terms = {
+        approvals: 1,
+        extraForBotAuthor: false,
+        codeOwners: false,
+        methods: null,
+        queue: false,
+        signed: false,
+      };
+      h.world.hostRules = {
+        ...{ state: "read", hidden: null, lastPusher: { ok: true, value: BOT }, unsigned: null },
+        sources: [{ rules: [], terms, mayBypass: false, confirmable: true }],
+      };
+    });
+    await s.run();
+    const open = [{ condition: "host-rules", reason: "approvals-missing" }];
+    const seen = async (when: string): Promise<void> => {
+      const row = await s.row();
+      const found = [row?.outcome, row?.because, row?.onlyIf];
+      assert.deepEqual(found, ["would-merge-if", [], open], when);
+    };
+    await seen("told once, as a live run would after Hail's own push");
+    assert.equal((await s.row())?.notice?.reason, "approvals-missing");
+    const [told] = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+    assert.ok(told);
+    const tell = async (): Promise<void> => {
+      await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test");
+      await s.h.run(s.h.jobFor("run.notice", s.pr.ref, { ...told.payload }));
+    };
+    await tell();
+    await seen("the notice job ran");
+    await s.run();
+    await seen("the gate looked again");
+    await tell();
+    await seen("the notice job ran again");
+  });
+
+  it("would not merge: every reason, and the notice a live run would have posted", async () => {
+    const s = scene((h) => {
+      h.world.secrets = "blocked";
+      h.world.checks = "pending";
+    });
+    await s.h.holds.place(s.h.threadKey(s.pr.ref), "comment:1", "wait", {
+      id: "u-mona",
+      login: "mona",
+    });
+    assert.equal(await s.run(), "hold");
+    const row = await s.row();
+    assert.equal(row?.outcome, "would-not-merge");
+    assert.deepEqual(
+      row.because.map(({ reason }) => reason),
+      ["hold", "secrets-found"],
+    );
+    assert.deepEqual(
+      row.onlyIf.map(({ reason }) => reason),
+      ["checks-pending"],
+    );
+    assert.equal(row.notice?.posted, false);
+    assert.equal(row.notice.reason, "hold");
+    assert.ok(row.notice.actions.length > 0);
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("the loop's own limit is a reason too, and a next step of the loop is no decision", async () => {
+    const s = scene((h) => {
+      h.stages = { internal: "required", external: "off" };
+      h.gateConfig = { ...h.gateConfig, internalReview: "required" };
+    });
+    await s.run();
+    assert.equal(await s.row(), null, "the review comes first");
+    s.h.governor = () => ({ action: "stop", reason: "limit-review", detail: "Enough." });
+    await s.run();
+    const row = await s.row();
+    assert.equal(row?.outcome, "would-not-merge");
+    assert.deepEqual(row.because.at(-1), { condition: "stop", reason: "limit-review" });
+    assert.equal(row.notice?.reason, "limit-review");
+  });
+
+  it("what only the merge knows: the kill switch is a no, a person who merges is an if", async () => {
+    const stopped = scene((h) => (h.world.killSwitch = true));
+    await stopped.run();
+    const row = await stopped.row();
+    assert.equal(row?.outcome, "would-not-merge");
+    assert.deepEqual(row.because, [{ condition: "kill-switch", reason: "kill-switch" }]);
+    assert.equal(row.notice?.reason, "kill-switch");
+
+    for (const mode of ["manual", "dry-run"] as const) {
+      const s = scene((h) => (h.mergeConfig = { ...h.mergeConfig, mode }));
+      await s.run();
+      const handed = await s.row();
+      assert.equal(handed?.outcome, "would-merge-if");
+      assert.deepEqual(handed.onlyIf, [{ condition: "merge-mode", reason: mode }]);
+    }
+  });
+
+  it("a fact that cannot be read leaves an undecided row at once, and a later try replaces it", async () => {
+    const s = scene();
+    s.h.host.fail("prs.mergeability", "transient", { times: 1 });
+    await s.run();
+    const row = await s.row();
+    assert.equal(row?.outcome, "undecided");
+    assert.deepEqual(row.because, [{ condition: "facts", reason: "unreadable" }]);
+    assert.equal(await s.run(), "merge-shadowed");
+    assert.equal((await s.row())?.outcome, "would-merge");
+  });
+
+  it("a decision that cannot be stored does not hide why the job failed", async () => {
+    const s = scene();
+    s.h.shadowDecisions.broken = true;
+    s.h.host.fail("prs.mergeability", "transient", { times: 1 });
+    await s.run();
+    assert.ok(s.h.events().includes("shadow.decision-lost"));
+  });
+
+  it("a worker that dies between the merge record and the decision: the next job writes it", async () => {
+    const s = scene();
+    s.h.shadowDecisions.broken = true;
+    await s.run();
+    assert.equal(await s.row(), null);
+    s.h.shadowDecisions.broken = false;
+    assert.equal(await s.run(), "merge-already-done");
+    assert.equal((await s.row())?.outcome, "would-merge");
+  });
+
+  it("a live repository records nothing", async () => {
+    const s = scene((h) => (h.mode = "live"));
+    assert.equal(await s.run(), "merged");
+    assert.equal(s.h.shadowDecisions.rows.size, 0);
+    assert.deepEqual(s.logged(), []);
+  });
+});
+
+describe("a stop before the gate", () => {
+  const stop = (s: Scene, kind: NoticeKind, reason: string, more: Record<string, string> = {}) => {
+    const { headSha: head, ref } = s.pr;
+    const job = noticeJob(s.h.threadKey(ref), { kind, reason, head, detail: "It stopped." });
+    return s.h.run({ ...job, payload: { ...job.payload, ...more } });
+  };
+
+  it("every kind of stop leaves a row with its notice; a notice that only informs leaves none", async () => {
+    for (const kind of Object.keys(STOP_OUTCOME) as NoticeKind[]) {
+      const s = scene();
+      await stop(s, kind, "some-reason");
+      const row = await s.row();
+      const informs = INFORMATIONAL_NOTICES.includes(kind);
+      assert.equal(row === null, informs, kind);
+      if (row === null) continue;
+      assert.equal(row.outcome, STOP_OUTCOME[kind]);
+      assert.deepEqual([row.notice?.kind, row.notice?.reason], [kind, "some-reason"]);
+      assert.equal(row.because.length, 1);
+      assert.deepEqual(s.h.host.writes(), []);
+    }
+  });
+
+  it("no notice of a stop is posted anywhere but in the handler that records it", () => {
+    const dir = new URL("../../../src/pipeline/handlers/", import.meta.url);
+    const callers = readdirSync(dir).filter((file) =>
+      /(?<!function )\bpostNotice\(/u.test(readFileSync(new URL(file, dir), "utf8")),
+    );
+    // The recovery of a lost answer tells about it and the pull request goes on: that is no stop.
+    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts"]);
+  });
+
+  it("keeps the row of the gate, which knows every reason", async () => {
+    const s = scene((h) => {
+      h.world.secrets = "blocked";
+      h.world.vulnerabilities = "blocked";
+    });
+    await s.run();
+    const row = await s.row();
+    assert.equal(row?.because.length, 2);
+    await stop(s, "gate-blocked", row.notice?.reason ?? "");
+    assert.deepEqual(await s.row(), row);
+  });
+
+  it("a job that failed for good: undecided, with the fact that was missing and no error text", async () => {
+    const s = scene();
+    s.h.host.fail("prs.mergeability", "transient", { times: 1 });
+    await s.run();
+    const because = (await s.row())?.because;
+    await stop(s, "job-failed", "exhausted", { failedKind: "run.merge", detail: "text of a pr" });
+    const row = await s.row();
+    assert.equal(row?.outcome, "undecided");
+    assert.deepEqual(row.because, because);
+    assert.equal(row.notice?.why, "The job run.merge failed: exhausted.");
+  });
+
+  it("what only shadow mode cannot do is no judgement about the pull request", async () => {
+    const s = scene();
+    await stop(s, "fix-failed", "shadow-commit-gone");
+    assert.equal((await s.row())?.outcome, "undecided");
+  });
+
+  it("a row that can never be written does not keep the stop from ending", async () => {
+    for (const kind of ["limit-reached", "wait-expired"] as const) {
+      const s = scene();
+      s.h.shadowDecisions.broken = true;
+      const key = s.h.threadKey(s.pr.ref);
+      const results: string[] = [];
+      for (let i = 0; i < 3; i += 1) {
+        const ended = await stop(s, kind, "some-reason");
+        results.push(ended.job.state);
+        assert.ok(await s.h.effects.has(key, "notice.terminal", s.pr.headSha), "it stands at once");
+        s.h.clock.advance(10 * 60_000);
+      }
+      assert.deepEqual(results, ["queued", "queued", "done"], kind);
+      assert.equal(s.h.events().filter((name) => name === "shadow.decision-lost").length, 3);
+      assert.deepEqual(s.h.host.writes(), []);
+    }
+  });
+
+  it("a row that can be written again is there after the next try", async () => {
+    for (const kind of ["limit-reached", "wait-expired"] as const) {
+      const s = scene();
+      s.h.shadowDecisions.broken = true;
+      await stop(s, kind, "some-reason");
+      s.h.shadowDecisions.broken = false;
+      s.h.clock.advance(10 * 60_000);
+      assert.equal((await stop(s, kind, "some-reason")).job.state, "done");
+      assert.equal((await s.row())?.notice?.reason, "some-reason", kind);
+    }
+  });
+
+  it("a repeated notice writes the row that the first one did not get to write", async () => {
+    const s = scene();
+    s.h.shadowDecisions.broken = true;
+    await stop(s, "limit-reached", "limit-rounds");
+    assert.equal(await s.row(), null);
+    s.h.shadowDecisions.broken = false;
+    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test");
+    await stop(s, "limit-reached", "limit-rounds");
+    assert.equal((await s.row())?.notice?.reason, "limit-rounds");
+  });
+});
+
+describe("judge", () => {
+  const blocker = (reason: string, stop: "refuse" | "route" | "park" | "wait") => ({
+    ...{ predicate: `p-${reason}`, reason, message: "Text.", stop },
+  });
+
+  it("says would-merge only when nothing at all stands in the way", () => {
+    assert.equal(judge([]).outcome, "would-merge");
+    assert.equal(judge([], { reason: "x" }).outcome, "would-not-merge");
+    assert.equal(judge([blocker("a", "wait"), blocker("b", "park")]).outcome, "would-merge-if");
+    const mixed = judge([blocker("a", "wait"), blocker("b", "route"), blocker("c", "refuse")]);
+    assert.equal(mixed.outcome, "would-not-merge");
+    assert.deepEqual(mixed.onlyIf, [{ condition: "p-a", reason: "a" }]);
+    assert.equal(mixed.because.length, 2);
+  });
+});

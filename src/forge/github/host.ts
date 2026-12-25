@@ -97,7 +97,7 @@ export interface GitHubCodeHost extends CodeHost {
   readonly webhooks: WebhookSource;
   readonly labels: Labels;
   readonly branchSync: BranchSync;
-  readonly mergeQueue: MergeQueue;
+  readonly mergeQueue: Required<MergeQueue>;
   readonly ci: CiPipelines;
   readonly editHistory: Required<EditHistory>;
 }

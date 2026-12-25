@@ -15,12 +15,13 @@ import { namedFix } from "../gate/predicates.js";
 import type { ChecksInput, GateInputs } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
-import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
+import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
+import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
@@ -117,6 +118,14 @@ export interface GateFactSources {
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
   /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
   titleTrusted?(pr: PullRequest): Promise<boolean>;
+  /**
+   * The checks that failed on a commit a merge queue built, which is not the
+   * head of a pull request. Throws when they cannot be read, or none reported
+   * there. Absent: nobody can say, and the notice of an eviction says so.
+   */
+  queueChecks?(repo: RepoRef, commit: string, baseBranch: string): Promise<readonly FailingCheck[]>;
+  /** How the output of such a check is read. Absent: only the names are known. */
+  checkLog?(repo: RepoRef): CheckLogSettings;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
 }
@@ -171,7 +180,7 @@ function noScans(head: string): ScanFacts {
   return { secrets: scan, vulnerabilities: scan, ask: null };
 }
 
-function failed<T>(read: Readable<unknown>): Readable<T> {
+function failed(read: Readable<unknown>): Unread {
   if (read.ok) throw new TypeError("a readable value is not a failed read");
   return read;
 }
@@ -259,7 +268,7 @@ export async function readGateFacts(
     : failed(budget);
 
   if (!pr.ok) {
-    const none = failed<never>(pr);
+    const none = failed(pr);
     const scans = noScans("");
     return {
       snapshot: {
@@ -280,7 +289,10 @@ export async function readGateFacts(
         budgets,
       },
       inputs: {
-        checks: { head: "", verdict: "unreadable" },
+        checks: {
+          ...{ head: "", verdict: "unreadable" },
+          hostRules: { state: "unread", cause: none },
+        },
         secrets: scans.secrets,
         vulnerabilities: scans.vulnerabilities,
         budget: budgetInput,
