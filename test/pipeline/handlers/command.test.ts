@@ -306,7 +306,13 @@ describe("command handler", () => {
       const { optIns } = s.harness;
       const deps = s.harness.deps as { readConsent: typeof readConsent };
       if (what === "consent") {
-        deps.readConsent = () => Promise.resolve({ granted: false, reason: "unreadable" });
+        deps.readConsent = () =>
+          Promise.resolve({
+            mode: "label",
+            granted: false,
+            authorTrusted: true,
+            reason: "unreadable",
+          });
       } else {
         optIns.get = () => Promise.reject(new Error("invented store failure"));
       }
