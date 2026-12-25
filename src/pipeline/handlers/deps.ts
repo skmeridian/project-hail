@@ -128,9 +128,14 @@ export type LoopVerdict =
  * was read under: a write decided under one epoch must not be sent under
  * another, because another instance took the repository over in between. A
  * refusal has no epoch, so there is no absent value two answers could agree on.
+ *
+ * `notNow` says that this installation serves the repository but does not
+ * hold its lease at the moment, or could not read it. Work for it is then
+ * put back, never dropped: whoever holds the repository does it.
  */
 export type OwnershipGrant =
-  { readonly allowed: true; readonly epoch: number } | { readonly allowed: false };
+  | { readonly allowed: true; readonly epoch: number }
+  | { readonly allowed: false; readonly notNow?: boolean };
 
 /**
  * Hail's own record of when a pull request's current opt-in began. A command

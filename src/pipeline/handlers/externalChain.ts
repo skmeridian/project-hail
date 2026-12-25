@@ -1,4 +1,3 @@
-import { SupersededError } from "../../core/types.js";
 import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types.js";
 import { currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
@@ -11,6 +10,7 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
+import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import { describeEffect, effect, isDone, markDone, standingRow } from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
@@ -240,6 +240,9 @@ export interface ChainReading {
  *   repository is live: the reviewer is then asked for real.
  */
 export async function readChain(run: ChainRun): Promise<ChainReading> {
+  // `activity.headPushedAt` stays unset, so no approval is bound by time alone: no code host
+  // adapter reports when the pull request last came to this head, and `headSince` is the first
+  // time only. After a push and a force-push back it would admit an approval of the other commit.
   const { deps, target, setup, threadKey, activity, ctx } = run;
   const head = activity.head;
   const now = deps.clock.now();
@@ -403,7 +406,7 @@ async function summon(
 
   const named = { threadKey, kind: SUMMON_EFFECT, key, head };
   const result = await effect(deps, ctx, target, named, () => reviewer.summon(context), probe);
-  if (result.status === "not-owned") throw new SupersededError("the repository changed owner");
+  if (result.status === "not-owned") throw ownershipLost();
   // Answers that arrived after an earlier attempt count: the receipt keeps the earliest time.
   const at =
     prior?.sent === true || result.status === "already"

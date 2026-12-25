@@ -3,9 +3,9 @@ import { HostError, isHostError } from "../types.js";
 import type { CiPipelines, CiReruns, MergeQueue, MergeQueueEntry } from "../types.js";
 import type { PipelineRun, PrRef, RepoRef } from "../types.js";
 import type { GitLabApi } from "./api.js";
-import { checkStateOf } from "./map.js";
+import { actorOf, checkStateOf } from "./map.js";
 import { mergeRequestPath } from "./reads.js";
-import { asObject, int, optBool, optStr, str } from "./wire.js";
+import { asObject, int, optBool, optInt, optStr, str } from "./wire.js";
 import { remap } from "./writes.js";
 
 /** Train statuses that mean the merge request is still on the train. */
@@ -54,11 +54,17 @@ export function gitlabMergeTrains(api: GitLabApi): MergeQueue {
         "merge request",
       );
       const enqueuedAt = optStr(train, "created_at");
+      const id = optInt(train, "id");
+      const by = train["user"];
       return {
         pr,
         headSha: str(mr, "sha", "merge request"),
         state: ON_TRAIN[status] ?? "unknown",
         ...(enqueuedAt === undefined ? {} : { enqueuedAt }),
+        ...(id === undefined ? {} : { id: String(id) }),
+        ...(typeof by === "object" && by !== null
+          ? { enqueuedBy: actorOf(by, "merge train car user") }
+          : {}),
       };
     },
     enqueue: async (pr, expectedHead) => {

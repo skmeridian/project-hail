@@ -111,6 +111,20 @@ describe("run.external-review handler", () => {
     assert.ok(s.h.events().includes("external.skipped"));
   });
 
+  it("is put back when the repository is lost before the summons, and its owner summons once", async () => {
+    const s = scene();
+    const reserve = s.h.effects.reserve.bind(s.h.effects);
+    s.h.effects.reserve = (threadKey, kind, key, head) => {
+      if (kind === SUMMON_EFFECT && s.h.epoch === 1) s.h.epoch = 2;
+      return reserve(threadKey, kind, key, head);
+    };
+    assert.equal((await s.run()).result, "requeued");
+    assert.equal(s.summons().length, 0);
+    s.h.clock.advance(5_000);
+    assert.equal((await s.run()).job.outcome?.reason, "external-waiting");
+    assert.equal(s.summons().length, 1);
+  });
+
   it("summons once through the effect ledger and parks with an expiry; a redelivery does not summon again", async () => {
     const s = scene();
     const first = await s.run();
