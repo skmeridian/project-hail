@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Label consent: a consent label counts only when the code host says who applied it and that account may opt a pull request in now (never the bot itself). An unreadable answer is no consent. New `ConsentGrant` type, `EditHistory.labelAppliedBy`, `Actor.id`, consent reason `granter-untrusted`. **Behaviour change:** the consent reader needs `labelAppliedBy`; without it `label` consent grants nothing, and no adapter implements it yet.
 - Command tags: a tag inside text that renders as code is no longer read as a command. A closing code fence indented four or more columns does not close the block, an indented line is never a command, and tags inside list-item fences, multi-line inline code, continued quotes and HTML comments are ignored. **Behaviour change:** a tag indented four or more columns (or by a tab) used to count and no longer does.
 - Container health check: the time limit is now a total deadline for the whole probe, so a peer that keeps sending bytes cannot hold the check open.
 - Azure Functions ingest wrapper: a body sent without a declared length is read in chunks and cut off at the size cap instead of being buffered whole first.

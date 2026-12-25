@@ -1,4 +1,5 @@
-import type { Actor, ConsentMode, IsoTime, PullRequest } from "../../forge/types.js";
+import type { Actor, ConsentGrant, ConsentMode } from "../../forge/types.js";
+import type { IsoTime, PullRequest } from "../../forge/types.js";
 import type { ConsentState, Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
 
@@ -8,6 +9,9 @@ import { readable, unreadable } from "../types.js";
  * - `granted`: the opt-in was positively observed and the author is trusted.
  * - `author-untrusted`: the author is not on the allowlist; nothing else was looked at.
  * - `not-opted-in`: the policy's signal is absent.
+ * - `granter-untrusted`: `label` mode, the label is present, and the account
+ *   that applied it may not opt a pull request in (or is the bot, or the
+ *   forge named nobody). A label is not consent by existing.
  * - `opted-out`: `command` mode, and the newest command is the `off` tag.
  * - `unreadable` / `rate-limited`: a needed fact could not be read; consent is treated as absent.
  * - `policy-invalid`: the policy itself cannot be evaluated (empty label, bad pattern, unknown mode).
@@ -16,6 +20,7 @@ export type ConsentReason =
   | "granted"
   | "author-untrusted"
   | "not-opted-in"
+  | "granter-untrusted"
   | "opted-out"
   | "unreadable"
   | "rate-limited"
@@ -88,6 +93,12 @@ export interface ConsentFacts {
   /** Login of the pull request's author. Needed by every mode. */
   readonly author: Readable<string>;
   readonly labels: Readable<readonly string[]>;
+  /**
+   * Who applied the consent label, read from the forge. Null: the forge
+   * named nobody. Needed by `label` mode only, and only when the label is
+   * present; unreadable means no consent.
+   */
+  readonly labelGrant: Readable<ConsentGrant | null>;
   readonly requestedReviewers: Readable<readonly Actor[]>;
   readonly headBranch: Readable<string>;
   readonly command: Readable<CommandConsentRecord | null>;
@@ -99,25 +110,42 @@ export interface ConsentContext {
   isTrustedAuthor(login: string): boolean;
   /** True for the bot's own account. The bot's own comments are never commands. */
   isSelf(login: string): boolean;
+  /**
+   * True when the account holds, now, the role required to opt a pull request
+   * in. Decided on the stable account id. When the installation supplies no
+   * role check, the allowlist answers: the account must be a trusted author.
+   * Either way the bot's own account never opts a pull request in.
+   */
+  mayOptIn?(actor: ConsentGrant["actor"]): boolean;
 }
 
 const NOT_READ = unreadable("unreadable", "not read");
 
 /**
  * Builds consent facts from a pull request that was just read. Pass the
- * `command` fact separately; it defaults to unreadable so that `command`
- * consent cannot be granted by forgetting to read the store.
+ * `command` and `labelGrant` facts separately; each defaults to unreadable,
+ * so that `command` consent cannot be granted by forgetting to read the
+ * store, nor `label` consent by forgetting to ask who applied the label.
  */
 export function consentFactsFrom(
   pr: Readable<PullRequest>,
   command: Readable<CommandConsentRecord | null> = NOT_READ,
+  labelGrant: Readable<ConsentGrant | null> = NOT_READ,
 ): ConsentFacts {
   if (!pr.ok) {
-    return { author: pr, labels: pr, requestedReviewers: pr, headBranch: pr, command };
+    return {
+      author: pr,
+      labels: pr,
+      labelGrant: pr,
+      requestedReviewers: pr,
+      headBranch: pr,
+      command,
+    };
   }
   return {
     author: readable(pr.value.author.login),
     labels: readable(pr.value.labels),
+    labelGrant,
     requestedReviewers: readable(pr.value.requestedReviewers),
     headBranch: readable(pr.value.headBranch),
     command,
