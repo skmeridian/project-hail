@@ -78,7 +78,7 @@ describe("checksInputOf", () => {
   it("is green only for a passing result at this head from the bound producer", () => {
     assert.equal(verdict(bound, { ok: true, value: [run()] }).verdict, "green");
     const other = verdict(bound, { ok: true, value: [run({ sourceId: "999" })] });
-    assert.equal(other.verdict, "missing");
+    assert.equal(other.verdict, "pending", "the bound producer has not reported");
     const old = verdict(bound, { ok: true, value: [run({ headSha: "b".repeat(40) })] });
     assert.notEqual(old.verdict, "green");
   });
