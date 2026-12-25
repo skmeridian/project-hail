@@ -21,6 +21,7 @@ import {
 } from "./agentRepo.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
+import { pathMatcher } from "./glob.js";
 import { readPushFacts } from "./inspect.js";
 import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
@@ -450,6 +451,17 @@ export class GitHost implements HostGit {
     return diff.stdout;
   }
 
+  async baseTip(
+    workspace: Workspace,
+    baseBranch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    assertSafeBranchName(baseBranch, "the base branch");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    return this.fetchVerified(workspace, `refs/heads/${baseBranch}`, auth, signal);
+  }
+
   async contains(
     workspace: Workspace,
     head: string,
@@ -499,6 +511,7 @@ export class GitHost implements HostGit {
     const { signal } = check;
     const ready = await this.inspectPush(workspace, {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
+      ...(check.baseTip === undefined ? {} : { baseTip: check.baseTip }),
       expected: check.expectedRemoteHead ?? workspace.headSha,
       ...(signal === undefined ? {} : { signal }),
     });
@@ -513,6 +526,7 @@ export class GitHost implements HostGit {
       readonly host: CodeHost;
       readonly remoteUrl: string;
       readonly expected: string;
+      readonly baseTip?: () => Promise<string>;
       readonly signal?: AbortSignal;
     },
   ): Promise<PushFacts | PushOutcome> {
@@ -570,6 +584,8 @@ export class GitHost implements HostGit {
       startHead: workspace.headSha,
       remoteHead: expected,
       newHead: agent.sha,
+      isTest: pathMatcher(pushPolicy.testPaths),
+      ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
     });
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
     const violations = evaluatePushPolicy(facts, pushPolicy);
@@ -599,6 +615,7 @@ export class GitHost implements HostGit {
     const expected = request.expectedRemoteHead ?? workspace.headSha;
     const facts = await this.inspectPush(workspace, {
       ...{ host, expected, remoteUrl: request.auth.url },
+      ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in facts) return facts;
