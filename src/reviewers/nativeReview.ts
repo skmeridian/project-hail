@@ -1,3 +1,4 @@
+import { assertSummonContext } from "./summonContext.js";
 import type { Sha } from "../forge/types.js";
 import {
   accountIds,
@@ -136,6 +137,7 @@ export function createNativeReviewReviewer(
     policy,
     isMine,
     async summon(context) {
+      assertSummonContext(context);
       if (!policy.autoReviewsOnPush && requestReview.length > 0) {
         await context.requestReview(requestReview);
       }
