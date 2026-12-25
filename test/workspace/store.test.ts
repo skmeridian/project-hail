@@ -22,14 +22,16 @@ describe("DependencyStore", () => {
 
   it("registers a store before creating it, reuses it, and removes it when over its limit", async () => {
     const workRoot = path.join(root.dir, "work");
+    const hostRoot = path.join(root.dir, "work-host");
     await mkdir(workRoot);
+    await mkdir(hostRoot);
     const tracker = new MemoryTracker();
     let existedAtRegistration: boolean | undefined;
     tracker.onRegister = async (resource) => {
       existedAtRegistration = await pathExists(resource.locator);
     };
     const store = new DependencyStore({
-      layout: await resolveWorkRoot(workRoot),
+      layout: await resolveWorkRoot(workRoot, hostRoot),
       lock: new KeyedLock(memoryAdvisory()),
       tracker,
       clock: systemClock,

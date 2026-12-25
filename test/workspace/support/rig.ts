@@ -54,8 +54,10 @@ export interface HostRig {
 /** Builds a rig with ephemeral workspaces and no cache under `<root>/<name>`. */
 export async function makeHostRig(root: TempRoot, origin: Origin, name: string): Promise<HostRig> {
   const workRoot = path.join(root.dir, name);
+  const hostRoot = path.join(root.dir, `${name}-host`);
   await mkdir(workRoot);
-  const layout = await resolveWorkRoot(workRoot);
+  await mkdir(hostRoot);
+  const layout = await resolveWorkRoot(workRoot, hostRoot);
   const tracker = new MemoryTracker();
   const log = new MemoryLogger();
   const shared = {

@@ -8,14 +8,15 @@ import { isFullSha } from "./refs.js";
 /**
  * The split between the host's repository and the agent's.
  *
- * A workspace container has two halves, `host/` and `agent/`, and a git
- * directory in each. A runner confines an agent to `agent/`; nothing under
- * `host/` is inside the working tree or any directory an agent is given.
+ * A workspace has two directories under two different roots, and a git
+ * directory in each. The agent's directory is under the work root; the
+ * host's is under the host root, which is outside the work root and is
+ * never handed to an agent.
  *
- * - `<container>/host/git` belongs to the host. Host git always names it
+ * - `<hostDir>/git` belongs to the host. Host git always names it
  *   explicitly and never discovers a repository from a working directory.
  *   Its configuration is written by the host only.
- * - `<container>/agent/repo/.git` belongs to the agent. It is a throwaway
+ * - `<agentDir>/repo/.git` belongs to the agent. It is a throwaway
  *   repository written here file by file, sharing the host's objects
  *   read-only through an alternates file, so the agent can inspect history
  *   and commit. The host never runs git inside it. What the agent commits is
