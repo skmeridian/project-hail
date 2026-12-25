@@ -1,0 +1,9 @@
+{
+  "item": "Docker Compose (`deploy/compose`)",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["deploy/README.md", "docs/deployment.md"],
+  "limits": "Its services run commands that do not exist. Never started.",
+  "covers": ["deploy:compose"]
+}

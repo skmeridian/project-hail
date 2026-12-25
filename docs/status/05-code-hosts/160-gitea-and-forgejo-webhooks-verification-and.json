@@ -1,0 +1,12 @@
+{
+  "item": "Gitea and Forgejo: webhooks (verification and event mapping)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/forges/gitea.md",
+    "test/forge/gitea/webhookVerify.test.ts",
+    "test/forge/gitea/webhookParse.test.ts"
+  ],
+  "limits": "Label webhooks do not name the label. Reviewer and assignee changes arrive as edits. No real delivery received."
+}

@@ -26,6 +26,7 @@ export type HandlerStores = Pick<
   | "audit"
   | "commandSpend"
   | "commandConsent"
+  | "shadowDecisions"
 >;
 
 /** What {@link composeHandlerDeps} needs besides the stores. */
@@ -161,7 +162,9 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     },
     mayAct: async (repo) => {
       const decision = await ownershipOf(input, repo);
-      return decision.allowed ? { allowed: true, epoch: decision.epoch } : { allowed: false };
+      if (decision.allowed) return { allowed: true, epoch: decision.epoch };
+      // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
+      return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
     },
     settingsFor,
     stages: (repo) => {

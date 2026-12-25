@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { JobKind } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
-import { GATE_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
-import { SCAN_ENDED_EFFECT } from "../../../src/pipeline/handlers/scan.js";
+import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
+import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "../../../src/pipeline/handlers/scan.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
@@ -228,14 +229,16 @@ describe("command handler", () => {
       "confirmed",
       head,
     );
-    s.harness.effects.seed(s.threadKey, SCAN_ENDED_EFFECT, `${head}:base`, "confirmed", head);
+    const scanKinds = [SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT, SCAN_WAIT_EFFECT];
+    for (const kind of scanKinds) {
+      s.harness.effects.seed(s.threadKey, kind, `${head}:1`, "confirmed", head);
+    }
     const report = await s.say(MONA, "bot:retry");
     assert.deepEqual(kinds(report), ["run.internal-review"]);
-    assert.equal(
-      await s.harness.effects.has(s.threadKey, SCAN_ENDED_EFFECT, `${head}:base`),
-      false,
-      "a scan that was given up runs again",
-    );
+    for (const kind of scanKinds) {
+      const stands = await s.harness.effects.has(s.threadKey, kind, `${head}:1`);
+      assert.equal(stands, false, `a scan that was given up starts afresh: ${kind}`);
+    }
     assert.equal(
       await s.harness.effects.has(s.threadKey, GATE_WAIT_EFFECT, `${head}:checks-pending`),
       false,
@@ -250,6 +253,30 @@ describe("command handler", () => {
       await s.harness.effects.has(s.threadKey, EXTERNAL_RETRY_EFFECT, `${head}:1`),
       "the external reviewers may be asked again",
     );
+  });
+
+  it("retry plans the step beside a queued job that is no step of the loop, and only then", async () => {
+    const queue = async (s: Setup, kind: JobKind, suffix = "", payload = {}): Promise<void> => {
+      const availableAt = new Date(s.harness.clock.now().getTime() + 3_600_000);
+      const dedupeKey = `${s.threadKey}:${kind}${suffix}`;
+      await s.harness.store.enqueue({
+        ...{ kind, threadKey: s.threadKey, dedupeKey, payload, availableAt },
+      });
+    };
+    for (const [kind, suffix] of [
+      ["comment", ":later"],
+      ["check_suite", ""],
+      ["run.notice", ""],
+      ["run.merge", ":scan-overdue"],
+    ] as const) {
+      const s = await setup();
+      await queue(s, kind, suffix);
+      const queued = kinds(await s.say(MONA, "bot:retry")).sort();
+      assert.deepEqual(queued, [kind, "run.internal-review"].sort(), kind);
+    }
+    const busy = await setup();
+    await queue(busy, "run.merge");
+    assert.deepEqual(kinds(await busy.say(MONA, "bot:retry")), ["run.merge"]);
   });
 
   it("retry says that a merge with an unknown outcome is not tried again, and changes nothing", async () => {

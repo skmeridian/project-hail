@@ -29,6 +29,20 @@ export interface Halt {
   readonly unmeasured?: "total" | "file-list-truncated" | "sources-disagree";
 }
 
+/** Most limits named in one warning. The rest are counted. */
+const MAX_WARNED = 5;
+
+/** The text of the one warning a commit gets, about every size limit that only warns; undefined when none does. */
+export function warningText(findings: readonly SizeFinding[]): string | undefined {
+  if (findings.length === 0) return undefined;
+  const lines = findings.slice(0, MAX_WARNED).map(({ actual, max, limit, path }) => {
+    const where = path === undefined ? "" : ` in ${quotedPath(path)}`;
+    return `${actual} against a limit of ${max} (limits.${limit})${where}`;
+  });
+  const more = findings.length - lines.length;
+  return `${lines.join("; ")}${more > 0 ? `; and ${more} more` : ""}.`;
+}
+
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
   "repeated-finding":

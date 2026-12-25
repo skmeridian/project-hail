@@ -1,0 +1,1 @@
+Fixed: a security scan whose job fails or uses up its attempts ends in exactly one notice. The job posts nothing itself any more; it wakes the merge gate, which stops with one notice (`secrets-clean-failed` or `vulns-within-policy-failed`), and adds none when it has already told that no scan result came.

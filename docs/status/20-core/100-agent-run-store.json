@@ -1,0 +1,8 @@
+{
+  "item": "Agent-run store",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/core/agentRunsPg.dbtest.ts", "test/cli/compose/agentStep.dbtest.ts"],
+  "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. Nothing marks the runs of a vanished host as lost yet, although the worker records its runs here."
+}

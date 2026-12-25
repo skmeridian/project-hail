@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+
+import { isLineAnchored } from "../../src/util/lineAnchor.js";
+
+it("takes a pattern that only the beginning of a line can match", () => {
+  for (const source of [
+    "^Reviewed commit: ([0-9a-f]+)",
+    "^\\*\\*Reviewed commit:\\*\\* ([0-9a-f]+)",
+    "^(?:Reviewed|Checked) commit: ([0-9a-f]+)",
+    "^[*|] Reviewed: ([0-9a-f]+)",
+    "^a\\|b ([0-9a-f]+)",
+  ]) {
+    assert.equal(isLineAnchored(source), true, source);
+  }
+});
+
+it("refuses a pattern that can match inside a line", () => {
+  for (const source of [
+    "Reviewed commit: ([0-9a-f]+)",
+    "(?:^)Reviewed: ([0-9a-f]+)",
+    "^Reviewed: ([0-9a-f]+)|commit",
+    "^.*Reviewed: ([0-9a-f]+)",
+    "^(?:(.*))Reviewed: x",
+    "^[^x]*Reviewed: ([0-9a-f]+)",
+    "^[\\s\\S]*Reviewed: ([0-9a-f]+)",
+    "^\\S*Reviewed: ([0-9a-f]+)",
+  ]) {
+    assert.equal(isLineAnchored(source), false, source);
+  }
+});
