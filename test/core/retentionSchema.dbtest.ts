@@ -60,6 +60,10 @@ describe("what limits and earlier-work checks read about a pull request", () => 
                VALUES ($1, $2, ${OLD}, ${OLD})`,
     conflict_try: `INSERT INTO conflict_try (thread_key, shadow, head, base, files, started_at)
                    VALUES ($1, false, $2, 'b', '[{"path": "a.ts"}]', ${OLD})`,
+    shadow_decision: `INSERT INTO shadow_decision
+                        (thread_key, head_sha, commit_sha, outcome, detail, first_at, decided_at)
+                      SELECT $1, sha, sha, 'undecided', '{}', ${OLD}, ${OLD}
+                      FROM (SELECT encode(sha256(convert_to($2, 'UTF8')), 'hex') AS sha) AS made`,
     job: `INSERT INTO job (kind, dedupe_key, thread_key, state, finished_at)
           VALUES ('run.fixer', $2, $1, 'failed', ${OLD})`,
     processed_event: `INSERT INTO processed_event (forge_id, repo, object_id, edit_version,
@@ -117,7 +121,7 @@ describe("what limits and earlier-work checks read about a pull request", () => 
       const rows = await testDb.db.query(`SELECT thread_key AS key FROM ${table} ORDER BY 1`);
       return rows.rows.map((row) => row["key"]);
     };
-    for (const table of ["effect", "work_log", "conflict_try"]) {
+    for (const table of ["effect", "work_log", "conflict_try", "shadow_decision"]) {
       assert.deepEqual(await left(table), [...open, unknown], table);
     }
     assert.deepEqual(await left("job"), open);

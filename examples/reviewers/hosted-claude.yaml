@@ -22,7 +22,8 @@ summon:
 approved:
   in: [comment, review]
   # Copy the words of a real answer without findings. Do not guess: a wrong
-  # phrase could read a refusal as a pass.
+  # phrase could read a refusal as a pass. Begin with ^ and the words that
+  # start a line, so that the same words in a quoted title do not count.
   match: "FILL IN: the words of the note posted when nothing was found"
   # GitHub records the commit on every review.
   commit_from_review: true
