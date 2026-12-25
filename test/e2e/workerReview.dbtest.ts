@@ -313,11 +313,8 @@ describe("hail worker with an agent, in shadow mode", () => {
     { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
     { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-pass" },
   ];
-  // The merge executor asks the gate again, and is stopped: the global stop for merges has no source yet.
-  const stopped = [
-    { kind: "run.merge", state: "done", attempts: 1, reason: "kill-switch-unreadable" },
-    { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
-  ];
+  // The merge executor asks the gate again and, in shadow mode, only says what it would merge.
+  const merged = { kind: "run.merge", state: "done", attempts: 1, reason: "merge-shadowed" };
   /** Queues the gate's first job again, as if nothing had followed from it. */
   const gateAgain = async (): Promise<void> => {
     await scratch.db.query(
@@ -350,8 +347,13 @@ describe("hail worker with an agent, in shadow mode", () => {
       const passed = { kind: "run.merge", state: "done", attempts: 1, reason: "gate-pass" };
       assert.deepEqual(
         await jobs(),
-        [...reviewed, pending, overdue, scanned, passed, ...stopped],
+        [...reviewed, pending, overdue, scanned, passed, merged],
         first,
+      );
+      const merges = eventsOf(first).filter((line) => line["op"] === "prs.merge");
+      assert.deepEqual(
+        merges.map((line) => line["event"]),
+        ["effect.would"],
       );
       // No audit command is configured: that is said, and is not called clean.
       assert.deepEqual(scansIn(first), ["pending", "not-scanned", "clean", "not-scanned"]);
