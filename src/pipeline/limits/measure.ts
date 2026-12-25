@@ -1,5 +1,5 @@
 import { matchesAnyPath } from "./pathGlob.js";
-import type { ChangeMeasure, DiffStatFile, MeasuredFile } from "./sizeTypes.js";
+import type { ChangeMeasure, DiffStatFile, MeasuredFile, SizeExclusions } from "./sizeTypes.js";
 
 function lines(value: number | null | undefined): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
@@ -14,26 +14,46 @@ function total(value: number | null | undefined): number | null {
 const byPath = (a: { readonly path: string }, b: { readonly path: string }): number =>
   a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 
+const normalise = (path: string): string => path.replaceAll("\\", "/").replace(/^(?:\.\/)+/u, "");
+
 /**
  * Measures a diff for the size limits: changed lines, files and the largest
- * file, with generated, lock and vendored paths left out.
+ * file, with lockfiles and generated files left out.
  *
- * Invariant: a file whose path matches `excludedPaths` adds nothing to any
- * counted figure, so regenerating a lockfile can never trip a line limit.
- * What was left out is reported beside the counted figures, not hidden. A
- * binary file counts as a file with no lines. The result does not depend on
- * the order of `files`.
+ * `baseGeneratedPaths` are the changed paths that the BASE branch marks
+ * generated (its `.gitattributes`, attribute `linguist-generated`), read by
+ * the host and passed in as data. Compared exactly. Attributes from the pull
+ * request's own head must never be passed: the author writes those.
+ *
+ * Invariants: a file is excluded only by an exact lockfile name, an
+ * operator-configured pattern or the base branch's own marking, so an author
+ * cannot hide size by choosing a file name or directory. An excluded file
+ * adds nothing to any counted figure (regenerating a lockfile never trips a
+ * line limit), and what was left out is reported, not hidden. A binary file
+ * counts as a file with no lines. The result does not depend on the order
+ * of `files`.
  */
 export function measureChange(
   files: readonly DiffStatFile[],
-  excludedPaths: readonly string[],
+  exclusions: SizeExclusions,
+  baseGeneratedPaths: readonly string[],
 ): ChangeMeasure {
+  const lockfiles = new Set(exclusions.lockfiles);
+  const generated = new Set(baseGeneratedPaths.map(normalise));
+  const excluded = (path: string): boolean => {
+    const clean = normalise(path);
+    return (
+      lockfiles.has(clean.slice(clean.lastIndexOf("/") + 1)) ||
+      generated.has(clean) ||
+      matchesAnyPath(exclusions.excludedPaths, clean)
+    );
+  };
   const counted: MeasuredFile[] = [];
   let excludedLines = 0;
   let excludedFiles = 0;
   for (const file of files) {
     const changedLines = lines(file.addedLines) + lines(file.deletedLines);
-    if (matchesAnyPath(excludedPaths, file.path)) {
+    if (excluded(file.path)) {
       excludedLines += changedLines;
       excludedFiles += 1;
       continue;
