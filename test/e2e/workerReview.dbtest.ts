@@ -461,11 +461,12 @@ describe("hail worker with an agent, in shadow mode", () => {
       const forged = { signedWith: "another-invented-value" };
       assert.deepEqual(await send(url, "pull_request", "not json", forged), [401, "rejected"]);
       assert.deepEqual(await send(url, "pull_request", "not json"), [400, "rejected"]);
-      assert.deepEqual(await send("not json", "another-invented-value"), [401, "rejected"]);
-      assert.deepEqual(await send("not json", secret), [400, "rejected"]);
       const foreign = opened.replaceAll(SLUG, "octo-org/unlisted");
       assert.notEqual(foreign, opened);
-      assert.deepEqual(await send(foreign, secret, "delivery-2"), [200, "ignored"]);
+      assert.deepEqual(await send(url, "pull_request", foreign, { id: "delivery-2" }), [
+        200,
+        "ignored",
+      ]);
       const deliveries = await scratch.db.query("SELECT 1 FROM delivery");
       assert.equal(deliveries.rowCount, 0, "an event of a repository not configured leaves no row");
       assert.deepEqual(await jobs(), []);
