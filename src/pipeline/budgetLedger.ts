@@ -138,7 +138,11 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
         // Label reservations past their expiry. They keep counting: a run
         // that never settled may have spent everything it reserved.
         await locked.expireReservations(at);
-        const { runId, threadKey, repo, runner, rounds } = subject;
+        const { runId, runner, rounds } = subject;
+        // A job that runs during a rename still has the old names. Read under
+        // the lock a rename takes too, so the check and the row both use the
+        // names the earlier spend was moved to.
+        const { threadKey, repo } = await locked.currentNames(subject.threadKey, subject.repo);
         const target = {
           runId,
           threadKey,
@@ -208,7 +212,9 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
     },
 
     async status(subject: Omit<BudgetSubject, "runId">): Promise<BudgetStatus[]> {
-      const decision = await createBudgetPolicy(rules, ledger).check(subject, NO_ESTIMATE, now());
+      const names = await ledger.currentNames(subject.threadKey, subject.repo);
+      const current = { ...subject, threadKey: names.threadKey, repo: names.repo };
+      const decision = await createBudgetPolicy(rules, ledger).check(current, NO_ESTIMATE, now());
       const exhausted = decision.kind === "stop" ? decision.exhausted : [];
       return [...exhausted, ...decision.warnings, ...decision.clear];
     },
