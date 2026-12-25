@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
-import { configFor } from "../../config/resolve.js";
+import { configFor, routeRepo } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
@@ -16,6 +16,7 @@ import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
+import type { FixCheckoutPort, FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
@@ -28,21 +29,25 @@ import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js"
 import { createProcessControl } from "../../runners/process/processControl.js";
 import { nodeScratchFs } from "../../runners/process/scratchFs.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
-import type { Enforcement } from "../../runners/types.js";
+import { satisfiesEnforcement } from "../../runners/types.js";
+import type { RoleAssignment } from "../../runners/types.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
-import { toAgentRepoSettings, toResolverSettings } from "./agentSettings.js";
+import { toAgentRepoSettings, toFixSettings, toResolverSettings } from "./agentSettings.js";
 import { composeCheckouts } from "./checkouts.js";
+import { claimSettingsFor } from "./claimTests.js";
+import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { toLockfileRules } from "./lockfiles.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
+import { toPushPolicy } from "./pushPolicy.js";
+import { failingChecksAt } from "./requiredChecks.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
 
 const HOUR_MS = 3_600_000;
-const ENFORCEMENT_ORDER: readonly Enforcement[] = ["prompt-only", "tool-policy", "sandboxed"];
 
 /** Thrown when a handler reaches a port this build does not compose. */
 export class AgentPortUnavailableError extends Error {
@@ -51,6 +56,8 @@ export class AgentPortUnavailableError extends Error {
     this.name = "AgentPortUnavailableError";
   }
 }
+
+type SharedCache = NonNullable<MeasuringInput["shared"]>;
 
 /** What the composition root hands to {@link composeAgentStep}. Everything here exists already. */
 export interface AgentStepInput {
@@ -69,6 +76,8 @@ export interface AgentStepInput {
   readonly clock: Clock;
   readonly log: Logger;
   readonly hostname: string;
+  /** The platform the commands that check a fix claim run on. */
+  readonly platform: NodeJS.Platform;
   /** The host's environment. An agent sees only the names its own policy allows. */
   readonly env: ConfigEnv;
   /** Registers a credential for redaction; see `composeSecrets`. */
@@ -77,6 +86,8 @@ export interface AgentStepInput {
   readonly workRoot: string;
   /** Where only the host writes; outside `workRoot`. Must exist. */
   readonly hostRoot: string;
+  /** The object cache measuring uses too, with the lock other workers honour. Absent: every checkout is fetched from the remote. */
+  readonly shared?: SharedCache;
   /** Reads a bundled prompt template by file name. Default: the package's `prompts/` directory. */
   readonly readPrompt?: (file: string) => Promise<string>;
 }
@@ -193,9 +204,18 @@ function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
  *   executor builds each child's environment from an allowlist, and an agent
  *   configured with a forge's credential variable is refused.
  * - A run is given the time limits of the agent that runs it.
- * - What is not composed refuses. The fix role is not: reading its settings
- *   throws, so the job fails with its one notice and the loop does not end
- *   without a word. Null means only that the repository wants no fixer.
+ * - The fix role runs in shadow mode only: a fix is made, checked and shown
+ *   as what it would push, and nothing leaves the host. For a live repository
+ *   its settings and its checkouts refuse, so the job fails with its one
+ *   notice. The mode is read at each call. Null settings mean only that the
+ *   repository wants no fixer.
+ * - Branch updates run in shadow mode only too: for a live repository their
+ *   checkout refuses.
+ * - Every push goes through the repository's own push policy
+ *   (`toPushPolicy`); a repository that is not configured has none and
+ *   refuses.
+ * - A fix claim counts as verified only through the claim runner, with the
+ *   commands of `checks.claim_tests`. Without a matching one it is unproven.
  */
 export async function composeAgentStep(input: AgentStepInput): Promise<AgentStepPorts> {
   const { config, forges, db, clock, log, stores, tracker, hostname, env } = input;
@@ -209,8 +229,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   });
   agentKeyValues(config, env).forEach(input.protect);
   const readPrompt = input.readPrompt ?? readBundledPrompt;
-  const template = await readPrompt(PROMPT_FILES.reviewer);
-  const resolverTemplate = await readPrompt(PROMPT_FILES.resolver);
+  const reviewer = await readPrompt(PROMPT_FILES.reviewer);
+  const fixer = await readPrompt(PROMPT_FILES.fixer);
+  const resolver = await readPrompt(PROMPT_FILES.resolver);
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
@@ -228,12 +249,41 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   };
   const settingsFor: AgentStepPorts["settingsFor"] = (repo) => {
     const found = repoOf(repo);
-    return found === null ? null : toAgentRepoSettings(config, found, template);
+    return found === null ? null : toAgentRepoSettings(config, found, reviewer);
+  };
+  const assertShadow = (repo: RepoRef, what: string): void => {
+    if (routeRepo(config, repo.slug) !== "shadow") {
+      throw new AgentPortUnavailableError(`${what} for a repository that is not in shadow mode`);
+    }
+  };
+  const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
+    toFixSettings(config, repo, fixer, {
+      failingChecks: (pull) => failingChecksAt(forges.get(repo.forge), repo, pull),
+    });
+  const fixSettingsFor: AgentStepPorts["fixSettingsFor"] = (repo) => {
+    const found = repoOf(repo);
+    const settings = found === null ? null : fixSettingsOf(found);
+    if (settings !== null) assertShadow(repo, "the fix role");
+    return settings;
+  };
+  // Settings that cannot be honoured stop the worker here, not the first fix job.
+  for (const repo of Object.values(config.repos)) {
+    fixSettingsOf(repo);
+    toResolverSettings(config, repo, resolver);
+  }
+  const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
+    const found = repoOf(repo);
+    if (found === null) return undefined;
+    return [
+      toAgentRepoSettings(config, found, reviewer).review?.assignment,
+      fixSettingsOf(found)?.fix.assignment,
+      toResolverSettings(config, found, resolver)?.assignment,
+    ].find((assignment) => assignment?.role === role);
   };
   const syncSettingsFor: AgentStepPorts["sync"]["settingsFor"] = (repo) => {
     const found = repoOf(repo);
     if (found === null) return null;
-    return toSyncSettings(found, toResolverSettings(config, found, resolverTemplate));
+    return toSyncSettings(found, toResolverSettings(config, found, resolver));
   };
 
   const candidates = async (subject: {
@@ -241,14 +291,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     readonly role: string;
   }): Promise<readonly RunnerAvailability[]> => {
     const pr = prRefFromThreadKey(subject.threadKey, forges.defaultForgeId);
-    if (pr === null) return [];
-    const roles = [settingsFor(pr.repo)?.review ?? undefined, syncSettingsFor(pr.repo)?.resolver];
-    const assignment = roles.find((role) => role?.assignment.role === subject.role)?.assignment;
-    if (assignment === undefined) return [];
+    const assignment = pr === null ? undefined : assignmentOf(pr.repo, subject.role);
+    if (pr === null || assignment === undefined) return [];
     const { threadKey } = subject;
     const repo = pr.repo.slug;
     const open = await readBreakers(breakers, { threadKey, repo }, clock.now());
-    const needed = ENFORCEMENT_ORDER.indexOf(assignment.minEnforcement ?? "prompt-only");
     return Promise.all(
       [...new Set([...assignment.runners, ...assignment.failover])].map(async (id) => {
         const offered = runners.registry.get(id)?.profiles[assignment.profile];
@@ -257,7 +304,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
           id,
           paused: pauseFor(open, id) !== undefined,
           meetsMinEnforcement:
-            offered !== undefined && ENFORCEMENT_ORDER.indexOf(offered) >= needed,
+            offered !== undefined &&
+            satisfiesEnforcement(offered, assignment.minEnforcement ?? "prompt-only"),
           hasBudget: lines.every((line) => line.level !== "exhausted"),
           // The configuration has no model floor: naming an agent for a role accepts its model.
           meetsModelFloor: true,
@@ -273,7 +321,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     hostScratchRoot: path.join(layout.hostRoot, "runs"),
     inspectProcess: inspect,
   });
-  const { checkouts, syncCheckouts } = await composeCheckouts({
+  const composed = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
     artifacts: createArtifactStore(db, { fence: input.fence }),
@@ -283,22 +331,35 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       return found === null ? [] : toLockfileRules(found);
     },
     rebuild: {
-      ...{ processHost: host, tracker, inspect, platform: process.platform },
+      ...{ processHost: host, tracker, inspect, platform: input.platform },
       programs: Object.values(config.repos).flatMap(({ sync }) =>
         sync.lockfiles.flatMap(({ regenerate }) => regenerate.slice(0, 1)),
       ),
     },
-    pushPolicyFor: () => {
-      throw new AgentPortUnavailableError("the push policy");
+    ...(input.shared === undefined
+      ? {}
+      : { shared: { ...input.shared, policy: { mode: "ephemeral" as const } } }),
+    pushPolicyFor: (repo) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
+      return toPushPolicy(found);
+    },
+    claimTests: {
+      ...{ processHost: host, tracker, platform: input.platform },
+      inspect,
+      settingsFor: (repo) => claimSettingsFor(config, repo),
     },
   });
+  const fixCheckouts: FixCheckoutPort = {
+    acquire: async (request) => {
+      assertShadow(request.pull.ref.repo, "the fix role");
+      return composed.fixCheckouts.acquire(request);
+    },
+  };
 
   return {
     settingsFor,
-    fixSettingsFor: (repo) => {
-      if (repoOf(repo)?.fix.enabled !== true) return null;
-      throw new AgentPortUnavailableError("the fix role");
-    },
+    fixSettingsFor,
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };
@@ -330,14 +391,15 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
         return executor.run(runner, run);
       },
     },
-    checkouts,
-    fixCheckouts: {
-      acquire: () => Promise.reject(new AgentPortUnavailableError("the fix role's checkouts")),
-    },
+    checkouts: composed.checkouts,
+    fixCheckouts,
     sync: {
       settingsFor: syncSettingsFor,
+      acquire: async (request) => {
+        assertShadow(request.pull.ref.repo, "branch updates");
+        return composed.syncCheckouts.acquire(request);
+      },
       tries: stores.conflicts,
-      ...syncCheckouts,
     },
     hostName: hostname,
     newNonce: () => randomBytes(24).toString("base64url"),

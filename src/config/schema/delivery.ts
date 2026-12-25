@@ -21,9 +21,9 @@ const rerun = z
   .prefault({});
 
 /**
- * A required check: a name or glob, optionally bound to the account or app
- * that must have reported it. Without `source`, anything able to post a
- * status under that name could satisfy the requirement.
+ * A required check: a name or glob, bound by `source` to the account or app
+ * that must have reported it. Without `source` it is never satisfied, because
+ * anything able to post a status could use that name.
  */
 const requiredCheck = z.union([glob, z.strictObject({ name: glob, source: text })], {
   error: "must be a check name or { name, source }",
