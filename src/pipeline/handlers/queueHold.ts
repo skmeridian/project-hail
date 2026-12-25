@@ -2,6 +2,7 @@ import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
 import { LeaseLostError } from "../../core/types.js";
 import type { NewJob } from "../../core/types.js";
 import { buildNotice } from "../notices.js";
+import type { Notice } from "../types.js";
 
 import type { HandlerDeps } from "./deps.js";
 import { SHADOW_FLAG, liveKeyOf, standingRow } from "./effect.js";
@@ -11,7 +12,8 @@ import { dequeueKey, leaveQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
-import { isFollowed, readAgain, readOwner, unreadSoFar } from "./queueEntry.js";
+import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
+import { isFollowed, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
 import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
@@ -62,6 +64,26 @@ async function holdNow(run: MergeJob): Promise<"held" | "free" | "over" | { erro
   }
 }
 
+/** Reason of the notice that a held pull request could not be taken out of the merge queue. */
+export const HELD_NOT_LEFT = "held-not-left";
+
+/** The notice that a pull request that must not merge is still in the queue. Posted once per head. */
+function stillQueued({ threadKey, head }: MergeJob, reason: string): Notice {
+  const why =
+    reason === "hold"
+      ? "The pull request is on hold"
+      : "Hail could not read whether the pull request is on hold";
+  return buildNotice({
+    kind: "gate-blocked",
+    threadKey,
+    head,
+    reason: HELD_NOT_LEFT,
+    what: "The pull request may still be in the merge queue.",
+    why: `${why}, and Hail could not take it out of the merge queue. The queue can still merge it. Hail keeps trying.`,
+    actions: ["Take the pull request out of the merge queue on the code host."],
+  });
+}
+
 /** Tells people, once per head, that a pull request on hold is in the queue by somebody else's hand. */
 function heldByOther(run: MergeJob): StageOutcome {
   const { deps, ctx, threadKey, head } = run;
@@ -92,7 +114,7 @@ function heldByOther(run: MergeJob): StageOutcome {
  * Invariants:
  * - Every hold counts, by command or in the description (`holdsInForce`).
  * - Holds that cannot be read count as a hold: they are read again within
- *   seconds, after a rate limit within minutes (`readAgain`), and then the
+ *   seconds or minutes, by the kind of failure (`readAgain`), and then the
  *   entry comes out. Nobody is told that the pull request is on hold then,
  *   because nobody placed one.
  * - Only the entry Hail made is taken out (`ownerOfEntry`). When a held pull
@@ -103,21 +125,24 @@ function heldByOther(run: MergeJob): StageOutcome {
  *   at this head. So it proves that nothing was merged, and the head may be
  *   queued again once nothing holds it. Until then the entry is looked at
  *   again soon, and a removal that was asked for is carried through.
+ * - When that lasts longer than two minutes, people are told once how to take
+ *   it out, and Hail keeps trying.
  */
 export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | null> {
   const { deps, ctx, scope, threadKey, head } = run;
   const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, merge));
   if (scope.host.mergeQueue === undefined || row === null || !isFollowed(row)) return null;
-  const at = row.detail?.["enqueuedAt"];
-  const key = dequeueKey(threadKey, head, typeof at === "string" ? at : "");
-  const asked = await standingRow(deps, scope, key);
+  const enqueuedAt = queuedAt(row);
+  const asked = await standingRow(deps, scope, dequeueKey(threadKey, head, enqueuedAt));
   // Hail asked for the removal already, and what became of it was not established.
   const leaving = asked !== null && asked.detail?.[SHADOW_FLAG] !== true;
   const hold = await holdNow(run);
+  if (typeof hold === "string") await stopClock(run, HOLD_UNREAD_CLOCK);
   if (hold === "over" || (hold === "free" && !leaving)) return null;
   if (typeof hold === "object" && !leaving) {
-    const again = readAgain(run, hold.error, "hold-unreadable");
+    const reason = "hold-unreadable";
+    const again = await readAgain(run, hold.error, HOLD_UNREAD_CLOCK, enqueuedAt, reason);
     if (again !== null) return again;
   }
 
@@ -139,13 +164,17 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
   }
   ctx.log.event("merge.held", { head, reason, left });
   if (!left) {
+    deps.metrics.inc("hail_merge_queue_not_left_total", { reason });
+    const lasted = await clockOf(run, NOT_LEFT_CLOCK, enqueuedAt);
+    const notices = lasted < TELL_AFTER_MS ? [] : [stopJob(stillQueued(run, reason))];
     const next = followQueue(deps, threadKey, head, RECHECK_MS);
     return ended(
       "merge-queue-unknown",
       "not known to have left the merge queue; looking again soon",
-      [{ ...next, payload: { ...next.payload, ...unreadSoFar(run) } }],
+      [...notices, next],
     );
   }
+  await stopClock(run, NOT_LEFT_CLOCK);
   await deps.effects.clearHead(threadKey, MERGE_EFFECT, head);
   await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
   return replan(run, head, reason);
