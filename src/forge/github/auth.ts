@@ -149,6 +149,9 @@ export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
  * everything the app was granted:
  *
  * - `read`: reading pull requests, comments, reviews, files, checks and statuses.
+ *   `actions` is what lets a check run made by GitHub Actions be traced to
+ *   the workflow that produced it; without it such a run has no workflow
+ *   source and can never satisfy a required check bound to one.
  * - `write`: the host's API writes. Comments and labels (`issues`), reviews
  *   and pull request edits (`pull_requests`), merging and deleting a branch
  *   (`contents`), publishing Hail's own status (`statuses`).
@@ -168,6 +171,7 @@ export const GITHUB_TOKEN_PERMISSIONS: Readonly<Record<GitHubTokenUse, GitHubTok
     issues: "read",
     checks: "read",
     statuses: "read",
+    actions: "read",
   },
   write: {
     metadata: "read",
