@@ -676,7 +676,7 @@
             "test/core/suites/jobStore.suite.ts",
             "test/core/jobStore.conformance.test.ts"
           ],
-          "limits": "Includes concurrent claimers on a real Postgres. Never run under a real worker process or real load."
+          "limits": "Includes concurrent claimers on a real Postgres. A load test with six workers in one process and stand-in handlers is run by hand (`test/scale`). Never run under a real worker process."
         },
         {
           "item": "Leases: fencing token, heartbeat, reaping",
