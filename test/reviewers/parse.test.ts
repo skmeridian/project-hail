@@ -106,6 +106,14 @@ describe("parseReviewerSpec", () => {
   });
 });
 
+describe("a definition whose approval is none", () => {
+  it("loads and has no approval rule", () => {
+    const spec = parseReviewerSpec({ ...minimal, approved: "none" });
+    assert.equal("approved" in spec, false);
+    assert.equal(buildReviewer(spec).id, minimal.id);
+  });
+});
+
 describe("buildReviewer", () => {
   it("builds each kind and runs its definition checks", () => {
     assert.equal(buildReviewer(parseReviewerSpec(minimal)).id, "helper");

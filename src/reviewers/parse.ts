@@ -85,12 +85,16 @@ const specSchema = z.discriminatedUnion("kind", [
         marker: z.enum(["hidden", "none"]).optional(),
       })
       .optional(),
-    approved: z.strictObject({
-      in: z.array(z.enum(["comment", "review"])).min(1),
-      match: text,
-      commit: text.optional(),
-      commit_from_review: z.boolean().optional(),
-    }),
+    // Leaving it out is refused, so a forgotten rule is noticed; `none` says it on purpose.
+    approved: z.union([
+      z.literal("none"),
+      z.strictObject({
+        in: z.array(z.enum(["comment", "review"])).min(1),
+        match: text,
+        commit: text.optional(),
+        commit_from_review: z.boolean().optional(),
+      }),
+    ]),
     changes: z
       .strictObject({
         unresolved_threads: z.boolean().optional(),
@@ -208,12 +212,15 @@ export function parseReviewerSpec(input: unknown): ReviewerSpec {
           requestReview: raw.summon?.request_review,
           marker: raw.summon?.marker,
         }),
-        approved: compact({
-          in: raw.approved.in,
-          match: raw.approved.match,
-          commit: raw.approved.commit,
-          commitFromReview: raw.approved.commit_from_review,
-        }),
+        approved:
+          raw.approved === "none"
+            ? undefined
+            : compact({
+                in: raw.approved.in,
+                match: raw.approved.match,
+                commit: raw.approved.commit,
+                commitFromReview: raw.approved.commit_from_review,
+              }),
         changes: compact({
           unresolvedThreads: raw.changes?.unresolved_threads ?? true,
           changesRequestedReviews: raw.changes?.changes_requested_reviews ?? true,

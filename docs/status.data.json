@@ -756,7 +756,7 @@
             "test/core/suites/holdStore.suite.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it. A renamed or transferred repository keeps its pull requests, pauses and jobs only when the code host reports an immutable repository id. Threads are not given that id yet, so the rename handling has no effect outside tests."
+          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it. A renamed or transferred repository keeps its pull requests, pauses and jobs only when the code host reports an immutable repository id. The worker takes the id from its lease and gives it to the thread. No renamed repository has been tried on a real code host."
         },
         {
           "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
