@@ -141,7 +141,7 @@ export interface AgentRunRecord {
   readonly state: AgentRunState;
   readonly startedAt: Date;
   readonly heartbeatAt: Date;
-  /** Last output from the agent; distinguishes a busy agent from a hung one. */
+  /** Last output of the agent, or work of a process under it; distinguishes a busy agent from a hung one. */
   readonly lastActivityAt: Date | null;
   readonly finishedAt: Date | null;
   /** Where the run writes its final answer, so a re-attached supervisor can read it. */

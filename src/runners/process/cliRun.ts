@@ -304,6 +304,8 @@ async function runPrepared(
       maxFinalMessageBytes: maxFinalBytes,
     },
     ...(request.signal === undefined ? {} : { signal: request.signal }),
+    ...(request.onActivity === undefined ? {} : { onWork: request.onActivity }),
+    ...(request.openCallSince === undefined ? {} : { openCallSince: request.openCallSince }),
   };
   const expiresAt = new Date(
     deps.clock.now().getTime() + request.timeoutMs + (limits.ledgerSlackMs ?? 60 * MINUTE_MS),
