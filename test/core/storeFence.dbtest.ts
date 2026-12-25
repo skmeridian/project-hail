@@ -605,6 +605,8 @@ describe("a repository takes the name of a renamed one", () => {
     const parkedUnder = async (key: string): Promise<string[]> => {
       const found: string[] = [];
       for (const table of TABLES) {
+        // Bound to the repository's immutable id and not to a name, so there is nothing to move.
+        if (table === "scan_result") continue;
         const rows = await testDb.db.query(`SELECT 1 FROM ${table} WHERE thread_key = $1`, [key]);
         if (rows.rowCount > 0) found.push(table);
       }
