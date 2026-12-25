@@ -188,6 +188,8 @@ If your set-up differs:
 | Your project needs no install step   | Remove `setup`.                                                                                                                                                                                                                                                     |
 | You want reviews only, and no fixes  | Add `fix: { enabled: false }` under `defaults`. This saves the most tokens.                                                                                                                                                                                         |
 
+**Another bot already works on this repository?** Then Hail needs a label and command words of its own, and has to know the other bot. [Beside another bot](coexistence.md#beside-another-bot) has the lines to add.
+
 Then let Hail check the file:
 
 ```sh

@@ -2,11 +2,12 @@
 
 How Hail shares a code host with another bot, how two Hail instances are kept off the same repository, and how to move a repository to Hail without a day on which two systems both act on it.
 
-**Status.** Hail is pre-alpha and none of this runs end to end yet. On `main` today:
+**Status.** Hail is pre-alpha. `hail worker` works in [shadow mode](#shadow-mode) only, and refuses to start with a repository in `mode: live`. What this page says about live mode is the design. In use today:
 
-- The configuration keys ([`routing.owned_repos`](configuration.md#routing), a repository's `mode`, a forge's `foreign_bots`) are parsed and validated.
-- The ownership lease exists as a library: the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
-- The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
+- **Routing:** `repos`, `mode` and [`routing.owned_repos`](configuration.md#routing) decide what a worker takes.
+- **The ownership lease:** a worker takes it at its start (`ownership.claimed`), renews it, and does nothing for a repository that another instance holds.
+- **The write guard** ([`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): every code-host client of the worker, `git push` and a reviewer's requests go through it. In `shadow` it holds each write back and logs it as `effect.would`.
+- **`foreign_bots`, `consent` and `commands`:** see [Beside another bot](#beside-another-bot).
 
 ## Three layers, each fails closed
 
@@ -26,6 +27,49 @@ Another bot here means any other automation that comments, labels, pushes or mer
 - **Name the other bot's accounts** in the forge's `foreign_bots`. A write by one of those accounts never starts work and is never trusted as a human's or as Hail's own. Without this, two bots can answer each other without end.
 - **Do not share a consent label, command words or marker prefix** with the other system. Hail acts only on a pull request that carries its own opt-in; a label both systems read opts a pull request into both.
 - The other bot does not take part in Hail's lease. Nothing in Hail can stop it from acting; keeping it off Hail's repositories is done in that bot's own configuration.
+
+## Beside another bot
+
+You can let Hail watch a repository on which another bot already works, and compare the two. Use [shadow mode](#shadow-mode), so that Hail writes nothing. Add this to your configuration, for example to the one of [Try Hail in shadow mode](try-shadow-mode.md); lines under a key you already have go under that key:
+
+```yaml
+forges:
+  main:
+    # Nothing these accounts write is a command, and none of it is trusted.
+    foreign_bots:
+      - { id: "5151", login: "other-bot[bot]" } # CHANGE: the other bot's account
+
+reviewers:
+  second-opinion: # CHANGE: the reviewer that the other bot asks
+    type: native-review
+    accounts:
+      - { id: "1002", login: bob }
+
+defaults:
+  # Hail's own label and words. The other bot must not know them.
+  consent: { mode: label, label: hail }
+  commands:
+    fix: "hail:fix"
+    review: "hail:review"
+    retry: "hail:retry"
+    hold: "hail:hold-merge"
+  # Hail reads this reviewer's answers. In shadow mode it asks nobody.
+  external_review:
+    reviewers: [second-opinion]
+```
+
+- **The label and the command words must be Hail's own.** The defaults (the label `bot`, `bot:fix`, `bot:review`, `bot:retry`, `bot:hold-merge`) are common words. If both bots know them, one label opts a pull request into both, and one comment commands both. Create the label `hail` and use it wherever a page here says `bot`.
+- **The other bot needs an account of its own.** An account in `foreign_bots` counts as a bot, also when it is one of your maintainers. If the other bot works from **your** account, you can no longer opt in, approve or give commands from it. Give the bot its own account, or act from another account that is listed under `maintainers`.
+- **Name the reviewer that the other bot asks,** if you have one; otherwise leave `reviewers` and `external_review` out. Hail waits for its answer to the current commit and uses it, whoever asked. [reviewers.md](reviewers.md) describes the other types of reviewer.
+- **A push of the other bot is a new commit, and Hail reviews it** like any other. That costs tokens. A decision about the commit before is then `outdated`.
+- **Open review threads of the other bot count.** A merge needs every thread resolved, whoever opened it.
+
+Not possible yet:
+
+- **Some words are fixed.** In comments of trusted people, `bot:hold` and `bot:unhold` work whatever `commands` says. If the other bot knows them too, both follow them.
+- **There is no setting that only reads a reviewer in live mode.** `auto_reviews_on_push: true` comes close: Hail then never posts a request.
+
+[Comparing Hail with another bot](#comparing-hail-with-another-bot) says how to read the results.
 
 ## Two Hail instances
 
