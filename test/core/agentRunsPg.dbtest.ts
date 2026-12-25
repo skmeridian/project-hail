@@ -8,6 +8,7 @@ import type { Db, SqlParam } from "../../src/core/db.js";
 import { withDbRetry } from "../../src/core/db.js";
 import { PgLeaseReader } from "../../src/core/leasesPg.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import type { StateStoreOptions } from "../../src/core/stateRows.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import type { AgentRunEnd, NewAgentRun } from "../../src/core/types.js";
@@ -196,7 +197,7 @@ describe("PgAgentRunStore", () => {
   });
 
   it("follows its pull request through a repository rename", async () => {
-    const threads = new PgThreadStore(testDb.db);
+    const threads = new PgThreadStore(testDb.db, { fence: unfenced("a store test") });
     await threads.ensure("octo-org/gadgets#7", "octo-org/gadgets", 7, "repo-42");
     const { id } = await store().start(run({ threadKey: "octo-org/gadgets#7" }));
     await threads.ensure(KEY, "octo-org/widgets", 7, "repo-42");
