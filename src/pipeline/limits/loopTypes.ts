@@ -35,8 +35,8 @@ export interface LoopLimitsConfig {
   readonly rounds: Readonly<
     Record<LoopStep, { readonly perHead: LoopBound; readonly perPr: LoopBound }>
   >;
-  /** Requests to external reviewers at one head that ended without a verdict. */
-  readonly unanswered: LoopBound;
+  /** Requests to external reviewers that ended without a verdict. */
+  readonly unanswered: { readonly perHead: LoopBound; readonly perPr: LoopBound };
   /** Time in which jobs of the pull request were running since the loop started, in milliseconds. */
   readonly maxElapsedMs: LoopBound;
   readonly noProgress: NoProgressConfig & { readonly action: BoundAction };
@@ -72,7 +72,10 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
       perPr: bound("update.max_rounds_per_pr", "park"),
     },
   },
-  unanswered: bound("external.max_unanswered_per_head"),
+  unanswered: {
+    perHead: bound("external.max_unanswered_per_head"),
+    perPr: bound("external.max_unanswered_per_pr", "park"),
+  },
   maxElapsedMs: bound("max_elapsed", "park"),
   noProgress: { ...DEFAULT_NO_PROGRESS, action: "park" },
   parkTimeoutMs: LIMIT_BOUNDS.park_timeout.default,
@@ -86,6 +89,7 @@ export type LimitId =
   | "update.max_rounds_per_base"
   | `${LoopStep}.max_rounds_per_pr`
   | "external.max_unanswered_per_head"
+  | "external.max_unanswered_per_pr"
   | "max_elapsed"
   | "no_progress";
 
@@ -154,8 +158,8 @@ export interface LoopState {
    * fix. Null: that review is not part of this repository's loop.
    */
   readonly checks: { readonly review: number | null; readonly external: number | null };
-  /** Requests to external reviewers at this head that ended without a verdict. */
-  readonly unanswered: number;
+  /** Requests to external reviewers that ended without a verdict. */
+  readonly unanswered: { readonly atHead: number; readonly forPr: number };
   /** Heads the fixer made out of a head at which a complete round was bought. */
   readonly fixedHeads: readonly FixedHead[];
   /** Recorded reviews and fix claims, oldest first. */

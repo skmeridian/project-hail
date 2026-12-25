@@ -1218,6 +1218,15 @@
                 "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
               },
               "additionalProperties": false
+            },
+            "max_unanswered_per_pr": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 12, "type": "integer", "minimum": 1, "maximum": 40 },
+                "action": { "default": "park", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

@@ -29,7 +29,7 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   roundsAtHead: 0,
   roundsForPr: 0,
   checks: { review: 0, external: null },
-  unanswered: 0,
+  unanswered: { atHead: 0, forPr: 0 },
   fixedHeads: [],
   history: [],
   size: { pr: lines(10) },
@@ -185,6 +185,32 @@ describe("decideLoop", () => {
         assert.doesNotMatch(decision.notice.actions.join(" "), /push/iu);
       }
     });
+
+    it("a park says exactly how to resume, and that a new commit does not", () => {
+      const parks: [Partial<LoopState>, RegExp][] = [
+        [{ roundsForPr: CONFIG.rounds.fix.perPr.max }, /one more fix and its review/u],
+        [{ step: "review", roundsForPr: reviews }, /one more round/u],
+        [{ now: after(13 * 60) }, /the configured time once more/u],
+        [{ history: stuck }, /one more round/u],
+        [{ step: "update", roundsForPr: CONFIG.rounds.update.perPr.max }, /one more update/u],
+        [
+          { step: "external", unanswered: { atHead: 0, forPr: CONFIG.unanswered.perPr.max } },
+          /one more request/u,
+        ],
+      ];
+      for (const [over, bought] of parks) {
+        const decision = decideLoop(state(over), CONFIG);
+        assert.equal(decision.kind, "park");
+        const advice = decision.notice.actions.join(" ");
+        assert.match(advice, /^.*To resume, a maintainer comments bot:extend, which allows/u);
+        assert.match(advice, /A new commit does not resume it\./u);
+        assert.match(advice, bought);
+      }
+      // A smaller change does help at a size limit, so nothing of the kind is said there.
+      const size = decideLoop(state({ size: { pr: lines(1001) } }), CONFIG);
+      assert.ok(size.kind !== "continue");
+      assert.doesNotMatch(size.notice.actions.join(" "), /does not resume/u);
+    });
   });
 
   describe("the room a fix has", () => {
@@ -231,18 +257,19 @@ describe("decideLoop", () => {
   });
 
   it("requests nobody answered have an allowance of their own, and only for asking again", () => {
-    const { max } = CONFIG.unanswered;
+    const { max } = CONFIG.unanswered.perHead;
     const ask = (over: Partial<LoopState>) =>
       decideLoop(state({ step: "external", ...over }), CONFIG);
-    assert.equal(ask({ unanswered: max - 1 }).kind, "continue");
-    const spent = ask({ unanswered: max });
+    const spentHere = { atHead: max, forPr: max };
+    assert.equal(ask({ unanswered: { atHead: max - 1, forPr: max } }).kind, "continue");
+    const spent = ask({ unanswered: spentHere });
     assert.equal(spent.kind, "stop");
     assert.equal(spent.limit, "external.max_unanswered_per_head");
     assert.match(spent.notice.what, /gave no verdict/u);
-    assert.equal(decideLoop(state({ unanswered: max }), CONFIG).kind, "continue");
+    assert.equal(decideLoop(state({ unanswered: spentHere }), CONFIG).kind, "continue");
     const more = grant({ limit: "external.max_unanswered_per_head", headSha: "h1" });
-    assert.equal(ask({ unanswered: max, grants: [more] }).kind, "continue");
-    assert.equal(ask({ unanswered: max, grants: [{ ...more, headSha: "h0" }] }).kind, "stop");
+    assert.equal(ask({ unanswered: spentHere, grants: [more] }).kind, "continue");
+    assert.equal(ask({ unanswered: spentHere, grants: [{ ...more, headSha: "h0" }] }).kind, "stop");
   });
 
   it("parks when the time limit has passed, and fails closed on an unreadable clock", () => {

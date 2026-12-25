@@ -167,6 +167,10 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
+    if (step === "update" && question.baseSha === undefined) {
+      // Without it the limit per base tip could not be checked, and nobody would notice.
+      throw new Error("a question about an update must name the tip of the base branch");
+    }
     const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
     const [
       log,
@@ -220,7 +224,7 @@ export function storeGovernor(
         review: stages.internal === "off" ? null : rounds.review.forPr,
         external: stages.external === "required" ? rounds.external.forPr : null,
       },
-      unanswered: roundCount(unanswered, headSha).atHead,
+      unanswered: roundCount(unanswered, headSha),
       fixedHeads: fixed,
       history: reviewHistory(log, claims, blockingSeverities),
       size,
