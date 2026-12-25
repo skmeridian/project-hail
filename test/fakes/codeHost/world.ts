@@ -17,6 +17,7 @@ import type {
 import type {
   RateBudget,
   RepoRef,
+  RequiredChecks,
   Review,
   ReviewThread,
   Sha,
@@ -31,6 +32,7 @@ export type FakeOp =
   | `reviews.${"list" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
+  | "checks.requiredFor"
   | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
   | `identity.${"whoami" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
@@ -123,6 +125,8 @@ export interface RepoRecord {
   readonly issues: Map<number, IssueRecord>;
   readonly comments: Map<string, Comment[]>;
   readonly checks: Map<Sha, CheckRun[]>;
+  /** What each branch requires; a branch without an entry requires nothing. */
+  readonly requiredChecks: Map<string, RequiredChecks>;
   readonly commits: Map<Sha, { parents: readonly Sha[]; committedAt: string }>;
   readonly behind: Map<string, number>;
   readonly compare: Map<string, ChangedFile[]>;
@@ -375,6 +379,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     issues: new Map(),
     comments: new Map(),
     checks: new Map(),
+    requiredChecks: new Map(),
     commits: new Map(),
     behind: new Map(),
     compare: new Map(),
