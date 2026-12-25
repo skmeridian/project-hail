@@ -21,6 +21,8 @@ export interface Halt {
   readonly files?: readonly ConflictFile[];
   /** The limit is not passed, but nothing is left under it for a fix. */
   readonly noRoom?: true;
+  /** The fix was made and is over the limit, so it was not pushed. */
+  readonly refusedPush?: true;
   /**
    * Set when the change could not be measured file by file. `total`: the
    * figure is the code host's own total. Otherwise there is no figure, for
@@ -91,10 +93,25 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       first: ["Split the change into smaller pull requests."],
     };
   }
+  const floorOnly =
+    halt.finding?.beforeUnknown === true
+      ? " The size of the pull request before the first fix is not known, so only the floor of this limit is allowed."
+      : "";
+  if (halt.refusedPush === true) {
+    const whose =
+      halt.limit === "fix.max_growth"
+        ? "The lines of all fixes on this pull request together, this one included"
+        : "The lines this fix changes";
+    return {
+      what: "The fix is over a size limit, so it was not pushed.",
+      why: `${whose}: ${figures}.${floorOnly}`,
+      first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
+    };
+  }
   if (halt.noRoom === true) {
     return {
       what: "A fix would take the change over a size limit, so none was started.",
-      why: `${figures}, which leaves no room for another line.`,
+      why: `${figures}, which leaves no room for another line.${floorOnly}`,
       first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
     };
   }

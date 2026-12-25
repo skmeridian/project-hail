@@ -203,6 +203,8 @@ export type GovernedRound =
       readonly stopped: null;
       /** Before a fix: the lines it may change, added plus removed. Null when the governor named none. */
       readonly lineAllowance: number | null;
+      /** Before a push: the size of the pull request before the first fix. Null when it is not known. */
+      readonly sizeBefore: number | null;
     };
 
 /**
@@ -226,7 +228,8 @@ export async function governRound(
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
   if (decision.action === "continue") {
-    return { stopped: null, lineAllowance: decision.lineAllowance ?? null };
+    const { lineAllowance = null, sizeBefore = null } = decision;
+    return { stopped: null, lineAllowance, sizeBefore };
   }
   const parked = decision.action === "park";
   const notice = stopNotice(

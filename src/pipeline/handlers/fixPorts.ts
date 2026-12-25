@@ -100,6 +100,12 @@ export interface FixCheckout extends Checkout {
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
   /**
+   * The lines `commit` changes against the starting head, added plus removed,
+   * without what the size limits leave out (lockfiles, excluded paths, files
+   * the base branch marks generated).
+   */
+  changedLines(commit: string): Promise<number>;
+  /**
    * Runs the operator's checks on `commit`, the one a push would send. It
    * changes nothing in the checkout. Can take minutes: facts that guard the
    * push are read again afterwards.

@@ -120,7 +120,7 @@ describe("evaluateSizeLimits", () => {
     it(`fix.max_growth: ${byFixes} fix lines on ${atOptIn} at opt-in`, () => {
       const facts: SizeFacts = {
         ...pr(file("a.ts", 30)),
-        fixes: { changedLinesAtOptIn: atOptIn, changedLinesByFixes: byFixes },
+        fixes: { changedLinesBefore: atOptIn, changedLinesByFixes: byFixes },
       };
       const result = evaluateSizeLimits(facts, CONFIG);
       assert.deepEqual(
@@ -140,7 +140,7 @@ describe("evaluateSizeLimits", () => {
         TREE,
       ),
       fixRound: measureChange([file("a.ts", 500)], CONFIG, TREE),
-      fixes: { changedLinesAtOptIn: 1, changedLinesByFixes: 500 },
+      fixes: { changedLinesBefore: 1, changedLinesByFixes: 500 },
     };
     const result = evaluateSizeLimits(facts, CONFIG);
     assert.equal(result.findings.length, 5);
@@ -214,7 +214,7 @@ describe("evaluateSizeLimits", () => {
         (c) => ({
           pr: measureChange([file("a.ts", 1)], c, TREE),
           fixes: {
-            changedLinesAtOptIn: 10 ** 6,
+            changedLinesBefore: 10 ** 6,
             changedLinesByFixes: SIZE_CEILING["fix.max_growth"] + 1,
           },
         }),

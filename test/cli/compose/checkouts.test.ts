@@ -90,6 +90,7 @@ describe("composeCheckouts", () => {
       hostname: "host-a",
       hostEnv: process.env,
       identity: TEST_IDENTITY,
+      sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: ["**/*.gen.txt"] }),
       pushPolicyFor: () => TEST_POLICY,
       maxPatchBytes: 100_000,
       exec,
@@ -157,6 +158,22 @@ describe("composeCheckouts", () => {
     });
     assert.equal(kept.length, 1);
     assert.equal(await remoteHead(request.branch), request.headSha);
+  });
+
+  it("counts the lines of the round's commit alone, without what the size limits leave out", async () => {
+    mode = "shadow";
+    const ports = await compose();
+    // Lines of the pull request, not of the round.
+    const request = await requestFor({ "src/long.txt": "line\n".repeat(50) });
+    // The base branch moves on, which is no line of the round either.
+    await origin.commit("main", { "src/base-lines.txt": "later\n".repeat(7) }, "base work");
+    await withFix(ports, request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "src", "a.txt"), "one\ntwo\n");
+      await writeFile(path.join(checkout.cwd, "src", "made.gen.txt"), "x\n".repeat(40));
+      await checkout.commitLeftovers();
+      assert.equal(await checkout.changedLines(await checkout.head()), 3);
+      assert.equal(await checkout.changedLines(request.headSha), 0);
+    });
   });
 
   it("checks out a kept commit with its own change, and no commit that is not whole", async () => {

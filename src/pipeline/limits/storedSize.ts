@@ -101,6 +101,9 @@ function toRow({ baseBranch, baseSha, pr }: MeasuredPull): JsonObject {
  *   checkout. When its own base tip was never measured and this worker cannot
  *   measure, it accepts a measure of the same head against an earlier tip of
  *   the same base branch: the commits of the pull request are the same ones.
+ * - Before a push the round has run, and only the size from before the first
+ *   fix is of interest: the stored measure of the head answers, whatever the
+ *   base branch did meanwhile, and nothing is measured again.
  * - Only whole measures are stored; a failure is tried again.
  */
 export function sizeReader(
@@ -109,6 +112,10 @@ export function sizeReader(
   return async (question, limits) => {
     const { threadKey, headSha, step, planning } = question;
     const key = rowKey(headSha, limits.size);
+    if (question.push !== undefined) {
+      const known = parseRow((await deps.effects.get(threadKey, SIZE_EFFECT, key))?.detail);
+      return known === null ? NOT_MEASURED_YET : { pr: known.pr };
+    }
     const [row, base] = await Promise.all([
       deps.effects.get(threadKey, SIZE_EFFECT, key),
       deps.baseOf(threadKey),

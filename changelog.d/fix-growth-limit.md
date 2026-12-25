@@ -1,0 +1,1 @@
+Fixed: `limits.fix.max_growth` works: the host adds up what fixes change and stops, parks or warns before the push. `limits.fix.max_changed_lines_per_round` now follows its `action`, and `bot:extend` raises both.

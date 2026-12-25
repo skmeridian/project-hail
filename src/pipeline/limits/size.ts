@@ -2,6 +2,7 @@ import { clampToBound, LIMIT_BOUNDS } from "../../util/limitBounds.js";
 import type {
   LimitAction,
   SizeEvaluation,
+  FixTotals,
   SizeFacts,
   SizeFinding,
   SizeLimit,
@@ -74,26 +75,43 @@ export interface SizeBound {
   readonly action: LimitAction;
   readonly actual: number;
   readonly max: number;
+  readonly beforeUnknown?: true;
 }
 
-function growthBound(facts: SizeFacts, config: SizeLimitsConfig): SizeBound[] {
-  if (facts.fixes === undefined) return [];
+function growthBound(fixes: FixTotals | undefined, config: SizeLimitsConfig): SizeBound[] {
+  if (fixes === undefined) return [];
   const growth = config.fix.maxGrowth;
-  const atOptIn = Math.max(0, facts.fixes.changedLinesAtOptIn);
+  const before = Math.max(0, fixes.changedLinesBefore ?? 0);
   const percent = clampToBound("fix.max_growth.percent", growth.percent);
   const floor = clampToBound("fix.max_growth.floor_lines", growth.floorLines);
-  const allowance = Math.max(floor, Math.ceil((atOptIn * percent) / 100));
+  const allowance = Math.max(floor, Math.ceil((before * percent) / 100));
   const max = Math.min(SIZE_CEILING["fix.max_growth"], allowance);
-  const actual = facts.fixes.changedLinesByFixes;
-  return [{ limit: "fix.max_growth", action: growth.action, actual, max }];
+  const actual = fixes.changedLinesByFixes;
+  const unknown = fixes.changedLinesBefore === null ? { beforeUnknown: true as const } : {};
+  return [{ limit: "fix.max_growth", action: growth.action, actual, max, ...unknown }];
 }
 
-function growthFindings(facts: SizeFacts, config: SizeLimitsConfig): SizeFinding[] {
-  return growthBound(facts, config).flatMap(({ limit, action, actual, max }) =>
-    actual <= max
+function growthFindings(fixes: FixTotals | undefined, config: SizeLimitsConfig): SizeFinding[] {
+  return growthBound(fixes, config).flatMap(({ limit, action, actual, ...bound }) =>
+    actual <= bound.max
       ? []
-      : [{ limit, action: actionAt(limit, action, actual), fixable: false, actual, max }],
+      : [{ limit, action: actionAt(limit, action, actual), fixable: false, actual, ...bound }],
   );
+}
+
+/**
+ * The limits on what a fixer may push: the lines of this round, and the lines
+ * of all its pushes together, this round included. Judged before the push.
+ */
+export function fixPushFindings(
+  round: number,
+  fixes: FixTotals | undefined,
+  config: SizeLimitsConfig,
+): SizeFinding[] {
+  return [
+    ...over("fix.max_changed_lines_per_round", config.fix.maxChangedLinesPerRound, round),
+    ...growthFindings(fixes, config),
+  ];
 }
 
 /**
@@ -111,7 +129,7 @@ export function lineBounds(facts: SizeFacts, config: SizeLimitsConfig): SizeBoun
     actual: facts.pr.changedLines,
     max: clampToBound(limit, max),
   };
-  return [whole, ...growthBound(facts, config)].map((bound) =>
+  return [whole, ...growthBound(facts.fixes, config)].map((bound) =>
     bound.action === "warn" ? { ...bound, action: "stop", max: SIZE_CEILING[bound.limit] } : bound,
   );
 }
@@ -140,13 +158,8 @@ export function evaluateSizeLimits(facts: SizeFacts, config: SizeLimitsConfig): 
     ...over("pr.max_files", config.pr.maxFiles, facts.pr.files),
     ...fileFindings(facts, config.file.maxLines),
     ...(facts.fixRound === undefined
-      ? []
-      : over(
-          "fix.max_changed_lines_per_round",
-          config.fix.maxChangedLinesPerRound,
-          facts.fixRound.changedLines,
-        )),
-    ...growthFindings(facts, config),
+      ? growthFindings(facts.fixes, config)
+      : fixPushFindings(facts.fixRound.changedLines, facts.fixes, config)),
   ];
   let outcome: "ok" | LimitAction = "ok";
   for (const finding of findings) {

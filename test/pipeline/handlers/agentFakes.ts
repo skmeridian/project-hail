@@ -325,6 +325,8 @@ export class FakeFixCheckouts {
   onPushed: (head: string) => void = () => undefined;
   /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
   checkRuns: CheckRun[] = [{ kind: "none" }];
+  /** The lines the round's commit changes. */
+  changedLines = 10;
   /** Called while the checks run, for what a person does meanwhile. */
   duringChecks: () => void | Promise<void> = () => undefined;
   /** The commit each check and each push was asked for. */
@@ -346,6 +348,7 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
+      changedLines: () => Promise.resolve(this.changedLines),
       runChecks: async (commit) => {
         this.commits.push(commit);
         const [next = { kind: "none" as const }, ...rest] = this.checkRuns;

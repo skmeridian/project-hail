@@ -22,6 +22,7 @@ import { recordAuthors } from "./fixAuthor.js";
 import type { CheckRun, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
+import { judgeFixSize } from "./fixSize.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import type { StoredFinding } from "./reviewPrompt.js";
@@ -131,6 +132,12 @@ export interface FixScene {
   readonly lineAllowance: number | null;
 }
 
+/** A round whose agent has answered. */
+export interface AnsweredRound extends FixScene {
+  /** The number of this round among those that started from `startSha`, from 1. */
+  readonly round: number;
+}
+
 /**
  * Takes the pull request out of the forge's merge queue before a push.
  *
@@ -186,6 +193,9 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - The operator's checks run on it, and only a
  *   pass (or nothing configured) goes on to the push. They take time, so
  *   consent, ownership, the head and the holds are read again after them.
+ * - The size of the round, and of all fixes together, is judged before the
+ *   push and before a commit of shadow mode is stored (`judgeFixSize`). It is
+ *   recorded before a push is sent, and counts once the commit arrived.
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
  * - The holds are read again before the push. A hold, or holds that cannot
@@ -209,7 +219,7 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  */
 export async function finishInCheckout(
   deps: AgentStepDeps,
-  scene: FixScene,
+  scene: AnsweredRound,
   checkout: FixCheckout,
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
@@ -317,6 +327,9 @@ export async function finishInCheckout(
     return stopWith(notice, "the checks could not be run; nothing was pushed");
   }
 
+  const size = commit === headSha ? null : await judgeFixSize(deps, scene, checkout, commit);
+  if (size !== null && "stopped" in size) return size.stopped;
+
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
@@ -332,10 +345,13 @@ export async function finishInCheckout(
       const { internalIds, threadIds } = scene;
       const kept = { result, internalIds, threadIds, unanswered };
       await keepAnswer(deps, scope, threadKey, commit, kept);
+      await size?.record(null);
     }
   }
   const push = await checkout.push(live ? "send" : "dry-run", commit);
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
+  // An unknown outcome stays unknown: whoever adds up the rounds asks the code host.
+  if (live && push.kind !== "unknown") await size?.record(push.kind === "pushed");
   switch (push.kind) {
     case "would-push": {
       keep.work = false;
@@ -352,6 +368,7 @@ export async function finishInCheckout(
       ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
       // The reviewer of this commit is chosen as after a push, so its authors are known too.
       await recordAuthors(deps, scope, threadKey, push.head, authors);
+      await size?.record(true);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
       return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept };

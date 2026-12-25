@@ -71,6 +71,12 @@ export interface LoopQuestion {
    * other question about a conflict must name at least one.
    */
   readonly conflictFiles?: readonly ConflictFile[];
+  /**
+   * For `fix`: the round has run, and the commit it made changes this many
+   * lines (added plus removed, without what the size limits leave out). The
+   * question is then whether it may be pushed, not whether a round may start.
+   */
+  readonly push?: { readonly changedLines: number };
 }
 
 /** One file that conflicts when the base branch is merged in. */
@@ -106,13 +112,19 @@ export type LoopVerdict =
       readonly action: "continue";
       /**
        * Before a fix: how many lines it may change before a size limit would
-       * stop it. The fixer is told, and the host checks it before the push.
+       * stop it. The fixer is told. Before the push the host asks again, with
+       * the lines the fix really changes.
        */
       readonly lineAllowance?: number;
       /** A size limit set to `warn` was passed: host-written text for the one notice this commit gets. */
       readonly warning?: string;
       /** To a planning question only: no size is stored for this head and base tip yet. */
       readonly unmeasured?: true;
+      /**
+       * Before a push, always: the size of the pull request before the first
+       * fix, to be stored with the round. Null: not known.
+       */
+      readonly sizeBefore?: number | null;
       /** To a question that names conflicting files, always. */
       readonly conflictTry?: ConflictTry;
       /** Files that conflict again, for the pull request's normal status text. Absent when there are none. */

@@ -18,8 +18,11 @@ import type {
   UnpushedCheckoutRequest,
 } from "../../pipeline/handlers/ports.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
+import { measureChange } from "../../pipeline/limits/measure.js";
+import type { SizeExclusions } from "../../pipeline/limits/sizeTypes.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
+import { readChangeFacts } from "../../workspace/changeFacts.js";
 import { bundleCommit, BundleDamagedError, unbundleCommit } from "../../workspace/commitBundle.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
@@ -84,6 +87,8 @@ export interface CheckoutPortOptions {
   hostGitFor(repo: RepoRef): HostGit;
   readonly git: GitRunner;
   readonly artifacts: Pick<ArtifactStore, "save">;
+  /** What the size limits of a repository leave out. */
+  sizeExclusionsFor(repo: RepoRef): SizeExclusions;
   /** Where the commit of a shadow run is kept. */
   readonly shadowCommits: Pick<ShadowCommitStore, "save" | "read">;
   readonly clock: Clock;
@@ -206,6 +211,18 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
+      changedLines: async (commit) => {
+        const exclusions = options.sizeExclusionsFor(repo);
+        const facts = await readChangeFacts(
+          git,
+          { ...workspace, headSha: commit },
+          {
+            ...{ baseSha: await baseTip(), since: workspace.headSha, signal },
+            lockfiles: exclusions.lockfiles,
+          },
+        );
+        return measureChange(facts.files, exclusions, facts).changedLines;
+      },
       runChecks: async (commit) => {
         // Nothing was committed, so nothing would be pushed.
         if (commit === workspace.headSha) return { kind: "none" };
@@ -381,6 +398,8 @@ export interface ComposeCheckoutsInput {
   readonly identity: CommitIdentity;
   /** What may leave the host for a repository, from configuration only. */
   pushPolicyFor(repo: RepoRef): PushPolicy;
+  /** What the size limits of a repository leave out, from configuration only. */
+  sizeExclusionsFor(repo: RepoRef): SizeExclusions;
   readonly maxPatchBytes: number;
   readonly lockfiles?: readonly LockfileRegeneration[];
   /**
@@ -458,6 +477,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
         pushPolicy: input.pushPolicyFor(repo),
       }),
     shadowCommits: input.shadowCommits,
+    sizeExclusionsFor: (repo) => input.sizeExclusionsFor(repo),
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
     ...(runFixChecks === undefined ? {} : { runFixChecks }),
