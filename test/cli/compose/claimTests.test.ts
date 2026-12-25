@@ -204,6 +204,13 @@ describe("the claim test runner", () => {
     assert.deepEqual(run, { kind: "passed", testsRun: 1, failedBefore: null });
   });
 
+  it("proves nothing with a test that exists neither at the start head nor on the base", async () => {
+    // The file loads everywhere, but registers the test only where the fix is.
+    const body = suite("").replace('test("counts"', 'if (existsSync("src/new.txt")) test("counts"');
+    const seen = await observe({ "src/new.txt": "x\n", [TEST]: body });
+    assert.deepEqual(seen.run, { kind: "passed", testsRun: 1, failedBefore: null });
+  });
+
   it("tells a test that passed all along from one the pull request had broken", async () => {
     assert.equal(await beforeOf({ "src/b.txt": "x\n" }, { [TEST]: reads("topic") }), false);
     const base = { "src/a.txt": "good\n", [TEST]: reads("good") };
