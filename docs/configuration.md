@@ -376,11 +376,15 @@ How long finished rows are kept in the database. All are durations.
 
 ## `reconcile`
 
-| Key        | Default | Meaning                                                                                       |
-| ---------- | ------- | --------------------------------------------------------------------------------------------- |
-| `enabled`  | `true`  | Periodically re-derive what should be queued, to recover from lost events. **No effect yet.** |
-| `lookback` | `24h`   | How far back to look for pull requests. **No effect yet.**                                    |
-| `settle`   | `2m`    | Leave a pull request alone for this long after its last event. **No effect yet.**             |
+| Key        | Default | Meaning                                                                                                               |
+| ---------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| `enabled`  | `true`  | Once an hour, look for open, opted-in pull requests nobody works on and plan them again, to recover from lost events. |
+| `lookback` | `24h`   | A pull request Hail has never seen is looked at only when it changed within this time.                                |
+| `settle`   | `2m`    | Leave a pull request alone for this long after it last changed.                                                       |
+
+A pull request counts as lost only when no job, wait, hold or notice carries it and its loop is not finished at this commit. Hail plans it once per commit, without posting anything, and logs `reconcile.planned`. If the work is lost again at the same commit, Hail posts one notice and logs `reconcile.lost-again`. Both are counted in `hail_reconcile_total`; a number that grows points to webhooks that do not arrive or to a defect.
+
+One run plans at most 10 pull requests per repository, those with the latest activity first, and `reconcile.done` says how many it left for the next run. Each then passes the same limits and budgets as any other work.
 
 ## `notices`
 

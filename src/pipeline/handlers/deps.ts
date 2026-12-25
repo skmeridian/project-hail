@@ -229,6 +229,15 @@ export interface RepoSettings {
   readonly markerNamespace: string | null;
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
   readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
+  readonly reconcile: ReconcileSettings;
+}
+
+/** How `reconcile.repo` tells lost work from work that is only late. */
+export interface ReconcileSettings {
+  /** A pull request that changed less than this long ago is left alone: its event may be on the way. */
+  readonly settleMs: number;
+  /** A pull request Hail has never seen is looked at only when it changed within this time. */
+  readonly lookbackMs: number;
 }
 
 /**

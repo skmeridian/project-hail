@@ -1,9 +1,9 @@
 {
   "item": "Reconcile handler",
-  "level": "not-built",
-  "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["src/pipeline/handlers/registry.ts", "test/pipeline/handlers/registry.test.ts"],
-  "limits": "Placeholder: ends ignored.",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/pipeline/handlers/reconcile.test.ts", "test/cli/tick.dbtest.ts"],
+  "limits": "Finds open, opted-in pull requests nobody works on and plans them again. Tested through the real job runner over in-memory stores and the fake code host; that `hail tick` queues its job is tested against Postgres 17. It never ran against a real code host.",
   "covers": ["job:reconcile.repo"]
 }

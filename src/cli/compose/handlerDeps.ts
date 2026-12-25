@@ -8,6 +8,7 @@ import { threadKeyFor } from "../../forge/types.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
+import { parseDuration } from "../../util/duration.js";
 import { ownAccountIds, externalReviewerIds, toAuthzOptions } from "./access.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
@@ -130,6 +131,10 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       holdMarker: settings.commands.hold,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
+      reconcile: {
+        settleMs: parseDuration(config.reconcile.settle),
+        lookbackMs: parseDuration(config.reconcile.lookback),
+      },
     };
   };
 

@@ -19,6 +19,7 @@ import {
   createUnseenTask,
   takeUnseen,
 } from "../../pipeline/poll/index.js";
+import { createReconcileTask } from "../../pipeline/reconcileTask.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
@@ -99,6 +100,18 @@ export function unseenTaskOf(config: HailConfig, { forges, db }: TaskBase): Tick
 }
 
 /**
+ * Looks for open, opted-in pull requests nobody works on, in every served
+ * repository; nothing while `reconcile.enabled` is off. The look itself is a
+ * job, done by whichever worker holds the repository.
+ */
+export function reconcileTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
+  if (!config.reconcile.enabled) return [];
+  const { defaultForgeId } = forges;
+  const jobs = ingestQueueOf(config, db);
+  return [createReconcileTask({ repos: servedRefs(config), jobs, defaultForgeId })];
+}
+
+/**
  * Polling ingest over the composed code hosts and the Postgres queue.
  *
  * Invariant: it only reads the forge, and only records deliveries and
@@ -162,7 +175,7 @@ export async function runPollOnce(
 /**
  * `hail tick`: everything that needs a schedule, once, then everything is
  * closed: polling where a forge has it enabled, queue upkeep, the look for
- * closings nobody saw, and database retention. A new kind of scheduled work is added here.
+ * closings nobody saw and for lost work, and database retention. A new kind of scheduled work is added here.
  *
  * Invariant: every task is idempotent and safe to run at the same time on
  * several hosts, so a tick may come late, twice or not at all.
@@ -179,6 +192,7 @@ export async function runScheduled(
     ...(polledRepos(config).length === 0 ? [] : [pollTaskOf(config, base)]),
     ...queueTasksOf(config, base),
     unseenTaskOf(config, base),
+    ...reconcileTasksOf(config, base),
     retentionTaskOf(config, base),
   ]);
 }
@@ -197,6 +211,7 @@ export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] 
       ? []
       : [{ task: pollTaskOf(config, base), everyMs: Math.min(...intervals) }]),
     { task: unseenTaskOf(config, base), everyMs: HOUR_MS },
+    ...reconcileTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
   ];
 }

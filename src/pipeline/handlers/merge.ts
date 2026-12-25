@@ -10,11 +10,12 @@ import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import { ignore, isOutcome, ownership, ownershipLost, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
+import { markFinished } from "./finished.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT, READY_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
@@ -30,8 +31,6 @@ import { consentStop, gateMissing, stopJob, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 const EVENT = "merge.skipped";
-/** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */
-export const READY_EFFECT = "merge-ready";
 /** Confirmation reads allowed before an unconfirmed merge is handed to a person. */
 const MAX_READS = 3;
 
@@ -76,7 +75,7 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
  *   A mode that changed since the plan stops the job, which plans again.
  * - Shadow mode makes the same transitions with every record flagged and
  *   nothing sent, whatever the mode is by the time they are written; once the
- *   repository is live the merge is made for real under a key of its own. `dry-run` logs the plan and records nothing.
+ *   repository is live the merge is made for real under a key of its own. `dry-run` logs the plan and records only that the head is finished.
  * - In shadow mode the row of `recordDecision` says how the merge would have
  *   ended, for every ending but a return to the gate, which decides again.
  * - Every ending leaves one state: a queued job, one notice job, or the
@@ -157,6 +156,7 @@ async function mergeHead(
       ...reviewsUsed(fresh.snapshot),
       ...onlyIf("merge-mode", "dry-run"),
     });
+    await markFinished(deps, scope, threadKey, head);
     return ended("merge-dry-run", "dry run: the merge was planned and not sent");
   }
   if (plan.mode === "manual") {
@@ -393,7 +393,11 @@ async function refused(
 ): Promise<StageOutcome> {
   const { reason, stop, notice, retryAt, predicate } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
-  if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
+  if (stop === "skip") {
+    // Closed, or somebody else asked the code host to merge it: nothing is left to do at this head.
+    await markFinished(run.deps, run.scope, run.threadKey, run.head);
+    return { kind: "ignored", reason, summary: "nothing to merge" };
+  }
   if (stop === "retry") {
     throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });
   }

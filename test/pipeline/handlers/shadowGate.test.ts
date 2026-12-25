@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import type { StoredShadowDecision } from "../../../src/core/shadowDecisions.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
 import {
   DECIDED_CONDITIONS,
@@ -94,6 +95,8 @@ describe("the gate at a commit that was not pushed", () => {
     const s = await scene();
     const ended = await s.run();
     assert.deepEqual(ended, { reason: "shadow-decided", queued: [] }, "nothing follows");
+    const at = { host: s.h.deps.forges.get("main"), repo: s.pr.ref.repo };
+    assert.equal(await finishedAt(s.h.deps, at, s.key, s.pr.headSha), true);
     const row = await s.row();
     assert.equal(row?.outcome, "would-merge-if");
     assert.deepEqual(row.onlyIf, OPEN);

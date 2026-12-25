@@ -14,6 +14,7 @@ import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
 import { gateDepsOf } from "./gateFacts.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
+import { LOST_AGAIN_EVENT } from "./reconcile.js";
 import type { HandlerFactory } from "./registry.js";
 import { recordStop } from "./shadowDecision.js";
 
@@ -37,6 +38,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
+  "work-lost": "Hail lost its work on this pull request twice and stopped.",
   merged: "The pull request was merged.",
   resumed: "The pause that had stopped this pull request was ended.",
 };
@@ -56,7 +58,10 @@ function actionsFor(kind: NoticeKind, retry: string): readonly string[] {
   if (kind === "limit-reached" || kind === "limit-parked") {
     return ["Take one of the steps named in the reason above."];
   }
-  return [`Comment ${retry} to try again at this commit, or push a new commit.`];
+  const again = `Comment ${retry} to try again at this commit, or push a new commit.`;
+  // Without the operator the next attempt is likely to end the same way.
+  if (kind === "work-lost") return [again, `Operator: look for ${LOST_AGAIN_EVENT} in Hail's log.`];
+  return [again];
 }
 
 /** Why a failed job stopped: its stored outcome, read from the job row, never from the notice job's payload. */

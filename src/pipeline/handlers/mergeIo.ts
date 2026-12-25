@@ -21,6 +21,8 @@ import { headSince } from "./stageKit.js";
  * `requested` (in the queue), `other-head`, `evicted`.
  */
 export const MERGE_EFFECT = "merge";
+/** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */
+export const READY_EFFECT = "merge-ready";
 /** Effect kind counting the confirmation reads of an unconfirmed merge: key = the head, detail `{ reads }`. */
 export const MERGE_READ_EFFECT = "merge-read";
 /** Effect kind of a merge-queue failure: key = the head it happened at, detail `{ reason }`. */

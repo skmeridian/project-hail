@@ -128,6 +128,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
+  "work-lost": "Work on this pull request was lost",
   merged: "Merged",
   resumed: "Work resumed",
 };

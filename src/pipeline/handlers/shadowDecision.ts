@@ -162,6 +162,7 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "config-invalid": "would-not-merge",
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
+  "work-lost": "undecided",
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
 };
 

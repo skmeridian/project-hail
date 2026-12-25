@@ -5,9 +5,10 @@ import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { isDone } from "../../../src/pipeline/handlers/effect.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
-import { READY_EFFECT } from "../../../src/pipeline/handlers/merge.js";
+import { READY_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { BRANCH_DELETE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
@@ -308,7 +309,34 @@ describe("run.merge handler: the merge executor", () => {
     }
   });
 
-  it("dry run: plans, logs, and records and sends nothing", async () => {
+  it("an ending that leaves the pull request open with nothing queued counts as finished", async () => {
+    const endings: [string, Partial<MergeConfig>, ((s: Scene) => unknown)?][] = [
+      ["merge-dry-run", { mode: "dry-run" }],
+      ["merge-marked-ready", { mode: "manual" }],
+      ["merge-shadowed", {}, ({ h }) => (h.mode = "shadow")],
+      [
+        "already-armed",
+        { mode: "auto-merge" },
+        // Somebody else asked the code host to merge it.
+        ({ h, pr }) => h.host.editPr(pr.ref, { autoMerge: true }),
+      ],
+    ];
+    for (const [reason, config, prepare] of endings) {
+      const s = scene(config);
+      prepare?.(s);
+      const at = { host: s.h.deps.forges.get("main"), repo: s.pr.ref.repo };
+      const finished = () => finishedAt(s.h.deps, at, s.key, s.pr.headSha);
+      assert.equal(await finished(), false, reason);
+      const { job, queued } = await s.merge();
+      assert.deepEqual([job.outcome?.reason, queued.length], [reason, 0]);
+      assert.equal(await finished(), true, reason);
+      // What was only held back in shadow mode is not finished for a live run.
+      s.h.mode = "live";
+      assert.equal(await finished(), reason !== "merge-shadowed", reason);
+    }
+  });
+
+  it("dry run: plans, logs, records no merge and sends nothing", async () => {
     const s = scene({ mode: "dry-run" });
     const { job, queued } = await s.merge();
     assert.equal(job.outcome?.reason, "merge-dry-run");

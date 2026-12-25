@@ -13,7 +13,7 @@ import { memoryFetch, testContext } from "./support.js";
 
 // `hail tick` as a command, on the real queue and the real tables.
 
-const config = (polling: boolean): string => `
+const config = (polling: boolean, reconcile: boolean): string => `
 version: 1
 secrets:
   bot: env:HAIL_BOT_CREDENTIAL
@@ -33,6 +33,7 @@ defaults:
   roles: { review: { agents: [helper] }, fix: { agents: [helper] } }
 repos:
   octo-org/widgets: { mode: shadow }
+reconcile: { enabled: ${String(reconcile)} }
 cleanup: { batch_size: 10 }
 retention: { deliveries: 7d }
 `;
@@ -49,7 +50,7 @@ describe("hail tick against Postgres", () => {
     await scratch.db.query("TRUNCATE job, delivery, thread, effect CASCADE");
   });
 
-  const tick = async (polling = false) => {
+  const tick = async (polling = false, reconcile = false) => {
     const { fetch, seen } = memoryFetch();
     const { context, out, err } = testContext({
       env: {
@@ -57,7 +58,7 @@ describe("hail tick against Postgres", () => {
         HAIL_HOOK_VALUE: "invented-hook-value",
         HAIL_DATABASE_URL: testDatabaseUrl(),
       },
-      files: new FakeConfigFiles({ "hail.yaml": config(polling) }),
+      files: new FakeConfigFiles({ "hail.yaml": config(polling, reconcile) }),
       clock: systemClock,
       connectDb,
       readMigrations: () => readMigrations(),
@@ -151,6 +152,17 @@ describe("hail tick against Postgres", () => {
     } finally {
       await scratch.db.query("ALTER TABLE scan_result RENAME COLUMN scanned TO scanned_at");
     }
+  });
+
+  it("queues one look for lost work per repository, however many ticks run", async () => {
+    const [first] = await Promise.all([tick(false, true), tick(false, true), tick(false, true)]);
+    assert.deepEqual(first.tasks, [
+      ...["queue.reap", "threads.unseen", "reconcile.enqueue", "retention"],
+    ]);
+    const jobs = await scratch.db.query("SELECT kind, thread_key, state FROM job");
+    assert.deepEqual(jobs.rows, [
+      { kind: "reconcile.repo", thread_key: "octo-org/widgets", state: "queued" },
+    ]);
   });
 
   it("polls as well where a forge has polling enabled, and never writes there", async () => {
