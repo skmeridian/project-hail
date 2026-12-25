@@ -14,7 +14,16 @@ import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdenti
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
 import { MONA } from "./harness.js";
-import { THREAD, answer, fails, fakeRunner, followUpKinds, notices, world } from "./support.js";
+import {
+  THREAD,
+  answer,
+  fails,
+  fakeRunner,
+  followUpKinds,
+  listReviewer,
+  notices,
+  world,
+} from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
 const KIND = "run.fixer";
@@ -552,6 +561,7 @@ test("threads are answered by the host and resolved only on verified claims", as
 
   await t.test("a thread the host may not resolve stays open", async () => {
     const w = await ready();
+    listReviewer(w, "u-ext");
     const thread = w.host.addThread(w.pr, { author: { login: "external-reviewer", id: "u-ext" } });
     await w.verdicts.record({
       ...{ threadKey: THREAD, headSha: w.head(), source: "second-reader", verdict: "changes" },

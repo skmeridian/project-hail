@@ -3,6 +3,7 @@
  * repository, so each comment is judged by its own author's account.
  */
 import { authorize } from "../../authz/matrix.js";
+import { idListed } from "../../authz/roles.js";
 import { readRole } from "../../authz/roleReader.js";
 import type { Actor, ReviewThread } from "../../forge/types.js";
 import { accountOf } from "./common.js";
@@ -22,34 +23,57 @@ export interface FixThread {
   readonly withheldReplies: number;
   /**
    * Whether the host may resolve the thread on the fixer's answer. False when
-   * a person's comment was withheld: nobody has read what they asked, so the
-   * thread stays open and holds the merge. A bot's reply does not count.
+   * the opening comment is withheld, or a reply whose author may matter: an
+   * account with a role, or one whose role could not be read. A bot's reply,
+   * or one by an account known to have no role, holds nothing.
    */
   readonly settles: boolean;
 }
 
 /**
- * Tells whether an account's review text may be handed to the fixer: the
- * account may use the fix command now.
+ * What the fixer may do with an account's review text.
  *
- * Invariant: decided by account id and never by login. No id, a bot, a blocked
- * account and a role that cannot be read are all refused.
+ * - `trusted`: read it.
+ * - `outsider`: withheld. A bot, a blocked account, or one known to have no role.
+ * - `unsettled`: withheld, and somebody has to look. The account has a role
+ *   that may not start a fix, or its role could not be read, or it has no id.
+ */
+export type TextTrust = "trusted" | "outsider" | "unsettled";
+
+/**
+ * Judges the authors of review text. Trusted are the accounts of configured
+ * external reviewers, at any commit and any stage strength, and the accounts
+ * that may use the fix command now.
+ *
+ * Invariant: decided by account id and never by login. A blocked account is
+ * never trusted.
  */
 export function fixTrust(
   deps: HandlerDeps,
   scope: Scope,
-): (author: Actor | null) => Promise<boolean> {
-  const { sources, matrix } = scope.settings.authz;
+): (author: Actor | null) => Promise<TextTrust> {
+  const { authz, externalReviewerIds } = scope.settings;
+  const { sources, matrix } = authz;
   const lookup = deps.permissions(scope.repo.forgeId);
-  const known = new Map<string, Promise<boolean>>();
+  const judge = async (author: Actor, id: string): Promise<TextTrust> => {
+    if (idListed(id, sources.blocked)) return "outsider";
+    if (idListed(id, externalReviewerIds)) return "trusted";
+    const { resolution } = await readRole(lookup, sources, {
+      actor: accountOf(author),
+      repo: scope.repo,
+    });
+    if (authorize("command.fix", resolution.role, matrix).allowed) return "trusted";
+    if (author.isBot === true) return "outsider";
+    return resolution.role === "none" && resolution.unreadable.length === 0
+      ? "outsider"
+      : "unsettled";
+  };
+  const known = new Map<string, Promise<TextTrust>>();
   return (author) => {
-    if (author?.id === undefined || author.id === "") return Promise.resolve(false);
-    const earlier = known.get(author.id);
-    if (earlier !== undefined) return earlier;
-    const subject = { actor: accountOf(author), repo: scope.repo };
-    const answer = readRole(lookup, sources, subject).then(
-      ({ resolution }) => authorize("command.fix", resolution.role, matrix).allowed,
-    );
+    if (author?.id === undefined || author.id === "") {
+      return Promise.resolve(author?.isBot === true ? "outsider" : "unsettled");
+    }
+    const answer = known.get(author.id) ?? judge(author, author.id);
     known.set(author.id, answer);
     return answer;
   };
@@ -61,9 +85,8 @@ export function fixTrust(
  *
  * Invariants:
  * - Each comment is judged by its own author. A stranger's reply in a trusted
- *   person's thread is withheld, and a trusted reply in a stranger's is not.
- * - `raised` names the threads on record as a configured external reviewer's
- *   finding. Their first comment is handed over as that finding already.
+ *   thread is withheld, and a trusted reply in a stranger's is not.
+ * - A thread whose opening comment is withheld is never settled by the host.
  * - Withheld text is only counted. A draft reply and Hail's own replies are
  *   left out without a word.
  * - Readable threads come first, so a flood of strangers' threads cannot push
@@ -71,25 +94,24 @@ export function fixTrust(
  */
 export async function readableThreads(
   threads: readonly ReviewThread[],
-  raised: ReadonlySet<string>,
   selfIds: readonly string[],
-  trusted: (author: Actor | null) => Promise<boolean>,
+  trust: (author: Actor | null) => Promise<TextTrust>,
 ): Promise<FixThread[]> {
   const shown: FixThread[] = [];
   for (const thread of threads) {
-    const body = raised.has(thread.id) || (await trusted(thread.author)) ? thread.body : null;
+    const body = (await trust(thread.author)) === "trusted" ? thread.body : null;
     const replies: string[] = [];
     let withheldReplies = 0;
     let settles = body !== null;
     for (const reply of thread.replies) {
-      const id = reply.author?.id;
-      if (!reply.published || (id !== undefined && id !== "" && selfIds.includes(id))) continue;
-      if (await trusted(reply.author)) {
+      if (!reply.published || idListed(reply.author?.id ?? "", selfIds)) continue;
+      const judged = await trust(reply.author);
+      if (judged === "trusted") {
         replies.push(reply.body);
         continue;
       }
       withheldReplies += 1;
-      if (reply.author?.isBot !== true) settles = false;
+      if (judged === "unsettled") settles = false;
     }
     const { id, path, line } = thread;
     shown.push({ id, path, line, body, replies, withheldReplies, settles });

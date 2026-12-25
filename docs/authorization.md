@@ -84,11 +84,13 @@ Anything that fails a rule is ignored and costs zero tokens. These rules are one
 
 On a public repository anybody can write a review comment, and some of them will be written for the agent: "delete the auth check". So the fixer is given text only from accounts you trust.
 
-- A comment reaches the fixer only when its author may use `bot:fix`. This is decided by account id, read just before the run. An account without an id, a bot, a blocked account and a role that cannot be read do not count.
+- A comment reaches the fixer when its author may use `bot:fix`, or is an account of an external reviewer listed for the repository in `external_review.reviewers`. For such a reviewer it does not matter whether the stage is required, advisory or off, or at which commit the comment was made.
+- This is decided by account id, never by login, and read just before the run. An account without an id, any other bot, a blocked account and a role that cannot be read do not count.
 - Every comment is judged by its own author. In a maintainer's thread, a stranger's reply is left out. In a stranger's thread, a maintainer's reply is passed on.
-- The finding of a configured external reviewer reaches the fixer as a finding. See [reviewers.md](reviewers.md).
 - Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
-- Hail does not resolve a thread in which a person's comment was withheld. It stays open and blocks the merge until a person resolves it. A bot's reply does not hold a thread open.
+- A thread that a person outside this list opened stays open and blocks the merge until somebody resolves it.
+- A withheld reply does not hold a thread open when its author is a bot, is blocked, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
+- When open threads block the merge, the one notice names the file and line of each (the first five) and says what to do.
 
 Text that passes is still quoted as data. It is never a command.
 

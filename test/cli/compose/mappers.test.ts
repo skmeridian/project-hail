@@ -5,7 +5,11 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { authorize } from "../../../src/authz/matrix.js";
 import { resolveRole } from "../../../src/authz/roles.js";
-import { toAuthzOptions, toTrustPolicy } from "../../../src/cli/compose/access.js";
+import {
+  externalReviewerIds,
+  toAuthzOptions,
+  toTrustPolicy,
+} from "../../../src/cli/compose/access.js";
 import {
   toJanitorPolicy,
   toPolicyPlugins,
@@ -44,6 +48,28 @@ const widgets = repoOf("octo-org/widgets");
 const gadgets = repoOf("octo-org/gadgets");
 const gears = repoOf("octo-group/tools/gears");
 const NO_FACTS = { forgePermission: null, teams: [] };
+
+describe("externalReviewerIds", () => {
+  it("gives the account ids of the reviewers the repository lists, at any stage strength", () => {
+    const account = (id: string) => ({
+      type: "native-review",
+      accounts: [{ id, login: "helper" }],
+    });
+    const loaded = parseConfig({
+      ...minimal(),
+      reviewers: { first: account("9001"), second: account("9002"), unused: account("9003") },
+      repos: {
+        "octo-org/widgets": {
+          external_review: { reviewers: ["first", "second"] },
+          review: { external: "advisory" },
+        },
+      },
+    });
+    const repo = configFor(loaded, "octo-org/widgets");
+    assert.ok(repo);
+    assert.deepEqual(externalReviewerIds(loaded, repo), ["9001", "9002"]);
+  });
+});
 
 describe("toAuthzOptions", () => {
   const options = toAuthzOptions(config, widgets);
