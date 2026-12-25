@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { after, describe, it, mock } from "node:test";
 
 import {
   JOB_REFUSED_ERROR,
+  KILL_ATTEMPTS,
   createNodeProcessHost,
 } from "../../../src/runners/process/nodeProcessHost.js";
 import { createCwdReader } from "../../../src/runners/process/strays.js";
@@ -391,6 +393,35 @@ describe("node process host stop order", () => {
     assert.equal(exit.killReason, "aborted");
     assert.equal(exit.killFailed, undefined);
     await assertAllGone((p) => host.isAlive(p), [pid]);
+  });
+
+  it("gives up after three attempts, says so, and still counts the child as its own", async () => {
+    let first = 0;
+    const deaf = createNodeProcessHost({
+      killer: { ...killer, killTree: () => ((first += 1), Promise.resolve(false)) },
+      trackIntervalMs: 0,
+      killConfirmMs: 50,
+    });
+    const child = deaf.spawn(childSpec("sleep"));
+    const pid = noteStarted(child.pid ?? 0);
+    await watch(child).line(/^ready$/u);
+    // No real process survives this, so the kill by handle is made to do nothing.
+    const byHandle = mock.method(ChildProcess.prototype, "kill", () => false);
+    try {
+      await child.kill();
+      const exit = await child.exited;
+      assert.equal(exit.killFailed, true);
+      assert.equal(exit.killReason, "aborted");
+      assert.equal(exit.exitCode, null);
+      assert.equal(first + byHandle.mock.callCount(), KILL_ATTEMPTS);
+      assert.ok(deaf.isAlive(pid), "the process is really still there");
+      assert.ok(deaf.activePids().includes(pid), "a process that is still there is not forgotten");
+    } finally {
+      byHandle.mock.restore();
+    }
+    process.kill(pid, "SIGKILL");
+    await assertAllGone((p) => host.isAlive(p), [pid]);
+    assert.ok(!deaf.activePids().includes(pid), "it is forgotten once it has ended");
   });
 
   it("does not kill by pid once the root ended during the look", async () => {
