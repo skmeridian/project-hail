@@ -279,7 +279,11 @@ export function externalReviewHandler(deps: StageDeps): Handler {
               followUp: { kind: "run.external-review", payload: { headSha: head } },
             },
           );
-        const { unasked } = reading;
+        const { unasked, uncounted } = reading;
+        // The host's reasons, never the reviewer's words.
+        const why =
+          uncounted.length > 0 ? ` An answer did not count (${uncounted.join("; ")}).` : "";
+        if (uncounted.length > 0) ctx.log.event("external.uncounted", { head, answers: uncounted });
         const wouldAsk = `Hail runs in shadow mode and asked nobody. It would have asked ${unasked.join(", ")} about commit ${head.slice(0, 12)}`;
         if (unasked.length > 0) ctx.log.event("external.would-ask", { head, reviewers: unasked });
         if (now >= deadline) {
@@ -300,8 +304,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
               what: "The external review did not complete.",
               why:
                 unasked.length > 0
-                  ? `${wouldAsk}. No answer to somebody else's request came within the configured limit. A later answer for this commit still counts.`
-                  : `No answer came within the configured limit from: ${verdict.on.join(", ")}.`,
+                  ? `${wouldAsk}. No answer to somebody else's request that counts came within the configured limit.${why} A later answer for this commit still counts.`
+                  : `No answer that counts came within the configured limit from: ${verdict.on.join(", ")}.${why}`,
               actions: [
                 "Ask the external reviewer yourself, or check that it is installed and running.",
                 `Comment \`${settings.tags.retry}\` to ask again at this commit, or push a new commit.`,

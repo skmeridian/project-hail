@@ -42,6 +42,18 @@ const any: ReviewerChain = { mode: "any", reviewers: ["a", "b", "c"] };
 const two: ReviewerChain = { mode: "quorum", quorum: 2, reviewers: ["a", "b", "c"] };
 
 describe("evaluateChain", () => {
+  it("names each reviewer that is out, with the reason", () => {
+    const silent = member("c", none, { silent: true, canSummonAgain: false });
+    assert.deepEqual(
+      evaluateChain(all, [member("a", never), member("b", unavailable), silent], HEAD),
+      {
+        kind: "stalled",
+        reason:
+          "3 approval(s) needed, 0 given, and none can be expected from: a (not enabled), b (no independent runner), c (no answer in time)",
+      },
+    );
+  });
+
   const table: [string, ReviewerChain, MemberState[], string, (string | undefined)?][] = [
     [
       "all: every approval",
@@ -227,7 +239,7 @@ describe("evaluateChain", () => {
       [member("a", never), member("b", none), member("c", none)],
       HEAD,
     );
-    assert.match(stalled.kind === "stalled" ? stalled.reason : "", /from: a$/u);
+    assert.match(stalled.kind === "stalled" ? stalled.reason : "", /from: a \(not enabled\)$/u);
   });
 });
 
