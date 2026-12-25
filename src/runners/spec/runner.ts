@@ -34,6 +34,14 @@ export interface CliRunnerOptions {
    * options keep the spec's default.
    */
   readonly options?: Readonly<Record<string, boolean>>;
+  /**
+   * `agent_git_hooks`: whether `git` commands the agent starts may run the
+   * repository's hooks. `off` (the default) points git at an empty hooks
+   * directory. `repo` lets them run and is accepted only when every profile
+   * of this runner is `sandboxed` on this host, because a hook is a program
+   * the pull request can write.
+   */
+  readonly agentGitHooks?: "off" | "repo";
   /** Runs the version probe. Injected by composition code; the adapter itself never spawns. */
   readonly probe?: (command: string, args: readonly string[]) => Promise<ProbeResult>;
 }
@@ -65,6 +73,15 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
       );
     }
   }
+  const agentGitHooks: unknown = options.agentGitHooks ?? "off";
+  if (agentGitHooks !== "off" && agentGitHooks !== "repo") {
+    throw new TypeError(`Runner "${options.id}": agent_git_hooks must be "off" or "repo".`);
+  }
+  if (agentGitHooks === "repo" && Object.values(profiles).some((level) => level !== "sandboxed")) {
+    throw new TypeError(
+      `Runner "${options.id}" sets agent_git_hooks to "repo", which needs every profile to be sandboxed: a repository hook is a program the pull request can write.`,
+    );
+  }
   const authModes = (["subscription", "api-key"] as const).filter(
     (mode): mode is AuthMode => spec.auth[mode] !== undefined,
   );
@@ -81,6 +98,7 @@ export function createCliRunner(specInput: unknown, options: CliRunnerOptions): 
     authModes,
     defaults: { ...options.defaults },
     local: spec.local,
+    agentGitHooks,
     ...(needsTrustedRepo.length === 0 ? {} : { requiresTrustedRepoConfig: needsTrustedRepo }),
     plan: (request) =>
       planLaunch(

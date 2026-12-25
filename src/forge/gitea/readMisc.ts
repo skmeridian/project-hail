@@ -168,10 +168,17 @@ export function createRepoReads(context: GiteaContext): RepoReads {
 /**
  * Identity reads. `isSelf` compares against the configured bot login without
  * regard to case, which is how these forges treat login names.
+ *
+ * `isBotAccount` compares account ids once the bot's id is known (`whoami`
+ * for the bot teaches it): an account that carries an id is then the bot
+ * exactly when that id is the bot's, so an account that later takes over the
+ * bot's old login is not mistaken for it. Before the id is known, or for an
+ * account without an id, the login is compared.
  */
 export function createIdentityReads(context: GiteaContext): IdentityReads {
   const self = context.botLogin.toLowerCase();
   const isSelf = (login: string): boolean => login.toLowerCase() === self;
+  let selfId: string | undefined;
   return {
     async whoami(as?: ForgeIdentity): Promise<Actor> {
       const response = await context.transport.request({
@@ -179,10 +186,16 @@ export function createIdentityReads(context: GiteaContext): IdentityReads {
         path: `${API_PREFIX}/user`,
         ...(as === undefined ? {} : { identity: as }),
       });
-      return toActor(response.json, "authenticated user");
+      const actor = toActor(response.json, "authenticated user");
+      if ((as === undefined || as === "bot") && isSelf(actor.login)) selfId = actor.id;
+      return actor;
     },
     isSelf,
-    isBotAccount: (actor: Actor): boolean => actor.isBot === true || isSelf(actor.login),
+    isBotAccount: (actor: Actor): boolean => {
+      if (actor.isBot === true) return true;
+      if (selfId === undefined || actor.id === undefined) return isSelf(actor.login);
+      return actor.id === selfId;
+    },
     // Neither product documents a request quota or quota headers.
     rateBudget: (): Promise<RateBudget[]> => Promise.resolve([]),
   };
