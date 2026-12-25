@@ -156,6 +156,14 @@ export interface UsageRollup extends UsageTotals {
  *   a guess.
  */
 export interface UsageLedger {
+  /**
+   * The key and repository name a thread has today, for a caller that may
+   * still use those from before a rename. Unknown keys are returned as given.
+   */
+  currentNames(
+    threadKey: string,
+    repo: string,
+  ): Promise<{ readonly threadKey: string; readonly repo: string }>;
   /** Records the estimate before the run starts. Returns `false` if the run was already recorded. */
   reserve(reservation: UsageReservation): Promise<boolean>;
   /**

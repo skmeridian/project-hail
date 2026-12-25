@@ -120,6 +120,8 @@ exhaustion:
     - pause: { until: manual }
 
 workspace:
+  # Kept apart from the work root; agents never get a directory under it.
+  host_root: /var/lib/hail/host
   mode: ephemeral
   max_disk: 40GB
   min_free_disk: 5GB
@@ -165,6 +167,9 @@ supervisor:
 
 # This instance serves these repositories; events for any other are dropped.
 routing:
+  # Stable across restarts, unique among instances that share the database.
+  instance_id: hail-main
+  lease_ttl: 5m
   owned_repos:
     - octo-org/widgets
     - octo-org/gadgets
@@ -241,7 +246,7 @@ defaults:
   # see docs/limits.md. These tighten two of the defaults.
   limits:
     pr:
-      max_changed_lines: { max: 1000, action: stop }
+      max_changed_lines: { max: 800, action: stop }
     fix:
       max_rounds_per_pr: { max: 4 }
 

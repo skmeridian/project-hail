@@ -1,0 +1,482 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { Job, JobKind } from "../../../src/core/types.js";
+import type { PullRequest } from "../../../src/forge/types.js";
+import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
+import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
+import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
+import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
+import { composeGate } from "../../../src/policy/compose.js";
+import {
+  ruleAdvisories,
+  ruleNoticePolicy,
+  toRulePredicates,
+} from "../../../src/policy/rules/index.js";
+import type { RuleFacts } from "../../../src/policy/rules/index.js";
+import { applyNoticeTemplates } from "../../../src/policy/rules.js";
+import { BOT } from "./harness.js";
+import type { RunReport } from "./harness.js";
+import { storeState } from "./parity.js";
+import { createStageHarness } from "./stageHarness.js";
+import type { StageHarness } from "./stageHarness.js";
+
+const MINUTE = 60_000;
+const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind).sort();
+const notices = (queued: readonly Job[]): Job[] => queued.filter((j) => j.kind === "run.notice");
+
+interface Scene {
+  readonly h: StageHarness;
+  readonly pr: PullRequest;
+  readonly key: string;
+  run(): Promise<RunReport>;
+}
+
+/** Registers a merge executor that only ends its job, as composition would register the real one. */
+const withExecutor = (stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> => ({
+  "run.merge": () => (ctx) =>
+    gateHandler(stage(), () => Promise.resolve({ kind: "done", reason: "stub", summary: "" }))(ctx),
+});
+
+function scene(
+  setup: (h: StageHarness) => void = () => undefined,
+  factories?: typeof withExecutor,
+): Scene {
+  const h = createStageHarness(
+    { stages: { internal: "off", external: "off" } },
+    undefined,
+    factories,
+  );
+  setup(h);
+  const pr = h.addOptedInPr();
+  return {
+    h,
+    pr,
+    key: h.threadKey(pr.ref),
+    run: async () => {
+      // The harness claims the oldest job of the kind: set aside what the last run queued for it.
+      await h.store.supersedeQueued(h.threadKey(pr.ref), "test", ["run.merge"]);
+      return h.run(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+    },
+  };
+}
+
+const internalRequired = (h: StageHarness): void => {
+  h.stages = { internal: "required", external: "off" };
+  h.gateConfig = { ...h.gateConfig, internalReview: "required" };
+};
+
+describe("run.merge handler: the gate", () => {
+  it("pass: without a merge executor the gate decides and queues nothing nobody would handle", async () => {
+    const s = scene();
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.kind, "done");
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.deepEqual(queued, [], "no execute job and no notice");
+    const { job: stray, queued: after } = await s.h.run(
+      s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha, execute: true }, "execute"),
+    );
+    assert.equal(stray.outcome?.kind, "ignored");
+    assert.equal(stray.outcome?.reason, "no-merge-executor");
+    assert.deepEqual(after, []);
+  });
+
+  it("pass: enqueues the merge for the head it read, writes nothing, and a redelivery adds nothing", async () => {
+    const s = scene(undefined, withExecutor);
+    const head = s.h.host.pushHead(s.pr.ref);
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.equal(queued.length, 1);
+    assert.deepEqual(queued[0]?.payload, { headSha: head, execute: true });
+    assert.deepEqual(s.h.host.writes(), []);
+    const merge = queued[0];
+    assert.ok(merge);
+    const again = await s.h.store.enqueue(executeJob(s.key, head));
+    assert.equal(again.jobId, merge.id, "one merge job however often the gate passes");
+  });
+
+  it("route: sends a missing review to its stage and findings to the fixer", async () => {
+    const s = scene(internalRequired);
+    const first = await s.run();
+    assert.deepEqual(kinds(first.queued), ["run.internal-review"]);
+    assert.equal(first.queued[0]?.payload["reason"], "no-review-at-head");
+    await s.h.verdicts.record({
+      threadKey: s.key,
+      headSha: s.pr.headSha,
+      source: "internal",
+      verdict: "changes",
+      cycle: 1,
+      detail: {},
+    });
+    const second = await s.run();
+    assert.deepEqual(kinds(second.queued), ["run.fixer", "run.internal-review"]);
+  });
+
+  it("pass: a head whose findings were all validly declined does not go back to the fixer", async () => {
+    const s = scene(internalRequired);
+    const record = (source: string, verdict: "pass" | "changes", detail = {}): Promise<void> =>
+      s.h.verdicts.record({
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        source,
+        verdict,
+        cycle: 1,
+        detail,
+      });
+    await record("internal", "changes");
+    assert.ok(kinds((await s.run()).queued).includes("run.fixer"));
+    await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
+    await record("decline", "pass", { shadow: true });
+    assert.equal(
+      (await s.run()).job.outcome?.reason,
+      "review-changes",
+      "a decline recorded in shadow mode was never posted, so it does not count live",
+    );
+    await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
+    await record("decline", "pass");
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+    await record("internal", "changes");
+    assert.equal(
+      (await s.run()).job.outcome?.reason,
+      "review-changes",
+      "a review newer than the decline replaces it",
+    );
+  });
+
+  it("route: a verdict for an earlier head does not count for the new one", async () => {
+    const s = scene(internalRequired);
+    await s.h.verdicts.record({
+      threadKey: s.key,
+      headSha: s.pr.headSha,
+      source: "internal",
+      verdict: "pass",
+      cycle: 1,
+      detail: {},
+    });
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+    s.h.host.pushHead(s.pr.ref);
+    const { queued } = await s.run();
+    assert.ok(kinds(queued).includes("run.internal-review"));
+  });
+
+  it("route: the loop governor's stop is one notice, not another round", async () => {
+    const s = scene(internalRequired);
+    s.h.governor = () => ({
+      action: "stop",
+      reason: "max-review-rounds",
+      detail: "Limit reached.",
+    });
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.equal(queued[0]?.payload["reason"], "max-review-rounds");
+    assert.equal(queued[0]?.payload["notice"], "limit-reached");
+  });
+
+  it("route: a required stage that is switched off is a notice, never a loop", async () => {
+    const s = scene((h) => {
+      h.gateConfig = { ...h.gateConfig, internalReview: "required" };
+    });
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.equal(queued[0]?.payload["reason"], "required-stage-off");
+  });
+
+  it("park: registers a wait with an expiry and a follow-up; the expiry never moves; past it exactly one notice", async () => {
+    const s = scene((h) => (h.world.checks = "pending"));
+    const start = s.h.clock.now().getTime();
+    const first = await s.run();
+    assert.deepEqual(first.queued, []);
+    const [wait] = await s.h.waits.list(s.key);
+    assert.equal(wait?.reason, "checks-pending");
+    assert.equal(wait.expiresAt?.getTime(), start + 30 * MINUTE);
+    assert.equal(wait.followUp?.kind, "run.merge");
+    assert.ok(wait.resumeOn.includes("checks"));
+
+    s.h.clock.advance(10 * MINUTE);
+    await s.run();
+    const [again] = await s.h.waits.list(s.key);
+    assert.equal(again?.expiresAt?.getTime(), start + 30 * MINUTE, "re-evaluating must not extend");
+
+    s.h.clock.advance(20 * MINUTE);
+    const late = await s.run();
+    assert.equal(notices(late.queued).length, 1);
+    assert.equal(notices(late.queued)[0]?.payload["reason"], "checks-pending-expired");
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+    const repeat = await s.run();
+    assert.equal(notices(repeat.queued).length, 1, "one notice per (reason, head)");
+  });
+
+  it("wait: a failed read is looked at again soon, bounded from the first evaluation, then one notice", async () => {
+    const s = scene((h) => (h.world.secrets = "unreadable"));
+    const start = s.h.clock.now().getTime();
+    const first = await s.run();
+    const [wait] = await s.h.waits.list(s.key);
+    assert.equal(wait?.expiresAt?.getTime(), start + 60 * MINUTE);
+    assert.deepEqual(kinds(first.queued), ["run.merge"]);
+    assert.equal(first.queued[0]?.availableAt.getTime(), start + 5 * MINUTE);
+
+    s.h.clock.advance(45 * MINUTE);
+    await s.run();
+    const [again] = await s.h.waits.list(s.key);
+    assert.equal(again?.expiresAt?.getTime(), start + 60 * MINUTE, "the wait does not slide");
+
+    s.h.clock.advance(15 * MINUTE);
+    const late = await s.run();
+    assert.equal(notices(late.queued).length, 1);
+    assert.equal(notices(late.queued)[0]?.payload["reason"], "secrets-clean-unreadable-expired");
+    assert.deepEqual(await s.h.waits.list(s.key), [], "a stop leaves no wait behind");
+    await s.run();
+    const all = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+    assert.equal(all.length, 1);
+  });
+
+  it("wait: a new head starts its own wait", async () => {
+    const s = scene((h) => (h.world.secrets = "unreadable"));
+    await s.run();
+    s.h.clock.advance(50 * MINUTE);
+    s.h.host.pushHead(s.pr.ref);
+    await s.run();
+    const waits = await s.h.waits.list(s.key);
+    const newest = waits.at(-1);
+    assert.equal(newest?.expiresAt?.getTime(), s.h.clock.now().getTime() + 60 * MINUTE);
+  });
+
+  it("retry: a transient condition re-queues the job with backoff and says nothing", async () => {
+    const s = scene((h) => (h.world.checksHead = "f".repeat(40)));
+    const { result, queued } = await s.run();
+    assert.equal(result, "retry");
+    assert.deepEqual(kinds(queued), ["run.merge"]);
+  });
+
+  it("wait: a rate limit re-queues past the reset without a notice or a wait", async () => {
+    const s = scene();
+    const reset = new Date(s.h.clock.now().getTime() + 7 * MINUTE);
+    s.h.host.rateLimit("threads.list", reset);
+    const { result, queued } = await s.run();
+    assert.equal(result, "requeued");
+    assert.equal(queued[0]?.availableAt.getTime(), reset.getTime());
+    assert.deepEqual(notices(queued), []);
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+  });
+
+  it("refuse: a hold in the hold store is exactly one notice, and an unreadable store is not a pass", async () => {
+    const s = scene();
+    await s.h.holds.place(s.key, "h1", "release freeze", { id: "u-mona", login: "mona" });
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.equal(queued[0]?.payload["reason"], "hold");
+    assert.equal(queued[0]?.payload["headSha"], s.pr.headSha);
+    await s.run();
+    assert.equal((await s.h.store.list({ states: ["queued"] })).length, 1);
+
+    const t = scene();
+    t.h.holds.failReads = true;
+    const closed = await t.run();
+    assert.notEqual(closed.job.outcome?.reason, "gate-pass");
+    assert.deepEqual(
+      closed.queued.filter((j) => j.payload["execute"] === true),
+      [],
+    );
+  });
+
+  it("refuse: the bot's thread reply counts only as a verified fix", async () => {
+    const s = scene();
+    const body = `Fixed in ${s.pr.headSha.slice(0, 10)}.\nTest: test/widget.test.ts`;
+    s.h.host.addThread(s.pr.ref, {
+      resolved: true,
+      replies: [{ author: BOT, body, published: true }],
+    });
+    const { queued } = await s.run();
+    assert.equal(notices(queued)[0]?.payload["reason"], "threads-unanswered");
+    s.h.world.verifiedFixes = [s.pr.headSha];
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+  });
+
+  it("retry: a fix record that cannot be read is read again, never taken for unverified", async () => {
+    const s = scene();
+    s.h.stage.facts.fixVerified = () => Promise.reject(new Error("store down"));
+    s.h.host.addThread(s.pr.ref, {
+      resolved: true,
+      replies: [{ author: BOT, body: `Fixed in ${s.pr.headSha}. Test: widgets`, published: true }],
+    });
+    const { job, queued } = await s.run();
+    assert.equal(job.state, "queued", "the job itself is retried");
+    assert.deepEqual(notices(queued), []);
+  });
+
+  it("skip: without consent nothing is queued and nothing is said", async () => {
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { labels: [] });
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.kind, "ignored");
+    assert.deepEqual(queued, []);
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("evaluates predicates supplied through the composition seam like its own", async () => {
+    const extra: AnyPredicate = {
+      id: "rules:conventional-title",
+      inputs: ["pr"],
+      onUnreadable: "refuse",
+      onFail: "refuse",
+      check: () => ({
+        predicate: "rules:conventional-title",
+        reason: "title-not-conventional",
+        message: "The title is not a Conventional Commit title.",
+        stop: "refuse",
+      }),
+    };
+    const s = scene((h) => (h.predicates = [...UNIVERSAL_PREDICATES, extra]));
+    const { queued } = await s.run();
+    assert.equal(notices(queued)[0]?.payload["reason"], "title-not-conventional");
+  });
+
+  it("builds the gate for each decision from rule facts read for that head; an unwired reader is unreadable", async () => {
+    const s = scene();
+    s.h.host.setFiles(s.pr.ref, [{ path: "src/widget.ts", status: "modified" }]);
+    await s.run();
+    const head = s.h.host.pushHead(s.pr.ref);
+    await s.run();
+    assert.equal(s.h.ruleFacts.length, 2, "rebuilt for every evaluation");
+    const [first, second] = s.h.ruleFacts;
+    assert.equal(first?.head, s.pr.headSha);
+    assert.equal(second?.head, head);
+    assert.ok(first.files.ok);
+    assert.deepEqual(
+      first.files.value.map((file) => file.path),
+      ["src/widget.ts"],
+    );
+    assert.equal(first.commits.ok, false, "no commit reader is wired: unreadable, not empty");
+    assert.equal(first.waivers.ok, false, "no waiver reader is wired: nothing counts as waived");
+  });
+
+  it("posts an advisory once per (reason, head), never blocks on it, and holds it back in shadow mode", async () => {
+    const s = scene();
+    s.h.advisories = (rules) => [
+      {
+        reason: "rule-tests-with-source",
+        head: rules.head,
+        what: "Source files changed without a test.",
+        why: "This repository asks for a test with every source change.",
+        actions: ["Add a test, or say why none is needed."],
+      },
+    ];
+    const posted = (): number =>
+      s.h.host
+        .peekComments({ kind: "pr", ...s.pr.ref })
+        .filter((c) => c.body.includes("Source files changed without a test.")).length;
+    const first = await s.run();
+    assert.equal(first.job.outcome?.reason, "gate-pass", "an advisory never blocks");
+    assert.equal(posted(), 1);
+    await s.run();
+    assert.equal(posted(), 1, "once per head");
+    s.h.host.pushHead(s.pr.ref);
+    await s.run();
+    assert.equal(posted(), 2, "a new head is told again");
+
+    const shadow = scene((h) => (h.mode = "shadow"));
+    shadow.h.advisories = s.h.advisories;
+    await shadow.run();
+    assert.deepEqual(shadow.h.host.writes(), []);
+    assert.ok(shadow.h.events().includes("effect.would"));
+  });
+
+  it("applies the repository's notice templates to a stop notice", async () => {
+    const s = scene((h) => (h.world.secrets = "blocked"));
+    s.h.template = (notice) => ({ ...notice, why: "Templated wording." });
+    const { queued } = await s.run();
+    const detail = notices(queued)[0]?.payload["detail"];
+    assert.ok(typeof detail === "string" && detail.startsWith("Templated wording."));
+  });
+
+  it("in shadow mode decides as usual and still writes nothing to the code host", async () => {
+    const s = scene((h) => (h.mode = "shadow"), withExecutor);
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.equal(queued[0]?.payload["execute"], true);
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("bounds a wait by the head's age when that is earlier, and never moves it", async () => {
+    const s = scene();
+    const start = s.h.clock.now().getTime();
+    await s.run();
+    s.h.clock.advance(20 * MINUTE);
+    s.h.world.checks = "pending";
+    await s.run();
+    const [wait] = await s.h.waits.list(s.key);
+    assert.equal(
+      wait?.expiresAt?.getTime(),
+      start + 30 * MINUTE,
+      "counted from the first sighting",
+    );
+    s.h.clock.advance(5 * MINUTE);
+    await s.run();
+    const [again] = await s.h.waits.list(s.key);
+    assert.equal(again?.expiresAt?.getTime(), start + 30 * MINUTE);
+  });
+
+  it("moves through the same states in shadow as live, and starts its waits afresh once live", async () => {
+    const run = async (h: StageHarness): Promise<void> => {
+      h.world.secrets = "unreadable";
+      const pr = h.addOptedInPr();
+      for (const minutes of [0, 45, 15]) {
+        h.clock.advance(minutes * MINUTE);
+        await h.store.supersedeQueued(h.threadKey(pr.ref), "test", ["run.merge"]);
+        await h.run(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+      }
+    };
+    const stages = { internal: "off", external: "off" } as const;
+    const live = createStageHarness({ stages });
+    const shadow = createStageHarness({ stages });
+    shadow.mode = "shadow";
+    await run(live);
+    await run(shadow);
+    assert.deepEqual(await storeState(shadow), await storeState(live));
+    assert.deepEqual(shadow.host.writes(), []);
+
+    const s = scene((h) => {
+      h.mode = "shadow";
+      h.world.secrets = "unreadable";
+    });
+    await s.run();
+    s.h.clock.advance(300 * MINUTE);
+    s.h.mode = "live";
+    const { queued } = await s.run();
+    assert.deepEqual(notices(queued), [], "time spent in shadow is not held against the wait");
+  });
+
+  it("enforces the optional rules catalogue when composition puts it last in the gate", async () => {
+    const rules = {
+      "conventional-title": "required",
+      "linked-issue": "advisory",
+    } as const;
+    const s = scene();
+    s.h.composeRules = (facts) => {
+      const built = toRulePredicates(rules, { ...facts, botLogins: [BOT.login] } as RuleFacts);
+      const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
+      return {
+        predicates: composeGate(
+          [...UNIVERSAL_PREDICATES, ...built.required, ...built.advisory],
+          [],
+          { invariantIds },
+        ),
+        advisories: (snapshot) => ruleAdvisories(built.advisory, snapshot),
+        notice: (notice) => applyNoticeTemplates(notice, [ruleNoticePolicy()]),
+      };
+    };
+    s.h.host.editPr(s.pr.ref, { title: "misc stuff" });
+    const blocked = await s.run();
+    const [notice] = notices(blocked.queued);
+    assert.equal(notice?.payload["reason"], "rule-conventional-title");
+    assert.ok(
+      s.h.host
+        .peekComments({ kind: "pr", ...s.pr.ref })
+        .some((comment) => comment.body.includes("reason=rule-linked-issue")),
+      "the advisory rule is posted and does not block",
+    );
+    s.h.host.editPr(s.pr.ref, { title: "feat(widgets): add a widget" });
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+  });
+});

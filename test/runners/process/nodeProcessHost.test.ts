@@ -10,6 +10,7 @@ import {
   createNodeProcessHost,
 } from "../../../src/runners/process/nodeProcessHost.js";
 import { createCwdReader } from "../../../src/runners/process/strays.js";
+import { withTrackedProcess } from "../../../src/runners/process/tracked.js";
 import { createTreeKiller } from "../../../src/runners/process/tree.js";
 import type { TreeKiller } from "../../../src/runners/process/tree.js";
 import { JOB_LAUNCHER_SCRIPT } from "../../../src/runners/process/windowsJob.js";
@@ -17,6 +18,7 @@ import { parseConfig } from "../../../src/config/parse.js";
 import { parseDuration } from "../../../src/util/duration.js";
 import { minimal } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv } from "./support.js";
 import { noteStarted, tempDir, watch } from "./support.js";
 
@@ -323,6 +325,28 @@ describe("node process host", () => {
     assert.equal(await host.killTree(root), true);
     await child.exited;
     await assertAllGone((pid) => host.isAlive(pid), [root, grandchild]);
+  });
+});
+
+describe("output printed before the first listener", () => {
+  it("reaches a caller that is slow to record the pid, also when the child has ended", async () => {
+    // Recording the pid reads the process's start time, which takes a PowerShell start on Windows.
+    // The child is ready long before this.
+    const inspect = (): Promise<{ generation: string }> =>
+      new Promise((resolve) => {
+        setTimeout(() => resolve({ generation: "ticks:1" }), windows ? 6_000 : 1_500);
+      });
+    const deps = { host, ledger: new MemoryResourceTracker(), hostName: "worker-a", inspect };
+    const options = { owner: { kind: "run", id: "r1" } } as const;
+    await withTrackedProcess(deps, childSpec("sleep"), options, async (child) => {
+      const seen = watch(child);
+      assert.deepEqual(seen.stdout, ["ready"]);
+      await seen.line(/^ready$/u);
+    });
+    await withTrackedProcess(deps, childSpec("echo", { stdin: "hi" }), options, async (child) => {
+      assert.equal((await child.exited).exitCode, 0);
+      assert.match(watch(child).stdout.join("\n"), /"stdin":"hi"/u);
+    });
   });
 });
 

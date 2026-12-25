@@ -152,7 +152,7 @@ A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one c
 | `webhook.enabled`      | `true`  | Receive webhooks from this forge.                                                                                                                                                                                                                                                      |
 | `webhook.secret`       | none    | A secret reference. Required while webhooks are enabled: a request that cannot be verified is never parsed.                                                                                                                                                                            |
 | `polling.enabled`      | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                             |
-| `polling.interval`     | `2m`    | How often to poll.                                                                                                                                                                                                                                                                     |
+| `polling.interval`     | `2m`    | How often to poll. For more than 500 open pull requests, see the request counts in [the polling README](../src/pipeline/poll/README.md#requests-per-poll).                                                                                                                             |
 | `polling.lookback`     | `1h`    | Not read: every poll lists every open pull request, whatever its age.                                                                                                                                                                                                                  |
 | `pacing.write_spacing` | `1s`    | Minimum gap between two writes to the forge.                                                                                                                                                                                                                                           |
 | `pacing.min_remaining` | `100`   | Below this many remaining rate-limit calls, optional reads are postponed.                                                                                                                                                                                                              |
@@ -161,11 +161,11 @@ Each forge needs `webhook` or `polling` enabled; otherwise no event would ever a
 
 `auth` has a `type`:
 
-| `type`              | Keys                                                                     | Available for  |
-| ------------------- | ------------------------------------------------------------------------ | -------------- |
-| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional) | `github`       |
-| `token`             | `token` (secret reference), `username` (optional)                        | every kind     |
-| `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)             | `azure-devops` |
+| `type`              | Keys                                                                                                                                                                                                      | Available for  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional)                                                                                                                                  | `github`       |
+| `token`             | `token` (secret reference), `username` (optional), `read_token` (optional secret reference: a read-only token of the same account; when set, reads and clones use it and `token` is used for writes only) | every kind     |
+| `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)                                                                                                                                              | `azure-devops` |
 
 `app_id`, `installation_id`, `tenant_id` and `client_id` may be written directly or as a reference. Only GitHub is a reference adapter; the other kinds are planned and will be labelled experimental until verified against a live instance.
 
@@ -221,15 +221,17 @@ Keys for `type: direct`:
 
 A map from a reviewer id to one external reviewer: a second opinion outside the agent loop. Repositories choose reviewers in `external_review`. A reviewer has a `type`:
 
-| `type`            | Keys                                                                                  | What it is                                              |
-| ----------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment` | An account whose comments follow recognisable patterns. |
-| `native-review`   | `accounts`                                                                            | An account that leaves the forge's own reviews.         |
-| `status-check`    | `check`                                                                               | A status check whose result is the verdict.             |
+| `type`            | Keys                                                                                                   | What it is                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment`, `summon_marker` | An account whose comments follow recognisable patterns. |
+| `native-review`   | `accounts`                                                                                             | An account that leaves the forge's own reviews.         |
+| `status-check`    | `check`, `source`                                                                                      | A status check whose result is the verdict.             |
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
-Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id.
+Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
+
+`source` is required and says who must have reported the check, because anyone who can report a check can choose its name. It is a stable id, never a name: `app:<id>`, `app:<id>:workflow:<path>` for a check that a GitHub Actions workflow reports, or `user:<id>` for a status that an account posted. A check with the right name from anyone else is ignored. [reviewers.md](reviewers.md#1-find-the-account-id) shows how to look it up.
 
 Keys for every type:
 
@@ -301,15 +303,17 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 
 ## `workspace`
 
-| Key              | Default     | Meaning                                                                                                      |
-| ---------------- | ----------- | ------------------------------------------------------------------------------------------------------------ |
-| `root`           | system temp | The work root. Omitted: a `hail` directory under the operating system's temporary directory.                 |
-| `mode`           | `ephemeral` | `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`. |
-| `ttl`            | `24h`       | How long a `per-thread` checkout is kept.                                                                    |
-| `max_disk`       | `20GB`      | The most disk the work root may use.                                                                         |
-| `min_free_disk`  | `2GB`       | With less free disk than this, no agent job is started.                                                      |
-| `cache.enabled`  | `true`      | Keep a shared git object cache so fresh checkouts are fast.                                                  |
-| `cache.max_size` | `5GB`       | The most disk the cache may use.                                                                             |
+| Key                     | Default     | Meaning                                                                                                                                                                  |
+| ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `root`                  | system temp | The work root. Omitted: a `hail` directory under the operating system's temporary directory.                                                                             |
+| `mode`                  | `ephemeral` | `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`.                                                             |
+| `ttl`                   | `24h`       | How long a `per-thread` checkout is kept.                                                                                                                                |
+| `host_root`             | none        | Where Hail keeps what agents must never write (the git object cache, seals, transcripts). It must not be the work root, inside it or around it. Checked at worker start. |
+| `accept_detection_only` | `false`     | `true` accepts running write roles although the start-up check could not show that agents are kept out of the host root: a change there is then detected, not prevented. |
+| `max_disk`              | `20GB`      | The most disk the work root may use.                                                                                                                                     |
+| `min_free_disk`         | `2GB`       | With less free disk than this, no agent job is started.                                                                                                                  |
+| `cache.enabled`         | `true`      | Keep a shared git object cache so fresh checkouts are fast.                                                                                                              |
+| `cache.max_size`        | `5GB`       | The most disk the cache may use.                                                                                                                                         |
 
 Local disk is cache and scratch only. All state is in the database, so anything under the work root may be deleted at any time without losing work.
 
@@ -411,9 +415,11 @@ Hot reload for long-lived hosts. Opt-in, and not for serverless functions or con
 
 ## `routing`
 
-| Key           | Default           | Meaning                                                                   |
-| ------------- | ----------------- | ------------------------------------------------------------------------- |
-| `owned_repos` | every listed repo | The repositories this instance serves. Each must be listed under `repos`. |
+| Key           | Default           | Meaning                                                                                                                                                                                                                                       |
+| ------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `owned_repos` | every listed repo | The repositories this instance serves. Each must be listed under `repos`.                                                                                                                                                                     |
+| `instance_id` | none              | This instance's name in the repository ownership lease: lowercase letters, digits, `.`, `_`, `-`. It must stay the same across restarts and differ from every other instance sharing the database. `hail worker` refuses to start without it. |
+| `lease_ttl`   | `5m`              | How long an ownership lease lasts without renewal. A worker renews at a third of it; after a crash, another instance can take a repository over only once it has passed.                                                                      |
 
 An event for a repository that is not listed under `repos`, or is listed but not in `owned_repos`, is dropped before any work. This is how two instances, or Hail and another bot, share a forge without both acting on the same repository.
 
@@ -577,19 +583,19 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | ----------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `excluded_paths`                    | `[]`                                              | Path patterns left out of the size limits.                                                                                                   |
 | `lockfiles`                         | built-in list                                     | Lockfiles left out when their manifest is in the same directory, in the base branch too: entries with a `lockfile` name and its `manifests`. |
-| `pr.max_changed_lines`              | `{ max: 1500, action: stop }`                     | Changed lines of the pull request.                                                                                                           |
+| `pr.max_changed_lines`              | `{ max: 1000, action: stop }`                     | Changed lines of the pull request.                                                                                                           |
 | `pr.max_files`                      | `{ max: 60, action: stop }`                       | Files changed by the pull request.                                                                                                           |
 | `file.max_lines`                    | `{ max: 1000, action: warn }`                     | Length of a file the pull request made too long, or longer.                                                                                  |
 | `fix.max_changed_lines_per_round`   | `{ max: 300, action: stop }`                      | Lines one fixer round may change.                                                                                                            |
 | `fix.max_growth`                    | `{ percent: 50, floor_lines: 200, action: stop }` | How far fixer pushes may grow the pull request beyond its size at opt-in.                                                                    |
 | `fix.max_rounds_per_head`           | `{ max: 2, action: stop }`                        | Fixer rounds at one commit.                                                                                                                  |
-| `fix.max_rounds_per_pr`             | `{ max: 5, action: stop }`                        | Fixer rounds over the life of the pull request.                                                                                              |
+| `fix.max_rounds_per_pr`             | `{ max: 8, action: park }`                        | Fixer rounds over the life of the pull request.                                                                                              |
 | `review.max_rounds_per_head`        | `{ max: 2, action: stop }`                        | Internal review rounds at one commit.                                                                                                        |
-| `review.max_rounds_per_pr`          | `{ max: 6, action: stop }`                        | Internal review rounds over the life of the pull request.                                                                                    |
+| `review.max_rounds_per_pr`          | `{ max: 10, action: park }`                       | Internal review rounds over the life of the pull request.                                                                                    |
 | `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                        | External review rounds at one commit.                                                                                                        |
-| `external.max_rounds_per_pr`        | `{ max: 6, action: stop }`                        | External review rounds over the life of the pull request.                                                                                    |
+| `external.max_rounds_per_pr`        | `{ max: 8, action: park }`                        | External review rounds over the life of the pull request.                                                                                    |
 | `max_elapsed`                       | `{ max: 2d, action: park }`                       | Wall-clock time since the loop started.                                                                                                      |
-| `no_progress.max_repeated_findings` | `2`                                               | Times a finding may come back after a claimed fix.                                                                                           |
+| `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a claimed fix.                                                                                           |
 | `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings.                                                                                                      |
 | `no_progress.flip_flop_rounds`      | `3`                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |
 | `no_progress.action`                | `park`                                            | What happens when the loop is not converging: `stop` or `park`.                                                                              |
