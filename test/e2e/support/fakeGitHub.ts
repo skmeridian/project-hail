@@ -19,18 +19,13 @@ export interface FakeGitHub {
   readonly seen: SeenRequest[];
   /** Requests nothing answers. A test that meets one must teach the server, not guess. */
   readonly unknown: string[];
-  /**
-   * Leaves the first request that arrives while `when` holds without an
-   * answer, and resolves then: the process that sent it is stuck mid-step.
-   */
-  holdWhen(when: () => Promise<boolean>): Promise<void>;
   close(): Promise<void>;
 }
 
 /** What the server answers, read on every request so a test can change the world between runs. */
 export interface FakeGitHubWorld {
-  /** JSON for a REST `GET`, by path without the API prefix and query. Undefined: not known. */
-  rest(path: string, query: URLSearchParams): unknown;
+  /** The answer to a REST `GET`, by path without the API prefix and query. A string goes out as text, anything else as JSON. Undefined: not known. */
+  rest(path: string, accept: string): unknown;
   /** The `data` of a GraphQL query. Undefined: not known. */
   graphql(query: string, variables: Readonly<Record<string, unknown>>): unknown;
   /** The bare repository behind `/<owner>/<name>.git`. */
@@ -67,7 +62,6 @@ function uploadPack(gitDir: string, advertise: boolean, input: Buffer, response:
 export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHub> {
   const seen: SeenRequest[] = [];
   const unknown: string[] = [];
-  let held: { readonly when: () => Promise<boolean>; readonly arrived: () => void } | null = null;
 
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? "/", "http://localhost");
@@ -85,13 +79,6 @@ export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHu
       json(404, { message: "Not Found" });
     };
 
-    const hold = held;
-    if (hold !== null && (await hold.when())) {
-      note(false);
-      held = null;
-      hold.arrived();
-      return; // never answered: the socket ends with the process that opened it
-    }
     if (url.pathname.includes(".git/")) {
       const fetches = `${url.pathname}${url.search}`.includes("git-upload-pack");
       note(!fetches);
@@ -112,8 +99,9 @@ export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHu
     }
     note(method !== "GET");
     const path = url.pathname.startsWith(API) ? url.pathname.slice(API.length) : url.pathname;
-    const value = method === "GET" ? world.rest(path, url.searchParams) : undefined;
+    const value = method === "GET" ? world.rest(path, request.headers.accept ?? "") : undefined;
     if (value === undefined) notKnown(`${method} ${path}`);
+    else if (typeof value === "string") response.writeHead(200).end(value);
     else json(200, value);
   };
 
@@ -129,10 +117,6 @@ export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHu
     apiUrl: `http://127.0.0.1:${String(port)}${API}`,
     seen,
     unknown,
-    holdWhen: (when) =>
-      new Promise((arrived) => {
-        held = { when, arrived };
-      }),
     close: () =>
       new Promise((resolve) => {
         server.close(() => {
