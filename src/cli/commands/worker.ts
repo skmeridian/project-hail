@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { ConfigError, formatIssues } from "../../config/errors.js";
 import { loadConfig } from "../../config/load.js";
 import type { JobNeed } from "../../core/types.js";
@@ -111,7 +113,7 @@ export const workerCommand: Command = {
     const configPath = args.flags["config"];
     const schema = args.flags["schema"];
     try {
-      const { config } = await loadConfig({
+      const { config, origin } = await loadConfig({
         env: context.env,
         files: context.files,
         ...(typeof configPath === "string" ? { path: configPath } : {}),
@@ -121,6 +123,7 @@ export const workerCommand: Command = {
         mode,
         capabilities: new Set(capabilities),
         warn: context.stderr,
+        ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
       });
       const summary = await worker.run();

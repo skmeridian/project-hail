@@ -1,4 +1,4 @@
-import type { BoundAction, LimitId, LoopNotice } from "./loopTypes.js";
+import type { BoundAction, LimitId, LoopNotice, LoopStep } from "./loopTypes.js";
 import type { Progress } from "./progress.js";
 import type { SizeFinding } from "./sizeTypes.js";
 
@@ -11,14 +11,16 @@ export interface Halt {
   readonly max: number;
   /** True when the value is one the hard ceiling does not allow: no extension can cover it. */
   readonly atCeiling: boolean;
+  /** The round that was asked for, when a loop bound halted it. */
+  readonly step?: LoopStep;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
   /**
    * Set when the change could not be measured file by file. `total`: the
-   * figure is the code host's own total. `truncated`: there is no figure,
-   * because the code host lists only part of the files.
+   * figure is the code host's own total. Otherwise there is no figure, for
+   * the reason named, and no later attempt would find one.
    */
-  readonly unmeasured?: "total" | "truncated";
+  readonly unmeasured?: "total" | "file-list-truncated" | "sources-disagree";
 }
 
 /** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
@@ -40,11 +42,19 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
       first: ["Read the open findings and resolve or dismiss them by hand."],
     };
   }
-  if (halt.unmeasured === "truncated") {
+  if (halt.unmeasured === "file-list-truncated" || halt.unmeasured === "sources-disagree") {
+    const truncated = halt.unmeasured === "file-list-truncated";
+    const cause = truncated
+      ? "The code host lists only part of the files this pull request changes"
+      : "The code host lists changed files that the branch itself does not show as changed";
     return {
       what: "The size of the change cannot be checked, so no round was started.",
-      why: "The code host lists only part of the files this pull request changes, and an unmeasured change is never taken for a small one.",
-      first: ["Split the change into smaller pull requests."],
+      why: `${cause}, and an unmeasured change is never taken for a small one.`,
+      first: [
+        truncated
+          ? "Split the change into smaller pull requests."
+          : "Merge the base branch into this branch and push, so that both sides agree again.",
+      ],
     };
   }
   if (halt.unmeasured === "total") {
@@ -78,9 +88,16 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   const perHead = halt.limit.endsWith("per_head");
+  if (halt.step === "fix" && !halt.limit.startsWith("fix.")) {
+    return {
+      what: "No review round is left to check another fix, so no fix was started.",
+      why: `${figures}. New commits do not reset this count.`,
+      first: ["Finish the change by hand, or close this pull request and open a smaller one."],
+    };
+  }
   return {
     what: `The loop reached its round limit ${perHead ? "at this commit" : "for this pull request"}.`,
-    why: `${figures}.`,
+    why: perHead ? `${figures}.` : `${figures}. New commits do not reset this count.`,
     first: [
       perHead
         ? "Push a commit: a new head has its own count for this limit."
@@ -100,7 +117,7 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
  */
 export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
   const { what, why, first } = describe(halt);
-  if (halt.unmeasured === "truncated") {
+  if (halt.unmeasured !== undefined && halt.unmeasured !== "total") {
     const actions = [...first, "No command can skip this check."];
     return { reason: "size-unmeasurable", what, why, actions };
   }
