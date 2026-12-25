@@ -7,7 +7,7 @@ import type { PullRequest } from "../../../src/forge/types.js";
 import { createConsentReader, refreshCommandConsent } from "../../../src/pipeline/consent/index.js";
 import { withConsent } from "../../../src/pipeline/consent/index.js";
 import { MemoryCommandConsentStore } from "../../fakes/commandConsentStore.js";
-import { THREAD, comment, ctx, grantBy, pull, ref } from "./support.js";
+import { THREAD, actor, comment, ctx, grantBy, pull, ref } from "./support.js";
 
 const label: ConsentPolicy = { mode: "label", label: "bot" };
 const command: ConsentPolicy = { mode: "command", on: "bot:on", off: "bot:off" };
@@ -55,6 +55,7 @@ const onRecord = {
   threadKey: THREAD,
   state: "on",
   by: "alice",
+  byId: "1001",
   commentId: "c1",
   at: "2026-01-01T00:00:00Z",
 } as const;
@@ -100,8 +101,22 @@ describe("createConsentReader", () => {
     assert.equal((await read(ref)).granted, true);
   });
 
+  it("does not read further for an author known only by a trusted login", async () => {
+    // The allowlisted login, but the forge reported no account id, or another account's.
+    for (const author of [{ login: "alice" }, { login: "alice", id: "9999" }]) {
+      const viaCommand = reader(command, pull({ author }));
+      await viaCommand.store.set(THREAD, onRecord);
+      viaCommand.store.calls.length = 0;
+      assert.equal((await viaCommand.read(ref)).reason, "author-untrusted");
+      assert.deepEqual(viaCommand.store.calls, []);
+      const viaLabel = reader(label, pull({ author, labels: ["bot"] }));
+      assert.equal((await viaLabel.read(ref)).reason, "author-untrusted");
+      assert.equal(viaLabel.grants.reads, 0);
+    }
+  });
+
   it("command: does not consult the store for an untrusted author", async () => {
-    const { store, read } = reader(command, pull({ author: { login: "mallory" } }));
+    const { store, read } = reader(command, pull({ author: actor("mallory") }));
     await store.set(THREAD, onRecord);
     store.calls.length = 0;
     assert.equal((await read(ref)).reason, "author-untrusted");
@@ -139,7 +154,7 @@ describe("createConsentReader, label mode", () => {
     assert.equal(grants.reads, 2);
     state.current = pull({ labels: [] });
     assert.equal((await read(ref)).reason, "not-opted-in");
-    state.current = pull({ labels: ["bot"], author: { login: "mallory" } });
+    state.current = pull({ labels: ["bot"], author: actor("mallory") });
     assert.equal((await read(ref)).reason, "author-untrusted");
     assert.equal(grants.reads, 2);
   });

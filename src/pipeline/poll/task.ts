@@ -1,4 +1,6 @@
-import type { JobStore, TickContext, TickResult, TickTask } from "../../core/types.js";
+import { ingestOnce } from "../../core/processedEvents.js";
+import type { JobStore, ProcessedEventStore } from "../../core/types.js";
+import type { TickContext, TickResult, TickTask } from "../../core/types.js";
 import { RateLimited, deliveryOf, isHostError, jobOf, repoKeyFor } from "../../forge/types.js";
 import type { Comment, PrFilter, PrRef, PullRequest } from "../../forge/types.js";
 import type { RepoRef, Review, Target } from "../../forge/types.js";
@@ -29,6 +31,11 @@ export interface PollDeps {
   sourceFor(forgeId: string): PollSource;
   readonly cursors: PollCursorStore;
   readonly jobs: Pick<JobStore, "ingest">;
+  /**
+   * The record of object versions already taken in, shared with webhook
+   * ingest, so a comment that also arrived by webhook is enqueued once.
+   */
+  readonly processedEvents: ProcessedEventStore;
   readonly defaultForgeId: string;
   readonly options?: PollOptions;
 }
@@ -38,7 +45,7 @@ export interface RepoPollResult {
   readonly events: number;
   /** Events that created or refreshed a job. */
   readonly enqueued: number;
-  /** Events whose delivery id was already recorded. */
+  /** Events whose delivery id, or whose comment or review version, was already recorded. */
   readonly duplicates: number;
   readonly deferred: number;
   readonly skipped: number;
@@ -118,8 +125,9 @@ export async function pollRepo(deps: PollDeps, repo: RepoRef, now: Date): Promis
   const diff = diffRepo(cursor, observation, deps.defaultForgeId, deps.options);
   let enqueued = 0;
   let duplicates = 0;
+  const ingest = { jobs: deps.jobs, processed: deps.processedEvents, now: () => now };
   for (const event of diff.events) {
-    const result = await deps.jobs.ingest(deliveryOf(event), [jobOf(event)]);
+    const result = await ingestOnce(ingest, deliveryOf(event), [jobOf(event)]);
     if (result.duplicate) duplicates += 1;
     else enqueued += 1;
   }

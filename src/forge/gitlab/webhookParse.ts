@@ -5,7 +5,7 @@ import { formatDedupeKey } from "../../util/threadKey.js";
 import { HostError, repoKeyFor, threadKeyFor } from "../types.js";
 import type { NormalisedEvent, NormalisedPayload, RepoRef, WebhookHeaders } from "../types.js";
 import { isGitLabProjectPath } from "./api.js";
-import { asObject, int, optBool, optObject, optStr, str } from "./wire.js";
+import { asObject, int, optBool, optInt, optObject, optStr, str } from "./wire.js";
 import type { Wire } from "./wire.js";
 
 /** Which forge instance the events belong to. */
@@ -50,12 +50,19 @@ function defined<T extends object>(fields: T): { [K in keyof T]: Exclude<T[K], u
   };
 }
 
+/** The stable account id of the user behind an event, as `Actor.id` spells it. */
+function userIdOf(holder: Wire | undefined, key = "id"): string | undefined {
+  const id = holder === undefined ? undefined : optInt(holder, key);
+  return id === undefined ? undefined : String(id);
+}
+
 function mergeRequestEvent(body: Wire): Draft | null {
   const attrs = asObject(body["object_attributes"], "object_attributes");
   const action = optStr(attrs, "action") ?? null;
   const author = optStr(optObject(body, "user") ?? {}, "username");
   const lastCommit = optObject(attrs, "last_commit");
   const base: NormalisedPayload = defined({
+    authorId: userIdOf(optObject(body, "user")),
     pr: int(attrs, "iid", "object_attributes"),
     headSha: lastCommit === undefined ? undefined : optStr(lastCommit, "id"),
     headBranch: optStr(attrs, "source_branch"),
@@ -122,6 +129,7 @@ function noteEvent(body: Wire): Draft | null {
       commentId: id,
       body: str(attrs, "note", "object_attributes"),
       author: optStr(optObject(body, "user") ?? {}, "username"),
+      authorId: userIdOf(optObject(body, "user")),
       headSha: lastCommit === undefined ? undefined : optStr(lastCommit, "id"),
     }),
   };
@@ -159,6 +167,7 @@ function pushEvent(body: Wire): Draft {
       sha: str(body, "after", "push"),
       headBranch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : undefined,
       author: optStr(body, "user_username"),
+      authorId: userIdOf(body, "user_id"),
     }),
   };
 }

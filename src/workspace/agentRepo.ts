@@ -51,6 +51,13 @@ const SEALED_FILES = [
 ];
 
 /**
+ * Directories the host never fills. Old-style remote and branch
+ * shorthands, linked worktrees and submodule repositories each give git
+ * another place to read a URL, a configuration or a repository from.
+ */
+const SEALED_DIRS = ["remotes", "branches", "worktrees", "modules"];
+
+/**
  * A digest of everything in a git directory that can make git run a
  * program, talk to another server or read another repository:
  * configuration (including per-worktree configuration), attributes,
@@ -70,6 +77,16 @@ export async function sealGitDir(gitDir: string): Promise<string> {
     if (kind === "file") hash.update(await readFile(file));
   };
   for (const name of SEALED_FILES) await add(name, path.join(gitDir, name));
+  // What `hooks` is matters as well as what is in it: a link or a file there is a change.
+  hash.update(`hooks\0${await entryKind(path.join(gitDir, "hooks"))}\0`);
+  for (const name of SEALED_DIRS) {
+    const dir = path.join(gitDir, name);
+    hash.update(`dir:${name}\0${await entryKind(dir)}\0`);
+    const inside = (await readdir(dir, { recursive: true }).catch(() => [])).sort();
+    for (const entry of inside) {
+      await add(`${name}/${entry.split(path.sep).join("/")}`, path.join(dir, entry));
+    }
+  }
   const hooks = (await readdir(path.join(gitDir, "hooks")).catch(() => []))
     .filter((name) => !name.endsWith(".sample"))
     .sort();
@@ -87,16 +104,24 @@ export async function sealGitDir(gitDir: string): Promise<string> {
   return hash.digest("hex");
 }
 
+async function entryKind(target: string): Promise<"absent" | "directory" | "other"> {
+  const info = await lstat(target).catch(() => null);
+  return info === null ? "absent" : info.isDirectory() ? "directory" : "other";
+}
+
 /**
  * Puts a host git directory into a known state before the host uses it:
  * the configuration is rewritten from scratch, and hooks, attributes,
- * per-worktree configuration, alternates and pointer files are removed.
+ * per-worktree configuration, alternates, pointer files, remote and branch
+ * shorthands, linked worktrees and submodule repositories are removed.
  * Used when a directory is created and again whenever a kept one is reused,
  * so nothing written there between jobs survives into the next seal.
  */
 export async function resetGitDirConfig(gitDir: string): Promise<void> {
   for (const name of SEALED_FILES.slice(1)) await rm(path.join(gitDir, name), { force: true });
-  await rm(path.join(gitDir, "hooks"), { recursive: true, force: true });
+  for (const name of ["hooks", ...SEALED_DIRS]) {
+    await rm(path.join(gitDir, name), { recursive: true, force: true });
+  }
   await rm(path.join(gitDir, "config"), { force: true });
   await writeFile(path.join(gitDir, "config"), agentConfig(process.platform), "utf8");
 }

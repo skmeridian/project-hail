@@ -212,7 +212,7 @@ export async function runCli(
           observer,
         };
       }
-      deps.fs.writeFile(target, file.content);
+      deps.fs.writeFile(target, file.content, request.scratchDir);
     }
     deps.fs.remove(resultPath);
   } catch (error) {

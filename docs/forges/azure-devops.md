@@ -28,6 +28,8 @@ Azure DevOps identities have an immutable id, a display name and a sign-in name 
 - `loginSource: unique-name` (default): the login is the sign-in name, falling back to the id when the service omits it.
 - `loginSource: id`: the login is the identity id.
 
+Whichever is chosen, every account also carries the identity id in lower case as its stable account id (`Actor.id`). Hail's role lists are written with that id, never with a sign-in name.
+
 Write the trusted-author allowlist in the same form. An identity with neither field gets an empty login, which matches nothing. The service does not mark accounts as automation, so `Actor.isBot` is unset for everyone except the configured bot account.
 
 The bot's own account (identity id, and optionally its sign-in name) is configuration. The documented REST reference has no "who am I" call that also works for a service principal, so the adapter does not look it up.
@@ -104,7 +106,7 @@ Paths are relative to `https://dev.azure.com/{organization}/{project}/_apis` (or
 | Changed files                 | `GET .../pullRequests/{id}/iterations`, then `.../iterations/{n}/changes?$top&$skip`             | Newest iteration against the merge base; pages by `nextSkip`. No patch text, no line counts.                               |
 | Threads, comments, vote times | `GET .../pullRequests/{id}/threads`                                                              | No paging parameters are documented. A response that carries a continuation token header is `truncated`.                   |
 | One comment                   | `GET .../pullRequests/{id}/threads/{threadId}/comments/{commentId}`                              |                                                                                                                            |
-| Commit statuses               | `GET git/repositories/{repo}/commits/{sha}/statuses?latestOnly=true&top&skip`                    |                                                                                                                            |
+| Commit statuses               | `GET git/repositories/{repo}/commits/{sha}/statuses?top&skip`                                    |                                                                                                                            |
 | Pull request statuses         | `GET .../pullRequests/{id}/statuses`                                                             | A status pinned to an older iteration is dropped.                                                                          |
 | Policy evaluations            | `GET policy/evaluations?artifactId=vstfs:///CodeReview/CodeReviewId/{projectId}/{id}&$top&$skip` | Preview API version. Build validation, required reviewers, comment resolution and status policies all appear here.         |
 | Repository, default branch    | `GET git/repositories/{repo}`                                                                    |                                                                                                                            |
@@ -133,7 +135,9 @@ Paths are relative to `https://dev.azure.com/{organization}/{project}/_apis` (or
 
 - **Unified diff.** No documented endpoint serves a pull request as diff text. `diff` throws `unsupported`; the host computes diffs with local git.
 - **Line counts.** `additions` and `deletions` are null.
-- **Edit history.** Who last edited a description is not exposed.
+- **Edit history.** Who last edited a description or a comment is not exposed.
+- **Label provenance.** The service does not say who applied a label, so `label` consent cannot be used here; see "Trust fields".
+- **Permission lookup.** Not implemented; see "Trust fields".
 - **Issues.** Azure Repos has none; work items are not addressed.
 - **Merge queue and server-side branch update.** Not offered by the service's documented API.
 
@@ -188,22 +192,43 @@ Merge methods map to `mergeStrategy`: `squash` to `squash`, `merge` to `noFastFo
 - **Draft flag and retargeting.** The reference lists the updatable properties and says others may be silently ignored; `isDraft` is not on the list. The adapter checks the answer and reports `unsupported` when the flag or the target did not change.
 - **Enum values in requests.** The adapter sends enum names (`closed`, `text`, `fixed`) as the reference defines them. The reference's own request samples send numbers. Unverified that names are accepted in requests.
 
+## Trust fields
+
+Hail's trust decisions fail closed on these fields, so this section states where each comes from. Checked against the REST reference (7.1) on **2026-12-24**; nothing was run against a live organization.
+
+| Field                                   | Source                                                                                                                                              | Verified in the reference                                                                                                                   | Assumed or unavailable                                                                                                                                                                                                                                 |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Actor.id`                              | `IdentityRef.id` in lower case, whichever field `loginSource` uses for the login                                                                    | `id` is a string field of `IdentityRef`; the examples show a GUID                                                                           | The reference gives `id` no description. That it is immutable and never reused is the service's general identity model, not a sentence on these pages                                                                                                  |
+| Comment edit state                      | `edited` is set from `lastContentUpdatedDate` ("the date the comment's content was last updated") compared with `publishedDate` ("first published") | Both fields and their descriptions; `lastUpdatedDate` is a separate field. No field names an editor                                         | That the two are equal on a comment whose content was never changed. When either is missing, `edited` is left out and the state falls to the timestamp rule, then to unknown. An edited comment is never a command, because the editor cannot be named |
+| `CheckRun.headSha`, commit status       | The commit id the status list was requested for                                                                                                     | The route parameter is "ID of the Git commit", and a `GitStatus` has no field naming its commit                                             | None; the adapter refuses anything but a full 40-digit commit id before asking                                                                                                                                                                         |
+| `CheckRun.headSha`, pull request status | `sourceRefCommit` of the iteration the status names ("the source Git commit of this iteration")                                                     | `GitPullRequestStatus.iterationId` and `GitPullRequestIteration.sourceRefCommit`                                                            | None. A status that names **no** iteration is about the pull request as a whole and gets no `headSha`, so it is never a current result for a head                                                                                                      |
+| `CheckRun.headSha`, policy evaluation   | **Not set**                                                                                                                                         | A `PolicyEvaluationRecord` has `artifactId` (the pull request), `status`, two dates, `configuration` and an "internal" `context`: no commit | Unavailable. A build policy can be configured to stay satisfied after a push, so stamping the current head would be a guess. See the limitation below                                                                                                  |
+| `CheckRun.sourceId`                     | Statuses: `user:<createdBy.id>`. Policies: `policy:<configuration.id>`                                                                              | `createdBy` is "identity that created the status"; `PolicyConfiguration.id` is "the policy configuration ID"                                | That a build service posts under one stable identity. A status without `createdBy` has no `sourceId`                                                                                                                                                   |
+| Who applied a label                     | **Not available**                                                                                                                                   | The label list returns `id`, `name`, `active`, `url` and nothing else                                                                       | Unavailable. The adapter has no `labelAppliedBy`, so startup refuses `label` consent on this forge; use `reviewer` or `command`                                                                                                                        |
+| Permission level, group membership      | **Not implemented**                                                                                                                                 | —                                                                                                                                           | See below                                                                                                                                                                                                                                              |
+
+**Limitation: branch policies are never a current check.** Build validation and the other branch policies are reported as checks with a producer but without a commit, so Hail does not count them as results for a head, whatever their state. The service still enforces its own policies when the pull request is completed, and its verdict reaches Hail through mergeability (`rejectedByPolicy`). An installation that wants Hail's gate itself to require a build must have the build post a pull request status **with an iteration id**, or a commit status. Whether to treat a policy evaluation as bound to the head under stated conditions is an open design decision, deliberately not taken here.
+
+**Commit statuses are read whole**, without `latestOnly`: the service picks "latest" per name and genre alone, so with it a status posted under a known name by another account would replace the real one before Hail saw either. The adapter keeps the newest per producer and name.
+
+**No permission lookup.** Azure DevOps has no "permission level of account X on repository Y" read. Access is a set of permission bits in access control lists per security namespace, keyed by identity descriptors, with inheritance through groups; answering for another account means translating its id to a descriptor through the identity service (a different host) and evaluating the lists. That is not implemented and nothing stands in for it: the adapter exports no lookup, so the forge-permission and team sources are unreadable on this forge and grant nothing. Roles come from the explicit account id lists only.
+
 ## Capability declaration
 
-| Capability        | Value                          | Why                                                                                    |
-| ----------------- | ------------------------------ | -------------------------------------------------------------------------------------- |
-| `labels`          | `true`                         | Pull request labels                                                                    |
-| `hiddenMarkers`   | `false`                        | Not documented that HTML comments survive in comment text; state lives in the database |
-| `threadResolve`   | `true`                         | Thread status                                                                          |
-| `drafts`          | `native`                       | `isDraft`                                                                              |
-| `mergeHeadGuard`  | `emulated`                     | See "Completing a pull request"                                                        |
-| `mergeQueue`      | `false`                        |                                                                                        |
-| `checks`          | `true`                         | Statuses and policy evaluations                                                        |
-| `approvals`       | `unbound`                      | Votes do not name a commit                                                             |
-| `webhookAuth`     | `basic-auth` or `token-header` | As configured                                                                          |
-| `editHistory`     | `false`                        |                                                                                        |
-| `reviewerRequest` | `true`                         | By identity id                                                                         |
-| `branchSync`      | `false`                        | The host merges the base locally and pushes                                            |
+| Capability        | Value                          | Why                                                                                          |
+| ----------------- | ------------------------------ | -------------------------------------------------------------------------------------------- |
+| `labels`          | `true`                         | Pull request labels                                                                          |
+| `hiddenMarkers`   | `false`                        | Not documented that HTML comments survive in comment text; state lives in the database       |
+| `threadResolve`   | `true`                         | Thread status                                                                                |
+| `drafts`          | `native`                       | `isDraft`                                                                                    |
+| `mergeHeadGuard`  | `emulated`                     | See "Completing a pull request"                                                              |
+| `mergeQueue`      | `false`                        |                                                                                              |
+| `checks`          | `true`                         | Statuses and policy evaluations                                                              |
+| `approvals`       | `unbound`                      | Votes do not name a commit                                                                   |
+| `webhookAuth`     | `basic-auth` or `token-header` | As configured                                                                                |
+| `editHistory`     | `false`                        | Neither who last edited a description nor who applied a label is exposed; see "Trust fields" |
+| `reviewerRequest` | `true`                         | By identity id                                                                               |
+| `branchSync`      | `false`                        | The host merges the base locally and pushes                                                  |
 
 ## Conformance
 

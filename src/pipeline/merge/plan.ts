@@ -43,8 +43,9 @@ export function decideBranchDeletion(
  * Plans a merge from freshly read facts: a typed plan, or a typed refusal.
  *
  * Invariants:
- * - A plan is returned only when every precondition holds on these facts; an
- *   unreadable fact always yields a refusal.
+ * - A plan is returned only when the gate passed for the expected head
+ *   (`facts.eligibility`) and every merge-specific condition holds; a
+ *   blocked gate result or an unreadable fact always yields a refusal.
  * - The plan names the expected head; the merge is valid for that commit only.
  * - The strategy is one the repository allows.
  * - The commit message contains no untrusted text.
@@ -60,7 +61,7 @@ export function planMerge(
   const ctx = { facts, config, capabilities, now };
   const refused = mergeEligibility(ctx);
   if (refused !== null) return refused;
-  // Eligibility established that the pull request is readable; this keeps the types honest.
+  // The preconditions established that the pull request is readable; this keeps the types honest.
   if (!facts.pr.ok) throw new TypeError("merge planned without a readable pull request");
   const pr = facts.pr.value;
 

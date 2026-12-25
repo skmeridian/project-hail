@@ -7,7 +7,7 @@ import { deriveCommandConsent } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
 import type { CommandConsentRecord, CommandConsentStore } from "./types.js";
 import type { ConsentContext, ConsentDecision } from "./types.js";
-import { consentFactsFrom } from "./types.js";
+import { consentFactsFrom, isTrustedAccount } from "./types.js";
 
 /** What the consent reader needs. Narrow on purpose: one forge read and, for `command`, one store read. */
 export interface ConsentReaderDeps extends ConsentContext {
@@ -52,7 +52,9 @@ function failureOf(err: unknown, what: string): Failure {
  * - No cache. Each call reads the pull request again, so consent withdrawn a
  *   moment ago is seen by the next side effect.
  * - The author allowlist is applied before the command store is consulted
- *   and before the forge is asked who applied the label.
+ *   and before the forge is asked who applied the label. It is applied to
+ *   the author's stable account id; an author the forge reported without one
+ *   is not trusted and no further read is made.
  * - Under `label`, who applied the label is read from the forge on every
  *   call, and only when the label is present. It is never taken from an event.
  * - Every failure (forge error, rate limit, store error, stale command state)
@@ -70,7 +72,8 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
       return failure.retryAt === undefined ? decision : { ...decision, retryAt: failure.retryAt };
     }
     const pullRead = readable(pull);
-    if (policy.mode === "label" && deps.isTrustedAuthor(pull.author.login)) {
+    const authorTrusted = isTrustedAccount(deps, pull.author);
+    if (policy.mode === "label" && authorTrusted) {
       if (!pull.labels.includes(policy.label)) {
         return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
       }
@@ -82,7 +85,7 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
       );
       return grant.retryAt === undefined ? decision : { ...decision, retryAt: grant.retryAt };
     }
-    if (policy.mode !== "command" || !deps.isTrustedAuthor(pull.author.login)) {
+    if (policy.mode !== "command" || !authorTrusted) {
       return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
     }
     const command = await readCommandState(deps.commandStore, deps.threadKeyOf(pr));

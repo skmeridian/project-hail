@@ -65,6 +65,16 @@ export interface NormalisedPayload {
    * set it, so the self-event guard can compare accounts by id.
    */
   readonly authorId?: Hint<string>;
+  /**
+   * Version of the comment or review the event reports: the object's
+   * last-modified time as the forge states it (a comment's update time, or
+   * its creation time when it was never edited; a review's submission
+   * time). Webhook adapters and the polling ingest take it from the same
+   * forge field, so one edit of one object has one version however it
+   * arrived, and ingest takes each version in once. Absent: the event is
+   * ingested without that check.
+   */
+  readonly editVersion?: string;
   /** Text of the comment or review. A hint: re-read it by `commentId` or `reviewId` before use. */
   readonly body?: Hint<string>;
   readonly label?: string;

@@ -144,6 +144,63 @@ describe("GitHost", () => {
     }
   });
 
+  it("rebuilds a lockfile that merged cleanly from the merged text, not from one side", async () => {
+    const lines = (first: string, last: string): string => `${first}\nb\nc\nd\ne\nf\n${last}\n`;
+    await origin.commit("main", { "deps.lock": lines("a", "g") }, "base: a longer lockfile");
+    const topic = await freshBranch({ "deps.json": '{"a":2}\n', "deps.lock": lines("A", "g") });
+    await origin.commit("main", { "deps.lock": lines("a", "G") }, "base relocks the end");
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      root.exec.calls.length = 0;
+      let seen = "";
+      const merged = await rig.host.mergeBase(ws, "main", auth, {
+        regenerate: async (job) => {
+          seen = await readFile(path.join(job.workspace.path, job.lockfile), "utf8");
+          return true;
+        },
+      });
+      assert.equal(merged.kind, "merged");
+      assert.deepEqual(merged.kind === "merged" ? merged.regenerated : [], ["deps.lock"]);
+      // The rebuild started from both sides' changes; no side was checked out over the merge.
+      assert.equal(seen, lines("A", "G"));
+      assert.equal(root.exec.calls.filter((call) => call.args.includes("--theirs")).length, 0);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("treats a lockfile the base deleted as a real conflict, not a regeneration", async () => {
+    const topic = await freshBranch({ "deps.json": '{"a":3}\n', "deps.lock": "topic relock\n" });
+    await root.git.run(["checkout", "--quiet", "main"], { cwd: origin.seed });
+    await root.git.run(["rm", "--quiet", "deps.lock"], { cwd: origin.seed });
+    await root.git.run(["commit", "--quiet", "-m", "base drops the lockfile"], {
+      cwd: origin.seed,
+      identity: TEST_IDENTITY,
+    });
+    await root.git.run(["push", "--quiet", "origin", "HEAD:refs/heads/main"], { cwd: origin.seed });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      let asked = 0;
+      const outcome = await rig.host.mergeBase(ws, "main", auth, {
+        regenerate: () => {
+          asked += 1;
+          return Promise.resolve(true);
+        },
+      });
+      assert.equal(outcome.kind, "conflict");
+      assert.equal(outcome.kind === "conflict" && outcome.lockfilesOnly, false);
+      assert.equal(asked, 0);
+      // The tree is as it was.
+      assert.equal(await rig.host.head(ws), topic.sha);
+      assert.equal(await readFile(path.join(ws.path, "deps.lock"), "utf8"), "topic relock\n");
+    } finally {
+      await lease.release();
+    }
+    await origin.commit("main", { "deps.lock": "base lock 3\n" }, "base restores the lockfile");
+  });
+
   it("pushes an agent's commits without force and confirms the remote head", async () => {
     const topic = await freshBranch({ "src/topic.txt": "v1\n" });
     const lease = await rig.checkout(topic.name, topic.sha);
@@ -370,6 +427,13 @@ describe("GitHost", () => {
         ["shallow", `${topic.sha}\n`],
         [path.join("objects", "info", "alternates"), "/somewhere/else/objects\n"],
         [path.join("info", "attributes"), "* filter=evil merge=evil\n"],
+        // Other places git reads a URL, a configuration or a repository from.
+        [path.join("remotes", "origin"), "URL: /somewhere/else\n"],
+        [path.join("branches", "evil"), "/somewhere/else#main\n"],
+        [path.join("worktrees", "evil", "gitdir"), "/somewhere/else/.git\n"],
+        [path.join("modules", "evil", "config"), "[core]\n\tfsmonitor = evil\n"],
+        // A file where the hooks directory would be.
+        ["hooks", "not a directory\n"],
       ];
       for (const [name, content] of plants) {
         const file = path.join(ws.gitDir, name);
@@ -389,11 +453,86 @@ describe("GitHost", () => {
         // Not one git process was started.
         assert.equal(root.exec.calls.length, 0, name);
         await rm(file);
-        if (name.startsWith("hooks")) await rm(path.dirname(file), { recursive: true });
+        // Directories the host's own preparation leaves absent are removed again.
+        const top = name.split(path.sep)[0] ?? "";
+        if (["hooks", "remotes", "branches", "worktrees", "modules"].includes(top)) {
+          await rm(path.join(ws.gitDir, top), { recursive: true, force: true });
+        }
       }
       assert.equal(await remoteSha(topic.name), topic.sha);
       // With the directory back as the host left it, work continues.
       assert.equal((await rig.host.push(ws, { auth })).kind, "pushed");
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("does not believe a ref, HEAD or packed-refs it did not write itself", async () => {
+    const topic = await freshBranch({ "src/topic.txt": "v1\n" });
+    const elsewhere = await remoteSha("main");
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      await commitFiles(root.git, ws.path, { "src/topic.txt": "v2\n" }, "fix");
+      const headFile = path.join(ws.gitDir, "HEAD");
+      const refFile = path.join(ws.gitDir, "refs", "heads", topic.name);
+      const packedFile = path.join(ws.gitDir, "packed-refs");
+      const original = {
+        head: await readFile(headFile, "utf8"),
+        ref: await readFile(refFile, "utf8"),
+      };
+      const rewrites: [string, () => Promise<void>, () => Promise<void>][] = [
+        [
+          "the branch ref",
+          () => writeFile(refFile, `${elsewhere}\n`, "utf8"),
+          () => writeFile(refFile, original.ref, "utf8"),
+        ],
+        [
+          "packed-refs",
+          async () => {
+            await rm(refFile);
+            await writeFile(packedFile, `${elsewhere} refs/heads/${topic.name}\n`, "utf8");
+          },
+          async () => {
+            await rm(packedFile);
+            await writeFile(refFile, original.ref, "utf8");
+          },
+        ],
+        [
+          "HEAD, detached",
+          () => writeFile(headFile, `${elsewhere}\n`, "utf8"),
+          () => writeFile(headFile, original.head, "utf8"),
+        ],
+        [
+          "HEAD, another branch",
+          () => writeFile(headFile, "ref: refs/heads/main\n", "utf8"),
+          () => writeFile(headFile, original.head, "utf8"),
+        ],
+      ];
+      for (const [name, rewrite, restore] of rewrites) {
+        await rewrite();
+        const outcome = await rig.host.push(ws, { auth });
+        assert.deepEqual(
+          outcome.kind === "refused" ? outcome.violations.map((v) => v.rule) : [outcome.kind],
+          ["git-dir-changed"],
+          name,
+        );
+        await assert.rejects(rig.host.head(ws), WorkspaceTamperedError, name);
+        await assert.rejects(rig.host.mergeBase(ws, "main", auth), WorkspaceTamperedError, name);
+        assert.equal(await remoteSha(topic.name), topic.sha, name);
+        await restore();
+      }
+      // An index or a leftover fetch ref found there is not used either.
+      await writeFile(path.join(ws.gitDir, "index"), "not an index", "utf8");
+      await mkdir(path.join(ws.gitDir, "refs", "hail"), { recursive: true });
+      await writeFile(path.join(ws.gitDir, "refs", "hail", "base"), `${topic.sha}\n`, "utf8");
+      await origin.commit("main", { "src/base-refs.txt": "base\n" }, "base moves");
+      const merged = await rig.host.mergeBase(ws, "main", auth);
+      assert.equal(merged.kind === "merged" ? merged.theirs : "", await remoteSha("main"));
+      assert.equal((await rig.host.push(ws, { auth })).kind, "pushed");
+      // The ref a fetch used is gone again.
+      const kept = await readdir(path.join(ws.gitDir, "refs", "hail", "tmp")).catch(() => []);
+      assert.deepEqual(kept, []);
     } finally {
       await lease.release();
     }

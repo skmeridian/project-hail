@@ -1,11 +1,6 @@
 import { LIMIT_BOUNDS } from "../../util/limitBounds.js";
-import { DEFAULT_LINE_WINDOW, sameFinding } from "../protocol/fingerprint.js";
-import type { FingerprintedFinding } from "../protocol/fingerprint.js";
-
-/** A blocking finding as a review raised it. `file` is untrusted text, compared only. */
-export interface RoundFinding extends FingerprintedFinding {
-  readonly file?: string;
-}
+import { FINGERPRINT_LINE_WINDOW, sameFinding } from "../types.js";
+import type { FindingFingerprint } from "../types.js";
 
 /** One recorded review of one head by one source, with what the fixer then claimed. Oldest first in a history. */
 export interface ReviewRound {
@@ -14,10 +9,10 @@ export interface ReviewRound {
   readonly headTree?: string;
   /** `internal`, or an external reviewer id. */
   readonly source: string;
-  /** The blocking findings of the review; empty for a pass. */
-  readonly findings: readonly RoundFinding[];
-  /** Fingerprints the fixer claimed to have fixed in answer to this review. */
-  readonly claimedFixed: readonly string[];
+  /** The host-computed fingerprints of the review's blocking findings; empty for a pass. */
+  readonly findings: readonly FindingFingerprint[];
+  /** The findings the fixer claimed to have fixed in answer to this review. */
+  readonly claimedFixed: readonly FindingFingerprint[];
 }
 
 /** Thresholds of the no-progress detector. */
@@ -37,7 +32,7 @@ export const DEFAULT_NO_PROGRESS: NoProgressConfig = {
   maxRepeatedFindings: LIMIT_BOUNDS["no_progress.max_repeated_findings"].default,
   stalledRounds: LIMIT_BOUNDS["no_progress.stalled_rounds"].default,
   flipFlopRounds: LIMIT_BOUNDS["no_progress.flip_flop_rounds"].default,
-  lineWindow: DEFAULT_LINE_WINDOW,
+  lineWindow: FINGERPRINT_LINE_WINDOW,
 };
 
 /** Whether the loop is converging, and if not, the one reason. */
@@ -55,20 +50,20 @@ export type Progress =
       readonly reason: "oscillation";
       readonly cause: "finding-returned";
       readonly source: string;
-      readonly fingerprint: string;
+      readonly finding: FindingFingerprint;
     }
   | {
       readonly kind: "no-progress";
       readonly reason: "repeated-finding";
       readonly source: string;
-      readonly fingerprint: string;
+      readonly finding: FindingFingerprint;
       readonly times: number;
     }
   | {
       readonly kind: "no-progress";
       readonly reason: "reviewer-flip-flop";
       readonly source: string;
-      readonly file: string;
+      readonly path: string;
       readonly rounds: number;
     }
   | {
@@ -85,7 +80,7 @@ function roundsOf(history: readonly ReviewRound[], source: string): ReviewRound[
     if (round.source !== source) continue;
     const last = rounds.at(-1);
     if (last !== undefined && last.headSha === round.headSha) {
-      const claimedFixed = [...new Set([...last.claimedFixed, ...round.claimedFixed])];
+      const claimedFixed = [...last.claimedFixed, ...round.claimedFixed];
       rounds[rounds.length - 1] = { ...round, claimedFixed };
     } else {
       rounds.push(round);
@@ -120,7 +115,7 @@ function judgeSource(rounds: readonly ReviewRound[], config: NoProgressConfig): 
   const latest = rounds.at(-1);
   if (latest === undefined) return null;
   const source = latest.source;
-  const has = (round: ReviewRound | undefined, finding: RoundFinding): boolean =>
+  const has = (round: ReviewRound | undefined, finding: FindingFingerprint): boolean =>
     round?.findings.some((other) => sameFinding(other, finding, config.lineWindow)) === true;
   const stop = { kind: "no-progress", source } as const;
 
@@ -129,8 +124,7 @@ function judgeSource(rounds: readonly ReviewRound[], config: NoProgressConfig): 
     for (const round of rounds.slice(0, -1)) {
       if (has(round, finding)) seen = true;
       else if (seen) {
-        const fingerprint = finding.fingerprint;
-        return { ...stop, reason: "oscillation", cause: "finding-returned", fingerprint };
+        return { ...stop, reason: "oscillation", cause: "finding-returned", finding };
       }
     }
   }
@@ -138,11 +132,13 @@ function judgeSource(rounds: readonly ReviewRound[], config: NoProgressConfig): 
   for (const finding of latest.findings) {
     let times = 0;
     for (let i = 0; i + 1 < rounds.length; i += 1) {
-      const claimed = rounds[i]?.claimedFixed.includes(finding.fingerprint) === true;
+      const claimed =
+        rounds[i]?.claimedFixed.some((other) => sameFinding(other, finding, config.lineWindow)) ===
+        true;
       if (claimed && has(rounds[i], finding) && has(rounds[i + 1], finding)) times += 1;
     }
     if (times >= config.maxRepeatedFindings) {
-      return { ...stop, reason: "repeated-finding", fingerprint: finding.fingerprint, times };
+      return { ...stop, reason: "repeated-finding", finding, times };
     }
   }
 
@@ -151,16 +147,16 @@ function judgeSource(rounds: readonly ReviewRound[], config: NoProgressConfig): 
     let streak = 1;
     for (let i = rounds.length - 2; i >= 0 && streak < config.flipFlopRounds; i -= 1) {
       const previous = rounds[i];
-      const fresh = previous?.findings.every((other) => other.fingerprint !== current.fingerprint);
+      const fresh = previous !== undefined && !has(previous, current);
       const place = previous?.findings.find((other) =>
         samePlace(other, current, config.lineWindow),
       );
-      if (fresh !== true || place === undefined) break;
+      if (!fresh || place === undefined) break;
       current = place;
       streak += 1;
     }
-    if (streak >= config.flipFlopRounds && finding.file !== undefined) {
-      return { ...stop, reason: "reviewer-flip-flop", file: finding.file, rounds: streak };
+    if (streak >= config.flipFlopRounds && finding.path !== null) {
+      return { ...stop, reason: "reviewer-flip-flop", path: finding.path, rounds: streak };
     }
   }
 
@@ -171,10 +167,10 @@ function judgeSource(rounds: readonly ReviewRound[], config: NoProgressConfig): 
   return stalled ? { ...stop, reason: "findings-not-decreasing", counts } : null;
 }
 
-/** True when two findings sit on the same lines of the same file. Unknown file or line: never the same place. */
-function samePlace(a: RoundFinding, b: RoundFinding, lineWindow: number): boolean {
-  if (a.file === undefined || a.file !== b.file) return false;
-  if (a.line === undefined || b.line === undefined) return false;
+/** True when two findings sit on the same lines of the same file. Unknown path or line: never the same place. */
+function samePlace(a: FindingFingerprint, b: FindingFingerprint, lineWindow: number): boolean {
+  if (a.path === null || a.path !== b.path) return false;
+  if (a.line === null || b.line === null) return false;
   return Math.abs(a.line - b.line) <= lineWindow;
 }
 

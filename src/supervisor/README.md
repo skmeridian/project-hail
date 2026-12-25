@@ -6,21 +6,22 @@ This is opt-in and only for hosts where a process stays up. Serverless and conta
 
 **Allowed dependencies:** `src/core` (types only), `src/runners` (types only: the `ProcessHost` contract), `src/util`, and third-party libraries (`zod`). Nothing in `core` depends on this module.
 
-| File                      | What it provides                                                                          |
-| ------------------------- | ----------------------------------------------------------------------------------------- |
-| `generation.ts`           | The pure generation state machine and the state-to-claim-directive mapping                |
-| `health.ts`               | The health report a new generation gives while probed, and the helper that builds it      |
-| `store.ts`                | Contracts: `GenerationStore`, `GenerationCheckIn`, `ReloadRequestStore`                   |
-| `claimGate.ts`            | The drain protocol as the worker loop sees it: `ClaimGate.directive()`                    |
-| `pgGenerationStore.ts`    | Postgres `GenerationStore` over `worker_generation`                                       |
-| `pgReloadRequestStore.ts` | Postgres `ReloadRequestStore` over `worker_reload_request`                                |
-| `sql.ts`                  | The minimal SQL executor interface the stores need (a `pg.Pool` satisfies it)             |
-| `supervisor.ts`           | The supervisor shell: start, reload, crash restart, stop; over the `ProcessHost` contract |
-| `managed.ts`              | Applying state-machine events through the store; adopting generations after a restart     |
-| `launch.ts`               | Supervisor dependencies and options, the worker launcher, the operator notifier           |
-| `probe.ts`                | The `HealthProbe` contract and the standard probe that waits for the worker's report      |
-| `triggers.ts`             | Reload triggers: signal, watched version file, request row                                |
-| `wait.ts`                 | A cancellable wait on the injected clock; the restart delay                               |
+| File                      | What it provides                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| `generation.ts`           | The pure generation state machine and the state-to-claim-directive mapping                 |
+| `health.ts`               | The health report a new generation gives while probed, and the helper that builds it       |
+| `store.ts`                | Contracts: `GenerationStore`, `GenerationCheckIn`, `ReloadRequestStore`                    |
+| `claimGate.ts`            | The drain protocol as the worker loop sees it: `ClaimGate.directive()`                     |
+| `liveness.ts`             | Health after the probe: the heartbeat and drain-deadline rules, and the worker's heartbeat |
+| `pgGenerationStore.ts`    | Postgres `GenerationStore` over `worker_generation`                                        |
+| `pgReloadRequestStore.ts` | Postgres `ReloadRequestStore` over `worker_reload_request`                                 |
+| `sql.ts`                  | The minimal SQL executor interface the stores need (a `pg.Pool` satisfies it)              |
+| `supervisor.ts`           | The supervisor shell: start, reload, crash restart, stop; over the `ProcessHost` contract  |
+| `managed.ts`              | Applying state-machine events through the store; adopting generations after a restart      |
+| `launch.ts`               | Supervisor dependencies and options, the worker launcher, the operator notifier            |
+| `probe.ts`                | The `HealthProbe` contract and the standard probe that waits for the worker's report       |
+| `triggers.ts`             | Reload triggers: signal, watched version file, request row                                 |
+| `wait.ts`                 | A cancellable wait on the injected clock; the restart delay                                |
 
 **Rules:**
 
