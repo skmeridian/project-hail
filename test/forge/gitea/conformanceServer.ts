@@ -209,7 +209,7 @@ export class GiteaStubServer implements HttpTransport {
     const route = `${request.method} ${decodeURIComponent(url.pathname.slice(this.prefix.length))}`;
     let m: RegExpExecArray | null;
 
-    if (route === "GET ") return this.ok({ default_branch: CONFORMANCE.defaultBranch });
+    if (route === "GET ") return this.ok({ id: 11, default_branch: CONFORMANCE.defaultBranch });
     if ((m = /^GET \/branches\/(.+)$/u.exec(route)) !== null) {
       const heads: Readonly<Record<string, string>> = {
         [CONFORMANCE.defaultBranch]: CONFORMANCE.baseSha,
