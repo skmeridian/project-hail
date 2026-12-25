@@ -128,7 +128,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     const threadKey = ctx.job.threadKey;
     const target = await openStage(deps, ctx, EVENT);
     if (isOutcome(target)) return target;
-    const facts = await readGateFacts(deps, target, threadKey);
+    const facts = await readGateFacts(deps, ctx, target);
     // Built for this decision from the facts just read: the optional rules judge this head.
     const setup = deps.gateFor(target.repo, facts.rules);
     const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;

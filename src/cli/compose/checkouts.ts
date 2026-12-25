@@ -157,9 +157,13 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       signal: request.signal,
     });
   };
-  const directories = (lease: WorkspaceLease) => ({
+  const directories = (request: CheckoutRequest, lease: WorkspaceLease) => ({
     cwd: lease.workspace.path,
     scratchDir: lease.workspace.tempDir,
+    contains: (sha: string) =>
+      options
+        .hostGitFor(request.pull.ref.repo)
+        .contains(lease.workspace, request.headSha, sha, request.signal),
     release: () => lease.release(),
   });
 
@@ -182,7 +186,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     /** The tip of the base branch, read once per checkout and only when something needs it. */
     const baseTip = (): Promise<string> => (base ??= readBaseTip());
     return {
-      ...directories(lease),
+      ...directories(request, lease),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
@@ -269,7 +273,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
   };
 
   return {
-    checkouts: { acquire: async (request) => directories(await acquire(request)) },
+    checkouts: { acquire: async (request) => directories(request, await acquire(request)) },
     fixCheckouts: {
       acquire: async (request) => {
         const lease = await acquire(request);

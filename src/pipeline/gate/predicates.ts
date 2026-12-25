@@ -306,7 +306,7 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 const DECLINED = /^\s*declined\b[\s\S]*\bspec:\s*\S/iu;
 const DEFERRED = /^\s*deferred to\s+#\d+/iu;
@@ -377,11 +377,22 @@ export const threadsResolved: Predicate = {
     const threads = need(snapshot.threads);
     const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
-    const answers = (reply: (typeof threads)[number]["replies"][number]): boolean => {
+    const answers = (
+      thread: string,
+      reply: (typeof threads)[number]["replies"][number],
+    ): boolean => {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
       if (trustedIds.includes(id)) return true;
-      return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
+      const verified = (verifiedFixes ?? []).filter((fix) => fix.thread === thread);
+      return (
+        id === botId &&
+        isCanonicalReply(
+          reply.body,
+          verified.map(({ sha }) => sha),
+          reply.published,
+        )
+      );
     };
     const open = threads.filter((thread) => !thread.resolved);
     if (open.length > 0) {
@@ -393,7 +404,8 @@ export const threadsResolved: Predicate = {
       );
     }
     const silent = threads.filter(
-      (thread) => thread.outdated !== true && !thread.replies.some(answers),
+      (thread) =>
+        thread.outdated !== true && !thread.replies.some((reply) => answers(thread.id, reply)),
     ).length;
     return silent === 0
       ? "pass"

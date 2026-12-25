@@ -18,17 +18,12 @@ import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
+import { recordVerifiedFix } from "./verifiedFix.js";
 
 /** Effect kinds of the fix step's outward writes. */
 export const FIX_POST_EFFECT = "fix-post";
 export const THREAD_REPLY_EFFECT = "thread-reply";
 export const THREAD_RESOLVE_EFFECT = "thread-resolve";
-/**
- * The record that the host verified a fix claim, keyed by the claimed commit
- * in lower case. The merge gate accepts a `Fixed in <sha>` reply only for a
- * commit recorded here.
- */
-export const FIX_VERIFIED_EFFECT = "fix-verified";
 
 /** The host's judgement of one disposition. */
 export interface JudgedClaim {
@@ -42,8 +37,9 @@ export interface JudgedClaim {
   readonly judgement: Exclude<ClaimJudgement, "unanswered">;
   /** Stable lowercase code for a claim that did not hold. */
   readonly reason?: string;
-  /** The claimed commit, on a verified claim only. */
+  /** The claimed commit and the test that proved it, on a verified claim only. */
   readonly sha?: string;
+  readonly test?: string;
   /**
    * The canonical answer, one line, present only where the claim stands and
    * has everything the form names: `Fixed in <sha>. Test: <test>`,
@@ -114,7 +110,7 @@ export async function judgeClaims(
       ...(check.kind === "refuted" ? { reason: check.why } : {}),
       ...(check.kind === "verified" ? { sha: claim.sha } : {}),
       ...(check.kind === "verified" && claim.test !== undefined
-        ? { answer: `Fixed in ${claim.sha}. Test: ${flat(claim.test)}` }
+        ? { test: claim.test, answer: `Fixed in ${claim.sha}. Test: ${flat(claim.test)}` }
         : {}),
     });
   }
@@ -256,8 +252,8 @@ function published(
  *   resolved, is dropped.
  * - Only a thread in `readable` is answered: the fixer never saw the text of
  *   another. One it saw only in part is answered and left open.
- * - Each verified commit is recorded (`FIX_VERIFIED_EFFECT`) before a reply
- *   names it.
+ * - A verified claim is recorded for its thread (`recordVerifiedFix`) before
+ *   the reply names it.
  * - In shadow mode nothing is sent: the reply and the resolve it would have
  *   earned are both logged as `effect.would`.
  *
@@ -282,11 +278,6 @@ export async function answerThreads(
       .filter((thread) => !thread.resolved)
       .map((thread) => [thread.id, thread]),
   );
-  for (const claim of judged) {
-    if (claim.sha === undefined) continue;
-    const key = claim.sha.toLowerCase();
-    await markDone(deps.kit, scope, { threadKey, kind: FIX_VERIFIED_EFFECT, key, head: newHead });
-  }
   let resolved = 0;
   for (const reply of result.threadReplies.slice(0, MAX_REPLIES)) {
     const thread = open.get(reply.threadId);
@@ -297,6 +288,11 @@ export async function answerThreads(
       continue;
     }
     const claim = claimOfThread(thread.id, findingIds, judged);
+    if (claim?.sha !== undefined && claim.test !== undefined) {
+      const { sha: commit, test } = claim;
+      const at = { threadKey, thread: thread.id, head: newHead };
+      await recordVerifiedFix(deps.kit, scope, { ...at, commit, test });
+    }
     const text = renderThreadReply(reply, claim, newHead, settings);
     const needle = replyMarker(thread.id, newHead, settings) ?? checkedAt(newHead);
     const readBack = async (): Promise<boolean | null> => {

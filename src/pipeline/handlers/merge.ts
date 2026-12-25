@@ -67,7 +67,7 @@ export function mergeHandler(deps: GateDeps): Handler {
     }
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
     // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
-    const fresh = await readGateFacts(deps, scope, threadKey);
+    const fresh = await readGateFacts(deps, ctx, scope);
     const setup = deps.gateFor(scope.repo, fresh.rules);
     if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
     const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
@@ -151,7 +151,7 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
  */
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const plan = await decide(run, await readGateFacts(deps, scope, threadKey, earlier));
+  const plan = await decide(run, await readGateFacts(deps, ctx, scope, earlier));
   if (plan.kind !== "plan") return plan;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {

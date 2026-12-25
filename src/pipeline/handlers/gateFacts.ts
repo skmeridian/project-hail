@@ -1,5 +1,5 @@
 import { TransientError } from "../../core/types.js";
-import type { BudgetStatus } from "../../core/types.js";
+import type { BudgetStatus, HandlerContext } from "../../core/types.js";
 import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
 import type {
   ChangedFile,
@@ -26,6 +26,7 @@ import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
+import { isFixVerified } from "./verifiedFix.js";
 
 /**
  * The gate of one repository, built by composition: ONE predicate list (the
@@ -103,12 +104,6 @@ export interface GateFactSources {
   body(pr: PullRequest): Promise<Omit<BodyTrust, "holds">>;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
-  /**
-   * Whether the host verified the fix claim that named commit `sha` (lower
-   * case): the fix handler's effect record. A failed read throws, and the job
-   * is retried. Absent: none is verified, so no "Fixed in" reply counts.
-   */
-  fixVerified?(scope: Scope, threadKey: string, sha: string): Promise<boolean>;
   /** True when a trusted instruction is newer than the review. Queued fix work is checked by the handler. */
   pendingInstruction?(threadKey: string, head: string): Promise<boolean>;
   /** The commits of the pull request at its head, for the optional rules. Absent: unreadable. */
@@ -177,33 +172,41 @@ function failed<T>(read: Readable<unknown>): Readable<T> {
 }
 
 /**
- * Which commits named by the bot's own "Fixed in <sha>" replies the host
- * verified. Undefined when no source is wired or the threads are unreadable.
+ * Which fixes named by the bot's own "Fixed in <sha>" replies the host
+ * verified, each with its thread. Undefined when the threads are unreadable.
  *
  * Invariant: a look-up that failed is a retry, never "not verified": that
  * would refute a true fix reply and stop the pull request.
  */
 async function readVerifiedFixes(
   deps: GateDeps,
+  ctx: Pick<HandlerContext, "job" | "signal">,
   scope: Scope,
-  threadKey: string,
+  pull: PullRequest,
   threads: Readable<readonly ReviewThread[]>,
-  botId: string | null,
-): Promise<readonly string[] | undefined> {
-  const { facts } = deps;
-  if (facts.fixVerified === undefined || !threads.ok || botId === null) return undefined;
-  const named = new Set<string>();
-  for (const reply of threads.value.flatMap((thread) => thread.replies)) {
-    const sha = reply.author?.id === botId ? namedFix(reply.body) : null;
-    if (sha !== null) named.add(sha);
-  }
-  const verified: string[] = [];
-  for (const sha of named) {
-    try {
-      if (await facts.fixVerified(scope, threadKey, sha)) verified.push(sha);
-    } catch (error) {
-      if (error instanceof RateLimited) throw error;
-      throw new TransientError("a verified fix could not be looked up", { cause: error });
+  known: GateInputs["replyAuthors"],
+): Promise<GateInputs["replyAuthors"]["verifiedFixes"]> {
+  if (!threads.ok || known.botId === null) return undefined;
+  const verified: { readonly thread: string; readonly sha: string }[] = [];
+  for (const thread of threads.value) {
+    const named = thread.replies.flatMap((reply) =>
+      reply.author?.id === known.botId ? [namedFix(reply.body)] : [],
+    );
+    for (const sha of new Set(named)) {
+      if (sha === null) continue;
+      const fix = { thread: thread.id, sha };
+      // Whether one commit contains another never changes: found once for this head is enough.
+      const before = known.verifiedFixes?.some(
+        (one) => one.thread === fix.thread && one.sha === sha,
+      );
+      try {
+        if (before === true || (await isFixVerified(deps, ctx, scope, pull, fix))) {
+          verified.push(fix);
+        }
+      } catch (error) {
+        if (error instanceof RateLimited || ctx.signal.aborted) throw error;
+        throw new TransientError("a verified fix could not be looked up", { cause: error });
+      }
     }
   }
   return verified;
@@ -238,10 +241,11 @@ export interface GateFacts {
  */
 export async function readGateFacts(
   deps: GateDeps,
+  ctx: Pick<HandlerContext, "job" | "signal">,
   scope: Scope,
-  threadKey: string,
   earlier?: GateFacts,
 ): Promise<GateFacts> {
+  const { threadKey } = ctx.job;
   const { host, pr: ref, repo } = scope;
   const takenAt = deps.clock.now();
   const [pr, decision] = await Promise.all([
@@ -366,7 +370,12 @@ export async function readGateFacts(
       if (fixing.length > 0) return true;
       return (await deps.facts.pendingInstruction?.(threadKey, head)) ?? false;
     }),
-    readVerifiedFixes(deps, scope, threadKey, threads, botId),
+    readVerifiedFixes(deps, ctx, scope, pull, threads, {
+      ...replyAuthors,
+      ...(kept?.inputs.replyAuthors.verifiedFixes === undefined
+        ? {}
+        : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
+    }),
   ]);
 
   return {

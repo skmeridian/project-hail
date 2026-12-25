@@ -852,17 +852,19 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
 
 describe("the bot's own reply answers a thread only in a canonical form", () => {
   const bot = { login: "hail-bot[bot]", id: BOT_ID };
-  const answered = (body: string, verifiedFixes?: readonly string[]): string =>
-    gate(
-      { threads: readable([thread(true, [{ author: bot, body, published: true }])]) },
+  const answered = (body: string, verified?: readonly string[], of = "T"): string => {
+    const answer = thread(true, [{ author: bot, body, published: true }]);
+    return gate(
+      { threads: readable([{ ...answer, id: "T" }]) },
       {
         replyAuthors: {
           botId: BOT_ID,
           trustedIds: [ALICE_ID],
-          ...(verifiedFixes ? { verifiedFixes } : {}),
+          ...(verified ? { verifiedFixes: verified.map((sha) => ({ thread: of, sha })) } : {}),
         },
       },
     );
+  };
   const unanswered = "refuse:threads-unanswered";
 
   it("does not accept free text, a decline without a Spec line or a deferral to nothing", () => {
@@ -876,6 +878,9 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
     assert.equal(answered(body), unanswered, "no claim was verified");
     assert.equal(answered(body, [OTHER]), unanswered, "another commit was verified");
     assert.equal(answered(body, [HEAD]), "merge");
+    assert.equal(answered(body, [HEAD], "other"), unanswered, "verified for another thread");
+    const long = "a".repeat(64);
+    assert.equal(answered(`Fixed in ${long}. Test: x`, [long]), "merge", "a SHA-256 commit id");
     assert.equal(answered(`Fixed in ${HEAD.slice(0, 9)}.`, [HEAD]), unanswered, "names no test");
     assert.equal(answered("Fixed in abc. Test: x", [HEAD]), unanswered, "names no commit");
   });

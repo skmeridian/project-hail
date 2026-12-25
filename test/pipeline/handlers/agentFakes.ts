@@ -248,6 +248,8 @@ export class FakeCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   released = 0;
   failWith: Error | null = null;
+  /** The commits in the history of every checked out head. */
+  history: readonly string[] = [];
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
     if (this.failWith !== null) return Promise.reject(this.failWith);
@@ -255,6 +257,7 @@ export class FakeCheckouts {
     return Promise.resolve({
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
+      contains: (sha) => Promise.resolve(this.history.includes(sha)),
       release: () => {
         this.released += 1;
         return Promise.resolve();
@@ -294,6 +297,7 @@ export class FakeFixCheckouts {
     return Promise.resolve({
       cwd: "checkout",
       scratchDir: "scratch",
+      contains: () => Promise.resolve(false),
       release: () => {
         this.released += 1;
         return Promise.resolve();

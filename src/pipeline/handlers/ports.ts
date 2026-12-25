@@ -118,6 +118,8 @@ export interface Checkout {
   readonly cwd: string;
   /** A registered per-job directory the agent may write to. */
   readonly scratchDir: string;
+  /** Whether a commit is in the history of the head the checkout was made at. The id is untrusted. */
+  contains(sha: string): Promise<boolean>;
   /** Idempotent; never throws. */
   release(): Promise<void>;
 }
