@@ -69,6 +69,7 @@ For every pull request Hail decides on in shadow mode there is one row per head 
 - A later decision at the same head replaces the earlier one. The row keeps the time of the first (`first_at`) and how many there were (`decisions`).
 - The row names the review and the external verdict it used, each with its commit, and holds the notice a live run would have posted, marked `"posted": false`.
 - It holds codes, commits, reviewer names and Hail's own text, never text of the pull request. Rows are kept as long as effects (`retention.effects`).
+- A pull request that stops before the gate has its row too: a loop limit, a budget, a reviewer who did not answer, a finding only a person can settle. It is `would-not-merge` with the notice. Where Hail itself did not get to a judgement (a job that failed for good, a review without a usable result, no agent to run, a stored commit that is gone) it is `undecided`.
 - A step that only hands the pull request on, to a review or to the fixer, is no decision and writes no row. Neither does a pull request without consent.
 
 ```sql

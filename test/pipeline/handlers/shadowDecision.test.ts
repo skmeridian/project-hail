@@ -1,10 +1,14 @@
 // The one list of what shadow mode would have done: written by the gate and by the merge.
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import type { StoredShadowDecision } from "../../../src/core/shadowDecisions.js";
 import type { PullRequest } from "../../../src/forge/types.js";
-import { judge } from "../../../src/pipeline/handlers/shadowDecision.js";
+import { noticeJob } from "../../../src/pipeline/handlers/common.js";
+import { judge, STOP_OUTCOME } from "../../../src/pipeline/handlers/shadowDecision.js";
+import { INFORMATIONAL_NOTICES } from "../../../src/pipeline/notices.js";
+import type { NoticeKind } from "../../../src/pipeline/types.js";
 import type { StageHarness } from "./stageHarness.js";
 import { createStageHarness } from "./stageHarness.js";
 
@@ -170,6 +174,78 @@ describe("the record of a shadow decision", () => {
     assert.equal(await s.run(), "merged");
     assert.equal(s.h.shadowDecisions.rows.size, 0);
     assert.deepEqual(s.logged(), []);
+  });
+});
+
+describe("a stop before the gate", () => {
+  const stop = (s: Scene, kind: NoticeKind, reason: string, more: Record<string, string> = {}) => {
+    const { headSha: head, ref } = s.pr;
+    const job = noticeJob(s.h.threadKey(ref), { kind, reason, head, detail: "It stopped." });
+    return s.h.run({ ...job, payload: { ...job.payload, ...more } });
+  };
+
+  it("every kind of stop leaves a row with its notice; a notice that only informs leaves none", async () => {
+    for (const kind of Object.keys(STOP_OUTCOME) as NoticeKind[]) {
+      const s = scene();
+      await stop(s, kind, "some-reason");
+      const row = await s.row();
+      const informs = INFORMATIONAL_NOTICES.includes(kind);
+      assert.equal(row === null, informs, kind);
+      if (row === null) continue;
+      assert.equal(row.outcome, STOP_OUTCOME[kind]);
+      assert.deepEqual([row.notice?.kind, row.notice?.reason], [kind, "some-reason"]);
+      assert.equal(row.because.length, 1);
+      assert.deepEqual(s.h.host.writes(), []);
+    }
+  });
+
+  it("no notice is posted anywhere but in the handler that records it", () => {
+    const dir = new URL("../../../src/pipeline/handlers/", import.meta.url);
+    const callers = readdirSync(dir).filter((file) =>
+      /(?<!function )\bpostNotice\(/u.test(readFileSync(new URL(file, dir), "utf8")),
+    );
+    assert.deepEqual(callers, ["notice.ts"]);
+  });
+
+  it("keeps the row of the gate, which knows every reason", async () => {
+    const s = scene((h) => {
+      h.world.secrets = "blocked";
+      h.world.vulnerabilities = "blocked";
+    });
+    await s.run();
+    const row = await s.row();
+    assert.equal(row?.because.length, 2);
+    await stop(s, "gate-blocked", row.notice?.reason ?? "");
+    assert.deepEqual(await s.row(), row);
+  });
+
+  it("a job that failed for good: undecided, with the fact that was missing and no error text", async () => {
+    const s = scene();
+    s.h.host.fail("prs.mergeability", "transient", { times: 1 });
+    await s.run();
+    const because = (await s.row())?.because;
+    await stop(s, "job-failed", "exhausted", { failedKind: "run.merge", detail: "text of a pr" });
+    const row = await s.row();
+    assert.equal(row?.outcome, "undecided");
+    assert.deepEqual(row.because, because);
+    assert.equal(row.notice?.why, "The job run.merge failed: exhausted.");
+  });
+
+  it("what only shadow mode cannot do is no judgement about the pull request", async () => {
+    const s = scene();
+    await stop(s, "fix-failed", "shadow-commit-gone");
+    assert.equal((await s.row())?.outcome, "undecided");
+  });
+
+  it("a repeated notice writes the row that the first one did not get to write", async () => {
+    const s = scene();
+    s.h.shadowDecisions.broken = true;
+    await stop(s, "limit-reached", "limit-rounds");
+    assert.equal(await s.row(), null);
+    s.h.shadowDecisions.broken = false;
+    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test");
+    await stop(s, "limit-reached", "limit-rounds");
+    assert.equal((await s.row())?.notice?.reason, "limit-rounds");
   });
 });
 

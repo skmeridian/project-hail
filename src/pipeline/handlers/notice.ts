@@ -11,8 +11,10 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, recordShadow } from "./effect.js";
 import { readConsentOrRetry } from "./post.js";
+import { gateDepsOf } from "./gateFacts.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
+import { recordStop } from "./shadowDecision.js";
 
 /** What stopped, per notice kind. Host text; the reason and the detail say why. */
 const WHAT: Readonly<Record<NoticeKind, string>> = {
@@ -118,6 +120,8 @@ function invalid(ctx: HandlerContext): Outcome {
  * - A stop that was posted is recorded as the thread's terminal notice at
  *   that head, which is what tells the router a human has the next move. An
  *   expired wait at such a head posts nothing more.
+ * - In shadow mode every stop is recorded as what a live run would have done
+ *   (`recordStop`), also by a repeated job whose first run did not get to it.
  * - While writes are off nothing can be posted: the stop is logged once per
  *   head and recorded as in shadow mode, so it does not count once they are on.
  */
@@ -164,6 +168,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
   if (!informational) {
+    await recordStop({ deps: gateDepsOf(deps), ctx, scope, threadKey, head }, notice);
     // The same transition in shadow and live: a stop was announced at this head, so a human
     // has the next move. In shadow the row is flagged and nothing was posted.
     await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
