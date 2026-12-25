@@ -1,5 +1,6 @@
 import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
-import { routeRepo } from "../../config/resolve.js";
+import { workerStartProblems } from "../../config/checks/workerStart.js";
+import { issueLines } from "../../config/errors.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
@@ -152,21 +153,11 @@ export async function composeWorker(
   const { clock } = runtime;
   const now = (): Date => clock.now();
   const instanceId = config.routing.instance_id;
-  if (instanceId === undefined) {
-    throw new ComposeError(
-      "routing.instance_id is required to run a worker: a name that stays the same across " +
-        "restarts and differs from every other instance sharing the database",
-    );
+  const problems = workerStartProblems(config, options.capabilities.has("agent"));
+  if (problems.length > 0 || instanceId === undefined) {
+    throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }
   const served = requireServed(config);
-  const live = served.filter((slug) => routeRepo(config, slug) === "live");
-  if (live.length > 0) {
-    throw new ComposeError(
-      `this build runs shadow mode only, and ${String(live.length)} served repositories are ` +
-        "live: the worker does not yet compose everything a live run needs (see " +
-        "docs/deployment.md). Set mode: shadow on every served repository",
-    );
-  }
   await assertRootIsolation(config, options);
   warnUncheckedFixes(config, options);
 

@@ -1,0 +1,1 @@
+Changed: The notice about a signed-out agent names the command that signs its tool in again: `claude auth login` or `claude setup-token`, `codex login`, and `grok login` in the example adapter. An adapter file can name its own with `sign_in`. An agent with an API key is told to get a valid key instead.

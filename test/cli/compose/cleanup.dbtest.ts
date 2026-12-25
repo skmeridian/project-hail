@@ -22,6 +22,7 @@ const DIRS = [
   "host/jobs",
   "host/runs",
   "host/threads",
+  "host/transcripts",
   "work/deps",
   "work/jobs",
   "work/threads",
