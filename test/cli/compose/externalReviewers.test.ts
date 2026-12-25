@@ -69,12 +69,12 @@ describe("composeExternalReviewers", () => {
     const { config } = setup({ second: SERVICE }, { review: { internal: "off" } });
     // The composed chain, predicates and gate settings; the facts beside the review are the harness's.
     const h = createStageHarness({ stages: { internal: "off", external: "required" } }, (base) => {
-      const { forges, clock } = base.deps;
+      const { forges, clock, log } = base.deps;
       const elsewhere = {
         scans: { scans: unused, runScans: unused },
         runtimeConfig: { get: unused },
       };
-      const input = { config, forges, clock, db: NO_DB, ...elsewhere };
+      const input = { config, forges, clock, log, db: NO_DB, ...elsewhere };
       const { externalReview, gateFor } = composeGateStep(input);
       return { externalReview, gateFor };
     });

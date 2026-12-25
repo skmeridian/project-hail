@@ -16,6 +16,7 @@ import type { CheckRun, ForgeRegistry } from "../../../src/forge/types.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 
 const SLUG = "octo-org/widgets";
@@ -41,8 +42,15 @@ function step(config: HailConfig) {
   const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
   const scans = { scans: both, runScans: both };
   const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
-  const db = {} as Db;
-  return composeGateStep({ config, forges, db, clock: new FakeClock(), scans, runtimeConfig });
+  return composeGateStep({
+    config,
+    forges,
+    db: {} as Db,
+    clock: new FakeClock(),
+    log: new MemoryLogger(),
+    scans,
+    runtimeConfig,
+  });
 }
 
 describe("uncomposedConditions", () => {

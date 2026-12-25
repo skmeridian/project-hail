@@ -262,7 +262,10 @@ defaults:
     mode: all
 
   checks:
-    required: [build, "test-*"]
+    # Each check names the app that must report it. A name alone is never satisfied.
+    required:
+      - { name: build, source: "app:4242" }
+      - { name: "test-*", source: "app:4242" }
     ignore: ["optional-*"]
     wait_timeout: 45m
     rerun:

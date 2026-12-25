@@ -83,6 +83,8 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: base } },
           [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
           [`/repos/${SLUG}/commits/${head}/statuses`]: [],
+          [`/repos/${SLUG}/branches/main`]: { protected: false },
+          [`/repos/${SLUG}/rules/branches/main`]: [],
           [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
         })[requested],
       graphql: (query) => ({
@@ -234,6 +236,17 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.match(agent.text, /worker cannot start: .*helper.*could not be read/u);
       const short = await hail("worker", "--mode", "once");
       assert.equal(short.code, 0, "a worker without agent jobs reads no adapter file");
+      assert.match(short.text, /WARNING: this worker takes no agent jobs\..*--capabilities agent/u);
+      assert.doesNotMatch(short.text, /names the check/u);
+      const unbound = good.replace('{"name":"build","source":"app:4242"}', '"build"');
+      assert.notEqual(unbound, good);
+      await writeFile(configFile, unbound);
+      const warned = await hail("worker", "--mode", "once");
+      assert.equal(warned.code, 0, "a warning, not a refusal");
+      assert.match(
+        warned.text,
+        /WARNING: .*octo-org\/widgets.* names the check "build" without the app/u,
+      );
     } finally {
       await writeFile(configFile, good);
     }
@@ -255,6 +268,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     const runs = await agentRuns();
     assert.equal(runs.length, 1);
     assert.equal(runs[0]?.["file"], SOURCE, "the agent saw the real head");
+    assert.doesNotMatch(text, /takes no agent jobs/u);
     assert.ok(!JSON.stringify(runs[0]).includes(CREDENTIAL));
     const verdicts = await scratch.db.query("SELECT head_sha, verdict, shadow FROM verdict");
     assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);

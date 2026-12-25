@@ -739,7 +739,7 @@ rules:
 | ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
 | `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
-| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                                                                    |
+| `use_branch_protection` | `true`        | Also wait for the checks the forge requires for the base branch, reported or not. See [Checks](checks.md).                                   |
 | `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
 | `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
 | `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
