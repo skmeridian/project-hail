@@ -1,0 +1,161 @@
+import type { HailConfig } from "../../config/types.js";
+import { ConfigError } from "../../config/errors.js";
+import type { Db } from "../../core/db.js";
+import { createGitHubWebhookSource } from "../../forge/github/index.js";
+import type { WebhookSource } from "../../forge/types.js";
+import { SecretError } from "../../secrets/index.js";
+import { createWebhookHandler } from "../../webhook/handler.js";
+import { createHealthMonitor } from "../../webhook/health.js";
+import { createWebhookServer } from "../../webhook/server.js";
+import type { ListenOptions } from "../../webhook/server.js";
+import { composeLogging, requireServed } from "./base.js";
+import { forgesInUse } from "./forges.js";
+import { ComposeError } from "./runtime.js";
+import type { HostRuntime } from "./runtime.js";
+import { ingestQueueOf, processedEventsOn } from "./scheduled.js";
+import type { ComposedSecrets } from "./secrets.js";
+
+/** The largest delivery that is read. The events Hail subscribes to are far smaller. */
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const MAX_CONNECTIONS = 128;
+/** How long requests in flight may take to finish after a stop request. */
+const DRAIN_MS = 10_000;
+const PROBE = { intervalMs: 10_000, timeoutMs: 5_000 };
+
+/** Reads one webhook secret, and names the setting when that fails. */
+async function readSetting(
+  secrets: Pick<ComposedSecrets, "read">,
+  setting: string,
+  value: string,
+): Promise<string> {
+  try {
+    return await secrets.read(value);
+  } catch (error) {
+    // Both name a variable, a file or a declared secret, and never a value.
+    const known = error instanceof SecretError || error instanceof ConfigError;
+    throw new ComposeError(`${setting} cannot be read${known ? `: ${error.message}` : ""}`);
+  }
+}
+
+/**
+ * The webhook source of every forge that a served repository lives on and
+ * that has webhooks enabled.
+ *
+ * Invariants:
+ * - Only the webhook secrets are read. No credential for a code host is
+ *   needed or touched, so the process that faces the network holds none.
+ * - A forge without a readable secret is an error, never a source that lets
+ *   everything through.
+ *
+ * @throws {ComposeError} naming the setting.
+ */
+export async function composeWebhookSources(
+  config: HailConfig,
+  secrets: Pick<ComposedSecrets, "read">,
+): Promise<ReadonlyMap<string, WebhookSource>> {
+  const sources = new Map<string, WebhookSource>();
+  for (const forgeId of forgesInUse(config)) {
+    const forge = config.forges[forgeId];
+    if (forge?.webhook.enabled !== true) continue;
+    if (forge.kind !== "github") {
+      throw new ComposeError(
+        `forges.${forgeId}: kind ${forge.kind} is not wired into the command line yet; only github is`,
+      );
+    }
+    const at = `forges.${forgeId}.webhook`;
+    const { secret, previous_secret: previous } = forge.webhook;
+    if (secret === undefined) throw new ComposeError(`${at}.secret is required`);
+    const accepted = [await readSetting(secrets, `${at}.secret`, secret)];
+    if (previous !== undefined) {
+      accepted.push(await readSetting(secrets, `${at}.previous_secret`, previous));
+    }
+    sources.set(
+      forgeId,
+      createGitHubWebhookSource({
+        forgeId,
+        defaultForgeId: config.default_forge,
+        secrets: accepted,
+        selfLogins: forge.bot_login === undefined ? [] : [forge.bot_login],
+        selfAccountIds: [forge.bot_id],
+      }),
+    );
+  }
+  if (sources.size === 0) {
+    throw new ComposeError(
+      "no served repository is on a forge with webhooks enabled (forges.*.webhook.enabled)",
+    );
+  }
+  return sources;
+}
+
+/** Listens until a stop request, then lets the requests in flight finish. */
+async function serveUntilStopped(
+  {
+    sources,
+    db,
+    log,
+  }: Pick<ReturnType<typeof composeLogging>, "log"> & {
+    readonly sources: ReadonlyMap<string, WebhookSource>;
+    readonly db: Db;
+  },
+  config: HailConfig,
+  { clock, onStop }: Pick<HostRuntime, "clock" | "onStop">,
+  listen: ListenOptions,
+): Promise<void> {
+  const server = createWebhookServer({
+    ...{ clock, log, maxBodyBytes: MAX_BODY_BYTES, maxConnections: MAX_CONNECTIONS },
+    handle: createWebhookHandler({
+      ...{ clock, log, maxBodyBytes: MAX_BODY_BYTES },
+      sourceFor: (forgeId) => sources.get(forgeId),
+      store: ingestQueueOf(config, db),
+      processedEvents: processedEventsOn(db),
+    }),
+    health: createHealthMonitor({
+      ...{ ...PROBE, clock, log },
+      probe: async () => {
+        await db.query("SELECT 1");
+      },
+    }),
+  });
+  let removeStop = (): void => undefined;
+  const stopped = new Promise<void>((resolve) => {
+    removeStop = onStop(resolve);
+  });
+  try {
+    await server.listen(listen).catch((error: unknown) => {
+      const code = error instanceof Error && "code" in error ? String(error.code) : "unknown";
+      throw new ComposeError(`cannot listen on the address given by --host and --port (${code})`);
+    });
+    await stopped;
+    await server.close(DRAIN_MS);
+  } finally {
+    removeStop();
+  }
+}
+
+/**
+ * `hail serve`: receives webhooks, checks their signature over the raw
+ * bytes and queues jobs, until it is asked to stop.
+ *
+ * Invariant: it holds the webhook secrets and the database and nothing
+ * else: no credential for a code host, no agent, no ownership lease and no
+ * file. Any number of copies may run at once.
+ *
+ * @throws {ComposeError} when it cannot start; the message names settings, never a value.
+ */
+export async function runServe(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: ListenOptions & { readonly schema?: string },
+): Promise<void> {
+  requireServed(config);
+  const logging = composeLogging(config, runtime, options);
+  const { log, secrets } = logging;
+  const sources = await composeWebhookSources(config, secrets);
+  const db = await logging.openDb();
+  try {
+    await serveUntilStopped({ sources, db, log }, config, runtime, options);
+  } finally {
+    await db.close().catch(() => undefined);
+  }
+}

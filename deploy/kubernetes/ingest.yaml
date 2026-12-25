@@ -1,4 +1,4 @@
-# STATUS: target shape; `hail serve` is not implemented yet. See README.md.
+# STATUS: `hail serve` exists; this manifest was never applied to a cluster. See README.md.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -28,7 +28,7 @@ spec:
       containers:
         - name: ingest
           image: registry.example.org/hail:0.0.0
-          args: ["serve"]
+          args: ["serve", "--host", "0.0.0.0"]
           ports:
             - name: http
               containerPort: 8080

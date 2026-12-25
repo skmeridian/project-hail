@@ -26,7 +26,12 @@ function say(h: StageHarness, pr: PullRequest, body: string): Promise<RunReport>
 }
 
 /** A pull request that Hail put into the merge queue a minute ago. */
-async function inQueue(epoch?: () => number, consent?: ConsentPolicy): Promise<Scene> {
+async function inQueue(
+  epoch?: () => number,
+  consent?: ConsentPolicy,
+  first = "merge-enqueued",
+  arrange?: (h: StageHarness, pr: PullRequest) => void,
+): Promise<Scene> {
   const settings = consent === undefined ? {} : { settings: { consent } };
   const off = { internal: "off", external: "off" } as const;
   const h = createStageHarness({ stages: off, ...settings }, (own) => ({
@@ -50,7 +55,8 @@ async function inQueue(epoch?: () => number, consent?: ConsentPolicy): Promise<S
     queued: async () => (await h.host.need("mergeQueue").entry(pr.ref)) !== null,
     sent: (op) => h.host.writes().filter((call) => call.op === op).length,
   };
-  assert.equal((await s.look()).job.outcome?.reason, "merge-enqueued");
+  arrange?.(h, pr);
+  assert.equal((await s.look()).job.outcome?.reason, first);
   h.clock.advance(60_000);
   return s;
 }
@@ -63,6 +69,22 @@ async function looksNow(s: Scene): Promise<void> {
   assert.ok((job?.availableAt.getTime() ?? Infinity) <= s.h.clock.now().getTime());
 }
 
+/** Hail queued the pull request, the answer got lost, and the read after it failed too. */
+function unanswered(): Promise<Scene> {
+  return inQueue(undefined, undefined, "merge-unconfirmed", (h, pr) => {
+    const mark = h.effects.markAttempted.bind(h.effects);
+    h.effects.markAttempted = async (...args) => {
+      h.effects.markAttempted = mark;
+      const marked = await mark(...args);
+      // The request arrives, and Hail sees only failures.
+      await h.host.need("mergeQueue").enqueue(pr.ref, pr.headSha);
+      h.host.fail("mergeQueue.enqueue", "transient", { times: 1 });
+      h.host.fail("prs.get", "transient", { times: 1 });
+      return marked;
+    };
+  });
+}
+
 const unlabel = (s: Scene): unknown => s.h.host.editPr(s.pr.ref, { labels: [] });
 const STOPS: Readonly<Record<string, (s: Scene) => unknown>> = {
   "no-consent": unlabel,
@@ -70,7 +92,7 @@ const STOPS: Readonly<Record<string, (s: Scene) => unknown>> = {
   "kill-switch": (s) => (s.h.world.killSwitch = true),
 };
 const kinds = (jobs: readonly Job[]): string[] => jobs.map((job) => job.kind);
-const row = (s: Scene): Promise<{ detail: JsonObject | null } | null> =>
+const row = (s: Scene): Promise<{ state: string; detail: JsonObject | null } | null> =>
   s.h.effects.get(s.key, MERGE_EFFECT, s.pr.headSha);
 
 describe("Hail's entry in the merge queue after a stop", () => {
@@ -91,6 +113,24 @@ describe("Hail's entry in the merge queue after a stop", () => {
       );
       assert.equal(await row(s), null, "the head may be queued again later");
       assert.deepEqual(kinds(queued), reason === "no-consent" ? [] : ["run.merge"]);
+    });
+
+    it(`${reason}: an entry whose request was never answered is taken out too`, async () => {
+      const s = await unanswered();
+      assert.equal((await row(s))?.state, "attempted");
+      await stop(s);
+      assert.equal((await s.look()).job.outcome?.reason, reason);
+      assert.equal(s.sent("mergeQueue.dequeue"), 1);
+      assert.equal(await s.queued(), false);
+    });
+
+    it(`${reason}: a person's entry after an unanswered request stays`, async () => {
+      const s = await unanswered();
+      s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: { login: "bob", id: "u-bob" } });
+      await stop(s);
+      await s.look();
+      assert.equal(s.sent("mergeQueue.dequeue"), 0);
+      assert.equal(await s.queued(), true);
     });
 
     it(`${reason}: somebody else's entry and one of unknown origin stay`, async () => {
@@ -278,6 +318,13 @@ describe("Hail's entry in the merge queue after a stop", () => {
       await s.h.run(s.h.jobFor("pr.unlabeled", s.pr.ref));
       await looksNow(s);
     }
+  });
+
+  it("a removed label looks at once at an entry whose request was never answered", async () => {
+    const s = await unanswered();
+    unlabel(s);
+    await s.h.run(s.h.jobFor("pr.unlabeled", s.pr.ref));
+    await looksNow(s);
   });
 
   it("an `off` command looks at once", async () => {
