@@ -23,8 +23,13 @@ const lax: FixClaimPolicy = { requireTest: false, requireFailFirst: false };
 const good: FixClaimObservation = {
   shaOnBranch: true,
   testExists: true,
-  run: { kind: "passed", testsRun: 3 },
+  run: { kind: "passed", testsRun: 3, failedBefore: true },
 };
+
+/** A passing run of a test that failed, passed, or could not be told about before the fix. */
+const before = (failedBefore: boolean | null): Partial<FixClaimObservation> => ({
+  run: { kind: "passed", testsRun: 3, failedBefore },
+});
 
 function outcome(
   observed: Partial<FixClaimObservation>,
@@ -56,8 +61,7 @@ describe("judgeFixClaim", () => {
   });
 
   it("reports the contract's FixClaimCheck, with what was run", () => {
-    assert.deepEqual(checkOf({}), { kind: "verified", finding: "F1", sha, testsRun: 3 });
-    assert.deepEqual(checkOf({ failedBefore: true }), {
+    assert.deepEqual(checkOf({}), {
       kind: "verified",
       finding: "F1",
       sha,
@@ -78,7 +82,7 @@ describe("judgeFixClaim", () => {
     const strict = { requireTest: true, requireFailFirst: true };
     const unnamed = checkOf({}, strict, noTest);
     assert.ok(unnamed.kind === "refuted" && /names no test/u.test(unnamed.detail));
-    const passesAnyway = checkOf({ failedBefore: false }, strict);
+    const passesAnyway = checkOf(before(false), strict);
     assert.ok(
       passesAnyway.kind === "refuted" && /passes without the fix/u.test(passesAnyway.detail),
     );
@@ -98,13 +102,13 @@ describe("judgeFixClaim", () => {
     ],
     [
       "a clean exit that ran no test",
-      { run: { kind: "passed", testsRun: 0 } },
+      { run: { kind: "passed", testsRun: 0, failedBefore: true } },
       "refuted:no-tests-ran",
     ],
     ["a failing run", { run: { kind: "failed", testsRun: 3 } }, "refuted:test-failed"],
     [
       "a nonsense test count",
-      { run: { kind: "passed", testsRun: Number.NaN } },
+      { run: { kind: "passed", testsRun: Number.NaN, failedBefore: true } },
       "refuted:no-tests-ran",
     ],
   ];
@@ -120,12 +124,16 @@ describe("judgeFixClaim", () => {
     assert.equal(outcome({}, strict), "verified");
   });
 
+  it("does not take a test that passed before the fix as proof of it", () => {
+    assert.equal(outcome(before(false)), "unproven");
+    assert.equal(outcome(before(null)), "unproven", "unsure is not proven");
+  });
+
   it("requires fail-first evidence when policy says so", () => {
     const strict = { requireTest: true, requireFailFirst: true };
-    assert.equal(outcome({ failedBefore: true }, strict), "verified");
-    assert.equal(outcome({ failedBefore: false }, strict), "refuted:test-missing");
-    assert.equal(outcome({ failedBefore: null }, strict), "infra-error");
-    assert.equal(outcome({}, strict), "infra-error");
+    assert.equal(outcome(before(true), strict), "verified");
+    assert.equal(outcome(before(false), strict), "refuted:test-missing");
+    assert.equal(outcome(before(null), strict), "infra-error");
   });
 });
 
