@@ -1,5 +1,5 @@
 {
-  "asOf": "2026-12-24",
+  "asOf": "2026-12-25",
   "levels": [
     {
       "id": "live",
@@ -888,8 +888,11 @@
           "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/review.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. No composition code builds its ports (runners, checkouts, budgets), no command runs it, and no model has ever produced a review for it.",
+          "evidence": [
+            "test/pipeline/handlers/review.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. No command calls it, and no model has ever produced a review for it.",
           "covers": ["job:run.internal-review"]
         },
         {
@@ -921,9 +924,10 @@
           "date": "2026-12-24",
           "evidence": [
             "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts"
+            "test/pipeline/handlers/registry.test.ts",
+            "test/pipeline/handlers/gate.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "The default registry still holds the placeholder. The gate half is written and unit-tested against in-memory fakes, the optional rules catalogue included, but no composition registers it. The merge half is not written: a pass is recorded and logged, and no merge job is queued.",
           "covers": ["job:run.merge"]
         },
         {
@@ -1488,6 +1492,15 @@
           ],
           "limits": "Works against Postgres 17 in tests: applies pending migrations under one lock, records a checksum per file, refuses an edited migration and a database that is ahead of the build. Never run against a production database.",
           "covers": ["command:migrate"]
+        },
+        {
+          "item": "`hail breaker list` and `hail breaker clear`",
+          "level": "integration",
+          "wired": "yes",
+          "date": "2026-12-25",
+          "evidence": ["test/cli/breaker.dbtest.ts", "test/cli/breaker.test.ts"],
+          "limits": "Works against Postgres 17 in tests: lists open pauses, ends one with an audit row naming who did it, and queues the waiting pull requests again. No worker command exists yet that would open a pause or run those jobs.",
+          "covers": ["command:breaker list", "command:breaker clear"]
         },
         {
           "item": "`hail status`",

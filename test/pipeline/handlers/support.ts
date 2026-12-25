@@ -21,6 +21,8 @@ export interface WorldOptions extends AgentFakeOptions {
   /** The pull request's author; alice (trusted) unless stated. */
   readonly author?: Actor;
   readonly headIsFork?: boolean;
+  /** The head branch and commit, for tests over a real repository. */
+  readonly head?: { readonly branch: string; readonly sha: string; readonly cloneUrl: string };
   readonly title?: string;
   readonly body?: string;
   readonly files?: readonly { readonly path: string; readonly patch: string }[];
@@ -32,6 +34,7 @@ export function world(options: WorldOptions = {}) {
   const harness = createHarness({
     stages: { internal: "required", external: "required", ...options.stages },
     agent: options,
+    ...(options.head === undefined ? {} : { host: { cloneUrl: options.head.cloneUrl } }),
     ...(options.markerNamespace === undefined
       ? {}
       : { settings: { markerNamespace: options.markerNamespace } }),
@@ -49,6 +52,9 @@ export function world(options: WorldOptions = {}) {
     title: options.title ?? "Add a widget",
     body: options.body ?? "Adds the widget.",
     headIsFork: options.headIsFork ?? false,
+    ...(options.head === undefined
+      ? {}
+      : { headBranch: options.head.branch, headSha: options.head.sha }),
     files: files.map((file) => ({ ...file, status: "modified" as const })),
   });
   const pr: PrRef = pull.ref;

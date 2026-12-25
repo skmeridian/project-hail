@@ -91,7 +91,7 @@ Agents perform no effects. An agent returns a structured result, and the host de
 
 ### Notice
 
-The message Hail posts when it stops and needs a person. A notice says what stopped, why, and what someone can do next. Exactly one notice is posted for a given reason at a given head: not zero, so nobody is left guessing, and not several, so nobody learns to ignore them.
+The message Hail posts when it stops and needs a person. A notice says what stopped, why, and what someone can do next. Exactly one notice is posted for a given reason at a given head (when jobs fail, one for each step that failed): not zero, so nobody is left guessing, and not several, so nobody learns to ignore them.
 
 ### Runner
 

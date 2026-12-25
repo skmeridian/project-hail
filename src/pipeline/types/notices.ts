@@ -21,8 +21,8 @@ export type NoticeKind =
 
 /**
  * One message to the humans on a pull request. A stop posts exactly one: the
- * effect store keys it by `(kind, reason, head)`, so a repeated job cannot
- * post it again and a new head can.
+ * effect store keys it by `(kind, reason, head)`, for a failed job also by the
+ * step that failed, so a repeated job cannot post it again and a new head can.
  */
 export interface Notice {
   readonly kind: NoticeKind;
@@ -31,6 +31,11 @@ export interface Notice {
   readonly head: string;
   /** Stable lowercase code; part of the idempotency key. */
   readonly reason: string;
+  /**
+   * The step that stopped, as a job kind; part of the idempotency key. Set only
+   * where several steps can stop for one reason at one head (`STEP_NOTICES`).
+   */
+  readonly step?: string;
   /** What stopped. */
   readonly what: string;
   /** Why it stopped. */

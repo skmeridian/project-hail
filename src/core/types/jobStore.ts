@@ -199,13 +199,19 @@ export interface JobStore {
    * lost: either both are stored or neither. When the lease is lost nothing
    * is enqueued. Enqueueing the next step in a separate call after `finish`
    * is deprecated. @returns false when the lease is lost.
+   *
+   * With follow-ups, a store behind an ownership fence throws
+   * `OwnershipLostError` when this instance lost the repository: nothing is
+   * written, the job is still claimed, and the caller hands it back
+   * ({@link requeueWithoutAttempt}) for the new owner to decide again.
    */
   finish(lease: Lease, outcome: Outcome, followUps?: readonly NewJob[]): Promise<boolean>;
 
   /**
    * Ends the attempt as failed, retrying or not per `options`. A terminal
    * failure enqueues `options.followUps` in the same transaction; a retry and
-   * a lost lease enqueue nothing. @returns false when the lease is lost.
+   * a lost lease enqueue nothing. Follow-ups need the repository, as in
+   * {@link finish}. @returns false when the lease is lost.
    */
   fail(lease: Lease, options: FailOptions): Promise<boolean>;
 
