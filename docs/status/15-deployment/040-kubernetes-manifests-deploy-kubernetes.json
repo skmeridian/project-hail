@@ -2,8 +2,8 @@
   "item": "Kubernetes manifests (`deploy/kubernetes`)",
   "level": "not-built",
   "wired": "no",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": ["deploy/kubernetes/README.md", "docs/deployment.md"],
-  "limits": "Their containers run commands that do not exist. Never applied to a cluster and not validated against a Kubernetes schema.",
+  "limits": "Their containers run `hail worker` with flags it does not have. Never applied to a cluster and not validated against a Kubernetes schema.",
   "covers": ["deploy:kubernetes"]
 }

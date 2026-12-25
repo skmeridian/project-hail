@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Nothing is usable yet.**
-> The repository holds the contracts and a growing set of tested building blocks, but little of it is wired together: the only job handlers implemented are the ones that post notices and run the internal review, and the only commands are `hail --version`, `hail --help`, `hail config check`, `hail migrate`, `hail breaker`, `hail poll --once`, `hail tick` and a shadow-mode-only `hail worker` (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). No full loop has ever run, no write has been sent to a real code host, and no agent has been run. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
+> The repository holds the contracts and a growing set of tested building blocks, and `hail worker` runs them in shadow mode only: it logs what it would write to the code host and sends nothing (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). `hail --help` lists the commands. No full loop has ever run, no write has been sent to a real code host, and no agent has been run. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
 
 ## Contents
 
@@ -96,15 +96,15 @@ These are the invariants the implementation is held to. They are restated as har
 
 ## Where it runs
 
-Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); of the commands they run, `hail worker` works in shadow mode only, `hail tick` cleans the database but no disk, and `hail serve` is not built yet.
+Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); of the commands they run, `hail worker` works in shadow mode only, `hail tick` cleans the database but no disk, and `hail serve` has received no real delivery.
 
-| Part           | Design                                                                                                                                                        |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Webhook ingest | Stateless: verify, normalise, enqueue. Runs as a small HTTP server or wrapped as a serverless function (for example AWS Lambda or Azure Functions).           |
-| Workers        | Claim leased jobs from the queue and supervise agents. Three modes: loop (long-running), run-once (one job, then exit) and drain (until the queue is empty).  |
-| Scheduler      | No in-process timers to lose. Periodic work is to be an idempotent `hail tick` job that any scheduler can trigger (not built yet; `hail poll --once` exists). |
-| Janitor        | `hail gc` releases leaked resources and enforces disk and retention budgets, one pass per call. `--dry-run` shows what would go.                              |
-| State          | All state lives in Postgres. Local disk is only cache and scratch space, and can be lost at any time without losing work.                                     |
+| Part           | Design                                                                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Webhook ingest | Stateless: verify, normalise, enqueue. Runs as a small HTTP server or wrapped as a serverless function (for example AWS Lambda or Azure Functions).          |
+| Workers        | Claim leased jobs from the queue and supervise agents. Three modes: loop (long-running), run-once (one job, then exit) and drain (until the queue is empty). |
+| Scheduler      | No in-process timers to lose. Periodic work is an idempotent `hail tick` job that any scheduler can trigger.                                                 |
+| Janitor        | `hail gc` releases leaked resources and enforces disk and retention budgets, one pass per call. `--dry-run` shows what would go.                             |
+| State          | All state lives in Postgres. Local disk is only cache and scratch space, and can be lost at any time without losing work.                                    |
 
 Linux, macOS and native Windows are all intended hosts for the worker; the unit tests run on Windows in CI from the first commit.
 
@@ -114,7 +114,7 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 
 The short version, as of 2026-12-24:
 
-- **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, and on a worker that takes agent jobs a labelled pull request is measured, reviewed and brought to the merge gate. The gate passes nothing yet, the fixer is not composed, and nothing is posted. The other commands that do anything are `hail config check`, `hail migrate`, `hail poll --once`, which queues jobs by polling, and `hail tick`, which does the same and applies the database retention.
+- **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, and on a worker that takes agent jobs a labelled pull request is measured, reviewed, fixed and brought to the merge gate. Nothing is posted, pushed or merged: the log says what would have been. The other commands that do anything are `hail config check`, `hail migrate`, `hail poll --once`, which queues jobs by polling, `hail serve`, which queues them from webhooks, and `hail tick`, which polls and applies the database retention.
 - **No full loop has ever run end to end,** and nothing has been run against an agent CLI, model API or cloud service. No write has ever been sent to a real code host.
 - **What has the strongest evidence:** the Postgres job queue and stores (tested against a real Postgres in CI) and the process, workspace and supervisor code (tested with real child processes and real `git` on Linux and Windows).
 

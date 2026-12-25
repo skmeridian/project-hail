@@ -89,14 +89,14 @@ Two limits: a budget for everything under the managed directories together, and 
 
 **An open pull request keeps its history, whatever its age.** These rows go only when they are old and the pull request has been closed for at least as long, as far as Hail has read from the code host (`thread.closed_at`). When it is open again, the time starts anew. `hail tick` finds a closing that Hail missed, by asking about open pull requests that were silent for a day.
 
-| Table             | Read by                                                                                    | For a pull request Hail has no thread of |
-| ----------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| `effect`          | every "did I do this already" check: notices, merges, pushes, fix claims                   | stays                                    |
-| `work_log`        | the limit on running time                                                                  | stays                                    |
-| `conflict_try`    | the limit on conflict attempts                                                             | stays                                    |
-| `shadow_decision` | the comparison of shadow mode with what people did                                         | stays                                    |
-| `job` (finished)  | clearing a pause, which queues again what ended because of it; a notice about a failed job | age decides                              |
-| `processed_event` | webhook and polling ingest, so that a comment is taken in once                             | age decides                              |
+| Table             | Read by                                                                                                                          | For a pull request Hail has no thread of |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `effect`          | every "did I do this already" check: notices, merges, pushes, fix claims                                                         | stays                                    |
+| `work_log`        | the limit on running time                                                                                                        | stays                                    |
+| `conflict_try`    | the limit on conflict attempts                                                                                                   | stays                                    |
+| `shadow_decision` | the comparison of shadow mode with what people did. Only the newest row of a pull request; one about an earlier head goes by age | stays                                    |
+| `job` (finished)  | clearing a pause, which queues again what ended because of it; a notice about a failed job                                       | age decides                              |
+| `processed_event` | webhook and polling ingest, so that a comment is taken in once                                                                   | age decides                              |
 
 Deleting old deliveries also forgets their ids. The comments in them are still known by `processed_event`. Keep the delivery limit at least as long as your code host may redeliver a webhook.
 

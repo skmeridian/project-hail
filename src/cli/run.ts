@@ -24,6 +24,7 @@ import {
 import { migrateCommand } from "./commands/migrate.js";
 import { patchExportCommand, patchListCommand } from "./commands/patch.js";
 import { pollCommand } from "./commands/poll.js";
+import { serveCommand } from "./commands/serve.js";
 import { tickCommand } from "./commands/tick.js";
 import { workerCommand } from "./commands/worker.js";
 
@@ -36,6 +37,7 @@ export const COMMANDS: readonly Command[] = [
   migrateCommand,
   pollCommand,
   gcCommand,
+  serveCommand,
   breakerListCommand,
   breakerClearCommand,
   killSwitchStatusCommand,

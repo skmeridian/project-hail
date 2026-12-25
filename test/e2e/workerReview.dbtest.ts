@@ -16,6 +16,7 @@ import { readMigrations } from "../../src/core/migrate.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
+import { signGitHubBody } from "../../src/forge/github/signature.js";
 import { pullJson } from "../forge/github/restFixtures.js";
 import { makeOrigin, makeTempRoot } from "../workspace/support/harness.js";
 import type { TempRoot } from "../workspace/support/harness.js";
@@ -332,6 +333,80 @@ describe("hail worker with an agent, in shadow mode", () => {
     const { text } = await drain();
     assert.ok(eventsOf(text).some((line) => line["event"] === "disk.recovered"));
     assert.equal((await agentRuns()).length, 1, "the job was only waiting");
+  });
+
+  it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
+    const good = await readFile(configFile, "utf8");
+    const secret = "invented-webhook-secret-value";
+    const { context, out, err } = contextOf();
+    let stop = (): void => undefined;
+    const asked = new Promise<void>((resolve) => {
+      stop = resolve;
+    });
+    try {
+      const webhook = `"webhook":{"enabled":true,"secret":"\${env:HAIL_WEBHOOK_SECRET}"}`;
+      const receiving = good.replace('"webhook":{"enabled":false}', webhook);
+      assert.notEqual(receiving, good);
+      await writeFile(configFile, receiving);
+      const argv = ["serve", "--port", "0", "--config", configFile, "--schema", scratch.schema];
+      const serving = runCli(argv, {
+        ...context,
+        env: { ...context.env, HAIL_BOT_CREDENTIAL: undefined, HAIL_WEBHOOK_SECRET: secret },
+        onStop: (listener) => {
+          void asked.then(listener);
+          return () => undefined;
+        },
+      });
+      const listening = () => eventsOf(out()).find((line) => line["event"] === "server.listening");
+      while (listening() === undefined) {
+        const ended = await Promise.race([serving, systemClock.sleep(20)]);
+        assert.equal(ended, undefined, err());
+      }
+      const url = `http://127.0.0.1:${String(listening()?.["port"])}`;
+      const send = async (body: string, signedWith: string, id = "delivery-1") => {
+        const signature = signGitHubBody(new TextEncoder().encode(body), signedWith);
+        const headers = {
+          ...{ "content-type": "application/json", "x-github-event": "pull_request" },
+          ...{ "x-github-delivery": id, "x-hub-signature-256": signature },
+        };
+        const answer = await fetch(`${url}/webhook/main`, { method: "POST", headers, body });
+        return [answer.status, ((await answer.json()) as { status: string }).status];
+      };
+      const opened = JSON.stringify({
+        ...{ action: "opened", number: 7, pull_request: pull },
+        ...{ repository: { full_name: SLUG }, sender: { login: "alice", id: 101 } },
+      });
+      // Not JSON: an answer other than 401 would mean that it was parsed.
+      assert.deepEqual(await send("not json", "another-invented-value"), [401, "rejected"]);
+      assert.deepEqual(await send("not json", secret), [400, "rejected"]);
+      assert.deepEqual(await jobs(), []);
+      assert.deepEqual(await send(opened, secret), [202, "accepted"]);
+      assert.deepEqual(await send(opened, secret), [200, "duplicate"]);
+      assert.equal((await fetch(`${url}/health`)).status, 200);
+      stop();
+      assert.equal(await serving, 0, err());
+      const text = out() + err();
+      assert.match(text, /"event":"server\.closed"/u);
+      for (const hidden of [secret, "not json", "alice"]) assert.ok(!text.includes(hidden), hidden);
+      assert.deepEqual(github.seen, [], "it asks the code host nothing");
+    } finally {
+      stop();
+      await writeFile(configFile, good);
+    }
+    const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+    assert.deepEqual(
+      await jobs(),
+      [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-changes" },
+        // What follows a poll as well: this repository has no fixer, which is said once.
+        { kind: "run.fixer", state: "done", attempts: 1, reason: "no-fixer" },
+        { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
+      ],
+      text,
+    );
+    assert.equal((await agentRuns()).length, 1);
+    assertNothingWritten(text);
   });
 
   it("ends a labelled pull request above a size limit in exactly one notice, and starts no agent", async () => {
