@@ -19,6 +19,7 @@ describe("security", () => {
       block_severity: "high",
       block_preexisting: false,
       required: true,
+      max_age: "24h",
     });
     assert.deepEqual(security.risky_changes, []);
   });

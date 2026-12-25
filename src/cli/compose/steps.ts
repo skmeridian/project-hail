@@ -54,6 +54,7 @@ export async function composeSteps(input: StepsInput): Promise<AgentStepPorts> {
       ...{ configDir: input.configDir, files: runtime.files, forges: input.forges },
       ...{ fence: input.fence, log: input.log, protect: input.protect },
       ...{ clock: runtime.clock, hostname: runtime.hostname, env: runtime.env },
+      platform: runtime.platform,
       tracker: new PgResourceStore({
         query: (text, values) => db.query(text, values as readonly SqlParam[]),
       }),
