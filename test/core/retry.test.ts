@@ -70,6 +70,13 @@ describe("decideAfterError", () => {
     assert.equal(decision.action === "fail" && decision.outcome.reason, "retries-exhausted");
   });
 
+  it("a transient error may name the reason its last attempt ends with", () => {
+    const error = new TransientError("unread", { spentReason: "switch-unread" });
+    assert.equal(decideAfterError(error, { ...fresh, attempt: 5 }).action, "retry");
+    const last = decideAfterError(error, { ...fresh, attempt: 6 });
+    assert.equal(last.action === "fail" && last.outcome.reason, "switch-unread");
+  });
+
   it("re-queues a rate-limited job past the reset and refunds the attempt", () => {
     const resetAt = new Date(now.getTime() + 90_000);
     const decision = decideAfterError(new RateLimitedError("slow down", resetAt), {

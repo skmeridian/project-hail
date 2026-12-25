@@ -1,3 +1,4 @@
+import { KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -13,6 +14,7 @@ import { isDone, markDone, recordShadow } from "./effect.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
+import { FIX_LIVE_UNSUPPORTED } from "./shared.js";
 
 /** What stopped, per notice kind. Host text; the reason and the detail say why. */
 const WHAT: Readonly<Record<NoticeKind, string>> = {
@@ -44,17 +46,21 @@ function text(payload: JsonObject, key: string): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** What a person can do. At a limit the reason says it: a plain retry would only reach the limit again. */
-function actionsFor(kind: NoticeKind, retry: string): readonly string[] {
+/** What a person can do. Where a plain retry would only reach the same stop again, the reason says it. */
+function actionsFor(kind: NoticeKind, reason: string, retry: string): readonly string[] {
   if (INFORMATIONAL_NOTICES.includes(kind)) return [];
-  if (kind === "limit-reached" || kind === "limit-parked") {
+  if (kind === "limit-reached" || kind === "limit-parked" || reason === FIX_LIVE_UNSUPPORTED) {
     return ["Take one of the steps named in the reason above."];
   }
   return [`Comment ${retry} to try again at this commit, or push a new commit.`];
 }
 
+const SWITCH_UNREAD =
+  "Hail could not read whether an operator stopped all merging, so it did not merge. It tried several times. The answer is in Hail's own database: an operator can check it with `hail kill-switch status`.";
+
 /** Why a failed job stopped: its stored outcome, read from the job row, never from the notice job's payload. */
 async function failureDetail(deps: HandlerDeps, payload: JsonObject): Promise<string> {
+  if (payload["reason"] === KILL_SWITCH_UNREAD) return SWITCH_UNREAD;
   const kind = text(payload, "failedKind") ?? "a step";
   const id = text(payload, "failedJobId");
   const failed = id === null ? null : await deps.jobs.get(id);
@@ -92,7 +98,7 @@ export async function noticeFor(
       ...(step === null ? {} : { step }),
       what: WHAT[kind],
       why,
-      actions: actionsFor(kind, tagHint(scope.settings.tags.retry)),
+      actions: actionsFor(kind, reason, tagHint(scope.settings.tags.retry)),
     });
   } catch {
     return null;

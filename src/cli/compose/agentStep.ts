@@ -343,6 +343,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   return {
     settingsFor,
     fixSettingsFor,
+    fixUnsupported: (repo) => {
+      const found = repoOf(repo);
+      const wanted = found !== null && fixSettingsOf(found) !== null;
+      return wanted && routeRepo(config, repo.slug) !== "shadow";
+    },
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };

@@ -1,3 +1,4 @@
+import { KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
 import type { Handler } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -345,7 +346,10 @@ function refused(run: MergeRun, refusal: MergeRefusal, byGate: boolean): StageOu
   const { reason, stop, notice, retryAt } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
-  if (stop === "retry") throw new TransientError(`merge: ${reason}`);
+  if (stop === "retry") {
+    const spent = refusal.predicate === "kill-switch" ? { spentReason: KILL_SWITCH_UNREAD } : {};
+    throw new TransientError(`merge: ${reason}`, spent);
+  }
   if (byGate) return replan(run, run.head, reason, RECHECK_MS);
   const said =
     notice === null
