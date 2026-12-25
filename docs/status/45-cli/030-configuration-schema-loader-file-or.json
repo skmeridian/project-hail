@@ -1,0 +1,13 @@
+{
+  "item": "Configuration schema, loader (file or environment), per-repository resolution",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/config/schema.test.ts",
+    "test/config/load.test.ts",
+    "test/config/resolve.test.ts",
+    "test/config/published.test.ts"
+  ],
+  "limits": "Reachable through `hail config check` and `hail worker`. Many keys are accepted and validated but consumed by nothing, because the modules they configure are not composed."
+}

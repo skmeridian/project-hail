@@ -1,0 +1,8 @@
+{
+  "item": "Risky-change rules",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["test/security/gate.test.ts", "test/security/fromConfig.test.ts"],
+  "limits": ""
+}

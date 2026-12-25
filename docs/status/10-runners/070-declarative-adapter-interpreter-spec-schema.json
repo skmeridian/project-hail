@@ -1,0 +1,13 @@
+{
+  "item": "Declarative adapter interpreter (spec schema, launch plan, output parsing, failure classification)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/runners/spec/runner.test.ts",
+    "test/runners/spec/plan.test.ts",
+    "test/runners/spec/classify.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Driven by scripted output, not by a real CLI. `hail worker` runs a scripted agent through an adapter file."
+}
