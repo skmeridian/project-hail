@@ -22,6 +22,7 @@
 | `api.ts`         | `GitHubApi`: REST and GraphQL over `HttpTransport`, headers, complete pagination, GraphQL error mapping   |
 | `map.ts`         | Pure mappers from GitHub JSON to domain types                                                             |
 | `pulls.ts`       | Pull request reads: get, list, mergeability, size, files, diff                                            |
+| `bodyEditor.ts`  | Who last edited a pull request body, read together with that body; absent when not certain                |
 | `comments.ts`    | Comment reads with edit state, last editor and minimized flag; posting a comment                          |
 | `labels.ts`      | Label reads; add, remove and ensure                                                                       |
 | `reviews.ts`     | Review list and the approval summary; approve at a named commit; request reviewers                        |

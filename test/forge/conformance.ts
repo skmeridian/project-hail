@@ -161,6 +161,13 @@ export interface ConformanceOptions {
    * refuse `label` consent on that forge.
    */
   readonly labelProvenance?: boolean;
+  /**
+   * The immutable repository id the subject serves, as `repo.stableId` must
+   * return it. `null` declares that the forge has none to read: the member
+   * must then be absent, and an instance refuses to serve its repositories.
+   * Required, so that no adapter leaves it out unnoticed.
+   */
+  readonly repoId: string | null;
 }
 
 /** Asserts that an account carries a usable stable id and returns it. */
@@ -506,6 +513,15 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
     });
 
     describe("repository and identity", () => {
+      it("reads the repository's immutable id, or declares that it cannot", async () => {
+        const { host, repo } = await setup();
+        const { repoId } = options;
+        if (repoId === null) return assert.equal("stableId" in host.repo, false);
+        const read = host.repo.stableId?.(repo);
+        assert.ok(read !== undefined, "the member is missing and not declared so");
+        assert.equal(await read, repoId);
+      });
+
       it("reads the default branch and branch heads, with null for a missing branch", async () => {
         const { host, repo } = await setup();
         assert.equal(await host.repo.defaultBranch(repo), CONFORMANCE.defaultBranch);

@@ -5,6 +5,7 @@ import type {
   CheckConclusion,
   CheckStatus,
   PrRef,
+  PullRequest,
   RepoRef,
   Sha,
   Target,
@@ -101,6 +102,14 @@ export interface MergeQueue {
  */
 export interface EditHistory {
   lastEditors(target: Target): Promise<{ body: Actor | null; title: Actor | null }>;
+  /**
+   * Who last edited the body of `pull`, for a forge whose pull request read
+   * does not say (`PullRequest.bodyLastEditor`), with the same meaning: null
+   * when nobody edited it, undefined when that is not certain. The answer
+   * belongs to exactly the text in `pull.body`. It may cost a request, so ask
+   * once per job. Throws when asking again later can help.
+   */
+  bodyEditor?(pull: PullRequest): Promise<Actor | null | undefined>;
   /** When the label was last added, or null when unknown. */
   labelAddedAt(target: Target, label: string): Promise<string | null>;
   /**
