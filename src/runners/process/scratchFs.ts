@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   closeSync,
   constants,
   fstatSync,
@@ -77,6 +78,12 @@ export interface ScratchFs {
   appendFile(file: string, text: string, root: string): void;
   /** Removes a file or a directory tree. Missing is fine. */
   remove(target: string): void;
+  /**
+   * Takes write permission off a file or directory the host made and nobody
+   * may change. Best effort where the system has no such permission (a
+   * directory on Windows).
+   */
+  makeReadOnly(target: string): void;
 }
 
 const flag = (name: string): number =>
@@ -179,6 +186,9 @@ export const nodeScratchFs: ScratchFs = {
   appendFile: (file, text, root) => writeHostFile(file, text, { root, mode: "append" }),
   remove: (target) =>
     rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+  makeReadOnly: (target) => {
+    chmodSync(target, lstatSync(target).isDirectory() ? 0o555 : 0o444);
+  },
 };
 
 /**
