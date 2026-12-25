@@ -2,13 +2,13 @@
   "item": "Router (pull request, review and check events)",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": [
     "test/pipeline/handlers/route.test.ts",
     "test/pipeline/handlers/wake.test.ts",
     "test/e2e/shadowOnce.dbtest.ts"
   ],
-  "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. Through `hail worker`, in shadow mode, one label event and one check event about a commit are tested. The hourly look of a parked gate is tested in memory; that a worker takes up a wait that ran out is tested over Postgres. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
+  "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. Through `hail worker`, in shadow mode, one label event and one check event about a commit are tested. The hourly look of a parked gate is tested in memory; that a worker takes up a wait that ran out is tested over Postgres.",
   "covers": [
     "job:review",
     "job:pr.opened",

@@ -12,6 +12,20 @@ export interface MemberState {
 }
 
 /**
+ * Why what a reviewer wrote for this head is no verdict, or null when there
+ * is a verdict or nothing to explain. Pure.
+ *
+ * Invariant: the text is the host's, never the reviewer's words, so it can go into a notice.
+ */
+export function noVerdictReason(verdict: ExternalVerdict): string | null {
+  return verdict.kind === "declined" || verdict.kind === "unavailable" ? verdict.reason : null;
+}
+
+/** A member's id with the reason why it gave no verdict. */
+const withReason = ({ id, verdict }: MemberState): string =>
+  `${id} (${noVerdictReason(verdict) ?? "no answer in time"})`;
+
+/**
  * Validates a chain's shape. Pure. @returns null when the chain is usable, or
  * a host-written reason.
  *
@@ -60,7 +74,7 @@ export function evaluateChain(
   const byId = new Map(members.map((m) => [m.id, m]));
   const approvedBy: string[] = [];
   const waitingOn: string[] = [];
-  const out: string[] = [];
+  const out: MemberState[] = [];
   const findings: FindingRef[] = [];
   for (const id of ids) {
     const member = byId.get(id);
@@ -70,9 +84,10 @@ export function evaluateChain(
     const verdict = member.verdict;
     if (verdict.kind === "changes" && verdict.at === head) findings.push(...verdict.findings);
     else if (verdict.kind === "approved" && verdict.at === head) approvedBy.push(id);
-    else if (verdict.kind === "unavailable") out.push(id);
-    else if (verdict.kind === "declined" && !verdict.retryable) out.push(id);
-    else if ((verdict.kind === "declined" || member.silent) && !member.canSummonAgain) out.push(id);
+    else if (verdict.kind === "unavailable") out.push(member);
+    else if (verdict.kind === "declined" && !verdict.retryable) out.push(member);
+    else if ((verdict.kind === "declined" || member.silent) && !member.canSummonAgain)
+      out.push(member);
     else waitingOn.push(id);
   }
 
@@ -81,7 +96,7 @@ export function evaluateChain(
   if (approvedBy.length + waitingOn.length < needed) {
     return {
       kind: "stalled",
-      reason: `${String(needed)} approval(s) needed, ${String(approvedBy.length)} given, and no answer can be expected from: ${out.join(", ")}`,
+      reason: `${String(needed)} approval(s) needed, ${String(approvedBy.length)} given, and none can be expected from: ${out.map(withReason).join(", ")}`,
     };
   }
   return { kind: "waiting", on: waitingOn };
