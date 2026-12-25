@@ -15,7 +15,8 @@ import { parseConfig } from "../../../src/config/parse.js";
 import { parseDuration } from "../../../src/util/duration.js";
 import { minimal } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
-import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv, tempDir, watch } from "./support.js";
+import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv } from "./support.js";
+import { noteStarted, tempDir, watch } from "./support.js";
 
 const windows = process.platform === "win32";
 /** Time allowed for a child to print its first line; Windows adds the job launcher's start. */
@@ -28,7 +29,7 @@ const everStarted: number[] = [];
 
 function note(pid: number | undefined): number {
   assert.ok(pid !== undefined, "the child should have started");
-  everStarted.push(pid);
+  everStarted.push(noteStarted(pid));
   return pid;
 }
 
@@ -374,6 +375,36 @@ describe("node process host stop order", () => {
     assert.deepEqual(order.slice(0, 2), ["list", "kill"], "the look was started, then abandoned");
     assert.equal((await child.exited).killReason, "aborted");
     await assertAllGone((p) => host.isAlive(p), [pid]);
+  });
+
+  it("does not kill by pid once the root ended during the look", async () => {
+    let killed = 0;
+    let looks = 0;
+    let pid = 0;
+    const late = createNodeProcessHost({
+      killer: {
+        ...killer,
+        list: async () => {
+          looks += 1;
+          if (looks > 1) return killer.list();
+          process.kill(pid, "SIGKILL");
+          await assertAllGone((p) => host.isAlive(p), [pid]);
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          return null;
+        },
+        killTree: (target) => {
+          killed += 1;
+          return killer.killTree(target);
+        },
+      },
+      trackIntervalMs: 0,
+      lookBeforeKillMs: 15_000,
+    });
+    const child = late.spawn(childSpec("sleep"));
+    pid = note(child.pid);
+    await watch(child).line(/^ready$/u);
+    await child.kill();
+    assert.equal(killed, 0, "the pid may belong to another process by now");
   });
 
   it("has no working-directory sweep on Windows at all", () => {

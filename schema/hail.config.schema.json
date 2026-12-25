@@ -307,6 +307,7 @@
       "properties": {
         "concurrency": { "default": 2, "$ref": "#/$defs/__schema9" },
         "short_concurrency": { "default": 4, "$ref": "#/$defs/__schema9" },
+        "min_free_memory": { "default": "2GB", "$ref": "#/$defs/__schema33" },
         "lease": { "default": "5m", "$ref": "#/$defs/__schema3" },
         "heartbeat": { "default": "30s", "$ref": "#/$defs/__schema3" },
         "max_attempts": { "default": 6, "$ref": "#/$defs/__schema9" },
