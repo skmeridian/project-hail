@@ -13,9 +13,11 @@ import type { Stage } from "./reviewStageCases.js";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (...parts: string[]): string => readFileSync(path.join(root, ...parts), "utf8");
 
-/** Exactly what each stage needs and nothing more: no role, reviewer or chain for a stage that is off. */
+/**
+ * Exactly what each stage needs and nothing more: no role, reviewer or chain for a stage that is off.
+ * The reviewer is another agent than the fixer, because no agent may review its own change by default.
+ */
 function config(internal: Stage, external: Stage, fixer: boolean, mode: string): Raw {
-  const role = { agents: ["helper"] };
   const chained = external !== "off";
   const base = minimal(
     chained
@@ -26,13 +28,17 @@ function config(internal: Stage, external: Stage, fixer: boolean, mode: string):
         }
       : {},
   );
+  const agents = base["agents"] as Raw;
   return {
     ...base,
+    agents: { ...agents, "second-agent": agents["helper"] },
     defaults: {
       trust: (base["defaults"] as Raw)["trust"],
-      roles: { ...(internal === "off" ? {} : { review: role }), ...(fixer ? { fix: role } : {}) },
-      // One agent holds both roles here, which `require`, the default, warns about.
-      review: { internal, external, distinct_from_fixer: "prefer" },
+      roles: {
+        ...(internal === "off" ? {} : { review: { agents: ["second-agent"] } }),
+        ...(fixer ? { fix: { agents: ["helper"] } } : {}),
+      },
+      review: { internal, external },
       ...(chained ? { external_review: { reviewers: ["second"] } } : {}),
       fix: { enabled: fixer },
       merge: { mode },

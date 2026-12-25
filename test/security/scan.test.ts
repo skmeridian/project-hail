@@ -210,7 +210,9 @@ describe("a history", () => {
     const cut = whole.split("\n").slice(0, -2).join("\n");
     const binary = "diff --git a/x.bin b/x.bin\nBinary files /dev/null and b/x.bin differ\n";
     const patch = "diff --git a/x.bin b/x.bin\nGIT binary patch\nliteral 3\n";
-    for (const text of [cut, whole + binary, whole + patch]) {
+    const combined = "diff --cc a.ts\n--- a/a.ts\n+++ b/a.ts\n@@@ -1,1 -1,1 +1,1 @@@\n";
+    const header = whole.slice(0, whole.indexOf(" @@"));
+    for (const text of [cut, header, combined, whole + binary, whole + patch]) {
       assert.equal(scanDiff(text, EMPTY_ALLOW_LIST).incomplete, true);
     }
   });
