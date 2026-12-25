@@ -2,7 +2,7 @@ import { HostError } from "../types.js";
 import type { ApprovalRecord, ApprovalState, ApprovalSummary } from "../types.js";
 import type { ForgeIdentity, PrRef, Review, ReviewText, Sha } from "../types.js";
 import type { GitHubApi } from "./api.js";
-import { at, optSha, optString, reqString } from "./json.js";
+import { at, optBool, optSha, optString, reqString } from "./json.js";
 import { ACTOR_FIELDS, GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
 import { EDITED_TEXT, editState, reviewIdOf } from "./editState.js";
 import type { WritePacer } from "./pacing.js";
@@ -35,7 +35,7 @@ const APPROVALS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $
       reviewDecision
       latestOpinionatedReviews(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { state submittedAt author { ${ACTOR_FIELDS} } commit { oid } }
+        nodes { state submittedAt authorCanPushToRepository author { ${ACTOR_FIELDS} } commit { oid } }
       }
     }
   }
@@ -107,10 +107,12 @@ export function createReviewReads(api: GitHubApi): GitHubReviewReads {
         const state = reviewState(reqString(node, "state", WHAT));
         if (state !== "approved" && state !== "changes_requested") continue;
         const commit = optSha(node, "commit.oid", WHAT);
+        const canApprove = optBool(node, "authorCanPushToRepository", WHAT);
         approvers.push({
           approver: graphqlActor(at(node, "author")) ?? { login: GHOST_LOGIN },
           state,
           ...(commit === undefined ? {} : { commit }),
+          ...(canApprove === undefined ? {} : { canApprove }),
           at: optString(node, "submittedAt", WHAT) ?? "",
         });
       }

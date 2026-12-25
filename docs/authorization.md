@@ -91,8 +91,8 @@ On a public repository anybody can write a review comment, and some of them will
 - A comment or a review that somebody hid on GitHub is left out as well.
 - Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
 - A thread that a person outside this list opened stays open and blocks the merge until somebody resolves it.
-- A withheld reply does not hold a thread open when its author is a bot, is blocked, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
-- When open threads block the merge, the one notice names the file and line of each (the first five) and says what to do.
+- A withheld reply does not hold a thread open when its author is a bot, is blocked, no longer exists, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
+- When open threads block the merge, the one notice names the file and line of each (the first five) and says who can resolve them: on GitHub, the pull request's author and anyone with write access.
 
 Text that passes is still quoted as data. It is never a command.
 
