@@ -22,7 +22,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { firstStage, loopStepOf, stepJob } from "./stages.js";
+import { firstStage, loopStepOf, stepJob, updateFacts } from "./stages.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
 export const ROUTED_KINDS = [
@@ -128,8 +128,8 @@ export async function optInFacts(
  *   one (see `noticeHandler`).
  * - `allowed` is called immediately before the wait is written and throws
  *   when the pull request may no longer be acted on.
- * - `baseTip` is read only before an update, whose limit is per tip of the
- *   base branch. A failed read throws, so no update is planned unchecked.
+ * - `baseTip` is read only before an update. A failed read throws, so no
+ *   update is planned on facts nobody could read.
  */
 export async function planStep(
   deps: HandlerDeps,
@@ -148,6 +148,7 @@ export async function planStep(
       headSha: head,
       step,
       ...(baseSha === undefined ? {} : { baseSha }),
+      ...updateFacts(kind),
     });
     if (verdict.action !== "continue") {
       const { reason, detail } = verdict;

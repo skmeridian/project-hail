@@ -48,7 +48,7 @@ test("merges the base, pushes, and sends the new head to the first stage, withou
   );
   // The governor is asked about the tip that was merged, and the update is no round by itself.
   assert.deepEqual(w.governor.questions, [
-    { threadKey: THREAD, headSha: from, step: "update", baseSha: BASE },
+    { threadKey: THREAD, headSha: from, step: "update", baseSha: BASE, conflict: false },
   ]);
   assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1 });
   assert.deepEqual(await w.steps.byHead(THREAD, ROUND_STEPS.update), {});
@@ -130,8 +130,20 @@ test("a conflict goes to the resolver and nothing is pushed or counted", async (
     [["run.resolve-conflict", { headSha: w.head() }]],
   );
   assert.deepEqual(pushes(w), []);
-  assert.deepEqual(w.governor.questions, []);
+  assert.deepEqual(
+    w.governor.questions.map(({ step, baseSha, conflict }) => [step, baseSha, conflict]),
+    [["update", BASE, true]],
+  );
   assert.equal(w.sync.released, 1);
+});
+
+test("a conflict the governor refuses is one notice and no resolver", async () => {
+  const w = behind();
+  w.sync.merged = { kind: "conflict", baseSha: BASE };
+  w.governor.next = { action: "stop", reason: "no-resolutions", detail: "Merge it by hand." };
+  const outcome = await run(w);
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.deepEqual(pushes(w), []);
 });
 
 test("at a limit there is one notice and no push", async () => {

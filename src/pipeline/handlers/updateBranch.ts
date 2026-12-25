@@ -36,7 +36,8 @@ const EVENT = "update.skipped";
  *
  * Invariants (each has a test):
  * - No model is called. A merge that conflicts is handed to
- *   `run.resolve-conflict` and nothing is pushed.
+ *   `run.resolve-conflict`, if the governor allows a resolution, and nothing
+ *   is pushed.
  * - The branch is updated only when the code host says now that it lacks
  *   commits of its base and the sync policy asks for an up-to-date branch.
  *   Everything else goes back to the gate, after a delay and only a bounded
@@ -110,7 +111,11 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
       await ctx.heartbeat();
       const merged = await checkout.mergeBase();
       if (merged.kind === "up-to-date") return await idle(update, settings, "contains-base");
-      if (merged.kind === "conflict") {
+      const conflict = merged.kind === "conflict";
+      const question = { threadKey, headSha, step: "update", baseSha: merged.baseSha } as const;
+      const governed = await governRound(deps, { ...question, conflict }, ctx.log);
+      if (governed.stopped !== null) return governed.stopped;
+      if (conflict) {
         ctx.log.event("update.conflict", { head: headSha, base: merged.baseSha });
         return {
           kind: "done",
@@ -119,9 +124,6 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
           followUps: [stepJob("run.resolve-conflict", threadKey, headSha)],
         };
       }
-      const question = { threadKey, headSha, step: "update", baseSha: merged.baseSha } as const;
-      const governed = await governRound(deps, question, ctx.log);
-      if (governed.stopped !== null) return governed.stopped;
       return await pushMerge(update, settings, checkout, merged);
     } finally {
       await checkout.release();
