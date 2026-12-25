@@ -31,6 +31,8 @@ export interface WorkRootLayout {
   readonly threads: string;
   /** Under the host root: one bare mirror per repository, the shared object cache. */
   readonly cache: string;
+  /** Shared, bounded stores for package managers, so ephemeral workspaces need not download again. */
+  readonly deps: string;
 }
 
 /**
@@ -59,6 +61,7 @@ export async function resolveWorkRoot(workRoot: string, hostRoot: string): Promi
     jobs: path.join(root, "jobs"),
     threads: path.join(root, "threads"),
     cache: path.join(host, "cache"),
+    deps: path.join(root, "deps"),
   };
 }
 

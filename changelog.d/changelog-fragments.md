@@ -1,0 +1,1 @@
+Changed: Changelog entries are now written as one small fragment per pull request under `changelog.d/` and folded into `CHANGELOG.md` with `pnpm changelog:collect`. CI refuses a pull request that edits `CHANGELOG.md` directly.

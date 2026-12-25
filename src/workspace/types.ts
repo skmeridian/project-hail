@@ -23,6 +23,14 @@ import type { PushViolation } from "./policy.js";
 
 export type { CommitIdentity, GitAuth } from "./git.js";
 export type {
+  AnchorOrigin,
+  CarryDecision,
+  CarryFacts,
+  CarryHop,
+  CarryOptions,
+  CarryRefusal,
+} from "./carry.js";
+export type {
   LineRef,
   LockfileRule,
   PushedFile,
@@ -289,6 +297,17 @@ export interface HostGit {
   unpushedCommits(workspace: Workspace, signal?: AbortSignal): Promise<Sha[]>;
   /** The remote's current head of the workspace branch, or null when the branch is gone. */
   remoteHead(workspace: Workspace, auth: GitAuth, signal?: AbortSignal): Promise<Sha | null>;
+  /**
+   * Fetches a branch's tip into the workspace repository without touching
+   * the working tree, and returns it. Needed before predicting a merge or
+   * reading carry facts against the base.
+   */
+  fetchBranch(
+    workspace: Workspace,
+    branch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<Sha>;
   /** Merges two commits in memory. Used to decide whether a conflict needs an agent at all. */
   predictMerge(
     workspace: Workspace,
