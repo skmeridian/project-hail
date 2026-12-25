@@ -7,14 +7,12 @@ import { PgHoldStore } from "../../core/holds.js";
 import { PgThreadStore } from "../../core/threads.js";
 import { PgWaitStore } from "../../core/waits.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
-import { defaultFailureNotice, JOB_FAILED_NOTICE } from "../../core/jobEndings.js";
-import { createLogger } from "../../core/log.js";
+import { defaultFailureNotice } from "../../core/jobEndings.js";
 import { holdOwnership } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
-import type { OnExhausted } from "../../core/storeTypes.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
@@ -27,7 +25,8 @@ import type { RootProbe } from "../../workspace/preflight.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
 import { parseDuration } from "../../util/duration.js";
-import { composeForges } from "./forges.js";
+import { composeBase, requireServed } from "./base.js";
+import { exhaustedNotice } from "./exhaustedNotice.js";
 import { composeHandlerDeps, leaseKeyOf, ownershipOf } from "./handlerDeps.js";
 import type { HandlerStores } from "./handlerDeps.js";
 import { toRetryPolicy } from "./host.js";
@@ -35,13 +34,9 @@ import { ownedOrNotNow } from "./ownedJobs.js";
 import { interimGovernor } from "./interimGovernor.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
-import { composeSecrets } from "./secrets.js";
-import { assertRootIsolation, assertSchemaCurrent, servedRepos } from "./startChecks.js";
+import { assertRootIsolation } from "./startChecks.js";
 import { unavailableAgentStep } from "./unavailableAgentStep.js";
 import { unavailableStores } from "./unavailableStores.js";
-
-/** Environment variable holding the Postgres connection string. Its value is a credential and is never printed. */
-export const ENV_DATABASE_URL = "HAIL_DATABASE_URL";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -86,24 +81,6 @@ export interface ComposedWorker {
   /** Closes the database without running. For a caller that composed and then decided not to run. */
   close(): Promise<void>;
 }
-
-/** The notice job stored when a claim stops a job for good. A notice job itself gets none, so notices cannot loop. */
-export const exhaustedNotice: OnExhausted = (job, reason) =>
-  job.kind === "run.notice"
-    ? []
-    : [
-        {
-          kind: "run.notice",
-          threadKey: job.threadKey,
-          dedupeKey: `${job.threadKey}:run.notice:${JOB_FAILED_NOTICE}:${job.kind}:${reason}`,
-          payload: {
-            notice: JOB_FAILED_NOTICE,
-            failedJobId: job.id,
-            failedKind: job.kind,
-            reason,
-          },
-        },
-      ];
 
 /**
  * The authorization stores declare their own, wider database type (any value
@@ -171,12 +148,7 @@ export async function composeWorker(
         "restarts and differs from every other instance sharing the database",
     );
   }
-  const served = servedRepos(config);
-  if (served.length === 0) {
-    throw new ComposeError(
-      "this instance serves no repository (see routing.owned_repos and repos.*.mode)",
-    );
-  }
+  const served = requireServed(config);
   const live = served.filter((slug) => routeRepo(config, slug) === "live");
   if (live.length > 0) {
     throw new ComposeError(
@@ -187,17 +159,7 @@ export async function composeWorker(
   }
   await assertRootIsolation(config, options);
 
-  const url = runtime.env[ENV_DATABASE_URL];
-  if (url === undefined || url.trim() === "") {
-    throw new ComposeError(`${ENV_DATABASE_URL} is not set`);
-  }
-  const secrets = composeSecrets(config, { env: runtime.env, files: runtime.files, now });
-  secrets.protect(url);
-  const log = createLogger({
-    clock,
-    sinks: [{ write: (line) => runtime.logLine(secrets.registry.scrub(line)) }],
-    base: { instance_id: instanceId },
-  });
+  const { log, forges, db } = await composeBase(config, runtime, options);
   if (options.stores === undefined) {
     // Said once, at start: these features answer "no" until their stores exist.
     options.warn(
@@ -225,15 +187,6 @@ export async function composeWorker(
     await exporter.flush().catch(() => undefined);
   };
 
-  const forges = await composeForges(config, { secrets, fetch: runtime.fetch, clock, log });
-  const db = runtime.connectDb({
-    connectionString: url,
-    ...(options.schema === undefined ? {} : { schema: options.schema }),
-    onIdleError: (err) => {
-      log.event("db.idle-error", { error: err.name });
-    },
-  });
-  await assertSchemaCurrent(db, runtime);
   const jobs = new PgJobStore(db, {
     onExhausted: exhaustedNotice,
     maxAttempts: config.jobs.max_attempts,

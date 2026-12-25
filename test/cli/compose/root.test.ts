@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compose/forges.js";
-import { composeWorker, exhaustedNotice } from "../../../src/cli/compose/root.js";
+import { exhaustedNotice } from "../../../src/cli/compose/exhaustedNotice.js";
+import { composeWorker } from "../../../src/cli/compose/root.js";
 import {
   assertRootIsolation,
   assertSchemaCurrent,

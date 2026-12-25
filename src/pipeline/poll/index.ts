@@ -6,3 +6,4 @@ export * from "./types.js";
 export * from "./events.js";
 export * from "./diff.js";
 export * from "./task.js";
+export * from "./pgCursorStore.js";

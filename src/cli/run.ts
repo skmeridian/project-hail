@@ -15,13 +15,19 @@ import {
 import type { CliContext, Command } from "./commands.js";
 import { configCheckCommand } from "./commands/configCheck.js";
 import { migrateCommand } from "./commands/migrate.js";
+import { pollCommand } from "./commands/poll.js";
 import { workerCommand } from "./commands/worker.js";
 
 export { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "./commands.js";
 export type { CliContext } from "./commands.js";
 
 /** Every command `hail` has. A command is added here in the pull request that makes it work. */
-export const COMMANDS: readonly Command[] = [configCheckCommand, migrateCommand, workerCommand];
+export const COMMANDS: readonly Command[] = [
+  configCheckCommand,
+  migrateCommand,
+  pollCommand,
+  workerCommand,
+];
 
 function usageError(context: CliContext, message: string, hint: string): number {
   context.stderr(`hail: ${message}\n`);
