@@ -43,7 +43,29 @@ Nothing relies on the order of a listing or on when a forge says a pull request 
 
 The times hold while a poll has reads left: at most `maxActivityReads` (50) activity reads, and as many for pull requests missing from the listing, per repository per poll. Changed pull requests go first, then the longest unread. What is left over waits for the next poll. With `optIns` set, the hourly read covers opted-in pull requests only. A listing the adapter cannot complete fails the poll with `poll.repo.failed`; it is never taken as complete.
 
-The cost is one listing of the open pull requests per poll (one request per page), plus up to one activity read per opted-in pull request per hour.
+## Requests per poll
+
+For a repository with N open pull requests:
+
+| Read                                                           | Requests                                                                     |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| The listing, every poll                                        | N / 100 rounded up (GitHub, GitLab, Azure DevOps), N / 50 (Gitea, Bitbucket) |
+| Each changed pull request                                      | 3 (comments, reviews, threads), more when one of them has several pages      |
+| Each opted-in pull request, once an hour, when `optIns` is set | the same 3 (without `optIns`: every open one)                                |
+| Each label added to a known pull request                       | 1 or more, where the forge can say who added it                              |
+| Each open pull request that left the listing                   | 1                                                                            |
+
+Azure DevOps adds at least one request per listed pull request with a long description or without labels in the listing. Bitbucket adds one for a commit id it has to complete. On Gitea the threads cost one request per review with comments. These counts are read from the adapters, not measured against a live forge.
+
+On GitHub, 1,000 open pull requests polled every 2 minutes cost 300 listing requests an hour; 100 opted-in ones add about 300 more.
+
+| Open pull requests | Suggested `polling.interval`                                       |
+| ------------------ | ------------------------------------------------------------------ |
+| up to 500          | `2m` (the default): at most 150 listing requests an hour on GitHub |
+| 500 to 2,000       | `5m`: at most 240                                                  |
+| more               | `10m`, with webhooks for speed and polling as the safety net       |
+
+A listing longer than the adapter's page limit fails the poll: 5,000 open pull requests on GitHub and GitLab, 2,500 on Bitbucket, 2,000 on Gitea and Azure DevOps, by default.
 
 ## Rules
 

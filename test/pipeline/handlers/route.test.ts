@@ -125,6 +125,29 @@ describe("router", () => {
     assert.deepEqual(report.queued, []);
   });
 
+  it("never takes an added label for consent when nobody can say who applied it", async () => {
+    // As polling reports it: the event names the label but no account.
+    const polled = { label: "bot" };
+    const unnamed = createHarness();
+    const pr = unnamed.addOptedInPr();
+    const history = unnamed.host.editHistory;
+    assert.ok(history?.labelAppliedBy !== undefined);
+    // The positive control: the same event opts in once the forge names a trusted account.
+    const named = createHarness();
+    const trusted = named.addOptedInPr();
+    await named.run(named.jobFor("pr.labeled", trusted.ref, polled));
+    assert.notEqual(await named.optIns.get(named.threadKey(trusted.ref)), null);
+
+    history.labelAppliedBy = () => Promise.resolve(null);
+    const report = await unnamed.run(unnamed.jobFor("pr.labeled", pr.ref, polled));
+    assert.equal(report.job.outcome?.reason, "no-consent");
+    assert.deepEqual(report.job.outcome?.blockers, [
+      { id: "consent", detail: "granter-untrusted" },
+    ]);
+    assert.deepEqual(report.queued, []);
+    assert.equal(await unnamed.optIns.get(unnamed.threadKey(pr.ref)), null);
+  });
+
   it("fails closed when consent cannot be read: nothing is enqueued and the job is retried", async () => {
     const harness = createHarness();
     const pr = harness.addOptedInPr();
