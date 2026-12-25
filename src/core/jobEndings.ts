@@ -99,9 +99,12 @@ export const JOB_FAILED_NOTICE = "job-failed";
  *   the notice handler reads the failed row and guards what it posts.
  * - A failed notice job gets no notice of its own, so notices cannot loop.
  */
-export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) => {
+export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) =>
+  jobFailedNotice(job, outcome.reason ?? "failed");
+
+/** The notice job of {@link defaultFailureNotice}, for a stop that no worker reported. */
+export function jobFailedNotice(job: Job, reason: string): NewJob | null {
   if (job.kind === "run.notice") return null;
-  const reason = outcome.reason ?? "failed";
   const head = headOf(job);
   return {
     kind: "run.notice",
@@ -115,7 +118,7 @@ export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) => {
       ...(head === null ? {} : { headSha: head }),
     },
   };
-};
+}
 
 /** The head commit a job says it is about: a hexadecimal `headSha` in its payload, else null. */
 function headOf(job: Job): string | null {

@@ -99,8 +99,8 @@ describe("composeAgentStep", () => {
       readonly timeout?: string;
       readonly fix?: boolean;
       readonly mode?: "live" | "shadow";
-      /** Configures how a claimed test is run. */
-      readonly claimTests?: boolean;
+      /** The `checks` section of the repository. */
+      readonly checks?: Record<string, unknown>;
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -140,7 +140,7 @@ describe("composeAgentStep", () => {
           ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
         },
         fix: { enabled: options.fix === true },
-        ...(options.claimTests === true ? { checks: { claim_tests: [CLAIM_TEST] } } : {}),
+        ...(options.checks === undefined ? {} : { checks: options.checks }),
       },
       budgets: {
         limits:
@@ -283,9 +283,9 @@ describe("composeAgentStep", () => {
   });
 
   /** Runs the fixer on a head with one finding against it, in shadow mode. */
-  const fix = async (w: World, mode: string, claimTests = false) => {
+  const fix = async (w: World, mode: string, checks: Record<string, unknown> = {}) => {
     w.harness.mode = "shadow";
-    const ports = await compose(w, [mode], { fix: true, mode: "shadow", claimTests });
+    const ports = await compose(w, [mode], { fix: true, mode: "shadow", checks });
     const finding: Finding = {
       ...{ id: "F1", severity: "MAJOR" as const, title: "The widget is not closed" },
       ...{ body: "Close it.", file: "src/widget.ts", line: 1 },
@@ -313,19 +313,92 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("reviews the fix it made in shadow mode, from the stored commit", async () => {
+    const w = await realWorld();
+    const job = (await fix(w, "fix")).followUps?.[0];
+    assert.ok(job);
+    const [kept] = await rows("SELECT head_sha FROM shadow_commit");
+    const ports = await compose(w, ["review"], { fix: true, mode: "shadow" });
+    const handler = createReviewHandler({ ...w.deps, agentStep: ports });
+    const outcome = await handler(w.context(job.kind, job.payload));
+    assert.equal(outcome.reason, "shadow-review-changes", JSON.stringify(outcome));
+    const at = "SELECT head_sha, shadow FROM verdict WHERE source = 'internal-unpushed'";
+    assert.deepEqual(await rows(at), [{ head_sha: kept?.["head_sha"], shadow: true }]);
+    assert.deepEqual(w.posted(), []);
+
+    // The next fix starts from that commit, is stored in turn, and is reviewed in turn.
+    const again = outcome.followUps?.[0];
+    assert.ok(again?.kind === "run.fixer");
+    const fixer = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    const second = await createFixHandler({ ...w.deps, agentStep: fixer })(
+      w.context(again.kind, again.payload),
+    );
+    assert.equal(second.reason, "fix-shadowed", JSON.stringify(second));
+    assert.equal(
+      (await seen()).at(-1)?.file,
+      "const widget = 2;\n",
+      "the first fix is in the tree",
+    );
+    const chain = await rows(
+      "SELECT parent_sha, remote_sha FROM shadow_commit ORDER BY created_at",
+    );
+    assert.deepEqual(chain, [
+      { parent_sha: w.head(), remote_sha: w.head() },
+      { parent_sha: kept?.["head_sha"], remote_sha: w.head() },
+    ]);
+    const last = second.followUps?.[0];
+    assert.ok(last);
+    const end = await handler(w.context(last.kind, last.payload));
+    assert.equal(end.reason, "shadow-review-changes");
+    assert.equal((await seen()).at(-1)?.file, "const widget = 3;\n");
+    assert.equal(await remoteHead(w), w.head(), "the remote branch did not move");
+    assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
+    await assertNothingLeft();
+  });
+
   it("verifies a claim by running its test when `checks.claim_tests` is set, and only then", async () => {
     for (const [configured, verified] of [
       [true, 1],
       [false, 0],
     ] as const) {
       const w = await realWorld();
-      const outcome = await fix(w, "fix-tested", configured);
+      const outcome = await fix(w, "fix-tested", configured ? { claim_tests: [CLAIM_TEST] } : {});
       assert.equal(outcome.reason, "fix-shadowed", JSON.stringify(outcome));
       const claims = w.log.events.find((event) => event.name === "fix.claims");
       assert.equal(claims?.fields["verified"], verified);
       assert.equal(claims.fields["refuted"], 0);
       await assertNothingLeft();
     }
+  });
+
+  it("runs `checks.commands` before the push; a failure goes back to the fixer until the limit", async () => {
+    /** Fails unless the widget has this value. */
+    const wants = (name: string, value: string) => {
+      const code = `process.exit(require("fs").readFileSync("src/widget.ts", "utf8").includes("= ${value};") ? 0 : 1)`;
+      return { name, run: [process.execPath, "-e", code] };
+    };
+    const checksOf = (w: World) =>
+      w.log.events
+        .filter(({ name }) => name === "fix.checks")
+        .map(({ fields }) => fields["command"] ?? fields["outcome"]);
+    const good = await realWorld();
+    const pushed = await fix(good, "fix", { commands: [wants("lint", "3")] });
+    assert.equal(pushed.reason, "fix-shadowed", JSON.stringify(pushed));
+    assert.deepEqual(checksOf(good), ["lint", "passed"], "corrected in the second round");
+
+    const bad = await realWorld();
+    let rounds = 0;
+    bad.harness.governor = () =>
+      (rounds += 1) <= 2
+        ? { action: "continue" }
+        : { action: "stop", reason: "max-fix-rounds", detail: "2 rounds were used." };
+    const outcome = await fix(bad, "fix", { commands: [wants("lint", "9")] });
+    assert.deepEqual(checksOf(bad), ["lint", "lint"]);
+    const notices = (outcome.followUps ?? []).filter((job) => job.kind === "run.notice");
+    assert.equal(notices.length, 1);
+    assert.match(JSON.stringify(notices[0]?.payload), /lint.*2 rounds were used/u);
+    assert.ok(!bad.log.events.some(({ name }) => name === "fix.push"));
+    await assertNothingLeft();
   });
 
   it("refuses a fix that edits what the test command runs", async () => {

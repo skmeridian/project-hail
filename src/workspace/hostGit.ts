@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
+import { isLeaseNotHeld } from "../core/types.js";
 import type { Logger } from "../core/types.js";
 import {
   assertWritable,
@@ -723,6 +724,7 @@ export class GitHost implements HostGit {
     const { signal } = check;
     const ready = await this.inspectPush(workspace, {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
+      ...(check.commit === undefined ? {} : { commit: check.commit }),
       ...(check.baseTip === undefined ? {} : { baseTip: check.baseTip }),
       expected: check.expectedRemoteHead ?? workspace.headSha,
       ...(check.mergedBase === undefined ? {} : { mergedBase: check.mergedBase }),
@@ -742,6 +744,7 @@ export class GitHost implements HostGit {
       readonly expected: string;
       readonly mergedBase?: string;
       readonly regenerated?: readonly string[];
+      readonly commit?: string;
       readonly baseTip?: () => Promise<string>;
       readonly signal?: AbortSignal;
     },
@@ -795,6 +798,15 @@ export class GitHost implements HostGit {
       ]);
     }
     const markerLines = new Map<string, number>();
+    if (request.commit !== undefined && agent.sha !== request.commit) {
+      return refuse([
+        {
+          rule: "commit-changed",
+          action: "refuse",
+          detail: "the head is not the commit that was checked",
+        },
+      ]);
+    }
     let { baseTip } = request;
     if (request.mergedBase !== undefined && agent.sha !== expected) {
       const parents = await git.text(["rev-list", "--parents", "-n", "1", agent.sha], local);
@@ -859,6 +871,7 @@ export class GitHost implements HostGit {
       ...{ host, expected, remoteUrl: request.auth.url },
       ...(request.mergedBase === undefined ? {} : { mergedBase: request.mergedBase }),
       ...(request.regenerated === undefined ? {} : { regenerated: request.regenerated }),
+      ...(request.commit === undefined ? {} : { commit: request.commit }),
       ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
       ...(signal === undefined ? {} : { signal }),
     });
@@ -903,7 +916,7 @@ export class GitHost implements HostGit {
       }
     } catch (error) {
       // A refusal was thrown before anything was sent: there is no outcome to look up.
-      if (error instanceof WriteRefusedError) throw error;
+      if (error instanceof WriteRefusedError || isLeaseNotHeld(error)) throw error;
       // A push that failed or was aborted after it was sent has an unknown
       // outcome. Read the remote, without the aborted signal; never guess.
       let after: string | null;

@@ -334,6 +334,11 @@ export interface PushRequest {
   /** Lockfiles the host rebuilt in that merge: they need no manifest change to go with them. */
   readonly regenerated?: readonly string[];
   /**
+   * The commit the caller examined. When the agent's head is another one by
+   * now, the push is refused (`commit-changed`).
+   */
+  readonly commit?: Sha;
+  /**
    * Reads the tip of the base branch from the remote. With it, what the run
    * merged in from the base branch is not judged as the run's own change.
    */
