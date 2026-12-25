@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { checkConfig } from "../../src/config/check.js";
-import { minimal } from "./fixtures.js";
+import { assertIssue, minimal } from "./fixtures.js";
 
 describe("hail config check, for an external review that can never pass", () => {
   it("warns when a required external review has too few reviewers that can approve", () => {
@@ -30,5 +30,44 @@ describe("hail config check, for an external review that can never pass", () => 
     const two = { mode: "quorum", quorum: 2 };
     assert.equal(warned({ reviewers: ["mute", "person"], ...two }), true);
     assert.equal(warned({ reviewers: ["mute", "able", "person"], ...two }), false);
+  });
+
+  it("warns once about a written approval that nothing ties to a commit", () => {
+    const service = { type: "comment-pattern", accounts: ["5150"], approve_pattern: "^ok" };
+    const warned = (patch: Record<string, unknown>, external = "required"): number => {
+      const base = minimal();
+      const chain = { external_review: { reviewers: ["service"] }, review: { external } };
+      const defaults = { ...(base["defaults"] as Record<string, unknown>), ...chain };
+      const repos = { "octo-org/widgets": {}, "octo-org/gears": {} };
+      const reviewers = { service: { ...service, ...patch } };
+      const check = checkConfig({ ...base, repos, reviewers, defaults });
+      assert.equal(check.ok, true, JSON.stringify(check.problems));
+      return check.warnings.filter(({ path }) => path === "reviewers.service.commit_pattern")
+        .length;
+    };
+    assert.equal(warned({}), 1);
+    assert.equal(warned({ commit_pattern: "^Reviewed commit: ([0-9a-f]{7,40})" }), 0);
+    assert.equal(warned({ allow_time_bound_approval: true }), 1, "time binds nothing yet");
+    assert.equal(warned({}, "advisory"), 0);
+  });
+
+  it("refuses a commit_pattern that could take any link for the reviewed commit", () => {
+    const path = "reviewers.service.commit_pattern";
+    const refused = (commit_pattern: string, message: RegExp): void => {
+      const service = { type: "comment-pattern", accounts: ["5150"], commit_pattern };
+      assertIssue(minimal({ reviewers: { service } }), path, message);
+    };
+    refused("Reviewed commit: [0-9a-f]{7,40}", /exactly one capture group/u);
+    refused("(Reviewed) commit: ([0-9a-f]{7,40})", /exactly one capture group/u);
+    refused("([0-9a-f]{7,40})", /without any words around it/u);
+    refused("(?:commit)?\\s*([0-9a-f]{7,40})", /without any words around it/u);
+    const anchored = /must match from the start of a line/u;
+    refused("Reviewed commit: ([0-9a-f]{7,40})", anchored);
+    refused("^Reviewed commit: ([0-9a-f]{7,40})|Reviewed commit:", anchored);
+    refused("^.*Reviewed commit: ([0-9a-f]{7,40})", anchored);
+    refused("^(?:.*)Reviewed commit: ([0-9a-f]{7,40})", anchored);
+    refused("^[^x]*Reviewed commit: ([0-9a-f]{7,40})", anchored);
+    refused("(", /valid regular expression/u);
+    refused(`${"a".repeat(500)}([0-9a-f]+)`, /at most 500/u);
   });
 });

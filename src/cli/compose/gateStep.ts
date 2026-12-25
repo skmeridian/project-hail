@@ -1,5 +1,5 @@
+import { unreadableRefusals } from "../../config/checks/noEffect.js";
 import { configFor } from "../../config/resolve.js";
-import { reviewStagesOf } from "../../config/reviewStages.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import { killSwitchOn } from "../../core/killSwitch.js";
@@ -21,9 +21,9 @@ import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
-import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
-import { toTrustPolicy } from "./access.js";
+import { trustOfBody } from "./bodyTrust.js";
+import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
 import { requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
@@ -61,6 +61,8 @@ export function uncomposedConditions(config: HailConfig, repo: RepoConfig): stri
   return [
     ...(config.policy.plugins.length > 0 ? ["policy.plugins"] : []),
     ...required.sort(),
+    ...(repo.approval.human_approvals > 0 ? ["approval.human_approvals"] : []),
+    ...(unreadableRefusals(repo.gate.on_unreadable).length > 0 ? ["gate.on_unreadable"] : []),
     ...(repo.security.risky_changes.some((rule) => rule.action === "require-approval")
       ? ["security.risky_changes"]
       : []),
@@ -140,20 +142,7 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
  * hold marker that somebody deleted is not remembered.
  */
 export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequest): BodyTrust {
-  const { body, author, bodyLastEditor } = pull;
-  return assessBody(
-    {
-      ...{ body, author, stored: null },
-      lastEditor: bodyLastEditor ?? null,
-      editHistoryKnown: bodyLastEditor !== undefined,
-    },
-    toTrustPolicy(config, repo),
-    {
-      ...DEFAULT_BODY_MARKERS,
-      hold: repo.commands.hold,
-      requireEvidence: repo.commands.require_evidence,
-    },
-  );
+  return trustOfBody(config, repo, pull);
 }
 
 /**
@@ -164,12 +153,14 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  * - A fact is read now or reported as unreadable. A configured condition
  *   that is not composed (a policy plugin, a required rule, a risky-change
  *   approval) blocks with a notice that names the setting.
- * - A configured reviewer chain throws: null would mean "none is configured".
+ * - The external reviewers are built here, so a definition that cannot work
+ *   stops the start ({@link composeExternalReviewers}).
  * - A budget stops a merge only when it is exhausted and its policy ends in
  *   `stop`; one that pauses agents holds back agents only.
  */
 export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const { config, forges, db, clock } = input;
+  const externalReviewOf = composeExternalReviewers(config);
   const requiredByHost = hostRequirements(forges, input.log);
   const listed = (repo: RepoRef): RepoConfig => {
     const found = configFor(config, repo.slug);
@@ -205,12 +196,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
 
   return {
     facts,
-    externalReview: (ref) => {
-      const repo = listed(ref);
-      if (reviewStagesOf(repo).external === "off") return null;
-      if (repo.external_review.reviewers.length === 0) return null;
-      throw new GatePartUnavailableError("external reviewers");
-    },
+    externalReview: (ref) => externalReviewOf(listed(ref)),
     gateFor: (ref) => {
       const repo = listed(ref);
       const merge = toMergeConfig(config, repo, clock.now());

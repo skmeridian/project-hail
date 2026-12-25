@@ -33,6 +33,7 @@ import { GitHost } from "../../workspace/hostGit.js";
 import { KeyedLock } from "../../workspace/lock.js";
 import { GitWorkspaceManager } from "../../workspace/manager.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
+import { sameScanInput } from "../../workspace/scanBase.js";
 import { writeScanTree } from "../../workspace/scanTrees.js";
 import type { CommitIdentity, PushPolicy, Workspace } from "../../workspace/types.js";
 import { findAuditProgram, isHostProgram } from "./auditProgram.js";
@@ -232,6 +233,10 @@ async function composeScanCheckouts(
         base,
         history: () => readHistory(git, local, base, workspace.headSha),
         trees: () => treesOf(workspace, base, settings, signal),
+        sameInputSince: (from) =>
+          sameScanInput(git, local, { from, to: base, head: workspace.headSha }, (file) =>
+            matchesAny(settings.scannerConfigFiles, file),
+          ),
         sources: settings.commands.map((spec) => createCommandVulnSource(spec, runner)),
       };
       return use(checkout);

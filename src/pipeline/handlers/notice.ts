@@ -6,7 +6,7 @@ import { tagHint } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
+import { ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, recordShadow } from "./effect.js";
@@ -24,6 +24,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "The external review did not finish.",
   "budget-warning": "A budget is close to its limit.",
   "budget-exhausted": "A budget ran out and work on this pull request stopped.",
+  "limit-warning": "The change is over a size limit that is set to warn. The loop continues.",
   "limit-reached": "The loop stopped at a size limit or a loop bound.",
   "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",
@@ -113,6 +114,8 @@ function invalid(ctx: HandlerContext): Outcome {
  * Invariants:
  * - How a notice is posted at most once, on fresh consent, through the
  *   outbound guard, and whom it mentions: see `postNotice`.
+ * - A repository that is lost before the post goes out puts the job back in
+ *   the queue; its owner then posts the notice, still only once.
  * - A stop is about one head. When the pull request has moved on, the
  *   notice is void and is not posted.
  * - A stop that was posted is recorded as the thread's terminal notice at
@@ -160,7 +163,9 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   }
 
   const result = await postNotice(deps, ctx, scope, notice);
-  if (result === "no-consent" || result === "not-owned") {
+  // Ended here, the stop would never be announced: whoever owns the repository now posts it.
+  if (result === "not-owned") throw ownershipLost();
+  if (result === "no-consent") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
   if (!informational) {

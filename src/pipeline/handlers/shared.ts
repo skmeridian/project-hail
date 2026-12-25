@@ -5,7 +5,6 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
-import { RunnersPausedError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
@@ -15,6 +14,7 @@ import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
+export { ownershipLost } from "./common.js";
 import type { HandlerDeps, LoopQuestion } from "./deps.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
@@ -142,15 +142,6 @@ export async function heldStop(
   );
 }
 
-/**
- * The error for a repository that changed hands while the job ran: the job is
- * queued again without spending an attempt and without a notice, because
- * nothing failed and whoever owns the repository then continues the thread.
- */
-export function ownershipLost(): RunnersPausedError {
-  return new RunnersPausedError("the repository's ownership changed during the job");
-}
-
 /** What a step knows once it may start. */
 export interface StepEntry {
   readonly scope: Scope;
@@ -223,11 +214,14 @@ export type GovernedRound =
  * asked before every review and every fix round, and a governor that throws
  * stops the job (the error propagates) rather than letting the round run. It
  * is asked with a {@link LoopQuestion}: no counter is passed from here.
+ *
+ * @param because a sentence on what made the round necessary, for the notice
  */
 export async function governRound(
   deps: AgentStepDeps,
   question: LoopQuestion,
   log: Pick<Logger, "event">,
+  because = "",
 ): Promise<GovernedRound> {
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
@@ -241,7 +235,7 @@ export async function governRound(
     {
       reason: decision.reason,
       what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
-      why: decision.detail,
+      why: because === "" ? decision.detail : `${because} ${decision.detail}`,
     },
     ["Decide the open findings yourself, or split the change into smaller pull requests."],
   );
