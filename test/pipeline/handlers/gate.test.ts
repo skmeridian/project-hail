@@ -314,6 +314,59 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(s.h.host.writes(), []);
   });
 
+  const scansOf = (s: Scene) => s.h.log.events.filter((entry) => entry.name === "gate.scans");
+
+  it("scans: a scan that is off passes, and the record says not-scanned, never clean", async () => {
+    const s = scene((h) => (h.world.vulnerabilities = "not-scanned"));
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "gate-pass");
+    const [record] = scansOf(s);
+    assert.equal(record?.fields["head"], s.pr.headSha);
+    assert.equal(record.fields["secrets"], "clean");
+    assert.equal(record.fields["vulnerabilities"], "not-scanned");
+  });
+
+  it("scans: are asked for with the running job, so that what they create has an owner", async () => {
+    const s = scene();
+    const { job } = await s.run();
+    assert.deepEqual(
+      s.h.scanJobs.map((asked) => [asked.threadKey, asked.jobId]),
+      [[s.key, job.id]],
+    );
+  });
+
+  it("scans: nothing is scanned without consent", async () => {
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { labels: [] });
+    await s.run();
+    assert.deepEqual(s.h.scanJobs, []);
+  });
+
+  it("scans: a head pushed during a slow scan is not judged by the scan of the old one", async () => {
+    const s = scene();
+    s.h.duringScan = () => {
+      s.h.host.pushHead(s.pr.ref);
+      s.h.clock.advance(3 * MINUTE);
+      return Promise.resolve();
+    };
+    const { job, queued } = await s.run();
+    assert.notEqual(job.outcome?.reason, "gate-pass");
+    assert.deepEqual(notices(queued), []);
+    assert.deepEqual(kinds(queued), ["run.merge"], "looked at again");
+  });
+
+  it("scans: consent withdrawn during a slow scan ends the gate in silence", async () => {
+    const s = scene();
+    s.h.duringScan = () => {
+      s.h.host.editPr(s.pr.ref, { labels: [] });
+      s.h.clock.advance(3 * MINUTE);
+      return Promise.resolve();
+    };
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.kind, "ignored");
+    assert.deepEqual(queued, []);
+  });
+
   it("evaluates predicates supplied through the composition seam like its own", async () => {
     const extra: AnyPredicate = {
       id: "rules:conventional-title",

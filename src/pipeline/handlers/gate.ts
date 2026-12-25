@@ -138,6 +138,11 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       const inputs = { ...facts.inputs, waitingSince: { reason, since } };
       decision = withEarliestExpiry(decideStop(setup.gate.evaluate(facts.snapshot, inputs)), bound);
     }
+    const { secrets, vulnerabilities } = facts.inputs;
+    // The record of what the decision rests on: a scan that is off reads "not-scanned", never "clean".
+    ctx.log.event("gate.scans", {
+      ...{ head, secrets: secrets.outcome, vulnerabilities: vulnerabilities.outcome },
+    });
     if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
     return act(deps, ctx, decision, {
       threadKey,

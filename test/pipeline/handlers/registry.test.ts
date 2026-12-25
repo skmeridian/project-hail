@@ -111,7 +111,8 @@ describe("effect and scope helpers", () => {
     const pr = harness.addOptedInPr();
     const host = harness.deps.forges.get(pr.ref.repo.forgeId);
     const threadKey = harness.threadKey(pr.ref);
-    const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1 };
+    const job = { id: "1", signal: new AbortController().signal };
+    const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1, job };
     const settings = harness.settings;
     assert.ok(settings);
     const post = (key = "k1") =>

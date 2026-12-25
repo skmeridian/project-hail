@@ -13,6 +13,8 @@ export interface Scope {
   readonly settings: RepoSettings;
   /** The ownership epoch the job started under; `effect()` refuses to write under another. */
   readonly epoch: number;
+  /** The running job: the owner of what a handler has made for it, and the signal that stops it. */
+  readonly job: { readonly id: string; readonly signal: AbortSignal };
 }
 
 /**
@@ -86,7 +88,10 @@ export async function scopeOf(
   if (!grant.allowed) {
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
-  return { host: deps.forges.get(repo.forgeId), repo, pr, settings, epoch: grant.epoch };
+  return {
+    ...{ host: deps.forges.get(repo.forgeId), repo, pr, settings, epoch: grant.epoch },
+    job: { id: ctx.job.id, signal: ctx.signal },
+  };
 }
 
 function unconfigured(

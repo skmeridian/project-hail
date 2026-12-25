@@ -78,8 +78,16 @@ export interface GateRuleFacts {
 export interface GateFactSources {
   /** The checks module's verdict for the pull request's head, from the checks read just now. */
   checks(pr: PullRequest, runs: Readable<readonly CheckRun[]>): Promise<ChecksInput>;
-  /** The security gate's scan outcomes for the head. */
-  scans(pr: PullRequest): Promise<{ secrets: ScanInput; vulnerabilities: ScanInput }>;
+  /**
+   * The security gate's scan outcomes for the head. The one read that may
+   * answer from a result an earlier job stored, bound to the head, the base
+   * and the scanner settings. A first scan can take minutes; `job` owns what
+   * it creates, and its signal stops it.
+   */
+  scans(
+    pr: PullRequest,
+    job: { readonly threadKey: string; readonly jobId: string; readonly signal: AbortSignal },
+  ): Promise<{ secrets: ScanInput; vulnerabilities: ScanInput }>;
   /** The budgets covering the thread and whether one of them stops it. */
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
   /** Trust of the pull request body by its last editor, with its `Spec:` lines. Holds come from the hold store. */
@@ -130,6 +138,9 @@ export async function attempt<T>(read: () => Promise<T>): Promise<Readable<T>> {
     return unreadable("unreadable", error instanceof Error ? error.name : "error");
   }
 }
+
+/** Facts read longer ago than this are read again before they are used. */
+const FRESH_MS = 10_000;
 
 function failed<T>(read: Readable<unknown>): Readable<T> {
   if (read.ok) throw new TypeError("a readable value is not a failed read");
@@ -189,6 +200,10 @@ export interface GateFacts {
  * - Verdicts are the ones recorded for exactly the head read here.
  * - Holds are the holds in force in the hold store; an unreadable store
  *   makes the body trust unreadable, which the gate treats as held.
+ * - Nothing is scanned without consent; both scans are then unreadable.
+ * - A scan can take minutes, so it comes before every other read, and the
+ *   pull request and consent are read again after a slow one: a push, a hold
+ *   or a withdrawn consent during the scan is seen.
  */
 export async function readGateFacts(
   deps: GateDeps,
@@ -196,11 +211,19 @@ export async function readGateFacts(
   threadKey: string,
 ): Promise<GateFacts> {
   const { host, pr: ref, repo } = scope;
-  const takenAt = deps.clock.now();
-  const [pr, decision] = await Promise.all([
-    attempt(() => host.prs.get(ref)),
-    deps.readConsent(ref),
-  ]);
+  const readBasics = () =>
+    Promise.all([attempt(() => host.prs.get(ref)), deps.readConsent(ref)] as const);
+  let takenAt = deps.clock.now();
+  let [pr, decision] = await readBasics();
+  const { id: jobId, signal } = scope.job;
+  const scans =
+    pr.ok && decision.granted
+      ? await deps.facts.scans(pr.value, { threadKey, jobId, signal })
+      : null;
+  if (deps.clock.now().getTime() - takenAt.getTime() > FRESH_MS) {
+    takenAt = deps.clock.now();
+    [pr, decision] = await readBasics();
+  }
   const consent = toReadableConsent(decision);
   const botId = deps.self(repo.forgeId).accountIds.find((id) => id !== "") ?? null;
   const replyAuthors = { botId, trustedIds: deps.facts.trustedIds(repo) };
@@ -294,9 +317,8 @@ export async function readGateFacts(
     ),
   ]);
 
-  const [checksInput, scans, pendingInstruction, verifiedFixes] = await Promise.all([
+  const [checksInput, pendingInstruction, verifiedFixes] = await Promise.all([
     deps.facts.checks(pull, checks),
-    deps.facts.scans(pull),
     attempt(async () => {
       const fixing = await deps.jobs.list({
         threadKey,
@@ -329,8 +351,8 @@ export async function readGateFacts(
     },
     inputs: {
       checks: checksInput,
-      secrets: scans.secrets,
-      vulnerabilities: scans.vulnerabilities,
+      secrets: scans?.secrets ?? { head, outcome: "unreadable" },
+      vulnerabilities: scans?.vulnerabilities ?? { head, outcome: "unreadable" },
       budget: budgetInput,
       pendingInstruction,
       waitingSince: null,

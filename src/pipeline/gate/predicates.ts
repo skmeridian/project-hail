@@ -500,7 +500,9 @@ function scanPredicate(
           "wait",
         );
       }
-      return scan.outcome === "clean" ? "pass" : block(id, blockedReason, blockedMessage, "refuse");
+      return scan.outcome === "clean" || scan.outcome === "not-scanned"
+        ? "pass"
+        : block(id, blockedReason, blockedMessage, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",
@@ -508,7 +510,7 @@ function scanPredicate(
   };
 }
 
-/** The secret scan of exactly this head is clean. A failed or stale scan is a bounded wait, never a pass. */
+/** The secret scan of exactly this head is clean, or switched off. A failed or stale scan is a bounded wait, never a pass. */
 export const secretsClean: Predicate = scanPredicate(
   "secrets-clean",
   (context) => context.inputs.secrets,

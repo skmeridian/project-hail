@@ -1,0 +1,1 @@
+Changed: the merge gate records the outcome of both security scans for every decision in the log event `gate.scans`. A scan that is switched off passes and is recorded as `not-scanned`, never as `clean`. Nothing is scanned without consent, and after a slow scan the pull request and the consent are read again.

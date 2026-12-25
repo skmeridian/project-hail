@@ -29,8 +29,13 @@ export interface ChecksInput {
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */
 export interface ScanInput {
   readonly head: string;
-  /** `clean`: within policy. `blocked`: policy forbids merging. `unreadable`: the scan failed or timed out. */
-  readonly outcome: "clean" | "blocked" | "unreadable";
+  /**
+   * `clean`: within policy. `blocked`: policy forbids merging. `unreadable`:
+   * the scan failed or timed out. `not-scanned`: the operator's configuration
+   * asks for no scan, or accepts that it failed; nothing was proven, so it is
+   * never reported as clean.
+   */
+  readonly outcome: "clean" | "blocked" | "unreadable" | "not-scanned";
 }
 
 /** The budget module's decision for this thread. */

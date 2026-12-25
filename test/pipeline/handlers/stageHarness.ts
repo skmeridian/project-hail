@@ -1,4 +1,5 @@
 import type { JobKind } from "../../../src/core/types.js";
+import type { PullRequest } from "../../../src/forge/types.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKit.js";
 import { stageFactories } from "../../../src/pipeline/handlers/stageRegistry.js";
@@ -63,6 +64,10 @@ export interface StageHarness extends Harness {
   template: (notice: Notice) => Notice;
   /** What the host recorded for `agent` reviewers, in any head. */
   reviewsByAgents: readonly AgentReviewRecord[];
+  /** The job each scan was asked for with, in order. */
+  scanJobs: Parameters<GateFactSources["scans"]>[1][];
+  /** What happens while a scan runs. */
+  duringScan: (pr: PullRequest) => Promise<void>;
   /** Names of the logged events, in order. */
   events(): string[];
 }
@@ -119,6 +124,8 @@ export function createStageHarness(
     advisories: () => [],
     template: (notice) => notice,
     reviewsByAgents: [],
+    scanJobs: [],
+    duringScan: () => Promise.resolve(),
     events: () => base.log.events.map((entry) => entry.name),
     stage: undefined as unknown as GateDeps,
   };
@@ -129,11 +136,14 @@ export function createStageHarness(
         head: harness.world.checksHead ?? pr.headSha,
         verdict: harness.world.checks,
       }),
-    scans: (pr) =>
-      Promise.resolve({
+    scans: async (pr, job) => {
+      harness.scanJobs.push(job);
+      await harness.duringScan(pr);
+      return {
         secrets: { head: pr.headSha, outcome: harness.world.secrets },
         vulnerabilities: { head: pr.headSha, outcome: harness.world.vulnerabilities },
-      }),
+      };
+    },
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
