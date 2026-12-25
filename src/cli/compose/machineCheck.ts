@@ -39,7 +39,8 @@ export interface MachineRuntime {
 
 /** The settings whose directory holds an entry of `PATH`, links followed. */
 function rootsOnPath(config: HailConfig, runtime: MachineRuntime): string[] {
-  const { env, platform, realPath = nodeProgramFs.realPath } = runtime;
+  const { env, platform } = runtime;
+  const realPath = runtime.realPath ?? ((file: string) => nodeProgramFs.realPath(file));
   const windows = platform === "win32";
   const both = (dir: string): string[] => [dir, realPath(dir) ?? dir];
   const entries = Object.entries(env)
