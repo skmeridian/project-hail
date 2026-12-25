@@ -58,6 +58,7 @@ export function gateConfigForMerge(
         ? "required"
         : base.externalReview,
     allowUnreviewed: base.allowUnreviewed === true || config.allowUnreviewed === true,
+    plannedMerge: { mode: config.mode, strategy: config.strategy },
     mergeWrites: config.mode !== "manual" && config.mode !== "dry-run",
     expiryMs: {
       "approvals-missing": APPROVALS_WAIT_MS,

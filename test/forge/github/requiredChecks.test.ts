@@ -47,8 +47,16 @@ const details = (rule: Record<string, unknown> | null): unknown => ({
 });
 
 const NO_TERMS = {
-  ...{ approvals: 0, extraForBotAuthor: false, codeOwners: false },
+  ...{
+    approvals: 0,
+    extraForBotAuthor: false,
+    codeOwners: false,
+    methods: null,
+    queue: false,
+    signed: false,
+  },
 };
+const LINEAR = ["squash", "rebase"];
 
 function read(branch: StubReply | Error, rules: StubReply | Error, admin?: boolean) {
   const { transport, host } = setup();
@@ -184,7 +192,10 @@ describe("the checks GitHub requires for a base branch", () => {
 
 describe("rules about a merge that Hail leaves to GitHub", () => {
   const SET = (id: number) => `${R}/rulesets/${String(id)}`;
-  const from = (id: number | undefined, type = "required_signatures") => ({ type, ruleset_id: id });
+  const from = (id: number | undefined, type = "required_deployments") => ({
+    type,
+    ruleset_id: id,
+  });
   /** `leftToHost` when each ruleset in `sets` answers as given. */
   async function left(rules: unknown[], sets: Record<number, StubReply | Error>, admin = false) {
     const { transport, host } = setup();
@@ -197,13 +208,7 @@ describe("rules about a merge that Hail leaves to GitHub", () => {
 
   it("are named for every type that holds back a merge, with what GitHub says of the account", async () => {
     for (const type of [
-      ...[
-        "required_signatures",
-        "required_deployments",
-        "code_scanning",
-        "code_quality",
-        "code_coverage",
-      ],
+      ...["required_deployments", "code_scanning", "code_quality", "code_coverage"],
       ...["license_compliance_scanning", "update", "commit_message_pattern"],
       ...["commit_author_email_pattern", "committer_email_pattern", "file_path_restriction"],
       ...["max_file_path_length", "file_extension_restriction", "max_file_size"],
@@ -248,21 +253,24 @@ describe("rules about a merge that Hail leaves to GitHub", () => {
       [[review({ required_approving_review_count: 2 }), review({})], { approvals: 2 }, []],
       [
         [review({ require_code_owner_review: true }), from(11, "merge_queue")],
-        { approvals: 1, codeOwners: true },
-        ["merge_queue"],
+        { approvals: 1, codeOwners: true, queue: true },
+        [],
       ],
       [
-        [review({ allowed_merge_methods: ["merge", "squash"] })],
-        { approvals: 1 },
-        ["pull_request parameter allowed_merge_methods"],
+        [
+          review({ allowed_merge_methods: ["merge", "squash"] }),
+          from(11, "required_linear_history"),
+        ],
+        { approvals: 1, methods: ["squash"] },
+        [],
       ],
-      [[review({ allowed_merge_methods: ["merge", "squash", "rebase"] })], { approvals: 1 }, []],
       [
         [review({ require_extra_approval_for_unattributed_changes: true })],
         { approvals: 1, extraForBotAuthor: true },
         [],
       ],
       [[review({ required_reviewers: [team(0)] })], { approvals: 1 }, []],
+      [[from(11, "required_signatures")], { signed: true }, []],
       [
         [review({ required_reviewers: [team(0), team(1)], invented: true })],
         { approvals: 1 },
@@ -318,8 +326,8 @@ describe("rules of classic protection beyond the checks", () => {
     for (const [rule, rules, terms] of [
       [{ requiredApprovingReviewCount: 2 }, [], { approvals: 2 }],
       [{ requiresCodeOwnerReviews: true }, [], { codeOwners: true }],
-      [{ requiresLinearHistory: true }, ["linear history"], {}],
-      [{ requiresSignatures: true }, ["signed commits"], {}],
+      [{ requiresLinearHistory: true }, [], { methods: LINEAR }],
+      [{ requiresSignatures: true }, [], { signed: true }],
       [{ viewerCanPush: false }, ["restricted pushes"], {}],
     ] as const) {
       for (const [admin, mayBypass] of [

@@ -1,10 +1,16 @@
 import type { Actor, ApprovalSummary, PullRequest, RulesLeftToHost } from "../../forge/types.js";
 import type { StrictBlocker } from "../types.js";
-import type { ChecksInput, GateContext } from "./inputs.js";
+import type { ChecksInput, GateConfig, GateContext } from "./inputs.js";
 import { block, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
 const ID = "host-rules";
+
+/** How many unsigned commits a notice names. */
+const MAX_COMMITS = 5;
+
+/** Merge modes in which Hail writes no merge, so no method and no queue is at stake. */
+const WRITES_NOTHING: ReadonlySet<string> = new Set(["manual", "dry-run"]);
 
 /** Whether an approval can count towards the host's rule at all, whoever pushed last. */
 export interface ApprovalFacts {
@@ -67,6 +73,60 @@ function bypassText(left: readonly RulesLeftToHost[]): string {
   ].join(" ");
 }
 
+/** The merge Hail plans, held against what the rules allow. Null: allowed, or Hail writes no merge. */
+function planBlocker(
+  sources: readonly RulesLeftToHost[],
+  plan: GateConfig["plannedMerge"],
+): StrictBlocker | null {
+  if (plan !== undefined && WRITES_NOTHING.has(plan.mode)) return null;
+  const queued = sources.some(({ terms }) => terms?.queue === true);
+  if (queued) {
+    return plan?.mode === "queue"
+      ? null
+      : block(
+          ID,
+          "merge-queue-required",
+          "The code host requires the merge queue for this branch, and Hail is not configured to use it (`merge.mode: queue`).",
+          "refuse",
+        );
+  }
+  for (const { terms } of sources) {
+    const methods = terms?.methods ?? null;
+    if (methods === null || methods.some((method) => method === plan?.strategy)) continue;
+    const allowed = methods.length === 0 ? "none Hail knows" : methods.join(", ");
+    return block(
+      ID,
+      "merge-method-not-allowed",
+      `The code host does not allow the configured merge strategy on this branch. Allowed: ${allowed}. Change \`merge.strategy\`.`,
+      "refuse",
+    );
+  }
+  return null;
+}
+
+/**
+ * The signatures the rules ask for, where the account may bypass them. Null:
+ * the code host verified every commit, or no such rule is left to Hail.
+ */
+function signatureBlocker(
+  sources: readonly RulesLeftToHost[],
+  { unsigned }: NonNullable<ChecksInput["hostRules"]>,
+): StrictBlocker | null {
+  const asks = sources.some((source) => !bound(source) && source.terms?.signed === true);
+  if (unsigned === null || !asks) return null;
+  if (!unsigned.ok) return unread(ID, unsigned, "Could not read which commits are signed.");
+  const { length } = unsigned.value;
+  if (length === 0) return null;
+  const named = unsigned.value.slice(0, MAX_COMMITS).map((sha) => sha.slice(0, 7));
+  const more = length > named.length ? ` and ${String(length - named.length)} more` : "";
+  return block(
+    ID,
+    "commits-not-signed",
+    `The code host requires signed commits on this branch and does not call these verified: ${named.join(", ")}${more}. Hail does not sign its own commits. A person can sign them again and push, or merge this pull request.`,
+    "refuse",
+  );
+}
+
 /** The approvals the rules ask for. Null: enough, or none are asked for. */
 function approvalBlocker(
   sources: readonly RulesLeftToHost[],
@@ -88,7 +148,11 @@ function approvalBlocker(
     );
   // The host's own verdict is needed in every case. It is never enough by itself where Hail may bypass the rule.
   if (approval.state !== "approved") {
-    return missing("The code host still asks for a review.");
+    return missing(
+      approval.state === "changes_requested"
+        ? "A request for changes is still open there. Its author can approve, or somebody with the right to do so can dismiss it on the code host."
+        : "The code host still asks for a review.",
+    );
   }
   const strict = sources.filter((source) => !bound(source) && (source.terms?.approvals ?? 0) > 0);
   if (strict.length === 0) return null;
@@ -143,8 +207,9 @@ function approvalBlocker(
 }
 
 /**
- * The rules of the code host about a merge, beyond its required checks.
- * Today: the approvals. One evaluation for every source of rules.
+ * The rules of the code host about a merge, beyond its required checks:
+ * approvals, the merge method, the merge queue and signed commits. One
+ * evaluation for every source of rules.
  *
  * Invariants:
  * - Where the host may let Hail's account past a rule, Hail proves the rule
@@ -169,6 +234,7 @@ export const hostRules: Predicate = {
         ...source,
         rules: [
           ...source.rules,
+          ...(source.terms?.signed === true && host.unsigned === null ? ["signed commits"] : []),
           ...(source.terms?.codeOwners === true ? ["code owner review"] : []),
         ],
       }))
@@ -183,7 +249,12 @@ export const hostRules: Predicate = {
       pull,
       selfIds: selfIds ?? (botId === null ? [] : [botId]),
     };
-    return approvalBlocker(sources, host, facts, pull.headIsFork) ?? "pass";
+    return (
+      planBlocker(sources, context.config.plannedMerge) ??
+      signatureBlocker(sources, host) ??
+      approvalBlocker(sources, host, facts, pull.headIsFork) ??
+      "pass"
+    );
   },
   onUnreadable: "wait",
   onFail: "refuse",

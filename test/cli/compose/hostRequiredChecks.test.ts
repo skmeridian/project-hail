@@ -241,7 +241,14 @@ describe("rules of the code host that Hail read and cannot evaluate", () => {
 
 describe("the code host's rules about the merge itself", () => {
   const terms = {
-    ...{ approvals: 1, extraForBotAuthor: false, codeOwners: false },
+    ...{
+      approvals: 1,
+      extraForBotAuthor: false,
+      codeOwners: false,
+      methods: null,
+      queue: false,
+      signed: false,
+    },
   };
   const ruled = (over: Partial<typeof terms>): RequiredChecks => ({
     ...requires({ name: "build" }),
@@ -256,16 +263,34 @@ describe("the code host's rules about the merge itself", () => {
     const input = await gate(wanted, undefined, { lastPusher }).read(run("build"));
     assert.equal(input.verdict, "green", "the checks themselves are judged on their own");
     const sources = wanted.leftToHost;
-    assert.deepEqual(input.hostRules, { sources, lastPusher: { ok: true, value: alice } });
+    const pusher = { ok: true, value: alice };
+    assert.deepEqual(input.hostRules, { sources, lastPusher: pusher, unsigned: null });
     assert.deepEqual(asked, [HEAD]);
     const owners = ruled({ approvals: 0, codeOwners: true });
     await gate(owners, undefined, { lastPusher }).read();
     assert.equal(asked.length, 2, "a missing code owner is told after Hail's own push too");
-    const other = await gate(ruled({ approvals: 0 }), undefined, {
+    const queue = await gate(ruled({ approvals: 0, queue: true }), undefined, {
       lastPusher,
     }).read();
-    assert.equal(other.hostRules?.lastPusher, null);
+    assert.equal(queue.hostRules?.lastPusher, null);
     assert.equal(asked.length, 2);
+  });
+
+  it("bring the unsigned commits only where the account may bypass a rule that asks for signatures", async () => {
+    const asked: string[] = [];
+    const unsignedCommits = (pr: PullRequest) =>
+      Promise.resolve((asked.push(pr.headSha), ["1".repeat(40)]));
+    const wanted = ruled({ approvals: 0, signed: true });
+    const input = await gate(wanted, undefined, { unsignedCommits }).read();
+    assert.deepEqual(input.hostRules?.unsigned, { ok: true, value: ["1".repeat(40)] });
+    assert.deepEqual(decideRules(input), ["commits-not-signed", "refuse"]);
+    const [source] = wanted.leftToHost ?? [];
+    assert.ok(source);
+    const bound = { ...wanted, leftToHost: [{ ...source, mayBypass: false }] };
+    const kept = await gate(bound, undefined, { unsignedCommits }).read();
+    assert.equal(kept.hostRules?.unsigned, null);
+    assert.equal(decideRules(kept), "pass");
+    assert.deepEqual(asked, [HEAD]);
   });
 
   it("say that nobody is known where the forge cannot tell, and nothing without rules", async () => {
@@ -285,7 +310,7 @@ describe("the code host's rules about the merge itself", () => {
         [{}, ["approvals-missing", "park"]],
         [{ terms: { ...terms, codeOwners: true } }, ["host-rules-bypass", "refuse"]],
         [{ rules: ["merge_queue"] }, ["host-rules-bypass", "refuse"]],
-        [{ rules: ["required_signatures"] }, ["host-rules-bypass", "refuse"]],
+        [{ terms: { ...terms, signed: true } }, ["host-rules-bypass", "refuse"]],
       ] as const) {
         const answer = { ...wanted, leftToHost: [{ ...source, mayBypass, ...patch }] };
         const { read, asked } = gate(answer, off, { lastPusher });

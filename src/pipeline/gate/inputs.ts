@@ -41,6 +41,8 @@ export interface ChecksInput {
     readonly sources: readonly RulesLeftToHost[];
     /** Who pushed the head. Null: no rule needs it, or the code host never tells. A read value of null: nobody is named, perhaps not yet. */
     readonly lastPusher: Readable<Actor | null> | null;
+    /** The commits the code host does not call verified. Null: no rule left to Hail asks, or the code host never tells. */
+    readonly unsigned: Readable<readonly string[]> | null;
   };
 }
 
@@ -139,6 +141,8 @@ export interface GateConfig {
    * so a person still decides. Default true: assume Hail merges.
    */
   readonly mergeWrites?: boolean;
+  /** How Hail plans to merge, for rules of the code host about the method and the queue. Absent: no such rule is met. */
+  readonly plannedMerge?: { readonly mode: string; readonly strategy: string };
   /** True: a head that lacks base commits is updated before merging. Default false. */
   readonly requireUpToDate: boolean;
   /**

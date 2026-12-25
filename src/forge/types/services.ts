@@ -67,6 +67,12 @@ export interface PullRequests {
    * taken from the commit itself, whose author is free text.
    */
   lastPusher?(pull: PullRequest): Promise<Actor | null>;
+  /**
+   * The commits of the pull request, up to exactly this head, whose signature
+   * the forge does not call verified. An incomplete list throws. Optional:
+   * absent where the forge does not say.
+   */
+  unsignedCommits?(pull: PullRequest): Promise<readonly Sha[]>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
@@ -174,6 +180,12 @@ export interface MergeTerms {
   readonly extraForBotAuthor: boolean;
   /** Changed files with a code owner need that owner's approval. */
   readonly codeOwners: boolean;
+  /** The merge methods allowed; null: any. */
+  readonly methods: readonly MergeMethod[] | null;
+  /** The merge must go through the merge queue. */
+  readonly queue: boolean;
+  /** Every commit of the pull request must be signed and verified. */
+  readonly signed: boolean;
 }
 
 /**

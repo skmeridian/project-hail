@@ -1,6 +1,6 @@
 import { isHostError } from "../types.js";
 import type { RepoRef, RequiredCheck, RequiredChecks } from "../types.js";
-import type { MergeTerms, RulesLeftToHost } from "../types.js";
+import type { MergeMethod, MergeTerms, RulesLeftToHost } from "../types.js";
 import type { UnevaluatedRule, UnreadRules } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
@@ -28,7 +28,6 @@ const RULESETS: UnreadRules = { rules: "rulesets", permission: "Metadata: read" 
  * are reported in `leftToHost`. A type that is in neither list is unknown.
  */
 const LEFT_TO_GITHUB: ReadonlySet<string> = new Set([
-  ...["merge_queue", "required_linear_history", "required_signatures"],
   ...["required_deployments", "code_scanning", "code_quality", "code_coverage"],
   ...["license_compliance_scanning", "update"],
   ...["commit_message_pattern", "commit_author_email_pattern", "committer_email_pattern"],
@@ -48,28 +47,41 @@ const REVIEW_PARAMETERS: ReadonlySet<string> = new Set([
   "dismissal_restriction",
 ]);
 
-const METHODS = ["squash", "merge", "rebase"] as const;
+const METHODS: readonly MergeMethod[] = ["squash", "merge", "rebase"];
+/** What linear history allows. */
+const LINEAR: readonly MergeMethod[] = ["squash", "rebase"];
 
 const NO_TERMS: MergeTerms = {
   approvals: 0,
   extraForBotAuthor: false,
   codeOwners: false,
+  methods: null,
+  queue: false,
+  signed: false,
 };
 
 /** Both terms at once: the strictest value of each. Pure. */
 function strictest(a: MergeTerms, b: Partial<MergeTerms>): MergeTerms {
   const other = { ...NO_TERMS, ...b };
+  const { methods } = a;
   return {
     approvals: Math.max(a.approvals, other.approvals),
     extraForBotAuthor: a.extraForBotAuthor || other.extraForBotAuthor,
     codeOwners: a.codeOwners || other.codeOwners,
+    methods:
+      methods === null
+        ? other.methods
+        : methods.filter((method) => other.methods?.includes(method) !== false),
+    queue: a.queue || other.queue,
+    signed: a.signed || other.signed,
   };
 }
 
 /** Whether the terms ask for anything. Pure. */
 function asks(terms: MergeTerms | undefined): boolean {
   if (terms === undefined) return false;
-  return terms.approvals > 0 || terms.codeOwners;
+  const { approvals, codeOwners, methods, queue, signed } = terms;
+  return approvals > 0 || codeOwners || methods !== null || queue || signed;
 }
 
 /** Reads one `pull_request` rule: what Hail can check, and the names of what it cannot. Pure. */
@@ -86,18 +98,17 @@ function reviewTerms(rule: unknown): { terms: Partial<MergeTerms>; left: string[
       left.push("pull_request parameter required_reviewers");
     }
   }
-  if (allowed !== undefined && allowed !== null) {
-    const methods = reqArray(parameters, "allowed_merge_methods", WHAT);
-    if (!METHODS.every((method) => methods.includes(method))) {
-      left.push("pull_request parameter allowed_merge_methods");
-    }
-  }
+  const methods =
+    allowed === undefined || allowed === null
+      ? null
+      : reqArray(parameters, "allowed_merge_methods", WHAT);
   return {
     terms: {
       approvals: reqInt(parameters, "required_approving_review_count", WHAT),
       extraForBotAuthor:
         optBool(parameters, "require_extra_approval_for_unattributed_changes", WHAT) === true,
       codeOwners: reqBool(parameters, "require_code_owner_review", WHAT),
+      methods: methods === null ? null : METHODS.filter((method) => methods.includes(method)),
     },
     left,
   };
@@ -165,6 +176,12 @@ function readRules(rules: readonly unknown[]): {
       const review = reviewTerms(rule);
       terms = strictest(terms, review.terms);
       review.left.forEach((name) => left.add(name));
+    } else if (type === "merge_queue") {
+      terms = strictest(terms, { queue: true });
+    } else if (type === "required_signatures") {
+      terms = strictest(terms, { signed: true });
+    } else if (type === "required_linear_history") {
+      terms = strictest(terms, { methods: LINEAR });
     } else if (LEFT_TO_GITHUB.has(type)) {
       left.add(type);
     } else if (!NOT_ABOUT_A_MERGE.has(type)) {
@@ -265,15 +282,13 @@ export function createRequiredChecks(
       const data = await api.graphql(DETAILS_QUERY, variables, { repo });
       const rule = at(data, "repository.ref.refUpdateRule");
       if (!isRecord(rule)) return null;
-      const rules = [
-        ...(reqBool(rule, "requiresLinearHistory", WHAT) ? ["linear history"] : []),
-        ...(reqBool(rule, "requiresSignatures", WHAT) ? ["signed commits"] : []),
-        ...(reqBool(rule, "viewerCanPush", WHAT) ? [] : ["restricted pushes"]),
-      ];
+      const rules = [...(reqBool(rule, "viewerCanPush", WHAT) ? [] : ["restricted pushes"])];
       const terms: MergeTerms = {
         ...NO_TERMS,
         approvals: optInt(rule, "requiredApprovingReviewCount", WHAT) ?? 0,
         codeOwners: reqBool(rule, "requiresCodeOwnerReviews", WHAT),
+        methods: reqBool(rule, "requiresLinearHistory", WHAT) ? LINEAR : null,
+        signed: reqBool(rule, "requiresSignatures", WHAT),
       };
       return { rules, terms };
     });

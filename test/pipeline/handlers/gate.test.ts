@@ -275,9 +275,13 @@ describe("run.merge handler: the gate", () => {
       const terms = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
       const source = {
         ...{ rules: [], mayBypass: false, confirmable: true },
-        terms,
+        terms: { ...terms, methods: null, queue: false, signed: false },
       };
-      h.world.hostRules = { sources: [source], lastPusher: { ok: true, value: pusher } };
+      h.world.hostRules = {
+        sources: [source],
+        lastPusher: { ok: true, value: pusher },
+        unsigned: null,
+      };
     };
     /** Runs the notice jobs that wait, as the worker would. Returns how many comments stand then. */
     const post = async (s: Scene): Promise<number> => {
@@ -329,7 +333,7 @@ describe("run.merge handler: the gate", () => {
           ...source,
           mayBypass: null,
         }));
-        h.world.hostRules = { sources, lastPusher: { ok: true, value: null } };
+        h.world.hostRules = { sources, lastPusher: { ok: true, value: null }, unsigned: null };
       });
       const author = { login: "bob", id: "u-bob", isBot: false };
       s.h.host.addReview(s.pr.ref, { author, state: "approved", commit: s.pr.headSha });

@@ -203,7 +203,13 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       const { prs } = forges.get(pull.ref.repo.forgeId);
       const ask = prs.lastPusher?.bind(prs);
       const lastPusher = approvals && ask !== undefined ? await attempt(() => ask(pull)) : null;
-      return { ...input, hostRules: { sources, lastPusher } };
+      // Where the account is bound, the code host checks the signatures itself.
+      const signed = sources.some(
+        ({ terms, mayBypass }) => mayBypass !== false && terms?.signed === true,
+      );
+      const list = prs.unsignedCommits?.bind(prs);
+      const unsigned = signed && list !== undefined ? await attempt(() => list(pull)) : null;
+      return { ...input, hostRules: { sources, lastPusher, unsigned } };
     },
     ...input.scans,
     budget: async (threadKey) => {

@@ -8,7 +8,7 @@ import type {
   RulesLeftToHost,
 } from "../../../src/forge/types.js";
 import { hostRules } from "../../../src/pipeline/gate/hostRules.js";
-import type { ChecksInput } from "../../../src/pipeline/gate/inputs.js";
+import type { ChecksInput, GateConfig } from "../../../src/pipeline/gate/inputs.js";
 import { rateLimited, readable, unreadable } from "../../../src/pipeline/types.js";
 import type { PrSnapshot } from "../../../src/pipeline/types.js";
 import { BOT_ID, HEAD, context, passingSnapshot } from "./fixtures.js";
@@ -29,7 +29,14 @@ const source = (
 ): RulesLeftToHost => ({
   rules: [],
   terms: {
-    ...{ approvals: 0, extraForBotAuthor: false, codeOwners: false },
+    ...{
+      approvals: 0,
+      extraForBotAuthor: false,
+      codeOwners: false,
+      methods: null,
+      queue: false,
+      signed: false,
+    },
     ...terms,
   },
   ...{ mayBypass: null, confirmable: true, ...over },
@@ -38,11 +45,14 @@ const source = (
 interface Case {
   readonly sources: readonly RulesLeftToHost[];
   readonly approvers?: readonly ApprovalRecord[];
-  readonly state?: "approved" | "review_required" | "none";
+  readonly state?: "approved" | "changes_requested" | "review_required" | "none";
   readonly lastPusher?: Host["lastPusher"];
+  readonly unsigned?: Host["unsigned"];
+  readonly plan?: GateConfig["plannedMerge"];
   readonly pull?: Readonly<Record<string, unknown>>;
   readonly botId?: string | null;
 }
+const DIRECT = { mode: "direct", strategy: "squash" };
 
 function decide(c: Case): { readonly result: unknown; readonly message: string } {
   const base = passingSnapshot();
@@ -52,10 +62,17 @@ function decide(c: Case): { readonly result: unknown; readonly message: string }
     pr: readable({ ...base.pr.value, author: AUTHOR, ...c.pull }),
     approval: readable({ state: c.state ?? "approved", approvers: c.approvers ?? [] }),
   };
-  const host = { sources: c.sources, lastPusher: c.lastPusher ?? readable(PUSHER) };
+  const host = {
+    sources: c.sources,
+    lastPusher: c.lastPusher ?? readable(PUSHER),
+    unsigned: c.unsigned ?? null,
+  };
   const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: host };
   const botId = c.botId === undefined ? BOT_ID : c.botId;
-  const gate = context({ checks, replyAuthors: { botId, trustedIds: [] } });
+  const gate = context(
+    { checks, replyAuthors: { botId, trustedIds: [] } },
+    { plannedMerge: c.plan ?? DIRECT },
+  );
   const found = hostRules.check(snapshot, gate);
   return found === "pass"
     ? { result: "pass", message: "" }
@@ -114,16 +131,19 @@ describe("the code host's rules, where Hail may be able to bypass them", () => {
       assert.deepEqual(decide({ sources: two, approvers, state }).result, PARKED);
     }
     assert.deepEqual(decide({ sources: two, approvers: [], state: "approved" }).result, PARKED);
+    const open = decide({ sources: two, approvers, state: "changes_requested" });
+    assert.deepEqual(open.result, PARKED);
+    assert.match(open.message, /can dismiss it on the code host/u);
   });
 
   it("count nobody while the last pusher or the author is not known", () => {
     const approvers = [approves("1"), approves("2")];
     const unknown = ["last-pusher-unknown", "wait"];
     const at = (lastPusher: Host["lastPusher"]) => {
-      const host = { sources: two, lastPusher };
+      const host = { sources: two, lastPusher, unsigned: null };
       const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: host };
       const base = passingSnapshot({ approval: readable({ state: "approved", approvers }) });
-      const found = hostRules.check(base, context({ checks }));
+      const found = hostRules.check(base, context({ checks }, { plannedMerge: DIRECT }));
       return found === "pass" ? found : [found.reason, found.stop];
     };
     assert.deepEqual(at(null), ["last-pusher-unknown", "refuse"], "waiting cannot help there");
@@ -170,6 +190,33 @@ describe("the code host's rules, where Hail may be able to bypass them", () => {
   });
 });
 
+describe("signed commits, where Hail may be able to bypass the rule", () => {
+  const sources = [source({ signed: true })];
+  const sha = (digit: number) => String(digit).repeat(40);
+
+  it("pass only when the code host verified every commit", () => {
+    assert.equal(decide({ sources, unsigned: readable([]) }).result, "pass");
+    const { result, message } = decide({ sources, unsigned: readable([sha(1)]) });
+    assert.deepEqual(result, ["commits-not-signed", "refuse"]);
+    assert.match(message, /verified: 1111111\. Hail does not sign its own commits/u);
+    const seven = readable([1, 2, 3, 4, 5, 6, 7].map(sha));
+    assert.match(decide({ sources, unsigned: seven }).message, /5555555 and 2 more\./u);
+  });
+
+  it("wait for a list that cannot be read, and refuse where the code host never tells", () => {
+    const unread = decide({ sources, unsigned: unreadable("unreadable", "cut off") });
+    assert.deepEqual(unread.result, ["unreadable", "wait"]);
+    const never = decide({ sources });
+    assert.deepEqual(never.result, ["host-rules-bypass", "refuse"]);
+    assert.match(never.message, /`signed commits`/u);
+  });
+
+  it("are the code host's own business where the account is bound", () => {
+    const bound = [source({ signed: true }, { mayBypass: false })];
+    assert.equal(decide({ sources: bound, unsigned: readable([sha(1)]) }).result, "pass");
+  });
+});
+
 describe("the code host's rules, where the account is bound by them", () => {
   const bound = { mayBypass: false } as const;
 
@@ -192,7 +239,28 @@ describe("the code host's rules, where the account is bound by them", () => {
   });
 });
 
-describe("a code host without rules about the merge", () => {
+describe("the merge Hail plans, held against the code host's rules", () => {
+  for (const mayBypass of [false, true, null]) {
+    it(`must use the queue and an allowed method (may bypass: ${String(mayBypass)})`, () => {
+      const plan = (mode: string, strategy = "squash") => ({ mode, strategy });
+      const queue = [source({ queue: true }, { mayBypass })];
+      assert.equal(decide({ sources: queue, plan: plan("queue") }).result, "pass");
+      for (const mode of ["direct", "auto-merge"]) {
+        const { result } = decide({ sources: queue, plan: plan(mode) });
+        assert.deepEqual(result, ["merge-queue-required", "refuse"]);
+      }
+      const linear = [source({ methods: ["squash", "rebase"] }, { mayBypass })];
+      assert.equal(decide({ sources: linear, plan: plan("direct") }).result, "pass");
+      const merge = decide({ sources: linear, plan: plan("direct", "merge") });
+      assert.deepEqual(merge.result, ["merge-method-not-allowed", "refuse"]);
+      assert.match(merge.message, /Allowed: squash, rebase\./u);
+      for (const mode of ["manual", "dry-run"]) {
+        const sources = [...queue, ...linear];
+        assert.equal(decide({ sources, plan: plan(mode, "merge") }).result, "pass");
+      }
+    });
+  }
+
   it("says nothing without rules", () => {
     const checks: ChecksInput = { head: HEAD, verdict: "green" };
     assert.equal(hostRules.check(passingSnapshot(), context({ checks })), "pass");

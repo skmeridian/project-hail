@@ -55,6 +55,7 @@ export const FORGE_METHOD_ACCESS = {
     list: "read",
     mergeability: "read",
     lastPusher: "read",
+    unsignedCommits: "read",
     size: "read",
     files: "read",
     diff: "read",
