@@ -283,12 +283,11 @@ export async function onceWhenLive<T>(
   }
   if (ledger !== null) {
     const taken = await ledger.reserve(threadKey, kind, key, options?.head);
-    // Another worker attempted it for real in the meantime: not ours to overwrite.
-    if (!taken.reserved && taken.existing.state === "attempted") {
-      return { ran: false, state: "attempted" };
-    }
-    if (taken.reserved || taken.existing.state !== "confirmed") {
+    if (taken.reserved) {
       await ledger.confirm(threadKey, kind, key, { [SHADOW_EFFECT_FLAG]: true });
+    } else if (taken.existing.state !== "confirmed") {
+      // Another worker took the key in the meantime, perhaps to write for real: not ours to overwrite.
+      return { ran: false, state: taken.existing.state };
     }
   }
   return { ran: false, shadowed: true };
