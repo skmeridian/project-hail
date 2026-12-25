@@ -1355,6 +1355,15 @@
           "default": {},
           "type": "object",
           "properties": {
+            "max_attempts_per_file": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "max": { "default": 2, "type": "integer", "minimum": 1, "maximum": 5 },
+                "action": { "default": "stop", "type": "string", "enum": ["stop", "park"] }
+              },
+              "additionalProperties": false
+            },
             "max_rounds_per_pr": {
               "default": {},
               "type": "object",
@@ -1900,7 +1909,8 @@
                         "required": ["items", "id", "severity"],
                         "additionalProperties": false
                       },
-                      "timeout": { "default": "5m", "$ref": "#/$defs/__schema3" }
+                      "timeout": { "default": "5m", "$ref": "#/$defs/__schema3" },
+                      "config_files": { "default": [], "$ref": "#/$defs/__schema49" }
                     },
                     "required": ["type", "name", "run"],
                     "additionalProperties": false
