@@ -4,6 +4,8 @@ import { BITBUCKET_CAPABILITIES, resolveBitbucketOptions } from "./config.js";
 import { createCommentReads, createReviewReads, createThreadReads } from "./discussion.js";
 import type { BitbucketDeps } from "./index.js";
 import { createChecks, createIdentity, createRepoReads } from "./meta.js";
+import { createPermissionLookup } from "./permissions.js";
+import type { BitbucketPermissionLookup } from "./permissions.js";
 import { createPullRequestReads } from "./pulls.js";
 import { createBitbucketWebhookSource } from "./webhook.js";
 import { createBranchDelete, createCommentWrites, createPullRequestWrites } from "./writes.js";
@@ -27,6 +29,12 @@ export interface BitbucketCodeHost extends CodeHost {
   readonly reviews: Reviews & BitbucketReviewWrites;
   readonly threads: ReviewThreads & BitbucketThreadWrites;
   readonly checks: BitbucketChecks;
+  /**
+   * Live permission reads for the authorization module. `CodeHost` has no
+   * member for it, so it is added here; composition code passes it on as the
+   * `PermissionLookup`.
+   */
+  readonly permissionLookup: BitbucketPermissionLookup;
 }
 
 /**
@@ -55,5 +63,6 @@ export function createBitbucketCodeHost(deps: BitbucketDeps): BitbucketCodeHost 
     repo: { ...createRepoReads(client), ...createBranchDelete(client) },
     identity,
     webhooks: createBitbucketWebhookSource(options),
+    permissionLookup: createPermissionLookup(client),
   };
 }

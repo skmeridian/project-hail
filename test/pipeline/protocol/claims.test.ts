@@ -13,6 +13,7 @@ import type {
   FixClaimPolicy,
   SpecLine,
 } from "../../../src/pipeline/protocol/index.js";
+import type { FixClaimCheck } from "../../../src/pipeline/types.js";
 
 const sha = "d".repeat(40);
 const withTest = { finding: "F1", kind: "fixed", sha, test: "test/widgets/retry.test.ts" } as const;
@@ -29,8 +30,18 @@ function outcome(
   policy: FixClaimPolicy = lax,
   claim: typeof withTest | typeof noTest = withTest,
 ): string {
-  const judgement = judgeFixClaim(claim, { ...good, ...observed }, policy);
-  return judgement.kind === "verified" ? "verified" : `${judgement.kind}:${judgement.reason}`;
+  const check = checkOf(observed, policy, claim);
+  assert.equal(check.finding, "F1");
+  if (check.kind === "refuted") return `refuted:${check.why}`;
+  return check.kind;
+}
+
+function checkOf(
+  observed: Partial<FixClaimObservation>,
+  policy: FixClaimPolicy = lax,
+  claim: typeof withTest | typeof noTest = withTest,
+): FixClaimCheck {
+  return judgeFixClaim(claim, { ...good, ...observed }, policy);
 }
 
 describe("judgeFixClaim", () => {
@@ -39,27 +50,56 @@ describe("judgeFixClaim", () => {
     assert.equal(outcome({ testExists: null }, lax, noTest), "verified");
   });
 
+  it("reports the contract's FixClaimCheck, with what was run", () => {
+    assert.deepEqual(checkOf({}), { kind: "verified", finding: "F1", sha, testsRun: 3 });
+    assert.deepEqual(checkOf({ failedBefore: true }), {
+      kind: "verified",
+      finding: "F1",
+      sha,
+      testsRun: 3,
+      failedFirst: true,
+    });
+    assert.deepEqual(checkOf({ run: { kind: "failed", testsRun: 3 } }), {
+      kind: "refuted",
+      finding: "F1",
+      why: "test-failed",
+      detail: "The test fails at the claimed commit.",
+    });
+    const unknown = checkOf({ shaOnBranch: null });
+    assert.ok(unknown.kind === "infra-error" && unknown.detail.length > 0);
+  });
+
+  it("says in the detail which policy rule refuted a claim", () => {
+    const strict = { requireTest: true, requireFailFirst: true };
+    const unnamed = checkOf({}, strict, noTest);
+    assert.ok(unnamed.kind === "refuted" && /names no test/u.test(unnamed.detail));
+    const passesAnyway = checkOf({ failedBefore: false }, strict);
+    assert.ok(
+      passesAnyway.kind === "refuted" && /passes without the fix/u.test(passesAnyway.detail),
+    );
+  });
+
   const table: [string, Partial<FixClaimObservation>, string][] = [
-    ["a commit that is not on the branch", { shaOnBranch: false }, "rejected:sha-not-on-branch"],
-    ["an unverifiable commit", { shaOnBranch: null }, "inconclusive:sha-unverified"],
-    ["a named test that does not exist", { testExists: false }, "rejected:test-missing"],
-    ["an unreadable test file", { testExists: null }, "inconclusive:test-unverified"],
-    ["a claim that was not run", { run: { kind: "not-run" } }, "inconclusive:not-run"],
+    ["a commit that is not on the branch", { shaOnBranch: false }, "refuted:sha-not-on-branch"],
+    ["an unverifiable commit", { shaOnBranch: null }, "infra-error"],
+    ["a named test that does not exist", { testExists: false }, "refuted:test-missing"],
+    ["an unreadable test file", { testExists: null }, "infra-error"],
+    ["a claim that was not run", { run: { kind: "not-run" } }, "infra-error"],
     [
       "an infrastructure error",
       { run: { kind: "infra-error", detail: "suite failed to load" } },
-      "inconclusive:infra-error",
+      "infra-error",
     ],
     [
       "a clean exit that ran no test",
       { run: { kind: "passed", testsRun: 0 } },
-      "rejected:no-tests-ran",
+      "refuted:no-tests-ran",
     ],
-    ["a failing run", { run: { kind: "failed", testsRun: 3 } }, "rejected:test-failed"],
+    ["a failing run", { run: { kind: "failed", testsRun: 3 } }, "refuted:test-failed"],
     [
       "a nonsense test count",
       { run: { kind: "passed", testsRun: Number.NaN } },
-      "rejected:no-tests-ran",
+      "refuted:no-tests-ran",
     ],
   ];
   for (const [name, observed, expected] of table) {
@@ -70,16 +110,16 @@ describe("judgeFixClaim", () => {
 
   it("requires a named test when policy says so", () => {
     const strict = { requireTest: true, requireFailFirst: false };
-    assert.equal(outcome({}, strict, noTest), "rejected:no-test-named");
+    assert.equal(outcome({}, strict, noTest), "refuted:test-missing");
     assert.equal(outcome({}, strict), "verified");
   });
 
   it("requires fail-first evidence when policy says so", () => {
     const strict = { requireTest: true, requireFailFirst: true };
     assert.equal(outcome({ failedBefore: true }, strict), "verified");
-    assert.equal(outcome({ failedBefore: false }, strict), "rejected:not-fail-first");
-    assert.equal(outcome({ failedBefore: null }, strict), "inconclusive:fail-first-unverified");
-    assert.equal(outcome({}, strict), "inconclusive:fail-first-unverified");
+    assert.equal(outcome({ failedBefore: false }, strict), "refuted:test-missing");
+    assert.equal(outcome({ failedBefore: null }, strict), "infra-error");
+    assert.equal(outcome({}, strict), "infra-error");
   });
 });
 
@@ -155,8 +195,8 @@ describe("decideThreadResolution", () => {
   const refused: [Parameters<typeof decideThreadResolution>[0], string][] = [
     [{ requested: false, claim: "verified", replyPublished: true }, "not-requested"],
     [{ requested: true, claim: null, replyPublished: true }, "no-claim"],
-    [{ requested: true, claim: "rejected", replyPublished: true }, "claim-rejected"],
-    [{ requested: true, claim: "inconclusive", replyPublished: true }, "claim-inconclusive"],
+    [{ requested: true, claim: "refuted", replyPublished: true }, "claim-refuted"],
+    [{ requested: true, claim: "infra-error", replyPublished: true }, "claim-infra-error"],
     [{ requested: true, claim: "verified", replyPublished: false }, "reply-unpublished"],
     [{ requested: true, claim: "verified", replyPublished: null }, "reply-unreadable"],
   ];

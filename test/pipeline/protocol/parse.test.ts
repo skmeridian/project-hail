@@ -16,7 +16,7 @@ import type { CheckedFixResult } from "../../../src/pipeline/protocol/index.js";
 import type { ResolveResult, ReviewResult } from "../../../src/pipeline/types.js";
 
 /** The nonce of the run under test. */
-const N = "n1";
+const N = "n1-0123456789abcdef";
 
 const head = "a".repeat(40);
 const sha = "b".repeat(40);
@@ -86,9 +86,9 @@ describe("parseResult round trip", () => {
   });
 
   it("carries the nonce through", () => {
-    const text = formatResultBlock(review, "n1");
-    assert.equal(parseResult("review", text, { nonce: "n1" }).ok, true);
-    assert.equal(parseResult("review", text, { nonce: "n2" }).ok, false);
+    const text = formatResultBlock(review, "n1-0123456789abcdef");
+    assert.equal(parseResult("review", text, { nonce: "n1-0123456789abcdef" }).ok, true);
+    assert.equal(parseResult("review", text, { nonce: "n2-0123456789abcdef" }).ok, false);
   });
 
   it("passes extraction failures through unchanged", () => {
@@ -280,10 +280,10 @@ describe("failure details and repair", () => {
   it("builds a short repair message from the host's own words", () => {
     const failed = parseReviewResult("I think this passes.", { nonce: N });
     assert.ok(!failed.ok);
-    const message = repairMessage(failed, "n1");
+    const message = repairMessage(failed, "n1-0123456789abcdef");
     assert.match(message, /missing/u);
-    assert.ok(message.includes("HAIL-RESULT-BEGIN n1"));
-    assert.ok(message.includes("HAIL-RESULT-END n1"));
+    assert.ok(message.includes("HAIL-RESULT-BEGIN n1-0123456789abcdef"));
+    assert.ok(message.includes("HAIL-RESULT-END n1-0123456789abcdef"));
     assert.ok(!message.includes("I think this passes"));
     assert.ok(message.length < 600);
   });

@@ -18,6 +18,7 @@ import type {
   FindingRef,
   PrActivity,
   ReviewerPolicy,
+  SummonContext,
   SummonReceipt,
 } from "./types.js";
 
@@ -50,6 +51,14 @@ export interface CommentSummonedSpec {
      * names the reviewer, the head commit and the attempt.
      */
     readonly comment?: string;
+    /**
+     * How the summon comment is recognised afterwards. `hidden` (default):
+     * by the hidden marker appended to it. `none`: nothing is appended, for
+     * reviewers that read any text after the summon phrase as an instruction;
+     * the summon is then identified by the posted comment's id, which the
+     * host stores (`SummonContext.summonRecord`).
+     */
+    readonly marker?: "hidden" | "none";
     /** Accounts to request a review from. */
     readonly requestReview?: readonly string[];
   };
@@ -137,6 +146,77 @@ export function hasSummonMarker(
 }
 
 /**
+ * Seconds a forge's clock may run behind the host's. A comment created this
+ * long before the recorded start of a post can still be that post.
+ */
+export const SUMMON_CLOCK_SKEW_SECONDS = 60;
+
+/**
+ * Finds the comment an interrupted marker-free summon left behind: one of
+ * Hail's own comments whose text is exactly the summon text, created no
+ * earlier than the recorded start of the post (less the clock allowance), and
+ * not already recorded as another summon. The newest such comment wins.
+ * Pure. Returns its id, or null when the post evidently never arrived.
+ */
+export function findUnmarkedSummon(
+  own: readonly Comment[],
+  text: string,
+  since: string,
+  taken: readonly string[],
+): string | null {
+  const floor = timeOf(since);
+  if (floor === null) return null;
+  const wanted = scannable(text).trim();
+  const earliest = floor - SUMMON_CLOCK_SKEW_SECONDS * 1000;
+  let found: { id: string; at: number } | null = null;
+  for (const c of own) {
+    const at = timeOf(c.createdAt);
+    if (at === null || at < earliest || c.id === "" || taken.includes(c.id)) continue;
+    if (scannable(c.body).trim() !== wanted) continue;
+    if (found === null || at >= found.at) found = { id: c.id, at };
+  }
+  return found?.id ?? null;
+}
+
+/**
+ * Posts a summon that carries nothing but the configured text, once.
+ *
+ * The host's record is the idempotency: `posted` means done; `attempted`
+ * means a post may have gone out, so Hail's own comments are read back and a
+ * matching one is adopted instead of posting again; only when none is found
+ * is the comment posted. The start of the post is recorded before it is sent
+ * and the comment id straight after. A failed read or write stops the summon
+ * with nothing (more) posted.
+ */
+async function summonWithoutMarker(
+  context: SummonContext,
+  text: string,
+  as: ReviewerPolicy["summonIdentity"],
+): Promise<void> {
+  const record = context.summonRecord;
+  const state = await record.read();
+  if (state?.state === "posted") return;
+  if (state?.state === "attempted") {
+    const own = await context.listOwnComments();
+    const existing = findUnmarkedSummon(own, text, state.since, state.taken);
+    if (existing !== null) {
+      await record.confirm(existing);
+      return;
+    }
+  } else {
+    await record.begin(context.now);
+  }
+  const posted = await context.postComment(text, { as });
+  if (typeof posted.id !== "string" || posted.id === "") {
+    throw new ReviewerSpecError(
+      "(summon)",
+      "the host returned no comment id, so a marker-free summon cannot be recorded",
+    );
+  }
+  await record.confirm(posted.id);
+}
+
+/**
  * Builds a reviewer from a {@link CommentSummonedSpec}.
  *
  * Summoning is idempotent per `(head, attempt)` on the forge itself: the
@@ -145,6 +225,11 @@ export function hasSummonMarker(
  * already there. A post whose outcome was never learned (a timeout after the
  * forge accepted it) is therefore not repeated. If the read-back fails the
  * error propagates and nothing is posted.
+ *
+ * With `summon.marker: none` nothing is appended to the comment; the summon
+ * is then identified by the comment id the host stores, and an interrupted
+ * post is found again by its exact text and time (see
+ * {@link findUnmarkedSummon}).
  *
  * The verdict rules, in order:
  * 1. an open, current thread by the reviewer is `changes`, whatever else was said;
@@ -177,6 +262,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   }));
   const approvedIn = new Set<AnswerSource>(spec.approved.in);
   const comment = spec.summon.comment;
+  const markerFree = spec.summon.marker === "none";
   const requestReview = spec.summon.requestReview ?? [];
 
   if (approvedIn.size === 0) throw new ReviewerSpecError(id, "approved.in must list a source");
@@ -327,7 +413,9 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     async summon(context) {
       if (!policy.autoReviewsOnPush) {
         if (requestReview.length > 0) await context.requestReview(requestReview);
-        if (comment !== undefined) {
+        if (comment !== undefined && markerFree) {
+          await summonWithoutMarker(context, comment, policy.summonIdentity);
+        } else if (comment !== undefined) {
           const ns = context.markerNamespace;
           const posted = await context.listOwnComments();
           if (!hasSummonMarker(posted, ns, id, context.head, context.attempt)) {

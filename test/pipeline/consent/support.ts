@@ -1,4 +1,4 @@
-import type { Comment, ConsentGrant, ForgeCapabilities } from "../../../src/forge/types.js";
+import type { Actor, Comment, ConsentGrant, ForgeCapabilities } from "../../../src/forge/types.js";
 import type { PrRef, PullRequest } from "../../../src/forge/types.js";
 import type { ConsentContext } from "../../../src/pipeline/consent/index.js";
 
@@ -6,14 +6,28 @@ export const BOT = "hail-bot[bot]";
 export const ref: PrRef = { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 };
 export const THREAD = "octo-org/widgets#7";
 
-/** alice and bob are trusted; everyone else is not. */
-export const ctx: ConsentContext = {
-  isTrustedAuthor: (login) => login === "alice" || login === "bob",
-  isSelf: (login) => login === BOT,
+/** Invented stable account ids. A login not listed here has no id. */
+export const IDS: Readonly<Record<string, string>> = {
+  alice: "1001",
+  bob: "1003",
+  mallory: "1666",
+  [BOT]: "4100",
 };
 
-/** A label grant by `login`; the invented account id is derived from the login. */
-export function grantBy(login: string, id = `id:${login}`): ConsentGrant {
+/** The actor the forge would report for an invented login. */
+export function actor(login: string): Actor {
+  const id = IDS[login];
+  return id === undefined ? { login } : { login, id };
+}
+
+/** alice and bob are trusted, by account id; everyone else is not. The bot is account 4100. */
+export const ctx: ConsentContext = {
+  isTrustedAuthor: (who) => who.id === "1001" || who.id === "1003",
+  selfAccountIds: ["4100"],
+};
+
+/** A label grant by `login`, with that login's invented account id unless another is given. */
+export function grantBy(login: string, id = IDS[login] ?? ""): ConsentGrant {
   return { actor: { login, id }, at: "2026-01-01T00:00:00Z" };
 }
 
@@ -25,7 +39,7 @@ export function pull(patch: Partial<PullRequest> = {}): PullRequest {
     draft: false,
     title: "Add a widget",
     body: "",
-    author: { login: "alice" },
+    author: actor("alice"),
     headBranch: "feature/widget",
     headSha: "a".repeat(40),
     headIsFork: false,
@@ -44,7 +58,7 @@ export function comment(login: string, body: string): Comment {
   const minute = String(nextComment % 60).padStart(2, "0");
   return {
     id: `c${String(nextComment)}`,
-    author: { login },
+    author: actor(login),
     body,
     createdAt: `2026-01-01T00:${minute}:00Z`,
   };

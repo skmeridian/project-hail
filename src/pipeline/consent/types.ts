@@ -14,7 +14,9 @@ import { readable, unreadable } from "../types.js";
  *   forge named nobody). A label is not consent by existing.
  * - `opted-out`: `command` mode, and the newest command is the `off` tag.
  * - `unreadable` / `rate-limited`: a needed fact could not be read; consent is treated as absent.
- * - `policy-invalid`: the policy itself cannot be evaluated (empty label, bad pattern, unknown mode).
+ * - `policy-invalid`: the policy itself cannot be evaluated (empty label, bad
+ *   pattern, unknown mode), or the bot's own account id is not configured
+ *   where the mode has to recognise the bot.
  */
 export type ConsentReason =
   | "granted"
@@ -45,15 +47,17 @@ export interface ConsentDecision {
 
 /**
  * The stored opt-in state of one pull request under `command` consent: the
- * newest command a trusted author issued. `by` is re-checked against the
- * allowlist on every evaluation, so removing someone from the allowlist also
- * withdraws the consent they gave.
+ * newest command a trusted author issued. The account `byId` is re-checked
+ * against the allowlist on every evaluation, so removing someone from the
+ * allowlist also withdraws the consent they gave.
  */
 export interface CommandConsentRecord {
   readonly threadKey: string;
   readonly state: "on" | "off";
-  /** Login of the trusted author who issued the command. */
+  /** Login of the account that issued the command, as it was then. For people reading logs; never compared. */
   readonly by: string;
+  /** Stable account id of that account. The only thing the re-check compares; a record without one grants nothing. */
+  readonly byId: string;
   readonly commentId: string;
   /** When the comment was created, as the forge reported it. */
   readonly at: IsoTime;
@@ -90,8 +94,8 @@ export interface CommandConsentStore {
  * from an event payload.
  */
 export interface ConsentFacts {
-  /** Login of the pull request's author. Needed by every mode. */
-  readonly author: Readable<string>;
+  /** The pull request's author as the forge reported it. Needed by every mode. An author without a stable id is not trusted. */
+  readonly author: Readable<Actor>;
   readonly labels: Readable<readonly string[]>;
   /**
    * Who applied the consent label, read from the forge. Null: the forge
@@ -104,19 +108,67 @@ export interface ConsentFacts {
   readonly command: Readable<CommandConsentRecord | null>;
 }
 
-/** The two identity questions consent asks. Both must be pure. */
+/** An account the forge identified by its stable id. */
+export type IdentifiedActor = Actor & { readonly id: string };
+
+/**
+ * The identity questions consent asks. Every one is answered on the forge's
+ * stable account id; no login is ever compared. The functions must be pure.
+ */
 export interface ConsentContext {
-  /** True when the login is on the installation's trusted-author allowlist. */
-  isTrustedAuthor(login: string): boolean;
-  /** True for the bot's own account. The bot's own comments are never commands. */
-  isSelf(login: string): boolean;
+  /**
+   * True when the account is on the installation's trusted-author allowlist,
+   * decided on `actor.id`. Never called for an account without an id: such
+   * an account is not trusted.
+   */
+  isTrustedAuthor(actor: IdentifiedActor): boolean;
+  /**
+   * Stable account ids of the bot's own accounts (bot and operator identity).
+   * The bot's own comments are never commands and the bot never opts a pull
+   * request in. Required: with no id here the bot cannot be recognised, and
+   * every mode that has to recognise it (`label`, `reviewer`, `command`)
+   * answers "no consent".
+   */
+  readonly selfAccountIds: readonly string[];
   /**
    * True when the account holds, now, the role required to opt a pull request
-   * in. Decided on the stable account id. When the installation supplies no
-   * role check, the allowlist answers: the account must be a trusted author.
-   * Either way the bot's own account never opts a pull request in.
+   * in, decided on `actor.id`. When the installation supplies no role check,
+   * the allowlist answers: the account must be a trusted author. Either way
+   * the bot's own account never opts a pull request in.
    */
-  mayOptIn?(actor: ConsentGrant["actor"]): boolean;
+  mayOptIn?(actor: IdentifiedActor): boolean;
+}
+
+/** The actor with its stable id, or null when the forge reported none (or a blank one). */
+export function identified(actor: Actor | null | undefined): IdentifiedActor | null {
+  if (actor === null || actor === undefined) return null;
+  const id = actor.id;
+  return typeof id === "string" && id !== "" ? { ...actor, id } : null;
+}
+
+/** The bot's configured account ids, without blanks. Empty: the bot cannot be recognised. */
+export function selfIds(ctx: ConsentContext): readonly string[] {
+  return ctx.selfAccountIds.filter((id) => typeof id === "string" && id !== "");
+}
+
+/**
+ * True when the account is one of the bot's own, by stable id. An account
+ * without an id is not recognised; callers that need "is certainly not the
+ * bot" must check {@link identified} first.
+ */
+export function isSelfAccount(ctx: ConsentContext, actor: Actor | null | undefined): boolean {
+  const known = identified(actor);
+  return known !== null && selfIds(ctx).includes(known.id);
+}
+
+/**
+ * True when the account is identified by id, is not the bot and is on the
+ * allowlist. The one way consent asks "is this account trusted".
+ */
+export function isTrustedAccount(ctx: ConsentContext, actor: Actor | null | undefined): boolean {
+  const known = identified(actor);
+  if (known === null || selfIds(ctx).includes(known.id)) return false;
+  return ctx.isTrustedAuthor(known);
 }
 
 const NOT_READ = unreadable("unreadable", "not read");
@@ -143,7 +195,7 @@ export function consentFactsFrom(
     };
   }
   return {
-    author: readable(pr.value.author.login),
+    author: readable(pr.value.author),
     labels: readable(pr.value.labels),
     labelGrant,
     requestedReviewers: readable(pr.value.requestedReviewers),

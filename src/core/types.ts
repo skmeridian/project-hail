@@ -16,3 +16,4 @@ export * from "./types/verdicts.js";
 export * from "./types/runtime.js";
 export * from "./types/resources.js";
 export * from "./types/budget.js";
+export * from "./types/ownership.js";

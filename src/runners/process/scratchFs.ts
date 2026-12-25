@@ -1,5 +1,4 @@
 import {
-  appendFileSync,
   closeSync,
   constants,
   fstatSync,
@@ -8,13 +7,13 @@ import {
   openSync,
   readSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 
+import { writeHostFile } from "./hostWrite.js";
 import { isInsideDir } from "./strays.js";
 
 /** What reading an agent's result file came to. */
@@ -46,14 +45,23 @@ export interface ResultReadOptions {
 export interface ScratchFs {
   /** Creates a directory and its parents. */
   mkdir(dir: string): void;
-  /** Writes a file, creating its directory. */
-  writeFile(file: string, content: string): void;
+  /**
+   * Replaces a file's content, creating it and its directories under `root`.
+   *
+   * Invariant (also of {@link ScratchFs.appendFile}): a host write never
+   * lands on anything but a regular file that is really at `file`. No
+   * directory from `root` down to the file is a link, the file itself is
+   * never a link (it is opened without following one) or a second name of
+   * another file, and what was opened is what was examined. Anything else
+   * throws a `HostWriteRefusedError` and writes nothing.
+   */
+  writeFile(file: string, content: string, root: string): void;
   /**
    * The text of a regular file, or null when it does not exist, is anything
-   * other than a regular file, or cannot be read. With `maxBytes`, at most
-   * that many bytes are read.
+   * other than a regular file, or cannot be read. At most `maxBytes` bytes
+   * are read: the bound is required, because the file is the agent's.
    */
-  readFile(file: string, maxBytes?: number): string | null;
+  readFile(file: string, maxBytes: number): string | null;
   /**
    * Reads the result file an agent was asked to write.
    *
@@ -65,8 +73,8 @@ export interface ScratchFs {
    * of the scratch directory; and the read ends within `timeoutMs`.
    */
   readResult(file: string, options: ResultReadOptions): Promise<ResultRead>;
-  /** Appends to a file, creating it and its directory. */
-  appendFile(file: string, text: string): void;
+  /** Appends to a file, creating it and its directories under `root`. Same invariant as `writeFile`. */
+  appendFile(file: string, text: string, root: string): void;
   /** Removes a file or a directory tree. Missing is fine. */
   remove(target: string): void;
 }
@@ -133,10 +141,7 @@ async function readResultFile(file: string, options: ResultReadOptions): Promise
 /** The real {@link ScratchFs}. */
 export const nodeScratchFs: ScratchFs = {
   mkdir: (dir) => void mkdirSync(dir, { recursive: true }),
-  writeFile: (file, content) => {
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, content, "utf8");
-  },
+  writeFile: (file, content, root) => writeHostFile(file, content, { root, mode: "replace" }),
   readFile: (file, maxBytes) => {
     let handle: number | undefined;
     try {
@@ -148,8 +153,9 @@ export const nodeScratchFs: ScratchFs = {
       const chunks: Buffer[] = [];
       let total = 0;
       for (;;) {
-        const want = Math.min(CHUNK, (maxBytes ?? Number.POSITIVE_INFINITY) - total);
-        if (want <= 0) break;
+        const want = Math.min(CHUNK, maxBytes - total);
+        // A bound that is not a positive number reads nothing (NaN compares false).
+        if (!(want > 0)) break;
         const chunk = Buffer.alloc(want);
         const got = readSync(handle, chunk, 0, want, null);
         if (got === 0) break;
@@ -170,10 +176,7 @@ export const nodeScratchFs: ScratchFs = {
     });
     return Promise.race([readResultFile(file, options), late]).finally(() => clearTimeout(timer));
   },
-  appendFile: (file, text) => {
-    mkdirSync(path.dirname(file), { recursive: true });
-    appendFileSync(file, text, "utf8");
-  },
+  appendFile: (file, text, root) => writeHostFile(file, text, { root, mode: "append" }),
   remove: (target) =>
     rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
 };

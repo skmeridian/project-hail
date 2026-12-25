@@ -255,6 +255,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
             ...(deps.retryBudget === undefined ? {} : { retryBudget: deps.retryBudget }),
             ...(deps.headReader === undefined ? {} : { headReader: deps.headReader }),
             ...(deps.failureNotice === undefined ? {} : { failureNotice: deps.failureNotice }),
+            ...(deps.replanJob === undefined ? {} : { replanJob: deps.replanJob }),
             ...(deps.preflight === undefined ? {} : { preflight: deps.preflight }),
           },
           claimed,

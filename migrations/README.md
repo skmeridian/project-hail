@@ -1,9 +1,46 @@
 # migrations
 
-Plain SQL migrations for the Postgres schema, applied in order. There is no ORM and no generated SQL.
+Plain SQL migrations for the Postgres schema. There is no ORM and no generated SQL.
 
-- Files are numbered and named `NNNN_short_description.sql` (for example `0001_jobs.sql`).
+## Naming
+
+Files are named `NNN_short_description.sql`: a three-digit number, an underscore, a lower-case description. They apply in ascending numeric order.
+
+Numbers are handed out in blocks of ten per area, so areas built in parallel do not collide. A follow-up migration in the same area takes the next free number of its block (`130`, then `131`).
+
+| Block       | Area                                   |
+| ----------- | -------------------------------------- |
+| `100`-`109` | Resource ledger                        |
+| `110`-`119` | Usage ledger, breakers, preserved work |
+| `120`-`129` | Worker generations (supervisor)        |
+| `130`-`139` | Authorization audit and command spend  |
+| `140`-`149` | Ingest: processed object versions      |
+
+The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs, verdicts) and are numbered one by one.
+
+## Rules
+
 - A migration that has been merged is never edited; changes ship as a new migration.
+- Every statement is idempotent (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), so a migration can be applied more than once.
 - Migrations must be safe to run against a live system where workers of the previous version may still be running.
+- SQL is written by hand and reviewed as SQL.
 
-Status: no migrations yet.
+## Migrations present
+
+| File                        | Creates or changes                                                                                                                                               | Used by                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `001_queue.sql`             | `delivery` (idempotent ingest per forge instance), `job` (the queue, its dedupe and one-per-thread indexes), `retry_budget` (counters per thread, head and step) | `src/core/queue.ts`        |
+| `100_resource.sql`          | `resource`, `resource_host`: the resource ledger and the hosts that own resources                                                                                | `src/core/resourcesPg.ts`  |
+| `110_usage.sql`             | `usage_ledger`: one row per agent run, reserved before the run and settled after                                                                                 | `src/core/usageStore.ts`   |
+| `111_breakers.sql`          | `breaker`, `breaker_audit`: durable pauses of agent work per scope                                                                                               | `src/core/breakerStore.ts` |
+| `112_artifacts.sql`         | `preserved_work`: the patch of an interrupted agent run                                                                                                          | `src/core/artifacts.ts`    |
+| `120_worker_generation.sql` | `worker_generation`, `worker_reload_request`                                                                                                                     | `src/supervisor/pg*.ts`    |
+| `130_audit.sql`             | `audit` (append-only), and `authz_counter`, which `131` drops                                                                                                    | `src/authz/pgStores.ts`    |
+| `131_authz_account_ids.sql` | Adds `audit.actor_id`; creates `authz_command_spend` for sliding-window command rate limits; drops `authz_counter`                                               | `src/authz/pgStores.ts`    |
+
+## Status
+
+- **The runner is `migrate` in [`src/core/migrate.ts`](../src/core/migrate.ts).** It applies every `.sql` file in this directory in numeric order, each in its own transaction together with the `schema_migration` row that records it, and a database-wide lock serialises runners. No `hail` command calls it yet.
+- A file with a lower number that appears after higher ones were applied is still applied (once). Do not rely on that for anything but independent tables.
+- **The core schema is partial.** The queue tables exist; tables for threads, effects, waits, verdicts, holds, agent runs and runtime settings do not yet.
+- `src/core/leasesPg.ts` and the status queries in `src/observability/snapshotQueries.ts` read tables (`agent_run` and others) that no migration here creates yet.

@@ -8,5 +8,5 @@ export * from "./extract.js";
 export * from "./schemas.js";
 export * from "./parse.js";
 export * from "./coverage.js";
-export * from "./fingerprint.js";
+export * from "./findingIdentity.js";
 export * from "./claims.js";

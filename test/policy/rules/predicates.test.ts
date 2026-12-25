@@ -100,9 +100,10 @@ describe("toRulePredicates", () => {
       assert.equal(decision.kind, "wait");
       assert.equal(decision.blocker.reason, "rule-tests-changed-with-source-unreadable");
     }
-    const limited = decide(TESTS, facts({ files: rateLimited() }));
+    const limited = decide(TESTS, facts({ files: rateLimited(new Date(90_000)) }));
     assert.equal(limited.kind, "wait");
     assert.equal(limited.blocker.reason, "rate-limited");
+    assert.deepEqual(limited.blocker.retryAt, new Date(90_000));
     const labels: RulesConfig = { "required-labels": { mode: "required", labels: ["bot"] } };
     assert.equal(decide(labels).kind, "merge");
     assert.equal(decide(labels, facts(), snapshot({ labels: unreadable() })).kind, "wait");

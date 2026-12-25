@@ -13,15 +13,17 @@
 
 **Status: experimental.** Written against the published API references and webhook documentation; not yet verified against a live instance. What was checked, what is emulated and what is unverified is in [docs/forges/gitea.md](../../../docs/forges/gitea.md).
 
-| File                                            | Holds                                                             |
-| ----------------------------------------------- | ----------------------------------------------------------------- |
-| `codeHost.ts`                                   | `createGiteaCodeHost` and the capability declaration              |
-| `context.ts`                                    | Options, base URL and slug validation, path building              |
-| `wire.ts`                                       | Narrowing of untrusted response values                            |
-| `paginate.ts`                                   | Complete-or-`truncated` list reading                              |
-| `mappers.ts`                                    | Response objects to forge-neutral types                           |
-| `readPulls.ts`, `readReviews.ts`, `readMisc.ts` | Read services; `reads.ts` groups them                             |
-| `writePulls.ts`, `writeMisc.ts`                 | Write services, each check-then-act                               |
-| `webhookVerify.ts`, `webhookParse.ts`           | Signature check and event normalisation; `webhooks.ts` joins them |
-| `errors.ts`                                     | HTTP status to `HostError` mapping for this API                   |
-| `tokens.ts`                                     | Access-token provider                                             |
+| File                                            | Holds                                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------------------------ |
+| `codeHost.ts`                                   | `createGiteaCodeHost` and the capability declaration                           |
+| `context.ts`                                    | Options, base URL and slug validation, path building                           |
+| `wire.ts`                                       | Narrowing of untrusted response values                                         |
+| `paginate.ts`                                   | Complete-or-`truncated` list reading                                           |
+| `mappers.ts`                                    | Response objects to forge-neutral types                                        |
+| `readPulls.ts`, `readReviews.ts`, `readMisc.ts` | Read services; `reads.ts` groups them                                          |
+| `writePulls.ts`, `writeMisc.ts`                 | Write services, each check-then-act                                            |
+| `provenance.ts`                                 | Who applied a label (issue timeline), for `label` consent                      |
+| `permissions.ts`                                | Live permission and team reads, addressed by login and confirmed by account id |
+| `webhookVerify.ts`, `webhookParse.ts`           | Signature check and event normalisation; `webhooks.ts` joins them              |
+| `errors.ts`                                     | HTTP status to `HostError` mapping for this API                                |
+| `tokens.ts`                                     | Access-token provider                                                          |

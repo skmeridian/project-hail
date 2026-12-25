@@ -10,7 +10,7 @@
 - No provider-specific type leaks through the interface.
 - An in-memory fake of the interface lives under `test/fakes`.
 
-Status: the contracts (`types.ts`, see [docs/architecture.md](../../docs/architecture.md)) and the shared HTTP layer below exist. Adapters live in subdirectories and state their own status: GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud assemble a `CodeHost` (all experimental); GitHub has webhooks and authentication only. The in-memory fake and the conformance suite are under `test/`.
+Status: the contracts (`types.ts`, see [docs/architecture.md](../../docs/architecture.md)) and the shared HTTP layer below exist. Adapters live in subdirectories and state their own status: GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud assemble a `CodeHost` (all experimental); GitHub has webhooks, authentication and the read operations, and no assembled `CodeHost` yet. The in-memory fake and the conformance suite are under `test/`.
 
 ## Shared HTTP layer
 

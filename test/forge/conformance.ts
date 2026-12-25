@@ -153,7 +153,9 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         assert.equal(host.labels !== undefined, caps.labels, "labels");
         assert.equal(host.branchSync !== undefined, caps.branchSync, "branchSync");
         assert.equal(host.mergeQueue !== undefined, caps.mergeQueue, "mergeQueue");
-        assert.equal(host.editHistory !== undefined, caps.editHistory, "editHistory");
+        // `editHistory` may also be present for label provenance alone, without the capability.
+        const provenance = host.editHistory?.labelAppliedBy !== undefined;
+        assert.equal(host.editHistory !== undefined, caps.editHistory || provenance, "editHistory");
         assert.equal(host.threads.setResolved !== undefined, caps.threadResolve, "threadResolve");
         assert.equal(host.reviews.requestReview !== undefined, caps.reviewerRequest, "reviewer");
       });

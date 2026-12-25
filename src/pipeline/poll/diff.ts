@@ -185,7 +185,13 @@ export function diffRepo(
           action: edited ? "edited" : "created",
           discriminator: id,
           pin: time,
-          payload: { commentId: id, ...actor(comment.author), ...body(comment.body) },
+          // `time` is the comment's update time (creation time when never edited): its version.
+          payload: {
+            commentId: id,
+            editVersion: time,
+            ...actor(comment.author),
+            ...body(comment.body),
+          },
         });
       }
       const timedReviews = activity.value.reviews
@@ -200,6 +206,7 @@ export function diffRepo(
           pin: `${review.state}:${time}`,
           payload: {
             reviewId: id,
+            editVersion: time,
             reviewState: review.state,
             ...actor(review.author),
             headSha: review.commit ?? pr.headSha,

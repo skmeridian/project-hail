@@ -9,7 +9,10 @@ import type { MergeFacts, MergePlan } from "./types.js";
  *
  * The order the handler must follow:
  * 1. `effectState`, then `resumeMerge`: plan, confirm by read, or stop.
- * 2. `readFacts` (fresh), then `planMerge`. A refusal ends here with at most one notice.
+ * 2. `readFacts` (fresh), then `planMerge`. `readFacts` is built with
+ *    `mergeFactsReader` from the gate that evaluated the pull request
+ *    (`gateForMerge`), so it takes a new snapshot and asks that same
+ *    predicate list. A refusal ends here with at most one notice.
  * 3. `reserveEffect`, then `markAttempted` immediately before the call.
  * 4. Exactly one of `merge`, `armAutoMerge`, `enqueue`, `markReady` (none for `dry-run`).
  * 5. `readAfter`, then `interpretMergeResult`: `confirmEffect`, `releaseEffect`, or leave it attempted and come back.
@@ -30,7 +33,7 @@ export interface MergeExecutorDeps {
   /** Only after a read showed that nothing was written. */
   releaseEffect(effectKey: string): Promise<void>;
 
-  /** Reads every fact again, immediately before the decision. */
+  /** Reads every fact again, immediately before the decision. Build it with `mergeFactsReader`. */
   readFacts(): Promise<MergeFacts>;
   /** Re-reads the pull request after the call. */
   readAfter(): Promise<Readable<MergeAfter>>;
