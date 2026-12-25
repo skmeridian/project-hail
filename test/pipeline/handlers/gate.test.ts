@@ -6,6 +6,7 @@ import type { PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { composeGate } from "../../../src/policy/compose.js";
@@ -178,6 +179,38 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["notice"], "limit-reached");
   });
 
+  it("route: a conflict asks the loop governor with the tip of the base branch", async () => {
+    const s = scene();
+    s.h.host.setMergeability(s.pr.ref, {
+      conflicts: "conflicting",
+      behindBase: false,
+      hostVerdict: "blocked",
+    });
+    const asked: LoopQuestion[] = [];
+    s.h.governor = (question) => {
+      asked.push(question);
+      return {
+        action: "stop",
+        reason: "limit-update-max-rounds-per-pr",
+        detail: "Limit reached.",
+      };
+    };
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.baseBranch);
+    assert.ok(tip !== null);
+    assert.deepEqual(asked, [
+      {
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "update",
+        planning: true,
+        baseSha: tip,
+        conflict: true,
+      },
+    ]);
+  });
+
   it("route: a required stage that is switched off is a notice, never a loop", async () => {
     const s = scene((h) => {
       h.gateConfig = { ...h.gateConfig, internalReview: "required" };
@@ -265,7 +298,32 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(await s.h.waits.list(s.key), []);
   });
 
-  it("refuse: a hold in the hold store or the description is exactly one notice, and an unreadable store is not a pass", async () => {
+  it("refuse: a hold marker in the description counts, whoever wrote it", async () => {
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { body: '<!-- bot:hold-merge reason="later" -->' });
+    const { queued } = await s.run();
+    assert.equal(notices(queued)[0]?.payload["reason"], "hold");
+  });
+
+  it("refuse: the plain configured tag on a line of the description never merges", async () => {
+    for (const [tag, body] of [
+      ["bot:hold-merge", "Adds a widget.\n\nbot:hold-merge"],
+      ["loop:wait", "Adds a widget.\r\n\r\n* LOOP:WAIT \r\n"],
+      ["bot:hold-merge", "Adds a widget.\n\n**bot:hold-merge**: waiting for the release"],
+    ] as const) {
+      const s = scene();
+      assert.ok(s.h.settings !== null);
+      s.h.settings = { ...s.h.settings, holdMarker: tag };
+      s.h.host.editPr(s.pr.ref, { body }, { login: "mallory", id: "u-mallory" });
+      const { queued } = await s.run();
+      assert.deepEqual(kinds(queued), ["run.notice"]);
+      const [notice] = notices(queued);
+      assert.equal(notice?.payload["reason"], "hold");
+      assert.match(JSON.stringify(notice?.payload), new RegExp(`\`${tag}\` on line 3`, "u"));
+    }
+  });
+
+  it("refuse: a hold in the hold store is exactly one notice, and an unreadable store is not a pass", async () => {
     const s = scene();
     await s.h.holds.place(s.key, "h1", "release freeze", { id: "u-mona", login: "mona" });
     const { queued } = await s.run();
@@ -274,12 +332,6 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["headSha"], s.pr.headSha);
     await s.run();
     assert.equal((await s.h.store.list({ states: ["queued"] })).length, 1);
-
-    const w = scene();
-    const plain = { trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] };
-    w.h.stage.facts.body = () => Promise.resolve({ ...plain, holds: ["written in the text"] });
-    const written = await w.run();
-    assert.equal(notices(written.queued)[0]?.payload["reason"], "hold");
 
     const t = scene();
     t.h.holds.failReads = true;
@@ -323,6 +375,22 @@ describe("run.merge handler: the gate", () => {
     assert.equal(job.outcome?.kind, "ignored");
     assert.deepEqual(queued, []);
     assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  const scansOf = (s: Scene) =>
+    s.h.log.events.filter((entry) => entry.name === "gate.scan").map((entry) => entry.fields);
+
+  it("scans: a scan that is off passes, and the record says not-scanned, never clean", async () => {
+    const s = scene((h) => (h.world.vulnerabilities = "not-scanned"));
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.deepEqual(
+      scansOf(s).map((fields) => [fields["head"], fields["scan"], fields["outcome"]]),
+      [
+        [s.pr.headSha, "secrets", "clean"],
+        [s.pr.headSha, "vulnerabilities", "not-scanned"],
+      ],
+    );
   });
 
   it("evaluates predicates supplied through the composition seam like its own", async () => {

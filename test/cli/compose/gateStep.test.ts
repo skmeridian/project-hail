@@ -37,7 +37,12 @@ function step(config: HailConfig) {
     defaultForgeId: "main",
     get: () => ({ capabilities: capabilities() }),
   } as unknown as ForgeRegistry;
-  return composeGateStep({ config, forges, db: {} as Db, clock: new FakeClock() });
+  const outcome = { head: HEAD, outcome: "blocked" } as const;
+  const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
+  const scans = { scans: both, runScans: both };
+  const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
+  const db = {} as Db;
+  return composeGateStep({ config, forges, db, clock: new FakeClock(), scans, runtimeConfig });
 }
 
 describe("uncomposedConditions", () => {
@@ -141,10 +146,16 @@ describe("composeGateStep", () => {
     assert.throws(() => step(config).externalReview(REPO), GatePartUnavailableError);
   });
 
-  it("never reports a scan as clean, and refuses to say that merging is not stopped", async () => {
+  it("answers the scans from the composed source", async () => {
     const { facts } = step(configured());
-    const unread = { head: HEAD, outcome: "unreadable" };
-    assert.deepEqual(await facts.scans(pull()), { secrets: unread, vulnerabilities: unread });
-    await assert.rejects(facts.killSwitch(), GatePartUnavailableError);
+    const composed = { head: HEAD, outcome: "blocked" };
+    const job = {
+      threadKey: "octo-org/widgets#7",
+      jobId: "1",
+      signal: new AbortController().signal,
+    };
+    for (const answer of [await facts.scans(pull()), await facts.runScans(pull(), job)]) {
+      assert.deepEqual(answer, { secrets: composed, vulnerabilities: composed });
+    }
   });
 });

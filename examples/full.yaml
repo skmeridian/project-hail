@@ -260,7 +260,10 @@ defaults:
     mode: all
 
   checks:
-    required: [build, "test-*"]
+    # Each check names the app that must report it. A name alone is never satisfied.
+    required:
+      - { name: build, source: "app:4242" }
+      - { name: "test-*", source: "app:4242" }
     ignore: ["optional-*"]
     wait_timeout: 45m
     rerun:
@@ -271,6 +274,17 @@ defaults:
     commands:
       - { name: lint, run: [pnpm, lint] }
       - { name: test, run: [pnpm, test], timeout: 20m }
+    # How Hail runs the one test a claimed fix names. Without it every claim is "unproven".
+    claim_tests:
+      - files: ["test/**/*.test.js"]
+        report: junit
+        run:
+          - node
+          - --test
+          - --test-reporter=junit
+          - "--test-reporter-destination={report}"
+          - "--test-name-pattern={name_pattern}"
+          - "{file}"
 
   security:
     secret_scan:

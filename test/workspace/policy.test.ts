@@ -38,7 +38,8 @@ const facts = (overrides: Partial<PushFacts> = {}): PushFacts => ({
   files: [file("src/widget.ts")],
   secrets: [],
   disableMarkers: [],
-  testSupport: [],
+  testScripts: [],
+  testHelpers: [],
   ...overrides,
 });
 
@@ -119,9 +120,14 @@ describe("evaluatePushPolicy", () => {
     assert.deepEqual(rules(facts({ files: [file("test/a.test.ts", { addedLines: 1 })] })), [
       "test-expectation-changed:needs-human",
     ]);
-    const support = facts({ files: [file("scripts/run.mjs")], testSupport: ["scripts/run.mjs"] });
+    const support = facts({ files: [file("scripts/run.mjs")], testScripts: ["scripts/run.mjs"] });
     assert.deepEqual(rules(support), ["harness-changed:needs-human"]);
     assert.deepEqual(evaluatePushPolicy(support, { ...POLICY, harnessPaths: [] }), []);
+    const helper = { path: "src/stub.ts", basis: "unclear", importedBy: "test/a.test.ts" } as const;
+    const held = facts({ files: [file("src/stub.ts")], testHelpers: [helper] });
+    assert.deepEqual(rules(held), ["test-helper-changed:needs-human"]);
+    assert.partialDeepStrictEqual(evaluatePushPolicy(held, POLICY), [helper]);
+    assert.deepEqual(evaluatePushPolicy(held, { ...POLICY, harnessPaths: [] }), []);
     // Binary test data cannot be judged by lines, so it is treated as changed.
     assert.deepEqual(
       rules(facts({ files: [file("test/data.bin", { addedLines: null, deletedLines: null })] })),

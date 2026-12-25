@@ -7,7 +7,8 @@ import type { LoopStep } from "../handlers/deps.js";
  * Invariant: these rows are the only counter of rounds. The handler that ran
  * a round spends it here, the loop governor reads it here, and nobody counts
  * rounds from the verdict log, a thread column or a job. Both sides use
- * these constants, so they cannot drift apart.
+ * these constants, so they cannot drift apart. Conflict resolutions are not
+ * here: they are counted per file, in `ConflictTries`.
  */
 export const ROUND_STEPS = {
   /** A review run that handed back an answer, usable or not. */
@@ -16,4 +17,20 @@ export const ROUND_STEPS = {
   fix: "fix-run",
   /** An external review that ended in a verdict; several reviewers answering one request are one round. */
   external: "external-run",
-} as const satisfies Readonly<Record<LoopStep, string>>;
+} as const satisfies Readonly<Record<Exclude<LoopStep, "update">, string>>;
+
+/**
+ * The step under which a request to an external reviewer is spent that ended
+ * without a verdict: a refusal, silence, or the reviewer's own usage limit.
+ * It is not a round, and it has a limit of its own.
+ */
+export const UNANSWERED_STEP = "external-unanswered";
+
+/**
+ * The step under which the host records an update from the base branch that it
+ * made by itself, with no conflict and no model call, at the head the update
+ * MADE. The handler of `run.update-branch` must record it; none does yet.
+ * It costs nothing, so it is no round of its own: the governor counts
+ * it as an update only when that head was reviewed.
+ */
+export const CLEAN_UPDATE_STEP = "update-clean";

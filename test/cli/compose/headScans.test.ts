@@ -1,0 +1,253 @@
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "node:test";
+
+import { MAX_HISTORY_CHARS, scanHead } from "../../../src/cli/compose/headScans.js";
+import type {
+  HeadScanRequest,
+  HeadScans,
+  ScanCheckout,
+} from "../../../src/cli/compose/headScans.js";
+import { OwnershipLostError } from "../../../src/core/ownershipFence.js";
+import type { ScanResult, ScanSubject } from "../../../src/core/scanResultsPg.js";
+import { RateLimitedError } from "../../../src/core/types.js";
+import type { SecuritySection, SecuritySettings } from "../../../src/security/fromConfig.js";
+import { securitySettingsFromConfig } from "../../../src/security/fromConfig.js";
+import type { Vulnerability, VulnScanOutcome } from "../../../src/security/vuln/types.js";
+import { HeadMovedError } from "../../../src/workspace/types.js";
+import { FakeClock } from "../../fakes/clock.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryScanResultStore } from "../../fakes/scanResultStore.js";
+import { diffAdding, SAMPLES } from "../../security/samples.js";
+
+const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
+const SAMPLE = SAMPLES.find((sample) => sample.ruleId === "github-token");
+assert.ok(SAMPLE !== undefined);
+const SECRET = SAMPLE;
+
+const CLEAN = diffAdding("src/a.ts", ["const answer = 42;"]);
+const LEAK = `commit ${"c".repeat(40)}\n\n${diffAdding("src/a.ts", [SECRET.line])}`;
+
+const vuln: Vulnerability = {
+  ...{ id: "ADV-1", aliases: [], package: "left-widget", severity: "high", source: "audit" },
+};
+const report = (...vulnerabilities: Vulnerability[]): VulnScanOutcome => ({
+  ok: true,
+  vulnerabilities,
+});
+
+function settings(
+  scan: Partial<SecuritySection["secret_scan"]> = {},
+  vulnerabilities: Partial<SecuritySection["vulnerabilities"]> = {},
+): SecuritySettings {
+  return securitySettingsFromConfig({
+    secret_scan: {
+      ...{ scan_pull_requests: true, entropy: true, forbidden_files: [], allow: [] },
+      ...{ inline_pragma: "hail:allow-secret", ...scan },
+    },
+    vulnerabilities: {
+      ...{ block_severity: "high", block_preexisting: false, required: true, max_age: "24h" },
+      sources: [
+        {
+          ...{ type: "command", name: "audit", run: ["widget-audit"], timeout: "5m" },
+          mapping: { items: "findings.*", id: "id", severity: "level" },
+        },
+      ],
+      ...vulnerabilities,
+    },
+    risky_changes: [],
+  });
+}
+
+describe("scanHead", () => {
+  let store: MemoryScanResultStore;
+  let clock: FakeClock;
+  let log: MemoryLogger;
+  let history: string | Error;
+  let atHead: VulnScanOutcome | Error;
+  let atBase: VulnScanOutcome;
+  let checkouts: number;
+  beforeEach(() => {
+    clock = new FakeClock();
+    store = new MemoryScanResultStore(clock);
+    log = new MemoryLogger();
+    history = CLEAN;
+    atHead = report();
+    atBase = report();
+    checkouts = 0;
+  });
+
+  const checkout: ScanCheckout = {
+    base: BASE,
+    history: () => (history instanceof Error ? Promise.reject(history) : Promise.resolve(history)),
+    trees: () => Promise.resolve({ head: "/head", base: "/base", mergeBase: BASE }),
+    sources: [
+      {
+        ...{ id: "audit", reports: "inventory" },
+        scan: ({ workspaceDir }) => {
+          if (workspaceDir === "/base") return Promise.resolve(atBase);
+          return atHead instanceof Error ? Promise.reject(atHead) : Promise.resolve(atHead);
+        },
+      },
+    ],
+  };
+  const requestWith = (overrides: Partial<HeadScanRequest> = {}): HeadScanRequest => ({
+    ...{ threadKey: "octo-org/widgets#7", repoId: "https://forge.example#id:101", pr: 7 },
+    ...{ head: HEAD, settings: settings(), signal: new AbortController().signal },
+    baseTip: () => Promise.resolve(BASE),
+    checkout: (use) => {
+      checkouts += 1;
+      return use(checkout);
+    },
+    ...overrides,
+  });
+  const outcomes = ({ secrets, vulnerabilities }: HeadScans) => [
+    secrets.outcome,
+    vulnerabilities.outcome,
+  ];
+  const ask = async (overrides: Partial<HeadScanRequest> = {}) =>
+    outcomes(await scanHead({ store, clock, log }, requestWith(overrides)));
+
+  it("scans once per head, base and configuration, and remembers the outcome", async () => {
+    assert.deepEqual(await ask(), ["clean", "clean"]);
+    assert.deepEqual(await ask(), ["clean", "clean"]);
+    assert.equal(checkouts, 1, "a duplicate job does not scan again");
+    await ask({ head: "d".repeat(40) });
+    assert.equal(checkouts, 2);
+    await ask({ head: "d".repeat(40), baseTip: () => Promise.resolve("e".repeat(40)) });
+    assert.equal(checkouts, 3, "the base moved");
+    // The checkout fetched BASE, so its results are for that base.
+    await ask({ settings: settings({ allow: [{ path: "docs/**", reason: "examples" }] }) });
+    assert.equal(checkouts, 4, "the allow-list changed");
+  });
+
+  it("scans dependencies again when the result is older than the maximum age", async () => {
+    await ask();
+    clock.advance(23 * 3_600_000);
+    await ask();
+    assert.equal(checkouts, 1);
+    clock.advance(2 * 3_600_000);
+    atHead = report(vuln);
+    assert.deepEqual(await ask(), ["clean", "blocked"]);
+    assert.equal(checkouts, 2);
+    assert.equal(store.finds.filter((find) => find.maxAgeMs !== undefined).length, 3);
+  });
+
+  it("blocks a secret of any commit, and shows its rule, file and line but never its text", async () => {
+    history = LEAK;
+    assert.deepEqual(await ask(), ["blocked", "clean"]);
+    const seen = JSON.stringify([log.events, [...store.rows.values()]]);
+    assert.match(seen, /github-token/u);
+    assert.match(seen, /src\/a\.ts/u);
+    assert.ok(!seen.includes(SECRET.secret));
+    const allow = [{ path: "src/a.ts", rule: "github-token", reason: "invented" }];
+    assert.deepEqual(await ask({ settings: settings({ allow }) }), ["clean", "clean"]);
+  });
+
+  it("tells a vulnerability the change introduces from one that was there", async () => {
+    atHead = report(vuln);
+    assert.deepEqual(await ask(), ["clean", "blocked"]);
+    store.rows.clear();
+    atBase = report(vuln);
+    assert.deepEqual(await ask(), ["clean", "clean"]);
+  });
+
+  it("is unreadable, and remembers nothing, for every way a scan can fail", async () => {
+    const failed: VulnScanOutcome = { ok: false, reason: "timeout", detail: "timed out" };
+    const cases: [string, () => void, string[]][] = [
+      ["git fails", () => (history = new Error("no")), ["unreadable", "clean"]],
+      ["cut off", () => (history = LEAK.slice(0, LEAK.indexOf("+value"))), ["unreadable", "clean"]],
+      ["too long", () => (history = " ".repeat(MAX_HISTORY_CHARS + 1)), ["unreadable", "clean"]],
+      ["the audit times out", () => (atHead = failed), ["clean", "unreadable"]],
+      ["the audit throws", () => (atHead = new Error("no")), ["clean", "unreadable"]],
+      ["the base cannot be scanned", () => (atBase = failed), ["clean", "unreadable"]],
+    ];
+    for (const [name, arrange, expected] of cases) {
+      store.rows.clear();
+      [history, atHead, atBase] = [CLEAN, report(), report()];
+      arrange();
+      assert.deepEqual(await ask(), expected, name);
+      assert.equal(store.rows.size, 1, `${name}: only the other scan is remembered`);
+    }
+  });
+
+  it("is unreadable without a repository id, a base branch or a checkout", async () => {
+    const both = ["unreadable", "unreadable"];
+    assert.deepEqual(await ask({ repoId: null }), both);
+    assert.deepEqual(await ask({ baseTip: () => Promise.resolve(null) }), both);
+    assert.deepEqual(await ask({ checkout: () => Promise.reject(new Error("disk full")) }), both);
+    assert.equal(store.rows.size, 0);
+  });
+
+  it("a read makes nothing: what is missing is pending, and has a name for what is asked", async () => {
+    const read = (overrides: Partial<HeadScanRequest> = {}) =>
+      scanHead({ store, clock, log }, requestWith({ checkout: null, ...overrides }));
+    const missing = await read();
+    assert.deepEqual(outcomes(missing), ["pending", "pending"]);
+    assert.equal(checkouts, 0);
+    const other = await read({ baseTip: () => Promise.resolve("e".repeat(40)) });
+    assert.notEqual(other.request, missing.request, "another base is another scan");
+
+    const made = await scanHead({ store, clock, log }, requestWith());
+    assert.equal(made.request, missing.request, "the scan and the reader mean the same thing");
+    const stored = await read();
+    assert.deepEqual(outcomes(stored), ["clean", "clean"]);
+    clock.advance(25 * 3_600_000);
+    const aged = await read();
+    assert.deepEqual(outcomes(aged), ["clean", "pending"]);
+    assert.notEqual(aged.request, missing.request, "a result that grew too old is a new scan");
+    assert.equal((await read({ baseTip: () => Promise.resolve(null) })).request, undefined);
+  });
+
+  it("says not scanned, never clean, for a scan that is off or need not succeed", async () => {
+    const off = settings({ scan_pull_requests: false }, { sources: [] });
+    assert.deepEqual(await ask({ settings: off, repoId: null }), ["not-scanned", "not-scanned"]);
+    assert.equal(checkouts, 0);
+    atHead = { ok: false, reason: "error", detail: "no" };
+    const lenient = settings({}, { required: false });
+    assert.deepEqual(await ask({ settings: lenient }), ["clean", "not-scanned"]);
+    assert.deepEqual(await ask({ settings: lenient }), ["clean", "not-scanned"]);
+    assert.equal(checkouts, 2, "a failure is tried again");
+  });
+
+  it("names the other commit when the head has moved", async () => {
+    const actual = "f".repeat(40);
+    const answer = await scanHead(
+      { store, clock, log },
+      {
+        ...{ threadKey: "octo-org/widgets#7", repoId: "id", pr: 7, head: HEAD },
+        ...{ settings: settings(), signal: new AbortController().signal },
+        baseTip: () => Promise.resolve(BASE),
+        checkout: () => Promise.reject(new HeadMovedError(HEAD, actual)),
+      },
+    );
+    assert.deepEqual(answer.secrets, { head: actual, outcome: "unreadable" });
+    assert.deepEqual(answer.vulnerabilities, { head: actual, outcome: "unreadable" });
+  });
+
+  it("ends the job, without an answer, when it may not go on", async () => {
+    const limited = new RateLimitedError("later", new Date(0));
+    await assert.rejects(ask({ baseTip: () => Promise.reject(limited) }), RateLimitedError);
+    store.failSave = new OwnershipLostError("id");
+    await assert.rejects(ask(), OwnershipLostError);
+    store.failSave = undefined;
+    const stop = new AbortController();
+    const reason = new Error("shutdown");
+    await assert.rejects(
+      ask({
+        signal: stop.signal,
+        checkout: () => {
+          stop.abort(reason);
+          return Promise.reject(reason);
+        },
+      }),
+      reason,
+    );
+  });
+
+  it("keeps the two kinds of result apart", async () => {
+    await ask();
+    const kinds = [...store.rows.values()].map((row: ScanSubject & ScanResult) => row.kind);
+    assert.deepEqual(kinds.sort(), ["secrets", "vulnerabilities"]);
+  });
+});

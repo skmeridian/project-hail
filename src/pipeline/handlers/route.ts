@@ -7,7 +7,15 @@ import { threadKeyFor } from "../../forge/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 
-import { ignore, isOutcome, noticeJob, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import {
+  baseTipOf,
+  ignore,
+  isOutcome,
+  noticeJob,
+  otherLiveJobs,
+  readPr,
+  scopeOf,
+} from "./common.js";
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -15,7 +23,7 @@ import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
-import { firstStage, loopStepOf, stepJob } from "./stages.js";
+import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
 export const ROUTED_KINDS = [
@@ -36,6 +44,8 @@ const WORK_KINDS: readonly JobKind[] = [
   "run.internal-review",
   "run.fixer",
   "run.external-review",
+  "run.measure",
+  "run.scan",
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",
@@ -123,6 +133,8 @@ export async function optInFacts(
  *   one (see `noticeHandler`).
  * - `allowed` is called immediately before the wait is written and throws
  *   when the pull request may no longer be acted on.
+ * - `baseTip` is read only before an update. A failed read throws, so no
+ *   update is planned on facts nobody could read.
  */
 export async function planStep(
   deps: HandlerDeps,
@@ -131,10 +143,20 @@ export async function planStep(
   head: string,
   kind: JobKind,
   allowed: () => Promise<void>,
+  baseTip: () => Promise<string>,
 ): Promise<NewJob[]> {
   const step = loopStepOf(kind);
+  let next = kind;
   if (step !== null) {
-    const verdict = await deps.loopGovernor({ threadKey, headSha: head, step });
+    const baseSha = step === "update" ? await baseTip() : undefined;
+    const verdict = await deps.loopGovernor({
+      threadKey,
+      headSha: head,
+      step,
+      planning: true,
+      ...(baseSha === undefined ? {} : { baseSha }),
+      ...updateFacts(kind),
+    });
     if (verdict.action !== "continue") {
       const { reason, detail } = verdict;
       const notice = noticeJob(threadKey, {
@@ -154,9 +176,10 @@ export async function planStep(
       }
       return [notice];
     }
+    next = skipMeasured(kind, verdict.unmeasured);
   }
-  ctx.log.event("route.enqueued", { next: kind, head });
-  return [stepJob(kind, threadKey, head)];
+  ctx.log.event("route.enqueued", { next, head });
+  return [stepJob(next, threadKey, head)];
 }
 
 async function routeOpen(
@@ -260,7 +283,9 @@ async function routeConsented(
   // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
   if (moved || fresh || before === "uncovered") {
     const stage = firstStage(deps.stages(scope.repo));
-    followUps = await planStep(deps, ctx, threadKey, head, stage, allowed);
+    followUps = await planStep(deps, ctx, threadKey, head, stage, allowed, () =>
+      baseTipOf(scope, pr),
+    );
   }
   const state = await covered(followUps);
   if (state === "uncovered") {

@@ -22,6 +22,7 @@ import type { HandlerDeps } from "./deps.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
+import { finishLostRound } from "./fixRecovery.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
@@ -175,6 +176,11 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       if (event !== null) log.event(event.name, event.fields);
     };
 
+    // A round that pushed this head and died before it posted its answer is finished first.
+    await finishLostRound(deps, {
+      ...{ ctx, scope, threadKey, head: headSha, settings },
+      specLines: async () => (await deps.instructionsFor(pull)).specLines,
+    });
     if (settings.stages.internal === "off") {
       skipped("stage-off");
       return {
@@ -245,9 +251,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const unusable = await deps.steps.read(retryKey);
     const internal = history.filter((record) => record.source === INTERNAL_SOURCE);
     const governed = await governRound(deps, { threadKey, headSha, step: "review" }, log);
-    if (governed !== null) {
+    if (governed.stopped !== null) {
       skipped("loop-governor");
-      return governed;
+      return governed.stopped;
     }
     const advisory = settings.stages.internal === "advisory";
     const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>
