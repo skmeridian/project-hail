@@ -54,8 +54,15 @@ export interface CiPipelines {
     repo: RepoRef,
     filter: { headSha?: Sha; ref?: string; key?: string },
   ): Promise<PipelineRun[]>;
-  /** Log text of the failed part of a run, already bounded in size by the adapter. */
-  failedLog(repo: RepoRef, runId: string, maxBytes: number): Promise<string>;
+  /**
+   * Log text of the failed part of a run (`runId` is `PipelineRun.id`, the
+   * same id as `CheckRun.pipelineId`), already bounded in size by the
+   * adapter: the end of the log, from a line start. Untrusted text that can
+   * hold credentials: redact it before it is stored or enters a prompt.
+   * Empty when there is no log. An adapter may ignore `signal`, so a caller
+   * that needs a time limit must not wait for the answer beyond it.
+   */
+  failedLog(repo: RepoRef, runId: string, maxBytes: number, signal?: AbortSignal): Promise<string>;
 }
 
 /**
@@ -73,6 +80,11 @@ export interface CiReruns {
 /** A pull request's place in a merge queue. */
 export interface MergeQueueEntry {
   readonly pr: PrRef;
+  /**
+   * The head commit of the pull request that is queued. Never the commit a
+   * queue builds to test the change on top of its base: that one always
+   * differs, and a caller takes a different head for a changed pull request.
+   */
   readonly headSha: Sha;
   readonly state: "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked" | "unknown";
   readonly enqueuedAt?: string;

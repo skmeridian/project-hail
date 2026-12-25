@@ -8,7 +8,6 @@ const small: LogTrimOptions = {
   maxLines: 6,
   maxLineChars: 20,
   contextBefore: 1,
-  contextAfter: 1,
   markers: ["error", "not ok"],
 };
 
@@ -28,7 +27,7 @@ describe("trimFailureLog", () => {
     });
   });
 
-  it("keeps the failing section with context and notes both cuts", () => {
+  it("keeps the first failure with context and the end, and notes both cuts", () => {
     const lines = numbered(20, { 10: "ERROR: boom" });
     const result = trimFailureLog(lines.join("\n"), small);
     assert.equal(
@@ -38,12 +37,15 @@ describe("trimFailureLog", () => {
         "line 9",
         "ERROR: boom",
         "line 11",
-        "[... 8 lines omitted ...]",
+        "[... 5 lines omitted ...]",
+        "line 17",
+        "line 18",
+        "line 19",
       ].join("\n"),
     );
     assert.equal(result.truncated, true);
     assert.equal(result.totalLines, 20);
-    assert.equal(result.omittedLines, 17);
+    assert.equal(result.omittedLines, 14);
   });
 
   it("gives the same text for CRLF, LF and CR line endings", () => {
@@ -54,7 +56,7 @@ describe("trimFailureLog", () => {
     assert.equal(lf.text.includes("\r"), false);
   });
 
-  it("drops the middle of a section that is still too long", () => {
+  it("drops the middle of what is still too long", () => {
     const lines = numbered(40, { 5: "error one", 30: "not ok two" });
     const result = trimFailureLog(lines.join("\n"), small);
     assert.equal(
@@ -64,11 +66,10 @@ describe("trimFailureLog", () => {
         "line 4",
         "error one",
         "line 6",
-        "[... 22 lines omitted ...]",
-        "line 29",
-        "not ok two",
-        "line 31",
-        "[... 8 lines omitted ...]",
+        "[... 30 lines omitted ...]",
+        "line 37",
+        "line 38",
+        "line 39",
       ].join("\n"),
     );
     assert.equal(result.omittedLines, 34);

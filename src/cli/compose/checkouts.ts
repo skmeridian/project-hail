@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import type { ArtifactStore } from "../../core/artifacts.js";
+import { MAX_SHADOW_BUNDLE_BYTES } from "../../core/shadowCommits.js";
+import type { ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import type {
@@ -13,6 +15,7 @@ import type { SyncCheckout, SyncStepPorts } from "../../pipeline/handlers/syncPo
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
+import { bundleCommit } from "../../workspace/commitBundle.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
@@ -79,6 +82,8 @@ export interface CheckoutPortOptions {
   hostGitFor(repo: RepoRef): HostGit;
   readonly git: GitRunner;
   readonly artifacts: Pick<ArtifactStore, "save">;
+  /** Where the commit of a shadow run is kept. */
+  readonly shadowCommits: Pick<ShadowCommitStore, "save">;
   readonly clock: Clock;
   /** A larger patch is not stored. */
   readonly maxPatchBytes: number;
@@ -265,6 +270,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const hostGit = options.hostGitFor(repo);
     /** The head the host pushed or would have pushed; claims are measured against nothing else. */
     let landed: string | null = null;
+    /** The commit a dry run accepted: the only one that may be kept. */
+    let accepted: string | null = null;
     let base: Promise<string> | undefined;
     const readBaseTip = async (): Promise<string> => {
       const credentials = await host.identity.gitCredentials(repo);
@@ -282,7 +289,17 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         const outcome = await pushFrom(lease, hostGit, mode, { baseTip, signal });
         if (outcome === null) return { kind: "unknown" };
         if (outcome.kind === "pushed" || outcome.kind === "shadowed") landed = outcome.head;
+        accepted = outcome.kind === "shadowed" ? outcome.head : null;
         return toFixOutcome(outcome);
+      },
+      keepCommit: async () => {
+        if (accepted === null) throw new Error("no dry run accepted a commit to keep");
+        const commit = { headSha: accepted, remoteSha: workspace.headSha };
+        const limits = { maxBytes: MAX_SHADOW_BUNDLE_BYTES, signal };
+        const bundled = await bundleCommit(git, workspace, commit, limits);
+        if (bundled === "too-large") return bundled;
+        await options.shadowCommits.save(request.threadKey, bundled, clock.now());
+        return "kept";
       },
       preserve: (reason) =>
         captureWork(
@@ -381,6 +398,7 @@ export interface ComposeCheckoutsInput {
   readonly forges: Pick<ForgeRegistry, "get">;
   readonly tracker: ResourceTracker;
   readonly artifacts: Pick<ArtifactStore, "save">;
+  readonly shadowCommits: Pick<ShadowCommitStore, "save">;
   readonly clock: Clock;
   readonly log: Logger;
   readonly hostname: string;
@@ -474,6 +492,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
         lockfiles: withPrograms(input.lockfilesFor?.(repo) ?? [], programs),
         pushPolicy: input.pushPolicyFor(repo),
       }),
+    shadowCommits: input.shadowCommits,
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
     ...(rebuild === undefined

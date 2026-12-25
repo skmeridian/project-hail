@@ -68,6 +68,8 @@ export const retention = z
     agent_runs: duration.default("30d"),
     effects: duration.default("90d"),
     audit: duration.default("365d"),
+    /** Commits a fix made in shadow mode. They hold content of the repository. */
+    shadow_commits: duration.default("7d"),
     usage: duration.default("400d"),
   })
   .prefault({});

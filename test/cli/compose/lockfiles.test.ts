@@ -93,6 +93,7 @@ describe("the lockfile rebuild", () => {
     const ports = await composeCheckouts({
       ...{ ...roots, forges: { get: () => guarded }, tracker, clock: systemClock, log },
       artifacts: { save: () => Promise.reject(new Error("no work is preserved here")) },
+      shadowCommits: { save: () => Promise.reject(new Error("no commit is stored here")) },
       ...{ hostname: "host-a", identity: TEST_IDENTITY, maxPatchBytes: 100_000 },
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED, WIDGET: PLANTED },
       pushPolicyFor: () => TEST_POLICY,

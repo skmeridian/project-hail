@@ -4,6 +4,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import type { NewPreservedWork, PreservedWorkEntry } from "../../../src/core/artifacts.js";
+import type { ShadowCommit } from "../../../src/core/shadowCommits.js";
 import type { ForgeRegistry, PullRequest } from "../../../src/forge/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
@@ -35,6 +36,7 @@ describe("composeCheckouts", () => {
   let host: FakeCodeHost;
   let tracker: MemoryTracker;
   let saved: NewPreservedWork[];
+  let kept: ShadowCommit[];
   let exec: RecordingExec;
   let branchNo = 0;
 
@@ -53,6 +55,7 @@ describe("composeCheckouts", () => {
     Object.assign(host.repo, { cloneUrl: () => origin.url });
     tracker = new MemoryTracker();
     saved = [];
+    kept = [];
     exec = new RecordingExec();
   });
   after(async () => {
@@ -73,6 +76,12 @@ describe("composeCheckouts", () => {
           const { patch, ...rest } = work;
           const taken = { takenAt: null, takenBy: null };
           return Promise.resolve({ ...rest, ...taken, bytes: patch.length, sha256: "" });
+        },
+      },
+      shadowCommits: {
+        save: (_thread, commit) => {
+          kept.push(commit);
+          return Promise.resolve();
         },
       },
       clock: systemClock,
@@ -121,6 +130,33 @@ describe("composeCheckouts", () => {
     }
     assert.deepEqual(tracker.active(), [], "both directories are gone from the ledger");
   };
+
+  it("keeps the commit a dry run accepted, and no other", async () => {
+    mode = "shadow";
+    const ports = await compose();
+    const request = await requestFor();
+    await withFix(ports, request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "src", "a.txt"), "fixed\n");
+      await checkout.commitLeftovers();
+      await assert.rejects(checkout.keepCommit(), /no dry run/u);
+      const outcome = await checkout.push("dry-run");
+      assert.equal(outcome.kind, "would-push");
+      assert.equal(await checkout.keepCommit(), "kept");
+      const [only] = kept;
+      assert.deepEqual(
+        [only?.headSha, only?.parentSha, only?.remoteSha],
+        [outcome.head, request.headSha, request.headSha],
+      );
+    });
+    await withFix(ports, request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "hail.config.yaml"), "a: 1\n");
+      await checkout.commitLeftovers();
+      assert.equal((await checkout.push("dry-run")).kind, "refused");
+      await assert.rejects(checkout.keepCommit(), /no dry run/u);
+    });
+    assert.equal(kept.length, 1);
+    assert.equal(await remoteHead(request.branch), request.headSha);
+  });
 
   it("gives a review checkout at the exact head and refuses one that moved", async () => {
     const ports = await compose();
