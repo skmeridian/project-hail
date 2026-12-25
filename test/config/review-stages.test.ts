@@ -149,7 +149,9 @@ describe("review stages", () => {
     const report = (sections: Raw) => {
       const check = checkConfig(withDefaults(sections, true));
       assert.equal(check.ok, true, JSON.stringify(check.problems));
-      return { warnings: check.warnings, notes: check.notes };
+      // The fixture has one agent for both roles, which has a warning of its own.
+      const own = check.warnings.filter((one) => !one.path.endsWith("distinct_from_fixer"));
+      return { warnings: own, notes: check.notes };
     };
     const REVIEW = 'repos["octo-org/widgets"].review';
 
