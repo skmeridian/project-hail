@@ -55,6 +55,7 @@ function subject(flavor: GiteaFlavor): ConformanceSubject {
 
 for (const flavor of ["gitea", "forgejo"] as const) {
   describeCodeHostConformance({
+    repoId: "11",
     name: `gitea adapter (${flavor})`,
     capabilities: GITEA_CAPABILITIES,
     create: () => subject(flavor),

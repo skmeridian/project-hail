@@ -817,7 +817,7 @@
             "test/core/ownership.test.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "The worker takes and renews the lease, checks it before each job and each write, and puts a job back when another instance holds the repository. The lease epoch fences every store the worker composes. Only the GitHub adapter reads the immutable repository id a lease needs."
+          "limits": "The worker takes and renews the lease, checks it before each job and each write, and puts a job back when another instance holds the repository. The lease epoch fences every store the worker composes. Every adapter reads the immutable repository id a lease needs; outside GitHub that is tested against stubs only."
         },
         {
           "item": "Webhook ingest function and the `node:http` server",
@@ -894,10 +894,11 @@
           "date": "2026-12-24",
           "evidence": [
             "test/pipeline/handlers/review.test.ts",
+            "test/pipeline/handlers/distinctReviewer.test.ts",
             "test/cli/compose/agentStep.dbtest.ts",
             "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. `hail worker --capabilities agent` composes it. **No review runs yet:** the handler asks the loop governor first, and the worker still composes the one that refuses, until a change can be measured. One end-to-end test runs a review through the worker with a governor put in its place, and one shows what the command does today: a labelled pull request ends in one failure notice. No model has ever produced a review for it.",
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. `hail worker --capabilities agent` composes it. **No review runs yet:** the handler asks the loop governor first, and the worker still composes the one that refuses, until a change can be measured. One end-to-end test runs a review through the worker with a governor put in its place, and one shows what the command does today: a labelled pull request ends in one failure notice. No model has ever produced a review for it. `review.distinct_from_fixer` is enforced here, but the fixer that records who wrote a head is not composed yet.",
           "covers": ["job:run.internal-review"]
         },
         {
@@ -1422,8 +1423,12 @@
           "level": "unit",
           "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/cli/run.test.ts", "test/config/check.test.ts"],
-          "limits": "Works: validates a configuration file and prints the effective settings. It does not contact a code host, resolve a secret or check that an account id exists.",
+          "evidence": [
+            "test/cli/run.test.ts",
+            "test/config/check.test.ts",
+            "test/config/stages.test.ts"
+          ],
+          "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings. It does not contact a code host, resolve a secret or check that an account id exists.",
           "covers": ["command:config check"]
         },
         {

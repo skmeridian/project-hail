@@ -56,7 +56,8 @@ const config = parseConfig(
     routing: { instance_id: "hail-e2e" },
     defaults: {
       trust: { maintainers: [{ id: "101", login: "alice" }] },
-      roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] } },
+      roles: { review: { agents: ["helper"] } },
+      fix: { enabled: false },
       consent: { mode: "branch", pattern: "feature/*" },
     },
     repos: { "octo-org/widgets": { mode: "shadow" } },
@@ -110,7 +111,8 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     });
     return composeWorker(config, runtime, {
       mode: "once",
-      capabilities: new Set(),
+      // No role here writes a workspace, so this needs no directories.
+      capabilities: new Set(["workspace"]),
       schema,
       warn: (text) => warnings.push(text),
       // The build composes no governor of its own yet; this one bounds nothing, over one event.
@@ -217,9 +219,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       await queueOf(worker).enqueue({
-        kind: "run.resolve-conflict",
+        kind: "run.cleanup-workspace",
         threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.resolve-conflict`,
+        dedupeKey: `${THREAD}:run.cleanup-workspace`,
         payload: { headSha: HEAD },
       });
     } finally {
@@ -227,7 +229,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     }
     assert.deepEqual(await once(), { claimed: 1, failed: 1 }, "the run reports its failed job");
     const all = await jobs();
-    const failed = only(all, "run.resolve-conflict");
+    const failed = only(all, "run.cleanup-workspace");
     assert.equal(failed.state, "failed");
     assert.equal(failed.outcome?.reason, "unhandled");
     const notice = only(all, "run.notice");
@@ -374,9 +376,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       assert.equal(await ownership.owner(key), null, "a finished run releases its leases");
       assert.ok((await ownership.claim(key, "hail-other", 3_600_000)).held);
       const queued = await queueOf(worker).enqueue({
-        kind: "run.resolve-conflict",
+        kind: "run.cleanup-workspace",
         threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.resolve-conflict:second`,
+        dedupeKey: `${THREAD}:run.cleanup-workspace:second`,
         payload: { headSha: HEAD },
       });
       jobId = queued.jobId;
