@@ -233,6 +233,7 @@ describe("hail poll --once, end to end", () => {
     });
     assert.equal(await running, 0, err());
     assert.match(out(), /poll\.repo\.failed/u);
+    assert.equal(out().match(/"event":"poll\.started".*"interval":"50ms"/gu)?.length, 1);
     assert.ok(
       waits.every((ms) => ms <= 50),
       waits.join(),
@@ -240,6 +241,41 @@ describe("hail poll --once, end to end", () => {
     assert.equal(waits.length, 3, "a stop request ends the wait and starts no further pass");
     assert.ok(listings("widgets") >= 2, String(listings("widgets")));
     assert.ok(listings("gadgets") <= 1, "the slow forge is asked once");
+  });
+
+  it("leaves a repository alone while another process polls it", async () => {
+    status = 200;
+    let arrived = (): void => undefined;
+    let letGo = (): void => undefined;
+    const listing = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    const { context, out } = contextOf();
+    const argv = ["poll", "--once", "--config", "hail.yaml", "--schema", scratch.schema];
+    // The first process stops in the middle of its pass, with the code host slow to answer.
+    const first = runCli(argv, {
+      ...context,
+      fetch: async (url, init) => {
+        arrived();
+        await gate;
+        return fetch(url, init);
+      },
+    });
+    try {
+      await listing;
+      requests.length = 0;
+      const second = await poll();
+      assert.equal(second.code, 0, second.text);
+      assert.match(second.text, /"event":"poll\.repo\.busy"/u);
+      assert.deepEqual(requests, [], "the second process asks the code host nothing");
+    } finally {
+      letGo();
+    }
+    assert.equal(await first, 0, out());
+    assert.match((await poll()).text, /"event":"poll\.repo\.done"/u, "the right was given back");
   });
 
   it("exits 1 when a repository could not be read", async () => {

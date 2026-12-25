@@ -1,5 +1,6 @@
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
+import { createTryAdvisoryLock } from "../../core/advisoryLock.js";
 import type { Db } from "../../core/db.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { createProcessedEventStore } from "../../core/processedEventsPg.js";
@@ -53,6 +54,19 @@ export function queueTasksOf(config: HailConfig, { db }: Pick<ProcessBase, "db">
 }
 
 /**
+ * The right to poll a repository, held as a lock in Postgres, so that every
+ * command that polls shares it. The schema is part of the key: two
+ * installations in one database do not wait for each other.
+ */
+function pollClaimOn(db: Db): (repoKey: string) => Promise<(() => Promise<void>) | null> {
+  const lock = createTryAdvisoryLock(db);
+  return async (repoKey) => {
+    const { rows } = await db.query<{ schema: string }>("SELECT current_schema() AS schema");
+    return lock(`poll:${rows[0]?.schema ?? ""}:${repoKey}`);
+  };
+}
+
+/**
  * Polling ingest over the composed code hosts and the Postgres queue.
  *
  * Invariant: it only reads the forge, and only records deliveries and
@@ -95,6 +109,7 @@ export function pollTaskOf(
     jobs: ingestQueueOf(config, db),
     processedEvents: processedEventsOn(db),
     defaultForgeId: forges.defaultForgeId,
+    claimRepo: pollClaimOn(db),
   });
 }
 
@@ -138,6 +153,8 @@ function requirePolled(config: HailConfig): string[] {
  * - Each pass is the pass of `hail poll --once`. What was seen is in
  *   Postgres; in memory is only when a forge is next due, so a process that
  *   dies loses nothing, and one that starts polls at once.
+ * - Passes follow each other and never overlap. A repository that another
+ *   process is polling at that moment is left out of the pass.
  * - A pass that fails is logged and ends nothing: the next one tries again.
  *
  * @throws {ComposeError} when there is nothing to poll or the process cannot be composed.
@@ -150,6 +167,10 @@ export async function runPollLoop(
   const nextAt = new Map(requirePolled(config).map((forgeId) => [forgeId, 0]));
   const { clock } = runtime;
   const base = await composeBase(config, runtime, options);
+  const intervals = [...nextAt.keys()].map((forgeId) => ({
+    ...{ forge: forgeId, interval: config.forges[forgeId]?.polling.interval ?? null },
+  }));
+  base.log.event("poll.started", { repos: polledRepos(config).length, forges: intervals });
   await untilStopped(base, runtime, async (signal) => {
     while (!signal.aborted) {
       const now = clock.now().getTime();
