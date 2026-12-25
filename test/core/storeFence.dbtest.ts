@@ -22,6 +22,7 @@ import type { Lease, NewJob, OwnershipFence } from "../../src/core/types.js";
 import type { Queryable as UsageQueryable, TransactionalDb } from "../../src/core/usageStore.js";
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
+import { PgShadowCommitStore } from "../../src/core/shadowCommits.js";
 import {
   PgCommandConsentStore,
   PgLimitGrantStore,
@@ -49,6 +50,7 @@ const TABLES = [
   "command_consent",
   "verdict",
   "step_budget",
+  "shadow_commit",
 ] as const;
 const PAST = new Date(Date.now() - 60_000);
 const RESUME = { followUp: { kind: "run.merge", payload: {} } } as const;
@@ -95,6 +97,7 @@ function stores(fence: WriteFence) {
     holds: new PgHoldStore(strict, { fence }),
     jobs: new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }),
     budget: new PgRetryBudgetStore(strict, { fence }),
+    shadowCommits: new PgShadowCommitStore(strict, { ...state, isShadow: () => true }),
     artifacts: createArtifactStore(rowsOf(strict), { fence }),
   };
 }
@@ -228,6 +231,17 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "steps.spend": {
     write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
+  },
+  "shadowCommits.save": {
+    write: (s) =>
+      s.shadowCommits.save(
+        KEY,
+        {
+          ...{ headSha: "a".repeat(40), parentSha: "b".repeat(40), remoteSha: "b".repeat(40) },
+          bundle: new Uint8Array([1]),
+        },
+        PAST,
+      ),
   },
   "artifacts.take": { seed: saved, write: (s) => s.artifacts.take("w1", "run-2", new Date()) },
 };

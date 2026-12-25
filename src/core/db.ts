@@ -7,7 +7,7 @@ import { TransientError } from "./types.js";
 
 /** A value that may be bound to a statement parameter. JSON is passed as text and cast in SQL. */
 export type SqlParam =
-  string | number | boolean | null | Date | readonly string[] | readonly number[];
+  string | number | boolean | null | Date | readonly string[] | readonly number[] | Uint8Array;
 
 /** Rows returned by a statement and the number of rows it affected. */
 export interface QueryResult<R> {

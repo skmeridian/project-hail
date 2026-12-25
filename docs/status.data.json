@@ -706,6 +706,18 @@
           "limits": "Once mode runs over `PgJobStore` in the end-to-end test; loop and drain modes only against the in-memory job store."
         },
         {
+          "item": "Store for the commits of shadow mode",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": [
+            "test/core/shadowCommits.dbtest.ts",
+            "test/workspace/commitBundle.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts"
+          ],
+          "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. Nothing reads a stored commit yet, and no command runs the retention that removes old ones."
+        },
+        {
           "item": "Ingest deduplication by object version (processed events)",
           "level": "integration",
           "wired": "no",

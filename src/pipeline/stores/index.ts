@@ -1,11 +1,12 @@
 /**
  * The handlers' durable state on Postgres: opt-ins, limit grants, command
- * consent, the verdict log, step budgets and agent runs. Composition code builds all of
+ * consent, the verdict log, step budgets, agent runs and shadow commits. Composition code builds all of
  * them with {@link createStateStores}.
  */
 import { PgAgentRunStore } from "../../core/agentRunsPg.js";
 import type { Db } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
+import { PgShadowCommitStore } from "../../core/shadowCommits.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import { PgVerdictLog } from "../../core/verdictsPg.js";
 import type { ForgeRegistry } from "../../forge/types.js";
@@ -52,6 +53,8 @@ export interface StateStores {
   readonly steps: PgStepLedger;
   /** `agentStep.runs`, and the agent executor's `runs`. */
   readonly runs: PgAgentRunStore;
+  /** Where the fix checkout keeps the commit of a shadow run. */
+  readonly shadowCommits: PgShadowCommitStore;
 }
 
 /** Builds every state store over one database. `forges` must be the guarded hosts the handlers get. */
@@ -64,5 +67,6 @@ export function createStateStores(db: Db, forges: ForgeRegistry, fence: WriteFen
     verdicts: new PgVerdictLog(db, options),
     steps: new PgStepLedger(db, options),
     runs: new PgAgentRunStore(db, options),
+    shadowCommits: new PgShadowCommitStore(db, options),
   };
 }

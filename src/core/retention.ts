@@ -31,6 +31,8 @@ export interface RetentionDays {
   readonly resource: number | null;
   /** Processed object versions (`processed_event`). */
   readonly processedEvent: number | null;
+  /** Commits a fix made in shadow mode (`shadow_commit`): content of the repository. */
+  readonly shadowCommit: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -42,6 +44,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   audit: 365,
   resource: 30,
   processedEvent: 30,
+  shadowCommit: 7,
 };
 
 /**
@@ -71,6 +74,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       keepDays: days.job,
     },
     { table: "effect", timeColumn: "created_at", keepDays: days.effect },
+    { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
     { table: "runtime_config_audit", timeColumn: "changed_at", keepDays: days.audit },
     {
       table: "resource",
