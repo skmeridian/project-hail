@@ -15,7 +15,7 @@ import { namedFix } from "../gate/predicates.js";
 import type { ChecksInput, GateInputs } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
-import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
+import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
@@ -180,7 +180,7 @@ function noScans(head: string): ScanFacts {
   return { secrets: scan, vulnerabilities: scan, ask: null };
 }
 
-function failed<T>(read: Readable<unknown>): Readable<T> {
+function failed(read: Readable<unknown>): Unread {
   if (read.ok) throw new TypeError("a readable value is not a failed read");
   return read;
 }
@@ -268,7 +268,7 @@ export async function readGateFacts(
     : failed(budget);
 
   if (!pr.ok) {
-    const none = failed<never>(pr);
+    const none = failed(pr);
     const scans = noScans("");
     return {
       snapshot: {
@@ -289,7 +289,10 @@ export async function readGateFacts(
         budgets,
       },
       inputs: {
-        checks: { head: "", verdict: "unreadable" },
+        checks: {
+          ...{ head: "", verdict: "unreadable" },
+          hostRules: { state: "unread", cause: none },
+        },
         secrets: scans.secrets,
         vulnerabilities: scans.vulnerabilities,
         budget: budgetInput,

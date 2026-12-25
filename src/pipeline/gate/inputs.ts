@@ -1,11 +1,42 @@
-import type { Actor, RulesLeftToHost } from "../../forge/types.js";
-import type { Readable } from "../types.js";
+import type { Actor, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type { Readable, Unread } from "../types.js";
 
 /**
  * Results that other modules compute and the gate only reads. Each is bound
  * to the commit it was computed for: the gate treats a result for any other
  * commit as not available, so a stale answer can never open it.
  */
+
+/**
+ * What Hail knows of the code host's rules about a merge.
+ *
+ * Invariant: there is no "nothing known". A fact that is missing is `unread`,
+ * and only a code host that cannot tell its rules at all is `not-asked`.
+ */
+export type HostRules =
+  /** This code host cannot tell its rules. It alone holds a merge to them. */
+  | { readonly state: "not-asked" }
+  | {
+      readonly state: "read";
+      /** The rules, per source. Empty: there are none about the merge. */
+      readonly sources: readonly RulesLeftToHost[];
+      /** Rules the host did not show, unless it said that the account is bound by them. Null: none. */
+      readonly hidden: readonly UnreadRules[] | null;
+      /**
+       * Who pushed the head. Null: no rule needs it, or the code host never
+       * tells. A read value of null: nobody is named, perhaps not yet.
+       */
+      readonly lastPusher: Readable<Actor | null> | null;
+      /** The commit was never pushed (shadow mode), so nobody can have approved it. */
+      readonly unpushed?: true;
+    }
+  /** The read failed just now. */
+  | { readonly state: "unread"; readonly cause: Unread };
+
+/** Rules about the merge that were read whole and ask for nothing. */
+export const NO_HOST_RULES: HostRules = {
+  ...{ state: "read", sources: [], hidden: null, lastPusher: null },
+};
 
 /** The checks module's verdict for one head. */
 export interface ChecksInput {
@@ -30,18 +61,14 @@ export interface ChecksInput {
   /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
-  readonly unread?: readonly { readonly rules: string; readonly permission: string }[];
+  readonly unread?: readonly UnreadRules[];
   /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
   readonly unevaluated?: readonly {
     readonly kind: "workflow" | "unknown";
     readonly name: string;
   }[];
-  /** What the code host's rules ask of a merge beyond the checks, for the condition `host-rules`. Absent: nothing known. */
-  readonly hostRules?: {
-    readonly sources: readonly RulesLeftToHost[];
-    /** Who pushed the head. Null: no rule needs it, or the code host never tells. A read value of null: nobody is named, perhaps not yet. */
-    readonly lastPusher: Readable<Actor | null> | null;
-  };
+  /** What the code host's rules ask of a merge beyond the checks, for the condition `host-rules`. */
+  readonly hostRules: HostRules;
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */

@@ -14,9 +14,11 @@ import type {
   RequiredChecks,
   UnevaluatedRule,
 } from "../../../src/forge/types.js";
+import { NO_HOST_RULES } from "../../../src/pipeline/gate/inputs.js";
 import type { ChecksInput } from "../../../src/pipeline/gate/inputs.js";
 import { hostRules } from "../../../src/pipeline/gate/hostRules.js";
 import { checksGreen } from "../../../src/pipeline/gate/predicates.js";
+import { gateBlockedNotice } from "../../../src/pipeline/notices.js";
 import { readable } from "../../../src/pipeline/types.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
@@ -159,6 +161,19 @@ describe("rules of the code host that could not be read", () => {
     assert.deepEqual(decide(input), refused);
   });
 
+  it("are one reason with one text for both conditions, said once in the notice", async () => {
+    const checks = await gate(hidden(null, { name: "build" })).read(run("build"));
+    const given = context({ checks });
+    const blockers = [checksGreen, hostRules].map((condition) => {
+      const found = condition.check(passingSnapshot(), given);
+      assert.ok(found !== "pass" && "stop" in found, condition.id);
+      return found;
+    });
+    const at = { threadKey: "octo-org/widgets#7", head: HEAD, retryTag: "bot:retry" };
+    const { reason, why } = gateBlockedNotice(at, blockers);
+    assert.deepEqual([reason, why], ["required-unread", blockers[1]?.message]);
+  });
+
   it("name what was not read, the permission, and what does not help", async () => {
     const input = await gate(hidden(null)).read();
     const snapshot = { pr: { ok: true, value: { headSha: HEAD } } } as never;
@@ -249,6 +264,8 @@ describe("the code host's rules about the merge itself", () => {
     leftToHost: [{ rules: [], terms: { ...terms, ...over }, mayBypass: null, confirmable: true }],
   });
   const alice = { login: "alice", id: "1001", isBot: false };
+  const pusher = ({ hostRules: rules }: ChecksInput) =>
+    rules.state === "read" ? rules.lastPusher : rules.state;
 
   it("reach the gate with who pushed last, asked only when approvals are needed", async () => {
     const asked: string[] = [];
@@ -257,7 +274,10 @@ describe("the code host's rules about the merge itself", () => {
     const input = await gate(wanted, undefined, { lastPusher }).read(run("build"));
     assert.equal(input.verdict, "green", "the checks themselves are judged on their own");
     const sources = wanted.leftToHost;
-    assert.deepEqual(input.hostRules, { sources, lastPusher: { ok: true, value: alice } });
+    assert.deepEqual(input.hostRules, {
+      ...{ state: "read", sources, hidden: null },
+      lastPusher: { ok: true, value: alice },
+    });
     assert.deepEqual(asked, [HEAD]);
     const owners = ruled({ approvals: 0, codeOwners: true });
     await gate(owners, undefined, { lastPusher }).read();
@@ -265,13 +285,15 @@ describe("the code host's rules about the merge itself", () => {
     const other = await gate(ruled({ approvals: 0 }), undefined, {
       lastPusher,
     }).read();
-    assert.equal(other.hostRules?.lastPusher, null);
+    assert.deepEqual(pusher(other), null);
     assert.equal(asked.length, 2);
   });
 
   it("say that nobody is known where the forge cannot tell, and nothing without rules", async () => {
-    assert.equal((await gate(ruled({})).read()).hostRules?.lastPusher, null);
-    assert.equal((await gate(requires({ name: "build" })).read()).hostRules, undefined);
+    assert.equal(pusher(await gate(ruled({})).read()), null);
+    const none = await gate(requires({ name: "build" })).read();
+    assert.deepEqual(none.hostRules, NO_HOST_RULES);
+    assert.deepEqual((await gate(null).read()).hostRules, { state: "not-asked" });
   });
 
   it("are read and hold when the host's checks are switched off", async () => {
@@ -308,6 +330,12 @@ describe("the code host's rules about the merge itself", () => {
     assert.deepEqual(decide(await gate(unknown, off).read()), ["unknown-rule", "refuse"]);
     const failed = await gate(new HostError("forbidden", "refused"), off).read();
     assert.equal(failed.verdict, "unreadable");
+    assert.equal(failed.hostRules.state, "unread");
+    assert.deepEqual(decideRules(failed), ["unreadable", "wait"]);
+    assert.deepEqual(decideRules(await gate(hidden(null), off).read()), [
+      ...["required-unread", "refuse"],
+    ]);
+    assert.equal(decideRules(await gate(hidden(false), off).read()), "pass", "the host holds it");
     const later = new HostError("transient", "later");
     await assert.rejects(gate(later, off).read(), later);
   });

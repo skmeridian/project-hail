@@ -16,7 +16,7 @@ import type {
 import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
 import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
 import { DEFAULT_GATE_CONFIG } from "../../pipeline/gate/inputs.js";
-import type { ChecksInput } from "../../pipeline/gate/inputs.js";
+import type { ChecksInput, HostRules } from "../../pipeline/gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
@@ -27,7 +27,7 @@ import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { failingQueueChecks, requiredChecksOf } from "./requiredChecks.js";
+import { failingQueueChecks, hiddenRules, requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -99,7 +99,7 @@ export function checksInputOf(
   pull: PullRequest,
   runs: Readable<readonly CheckRun[]>,
   host: Readable<RequiredChecks> | null = null,
-): ChecksInput {
+): Omit<ChecksInput, "hostRules"> {
   const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs, host);
   const stated = host?.ok === true ? host.value : null;
   const unread = stated?.unread ?? null;
@@ -183,20 +183,28 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const stops = (scope: string): boolean =>
     policies?.[`budget.${scope}` as keyof typeof policies]?.at(-1)?.do === "stop";
 
+  const rulesOf = async (
+    pull: PullRequest,
+    host: Readable<RequiredChecks> | null,
+  ): Promise<HostRules> => {
+    if (host === null) return { state: "not-asked" };
+    if (!host.ok) return { state: "unread", cause: host };
+    const { leftToHost: sources = [] } = host.value;
+    const approvals = sources.some(
+      ({ terms }) => (terms?.approvals ?? 0) > 0 || terms?.codeOwners === true,
+    );
+    const { prs } = forges.get(pull.ref.repo.forgeId);
+    const ask = prs.lastPusher?.bind(prs);
+    const lastPusher = approvals && ask !== undefined ? await attempt(() => ask(pull)) : null;
+    return { state: "read", sources, hidden: hiddenRules(host.value), lastPusher };
+  };
+
   const facts: GateFactSources = {
     checks: async (pull, runs) => {
       const repo = listed(pull.ref.repo);
       const host = await requiredByHost(repo, pull);
       const input = checksInputOf(repo, pull, runs, host);
-      const sources = host?.ok === true ? (host.value.leftToHost ?? []) : [];
-      if (sources.length === 0) return input;
-      const approvals = sources.some(
-        ({ terms }) => (terms?.approvals ?? 0) > 0 || terms?.codeOwners === true,
-      );
-      const { prs } = forges.get(pull.ref.repo.forgeId);
-      const ask = prs.lastPusher?.bind(prs);
-      const lastPusher = approvals && ask !== undefined ? await attempt(() => ask(pull)) : null;
-      return { ...input, hostRules: { sources, lastPusher } };
+      return { ...input, hostRules: await rulesOf(pull, host) };
     },
     ...input.scans,
     budget: async (threadKey) => {

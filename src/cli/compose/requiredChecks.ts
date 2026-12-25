@@ -1,7 +1,7 @@
 import type { RepoConfig } from "../../config/types.js";
 import { TransientError } from "../../core/types.js";
 import type { CheckRun, CodeHost, PullRequest } from "../../forge/types.js";
-import type { RepoRef, RequiredChecks } from "../../forge/types.js";
+import type { RepoRef, RequiredChecks, UnreadRules } from "../../forge/types.js";
 import { currentChecks } from "../../forge/types.js";
 import { byNameOrder, checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
@@ -24,15 +24,22 @@ function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
 }
 
 /**
- * Refuses while some of the host's rules are unread, unless the host said
- * that Hail's account cannot bypass them. The host stops a merge that breaks
- * a rule only for an account that is bound by it, and "not known" is not
- * "bound". A failed check stays the answer, because it has its own way on,
+ * The rules the host did not show and Hail may be able to bypass. Null: none.
+ * The host stops a merge that breaks a rule only for an account that is bound
+ * by it, and "not known" is not "bound". Pure.
+ *
+ * Invariant: the only judgement of that, for `checks-green` and `host-rules`.
+ */
+export function hiddenRules({ unread }: RequiredChecks): readonly UnreadRules[] | null {
+  return unread === null || unread.mayBypass === false ? null : unread.parts;
+}
+
+/**
+ * Refuses while some of the host's rules are hidden from Hail. A failed check stays the answer, because it has its own way on,
  * and so does a read that is to be repeated. Pure.
  */
 function refuseUnread(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
-  const unread = host?.unread ?? null;
-  if (unread === null || unread.mayBypass === false) return result;
+  if (host === null || hiddenRules(host) === null) return result;
   if (result.verdict === "red" || result.verdict === "unreadable") return result;
   return { ...result, verdict: "missing", reason: "required-unread" };
 }
