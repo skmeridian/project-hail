@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+
+import { guardWrites } from "../../src/forge/writeGuard.js";
+import { countMarkerLines, holdsMarkers } from "../../src/workspace/conflict.js";
+import type { PushAuth, Workspace } from "../../src/workspace/types.js";
+import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
+import { MemoryLogger } from "../fakes/logger.js";
+import type { Origin, TempRoot } from "./support/harness.js";
+import { commitFiles, makeOrigin, makeTempRoot } from "./support/harness.js";
+import type { HostRig } from "./support/rig.js";
+import { makeHostRig } from "./support/rig.js";
+
+const PAIR = { ours: "a".repeat(40), theirs: "b".repeat(40) };
+
+/** A file as git leaves it: one conflict with markers of `size` characters. */
+function conflicted(size = 7, eol = "\n"): string {
+  const mark = (sign: string): string => sign.repeat(size);
+  return [
+    "first",
+    `${mark("<")} ${PAIR.ours}`,
+    "our line",
+    mark("="),
+    "their line",
+    `${mark(">")} ${PAIR.theirs}`,
+    "last",
+    "",
+  ].join(eol);
+}
+
+describe("conflict markers", () => {
+  const holds = (resolved: string, merged = conflicted(), sides: string[] = ["", ""]): boolean =>
+    holdsMarkers(resolved, { merged, sides }, PAIR);
+
+  it("finds every marker that is left, whatever its length and line ending", () => {
+    for (const size of [3, 7, 12]) {
+      for (const eol of ["\n", "\r\n"]) {
+        const merged = conflicted(size, eol);
+        assert.equal(countMarkerLines(merged, PAIR), 3);
+        for (const line of merged.split(eol).filter((text) => /^[<=>]/u.test(text))) {
+          assert.equal(holds(["first", line, "last"].join(eol), merged), true, `${line} (${eol})`);
+        }
+        assert.equal(holds(["first", "our line", "their line"].join(eol), merged), false);
+      }
+    }
+  });
+
+  it("finds a marker whose name was cut off, and accepts a document that shows markers", () => {
+    assert.equal(holds("<<<<<<<\nours\n"), true);
+    assert.equal(holds("<<<<<<< HEAD\nours\n"), true);
+    const heading = "Title\n=======\n<<<<<<< example\n";
+    assert.equal(holds(heading, conflicted(), [heading, "Title\n"]), false);
+    assert.equal(holds(`${heading}=======\n`, conflicted(), [heading, "Title\n"]), true);
+  });
+});
+
+describe("GitHost and a conflicted merge", () => {
+  let root: TempRoot;
+  let origin: Origin;
+  let rig: HostRig;
+  let auth: PushAuth;
+  let count = 0;
+  const fakeHost = new FakeCodeHost();
+  const host = guardWrites(fakeHost, () => "live", { log: new MemoryLogger() });
+
+  before(async () => {
+    root = await makeTempRoot();
+    origin = await makeOrigin(root);
+    rig = await makeHostRig(root, origin, "work");
+    const repo = fakeHost.addRepo("octo-org/widgets");
+    auth = { url: origin.url, credentials: await host.identity.pushCredentials(repo) };
+  });
+  after(async () => {
+    assert.deepEqual(await readdir(path.join(rig.workRoot, "jobs")), []);
+    assert.deepEqual(rig.tracker.active(), []);
+    await root.dispose();
+  });
+
+  interface Scene {
+    readonly ws: Workspace;
+    readonly ours: string;
+    readonly theirs: string;
+    read(file: string): Promise<string>;
+    write(file: string, text: string): Promise<void>;
+  }
+
+  /** Both sides change files that were `seed`; the merge was tried and conflicts. */
+  const scene = async (
+    sides: {
+      readonly seed: Record<string, string>;
+      readonly ours: Record<string, string>;
+      readonly theirs: Record<string, string>;
+    },
+    use: (scene: Scene) => Promise<void>,
+  ): Promise<void> => {
+    count += 1;
+    const base = `base-${String(count)}`;
+    const topic = `topic-${String(count)}`;
+    await origin.branch(base, "main");
+    await origin.commit(base, sides.seed, "seed");
+    await origin.branch(topic, base);
+    const ours = await origin.commit(topic, sides.ours, "our side");
+    const theirs = await origin.commit(base, sides.theirs, "their side");
+    const lease = await rig.checkout(topic, ours);
+    try {
+      const ws = lease.workspace;
+      const merged = await rig.host.mergeBase(ws, base, auth);
+      assert.equal(merged.kind, "conflict");
+      const at = (file: string): string => path.join(ws.path, ...file.split("/"));
+      await use({
+        ...{ ws, ours, theirs },
+        read: async (file) => (await readFile(at(file), "utf8")).replaceAll("\r\n", "\n"),
+        write: async (file, text) => {
+          await mkdir(path.dirname(at(file)), { recursive: true });
+          await writeFile(at(file), text, "utf8");
+        },
+      });
+    } finally {
+      await lease.release();
+    }
+  };
+  const push = (ws: Workspace, mergedBase: string, regenerated: readonly string[] = []) =>
+    rig.host.push(ws, { auth, host, mergedBase, regenerated });
+
+  it("lays out both sides, and makes one merge commit of what the files hold then", async () => {
+    const seed = { "src/a.txt": "one\n", "src/same.txt": "same\n" };
+    const theirSide = { "src/a.txt": "their one\n", ".github/base.yml": "on: push\n" };
+    await scene({ seed, ours: { "src/a.txt": "our one\n" }, theirs: theirSide }, async (s) => {
+      const open = await rig.host.openConflict(s.ws, s.theirs);
+      assert.deepEqual(
+        open.files.map((file) => file.path),
+        ["src/a.txt"],
+      );
+      assert.match(open.files[0]?.text ?? "", /<{7} .*\nour one\n={7}\ntheir one\n>{7} /u);
+      assert.match(open.messages, /CONFLICT \(content\): .*src\/a\.txt/u);
+      assert.equal(await s.read("src/a.txt"), open.files[0]?.text);
+      assert.equal(await s.read(".github/base.yml"), "on: push\n");
+
+      assert.deepEqual(await rig.host.concludeMerge(s.ws, s.theirs), {
+        kind: "unresolved",
+        reasons: ["markers-left"],
+      });
+      await s.write("src/a.txt", "our one and their one\n");
+      const done = await rig.host.concludeMerge(s.ws, s.theirs);
+      assert.ok(done.kind === "merged");
+      const parents = await root.git.text(["rev-list", "--parents", "-n", "1", done.head], {
+        cwd: s.ws.path,
+      });
+      assert.deepEqual(parents.split(" ").slice(1), [s.ours, s.theirs]);
+      assert.match(done.diff, /^\+our one and their one$/mu);
+      assert.equal(done.diff.includes("base.yml"), false);
+      assert.deepEqual(await push(s.ws, s.theirs), {
+        ...{ kind: "pushed", head: done.head, files: 1 },
+      });
+    });
+  });
+
+  it("refuses a change outside the conflict, also one the agent committed", async () => {
+    const seed = { "src/a.txt": "one\n", "src/other.txt": "other\n" };
+    const sides = { seed, ours: { "src/a.txt": "ours\n" }, theirs: { "src/a.txt": "theirs\n" } };
+    const outside = { kind: "unresolved", reasons: ["outside-conflict"] };
+    await scene(sides, async (s) => {
+      await rig.host.openConflict(s.ws, s.theirs);
+      await s.write("src/a.txt", "both\n");
+      await s.write("src/new.txt", "new\n");
+      assert.deepEqual(await rig.host.concludeMerge(s.ws, s.theirs), outside);
+      await rm(path.join(s.ws.path, "src", "new.txt"));
+      await commitFiles(root.git, s.ws.path, { "src/other.txt": "changed\n" }, "by the agent");
+      assert.deepEqual(await rig.host.concludeMerge(s.ws, s.theirs), outside);
+      await s.write("src/other.txt", "other\n");
+      // The agent's own commit is not part of the result: the host makes the only one.
+      const done = await rig.host.concludeMerge(s.ws, s.theirs);
+      assert.ok(done.kind === "merged");
+      assert.equal((await push(s.ws, s.theirs)).kind, "pushed");
+    });
+  });
+
+  it("applies the push policy to the resolution, and lets a test keep both sides", async () => {
+    const seed = { "test/w.txt": "expect 1\n", "src/a.txt": "one\n" };
+    const ours = { "test/w.txt": "expect 1\nexpect 2\n", "src/a.txt": "ours\n" };
+    const theirs = { "test/w.txt": "expect 1\nexpect 3\n", "src/a.txt": "theirs\n" };
+    const resolve = async (test: string, source: string): Promise<string[]> => {
+      let rules: string[] = [];
+      await scene({ seed, ours, theirs }, async (s) => {
+        await rig.host.openConflict(s.ws, s.theirs);
+        await s.write("test/w.txt", test);
+        await s.write("src/a.txt", source);
+        assert.equal((await rig.host.concludeMerge(s.ws, s.theirs)).kind, "merged");
+        const outcome = await push(s.ws, s.theirs);
+        rules = outcome.kind === "refused" ? outcome.violations.map(({ rule }) => rule) : [];
+      });
+      return rules;
+    };
+    assert.deepEqual(await resolve("expect 1\nexpect 2\nexpect 3\n", "both\n"), []);
+    // Dropping what one side expected needs a person.
+    assert.deepEqual(await resolve("expect 1\nexpect 2\n", "both\n"), ["test-expectation-changed"]);
+    const secret = `pass${"word"} = "${"a1".repeat(12)}"\n`;
+    assert.deepEqual(await resolve("expect 1\nexpect 2\nexpect 3\n", secret), ["secret-literal"]);
+  });
+
+  it("regenerates a conflicted lockfile, or says that it could not", async () => {
+    const lock = (text: string) => ({ "deps.lock": `${text}\n`, "src/a.txt": `${text}\n` });
+    const sides = { seed: lock("seed"), ours: lock("ours"), theirs: lock("theirs") };
+    await scene(sides, async (s) => {
+      const open = await rig.host.openConflict(s.ws, s.theirs);
+      assert.deepEqual(open.lockfiles, ["deps.lock"]);
+      assert.deepEqual(
+        open.files.map((file) => file.path),
+        ["src/a.txt"],
+      );
+      await s.write("src/a.txt", "both\n");
+      const unresolved = { kind: "unresolved", reasons: ["lockfile"] };
+      assert.deepEqual(await rig.host.concludeMerge(s.ws, s.theirs), unresolved);
+      const failing = { regenerate: () => Promise.resolve(false) };
+      assert.deepEqual(await rig.host.concludeMerge(s.ws, s.theirs, failing), unresolved);
+      const done = await rig.host.concludeMerge(s.ws, s.theirs, {
+        regenerate: async (job) => {
+          assert.deepEqual([job.lockfile, job.command], ["deps.lock", ["widget-pm", "lock"]]);
+          assert.equal(await s.read("deps.lock"), "theirs\n");
+          await s.write("deps.lock", "rebuilt\n");
+          return true;
+        },
+      });
+      assert.ok(done.kind === "merged");
+      assert.deepEqual(done.regenerated, ["deps.lock"]);
+      const refused = await push(s.ws, s.theirs);
+      assert.ok(refused.kind === "refused");
+      assert.equal(refused.violations[0]?.rule, "lockfile-without-manifest");
+      assert.equal((await push(s.ws, s.theirs, done.regenerated)).kind, "pushed");
+    });
+  });
+});

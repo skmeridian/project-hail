@@ -53,6 +53,8 @@ export interface PushFacts {
   /** Files that differ between `remoteHead` and `newHead`; for a pushed base merge, between git's own merge and `newHead`. */
   readonly files: readonly PushedFile[];
   readonly secrets: readonly SecretHit[];
+  /** Lockfiles the host itself rebuilt for this commit. */
+  readonly regenerated?: readonly string[];
   /** Added lines that look like a way to switch a test off (skip, only, an early return). */
   readonly disableMarkers: readonly LineRef[];
 }
@@ -230,6 +232,7 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
     }
     for (const rule of policy.lockfiles) {
       if (nameOf(file.path).toLowerCase() !== rule.lockfile.toLowerCase()) continue;
+      if (facts.regenerated?.includes(file.path) === true) continue;
       const scope = dirOf(file.path);
       const justified = changedNames.some(
         (other) =>

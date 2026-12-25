@@ -248,6 +248,39 @@ export type MergeOutcome =
       readonly lockfilesOnly: boolean;
     };
 
+/** A file git could not merge by itself. The path and the text are untrusted. */
+export interface ConflictedFile {
+  readonly path: string;
+  /** Both sides between git's conflict markers. Null when it is not text: binary, a link or a submodule. */
+  readonly text: string | null;
+}
+
+/** A conflicted merge laid out in the working tree for somebody to finish. */
+export interface OpenConflict {
+  readonly files: readonly ConflictedFile[];
+  /** Conflicted lockfiles. The host regenerates them; nobody merges them by hand. */
+  readonly lockfiles: readonly string[];
+  /** Git's own account of each conflict, such as a file one side deleted. Untrusted: it names paths. */
+  readonly messages: string;
+}
+
+/** Why a conflicted merge could not be concluded. */
+export type UnresolvedReason = "markers-left" | "outside-conflict" | "lockfile";
+
+/**
+ * What concluding a conflicted merge did. `merged`: one merge commit with
+ * both parents is on the branch; `diff` is what it changes beyond git's own
+ * merge. `unresolved`: no commit was made.
+ */
+export type ConcludeOutcome =
+  | {
+      readonly kind: "merged";
+      readonly head: Sha;
+      readonly diff: string;
+      readonly regenerated: readonly string[];
+    }
+  | { readonly kind: "unresolved"; readonly reasons: readonly UnresolvedReason[] };
+
 /** The result of merging two commits in memory, without touching any working tree. */
 export type MergePrediction =
   | { readonly clean: true; readonly tree: string }
@@ -290,6 +323,8 @@ export interface PushRequest {
    * brings in was reviewed there and is nobody's change here.
    */
   readonly mergedBase?: Sha;
+  /** Lockfiles the host rebuilt in that merge: they need no manifest change to go with them. */
+  readonly regenerated?: readonly string[];
   readonly signal?: AbortSignal;
 }
 
@@ -359,6 +394,25 @@ export interface HostGit {
     auth: GitAuth,
     options?: MergeOptions,
   ): Promise<MergeOutcome>;
+  /**
+   * Lays the conflicted merge of `theirs`, a commit `mergeBase` returned, out
+   * in the working tree: merged files merged, conflicted files with both
+   * sides between markers. The branch does not move and nothing is committed.
+   *
+   * @throws when the two commits merge cleanly.
+   */
+  openConflict(workspace: Workspace, theirs: Sha, signal?: AbortSignal): Promise<OpenConflict>;
+  /**
+   * Concludes that merge from what the working tree holds now, as the host:
+   * regenerates conflicted lockfiles, checks that no marker is left and that
+   * nothing but the conflicted files differs from git's own merge, and makes
+   * the one merge commit. Commits an agent made itself are not used.
+   */
+  concludeMerge(
+    workspace: Workspace,
+    theirs: Sha,
+    options?: MergeOptions,
+  ): Promise<ConcludeOutcome>;
   /** Fetches the remote head of the workspace branch and merges it in, after someone else pushed mid-run. */
   mergeRemoteHead(
     workspace: Workspace,

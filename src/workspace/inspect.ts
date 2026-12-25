@@ -23,6 +23,9 @@ export interface PushFactsInput {
   readonly remoteHead: string;
   /** What the new head is compared with when that is not the remote head: the tree of an automatic merge. */
   readonly comparedWith?: string;
+  /** Conflict marker lines per file in `comparedWith`. Their removal is no removed line of the file. */
+  readonly markerLines?: ReadonlyMap<string, number>;
+  readonly regenerated?: readonly string[];
   /** The commit to push; its objects are already verified and in the host's git directory. */
   readonly newHead: string;
   readonly signal?: AbortSignal;
@@ -56,9 +59,11 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     "nul",
   )) {
     const [added = "-", deleted = "-", ...rest] = entry.split("\t");
-    numstat.set(rest.join("\t"), {
+    const file = rest.join("\t");
+    numstat.set(file, {
       added: added === "-" ? null : Number(added),
-      deleted: deleted === "-" ? null : Number(deleted),
+      deleted:
+        deleted === "-" ? null : Math.max(0, Number(deleted) - (input.markerLines?.get(file) ?? 0)),
     });
   }
 
@@ -121,6 +126,7 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     })),
     secrets: scanned.secrets,
     disableMarkers: scanned.disableMarkers,
+    ...(input.regenerated === undefined ? {} : { regenerated: input.regenerated }),
   };
 }
 

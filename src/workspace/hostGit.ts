@@ -19,6 +19,7 @@ import {
   WorkspaceTamperedError,
   writeAgentRepo,
 } from "./agentRepo.js";
+import { countMarkerLines, holdsMarkers } from "./conflict.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
 import { readPushFacts } from "./inspect.js";
@@ -26,21 +27,28 @@ import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
 import type {
+  ConcludeOutcome,
+  ConflictedFile,
   HostGit,
   LockfileRegeneration,
   MergeOptions,
   MergeOutcome,
   MergePrediction,
+  OpenConflict,
   PushAuth,
   PushCheck,
   PushOutcome,
   PushRequest,
+  UnresolvedReason,
   Workspace,
 } from "./types.js";
 import { PushOutcomeUnknownError } from "./types.js";
 
 /** Fetched commits land under this prefix in a ref that lives for one call. */
 const TEMP_REFS = "refs/hail/tmp";
+
+/** The message of a merge commit the host makes after a conflict was resolved. Fixed: no agent text in it. */
+const RESOLVED_MESSAGE = "Merge the base branch and resolve its conflicts";
 
 /** What the host git operations need. */
 export interface GitHostOptions {
@@ -382,9 +390,7 @@ export class GitHost implements HostGit {
       });
     }
 
-    const rules = this.options.lockfiles;
-    const ruleFor = (file: string): LockfileRegeneration | undefined =>
-      rules.find((rule) => lower(file.slice(file.lastIndexOf("/") + 1)) === lower(rule.lockfile));
+    const ruleFor = (file: string) => this.lockfileRule(file);
     const realConflicts = conflicted.filter((file) => ruleFor(file) === undefined);
     // A lockfile both sides changed is rebuilt even when its text merged cleanly.
     const toRegenerate = [...new Set([...conflicted, ...bothSides])].filter(
@@ -432,6 +438,120 @@ export class GitHost implements HostGit {
     await git.run(["commit", "--no-edit", "--no-verify", "--quiet"], { ...local, identity });
     const head = await this.publishToAgent(workspace, options.signal);
     return { kind: "merged", theirs, head, regenerated: toRegenerate };
+  }
+
+  async openConflict(
+    workspace: Workspace,
+    theirs: string,
+    signal?: AbortSignal,
+  ): Promise<OpenConflict> {
+    assertFullSha(theirs, "theirs");
+    await this.sync(workspace, signal);
+    const local = at(workspace, signal);
+    const ours = await this.options.git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
+    const { tree, conflictedPaths } = await this.autoMerge(workspace, ours, theirs, signal);
+    if (conflictedPaths === null) throw new Error("the two commits merge without a conflict");
+    await this.rebuildIndex(workspace, ours, signal);
+    await this.options.git.run(["read-tree", "--reset", "-u", tree], local);
+    const told = await this.options.git.run(
+      ["merge-tree", "--write-tree", "--name-only", "--messages", ours, theirs],
+      { ...local, okExitCodes: [0, 1] },
+    );
+    const files: ConflictedFile[] = [];
+    const lockfiles: string[] = [];
+    for (const file of conflictedPaths) {
+      if (this.lockfileRule(file) !== undefined) lockfiles.push(file);
+      else files.push({ path: file, text: await this.textAt(workspace, tree, file, signal) });
+    }
+    // The tree and the paths come first, then an empty line, then what git has to say.
+    const messages = told.stdout.replace(/^[\s\S]*?\r?\n\r?\n/u, "").trim();
+    return { files, lockfiles, messages };
+  }
+
+  async concludeMerge(
+    workspace: Workspace,
+    theirs: string,
+    options: MergeOptions = {},
+  ): Promise<ConcludeOutcome> {
+    const { git, identity } = this.options;
+    const { signal } = options;
+    assertFullSha(theirs, "theirs");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const local = at(workspace, signal);
+    // The commit the host left the branch on. What the agent's repository says is not asked.
+    const ours = await this.verifiedHostHead(workspace, { branch: null, sha: null }, signal);
+    const { tree, conflictedPaths } = await this.autoMerge(workspace, ours, theirs, signal);
+    if (conflictedPaths === null) throw new Error("the two commits merge without a conflict");
+    const reasons = new Set<UnresolvedReason>();
+
+    const regenerated: string[] = [];
+    for (const file of conflictedPaths) {
+      const rule = this.lockfileRule(file);
+      if (rule === undefined) continue;
+      // Rebuilt from the base's version: the merged one holds markers.
+      const taken = await git.run(
+        ["restore", `--source=${theirs}`, "--worktree", "--", `:(top,literal)${file}`],
+        {
+          ...local,
+          okExitCodes: [0, 1],
+        },
+      );
+      const job = { workspace, lockfile: file, command: rule.command };
+      const ok = taken.exitCode === 0 && (await options.regenerate?.(job)) === true;
+      if (ok) regenerated.push(file);
+      else reasons.add("lockfile");
+    }
+    // From an index the host just made: only the working tree is somebody else's.
+    await this.rebuildIndex(workspace, tree, signal);
+    await git.run(["add", "--all"], local);
+    const resolved = await git.text(["write-tree"], local);
+    const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
+    const changed = await git.run(["diff", ...flags, "--name-only", "-z", tree, resolved], local);
+    if (splitOutput(changed.stdout, "nul").some((file) => !conflictedPaths.includes(file))) {
+      reasons.add("outside-conflict");
+    }
+    const pair = { ours, theirs };
+    for (const file of conflictedPaths) {
+      const text = await this.textAt(workspace, resolved, file, signal);
+      if (text === null) continue;
+      const read = async (from: string): Promise<string> =>
+        (await this.textAt(workspace, from, file, signal)) ?? "";
+      const merged = await read(tree);
+      const sides = [await read(ours), await read(theirs)];
+      if (holdsMarkers(text, { merged, sides }, pair)) reasons.add("markers-left");
+    }
+    if (reasons.size > 0) return { kind: "unresolved", reasons: [...reasons] };
+
+    const commit = await git.text(
+      ["commit-tree", resolved, "-p", ours, "-p", theirs, "-m", RESOLVED_MESSAGE],
+      { ...local, identity },
+    );
+    await git.run(["update-ref", `refs/heads/${workspace.branch}`, commit, ours], local);
+    const head = await this.publishToAgent(workspace, signal);
+    const patch = ["--text", "--src-prefix=a/", "--dst-prefix=b/"];
+    const diff = (await git.run(["diff", ...flags, ...patch, tree, resolved], local)).stdout;
+    return { kind: "merged", head, diff, regenerated };
+  }
+
+  private lockfileRule(file: string): LockfileRegeneration | undefined {
+    const name = lower(file.slice(file.lastIndexOf("/") + 1));
+    return this.options.lockfiles.find((rule) => name === lower(rule.lockfile));
+  }
+
+  /** A regular text file of a commit or a tree; null when it is missing, binary, a link or a submodule. */
+  private async textAt(
+    workspace: Workspace,
+    source: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const { git } = this.options;
+    const local = at(workspace, signal);
+    const listed = await git.run(["ls-tree", "-z", "--full-tree", source, "--", file], local);
+    const [mode = "", kind = "", blob = ""] = listed.stdout.split(/\s/u);
+    if (kind !== "blob" || mode === "120000") return null;
+    const { stdoutBytes } = await git.run(["cat-file", "blob", blob], local);
+    return stdoutBytes.includes(0) ? null : stdoutBytes.toString("utf8");
   }
 
   async commitLeftovers(
@@ -514,6 +634,7 @@ export class GitHost implements HostGit {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
       expected: check.expectedRemoteHead ?? workspace.headSha,
       ...(check.mergedBase === undefined ? {} : { mergedBase: check.mergedBase }),
+      ...(check.regenerated === undefined ? {} : { regenerated: check.regenerated }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in ready) return ready;
@@ -528,6 +649,7 @@ export class GitHost implements HostGit {
       readonly remoteUrl: string;
       readonly expected: string;
       readonly mergedBase?: string;
+      readonly regenerated?: readonly string[];
       readonly signal?: AbortSignal;
     },
   ): Promise<PushFacts | PushOutcome> {
@@ -580,6 +702,7 @@ export class GitHost implements HostGit {
       ]);
     }
     let comparedWith: string | undefined;
+    const markerLines = new Map<string, number>();
     if (request.mergedBase !== undefined && agent.sha !== expected) {
       const parents = await git.text(["rev-list", "--parents", "-n", "1", agent.sha], local);
       if (parents !== [agent.sha, expected, request.mergedBase].join(" ")) {
@@ -593,6 +716,11 @@ export class GitHost implements HostGit {
       }
       const merged = await this.autoMerge(workspace, expected, request.mergedBase, request.signal);
       comparedWith = merged.tree;
+      const pair = { ours: expected, theirs: request.mergedBase };
+      for (const file of merged.conflictedPaths ?? []) {
+        const text = await this.textAt(workspace, merged.tree, file, request.signal);
+        markerLines.set(file, countMarkerLines(text ?? "", pair));
+      }
     }
     const facts = await readPushFacts(git, {
       ...local,
@@ -601,7 +729,8 @@ export class GitHost implements HostGit {
       startHead: workspace.headSha,
       remoteHead: expected,
       newHead: agent.sha,
-      ...(comparedWith === undefined ? {} : { comparedWith }),
+      ...(comparedWith === undefined ? {} : { comparedWith, markerLines }),
+      ...(request.regenerated === undefined ? {} : { regenerated: request.regenerated }),
     });
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
     const violations = evaluatePushPolicy(facts, pushPolicy);
@@ -632,6 +761,7 @@ export class GitHost implements HostGit {
     const facts = await this.inspectPush(workspace, {
       ...{ host, expected, remoteUrl: request.auth.url },
       ...(request.mergedBase === undefined ? {} : { mergedBase: request.mergedBase }),
+      ...(request.regenerated === undefined ? {} : { regenerated: request.regenerated }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in facts) return facts;
