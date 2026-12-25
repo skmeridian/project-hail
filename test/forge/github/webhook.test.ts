@@ -74,6 +74,13 @@ describe("GitHub webhook source: verify", () => {
 });
 
 describe("GitHub webhook source: pull_request", () => {
+  it("finds nothing for an event or an action named like a property every object has", () => {
+    for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      assert.equal(parse(name, pullRequestBody("opened")), null, name);
+      assert.equal(parse("pull_request", pullRequestBody(name)), null, name);
+    }
+  });
+
   it("maps a new head to a state-shaped job on the thread", () => {
     const event = parsed("pull_request", pullRequestBody("synchronize"));
     assert.equal(event.kind, "pr.synchronize");
@@ -82,6 +89,9 @@ describe("GitHub webhook source: pull_request", () => {
     assert.equal(event.concurrencyKey, "octo-org/widgets#7");
     assert.equal(event.dedupeKey, "octo-org/widgets#7:pr.synchronize");
     assert.deepEqual(event.repo, { forgeId: "github", slug: "octo-org/widgets" });
+    const named = { repository: { full_name: "octo-org/widgets", id: 11 } };
+    const known = parsed("pull_request", pullRequestBody("synchronize", named));
+    assert.equal(known.repo.id, "11", "a renamed repository is known by its id");
     assert.deepEqual(event.payload, {
       pr: 7,
       headSha: HEAD,
