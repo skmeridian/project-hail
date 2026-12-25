@@ -1,0 +1,1 @@
+Fixed: a pause of a repository follows it through a rename or transfer, by the immutable id the code host reports, and neither applies to nor can be lifted from another repository that took the old name.

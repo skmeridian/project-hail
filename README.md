@@ -160,6 +160,7 @@ There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap
 | [docs/architecture.md](docs/architecture.md)       | Components, data flow, stores, job lifecycle and invariants.                        |
 | [docs/consent.md](docs/consent.md)                 | The consent policy and its four modes.                                              |
 | [docs/recommendations.md](docs/recommendations.md) | How to set Hail up well: sizes, limits, reviews, scaling, starting configurations.  |
+| [docs/reviewers.md](docs/reviewers.md)             | External reviewers: a second opinion from a person, a check or a hosted service.    |
 | [docs/deployment.md](docs/deployment.md)           | Topologies: a VM, containers, serverless ingest.                                    |
 | [docs/threat-model.md](docs/threat-model.md)       | What Hail protects, from whom, and what it does not defend against.                 |
 | [docs/faq.md](docs/faq.md)                         | Short answers to common questions.                                                  |

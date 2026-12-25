@@ -18,7 +18,7 @@ import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { PgRetryBudgetStore } from "../../src/core/retryBudgetStore.js";
 import { PgThreadStore } from "../../src/core/threads.js";
-import type { NewJob, OwnershipFence } from "../../src/core/types.js";
+import type { Lease, NewJob, OwnershipFence } from "../../src/core/types.js";
 import type { Queryable as UsageQueryable, TransactionalDb } from "../../src/core/usageStore.js";
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
@@ -121,6 +121,16 @@ const MERGE: NewJob = {
   payload: { headSha: HEAD },
 };
 const queued = (s: Stores): Promise<unknown> => s.jobs.enqueue(MERGE);
+let claim: Lease | undefined;
+const claimedJob = async (s: Stores): Promise<void> => {
+  await queued(s);
+  claim = (await s.jobs.claim({ workerId: "w1" }))?.lease;
+};
+const claimed = (): Lease => {
+  assert.ok(claim);
+  return claim;
+};
+const NEXT: NewJob = { ...MERGE, kind: "run.fixer", dedupeKey: `${KEY}:fix` };
 const SCOPE = { threadKey: KEY, head: HEAD, step: "run.fixer" };
 const spent = (s: Stores): Promise<unknown> => s.budget.spend(SCOPE, "attempt");
 const saved = (s: Stores): Promise<unknown> =>
@@ -178,11 +188,16 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "jobs.enqueueAt": { write: (s) => s.jobs.enqueueAt(MERGE, new Date()) },
   "jobs.supersede": {
-    seed: async (s) => {
-      await queued(s);
-      await s.jobs.claim({ workerId: "w1" });
-    },
+    seed: claimedJob,
     write: (s) => s.jobs.supersede("1", "stopped"),
+  },
+  "jobs.finish (with a follow-up)": {
+    seed: claimedJob,
+    write: (s) => s.jobs.finish(claimed(), { kind: "done", summary: "ok" }, [NEXT]),
+  },
+  "jobs.fail (with a notice)": {
+    seed: claimedJob,
+    write: (s) => s.jobs.fail(claimed(), { error: "no", retry: false, followUps: [NEXT] }),
   },
   "jobs.supersedeQueued": { seed: queued, write: (s) => s.jobs.supersedeQueued(KEY, "stopped") },
   "budget.spend": { write: spent },
@@ -306,19 +321,19 @@ describe("ownership fence: queue writes that do not need it", () => {
     await testDb.db.query(`TRUNCATE delivery`);
   });
 
-  it("a job is claimed and ended with its follow-up under its own lease", async () => {
+  it("a job is claimed, handed back, retried and ended under its own lease", async () => {
     await reset();
     await queued(stores(seeding));
     const { jobs } = stores(refusing);
-    const claimed = await jobs.claim({ workerId: "w1" });
-    assert.ok(claimed);
-    const next = { ...MERGE, kind: "run.notice", dedupeKey: `${KEY}:notice` } as const;
-    const ended = await jobs.finish(claimed.lease, { kind: "done", summary: "merged" }, [next]);
-    assert.equal(ended, true);
-    assert.deepEqual(
-      (await jobs.list({ states: ["queued"] })).map((job) => job.kind),
-      ["run.notice"],
-    );
+    const again = async (): Promise<Lease> => {
+      const next = await jobs.claim({ workerId: "w1" });
+      assert.ok(next);
+      return next.lease;
+    };
+    const requeue = { availableAt: PAST, reason: "ownership-lost" };
+    assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), true);
+    assert.equal(await jobs.fail(await again(), { error: "later", retry: true }), true);
+    assert.equal(await jobs.finish(await again(), { kind: "done", summary: "merged" }), true);
   });
 });
 
