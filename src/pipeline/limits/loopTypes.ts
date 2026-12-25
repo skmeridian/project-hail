@@ -1,6 +1,7 @@
 import type { WorkSpan } from "../../core/workLog.js";
 import { LIMIT_BOUNDS } from "../../util/limitBounds.js";
 import type { LimitBoundKey } from "../../util/limitBounds.js";
+import type { LoopStep } from "../handlers/deps.js";
 import { DEFAULT_NO_PROGRESS } from "./progress.js";
 import type { NoProgressConfig, Progress, ReviewRound } from "./progress.js";
 import { DEFAULT_SIZE_LIMITS } from "./sizeTypes.js";
@@ -12,8 +13,8 @@ import type {
   SizeLimitsConfig,
 } from "./sizeTypes.js";
 
-/** The rounds the loop runs: an internal review, a fix, an external review. */
-export type LoopStep = "review" | "fix" | "external";
+/** The rounds the loop runs. Defined once, beside the question the handlers ask. */
+export type { LoopStep };
 
 /**
  * What a loop bound does when reached. There is no `warn`: a bound that only
@@ -34,7 +35,9 @@ export interface LoopLimitsConfig {
   readonly rounds: Readonly<
     Record<LoopStep, { readonly perHead: LoopBound; readonly perPr: LoopBound }>
   >;
-  /** Wall-clock time since the loop started, in milliseconds. */
+  /** Requests to external reviewers at one head that ended without a verdict. */
+  readonly unanswered: LoopBound;
+  /** Time in which jobs of the pull request were running since the loop started, in milliseconds. */
   readonly maxElapsedMs: LoopBound;
   readonly noProgress: NoProgressConfig & { readonly action: BoundAction };
   /** How long a parked thread waits for a command before the wait expires, in milliseconds. */
@@ -61,7 +64,12 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
       perHead: bound("external.max_rounds_per_head"),
       perPr: bound("external.max_rounds_per_pr"),
     },
+    update: {
+      perHead: bound("update.max_rounds_per_head"),
+      perPr: bound("update.max_rounds_per_pr"),
+    },
   },
+  unanswered: bound("external.max_unanswered_per_head"),
   maxElapsedMs: bound("max_elapsed", "park"),
   noProgress: { ...DEFAULT_NO_PROGRESS, action: "park" },
   parkTimeoutMs: LIMIT_BOUNDS.park_timeout.default,
@@ -73,6 +81,7 @@ export type LimitId =
   | SizeLimitId
   | `${LoopStep}.max_rounds_per_head`
   | `${LoopStep}.max_rounds_per_pr`
+  | "external.max_unanswered_per_head"
   | "max_elapsed"
   | "no_progress";
 
@@ -140,6 +149,8 @@ export interface LoopState {
    * fix. Null: that review is not part of this repository's loop.
    */
   readonly checks: { readonly review: number | null; readonly external: number | null };
+  /** Requests to external reviewers at this head that ended without a verdict. */
+  readonly unanswered: number;
   /** Heads the fixer made out of a head at which a complete round was bought. */
   readonly fixedHeads: readonly FixedHead[];
   /** Recorded reviews and fix claims, oldest first. */

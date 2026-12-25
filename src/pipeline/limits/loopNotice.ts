@@ -97,6 +97,23 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   const perHead = halt.limit.endsWith("per_head");
+  if (halt.limit === "external.max_unanswered_per_head") {
+    return {
+      what: "The external reviewers were asked and gave no verdict at this commit, so nobody was asked again.",
+      why: `${figures}. A refusal, silence and a reviewer that has used up its own allowance all count.`,
+      first: ["Check that the external reviewer works for this repository and has allowance left."],
+    };
+  }
+  if (halt.step === "update") {
+    return {
+      what: "The branch was updated from its base branch again and again, so it was not updated once more.",
+      why: `${figures}. Conflict resolutions count too.`,
+      first: [
+        "Check whether another open pull request keeps changing the same files, and merge one of them first.",
+        "Update the branch by hand when the base branch is quiet.",
+      ],
+    };
+  }
   if (halt.step === "fix" && !halt.limit.startsWith("fix.")) {
     return {
       what: "No review round is left to check another fix, so no fix was started.",

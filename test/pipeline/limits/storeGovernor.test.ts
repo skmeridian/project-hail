@@ -6,7 +6,7 @@ import type { JsonObject, VerdictRecord } from "../../../src/core/types.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import type { LoopStep } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
-import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
+import { ROUND_STEPS, UNANSWERED_STEP } from "../../../src/pipeline/limits/roundSteps.js";
 import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { StoreGovernorDeps } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { SizeFacts } from "../../../src/pipeline/limits/sizeTypes.js";
@@ -89,12 +89,12 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     const answer = await ask({ threadKey: THREAD, headSha, step });
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
   };
-  return { clock, optIns, grants, log, verdicts, ask, spend, review, fix, may };
+  return { clock, steps, optIns, grants, log, verdicts, ask, spend, review, fix, may };
 }
 
 describe("storeGovernor", () => {
   it("counts every step from its rows in the step ledger, at the head and for the pull request", async () => {
-    for (const step of ["review", "fix", "external"] as const) {
+    for (const step of ["review", "fix", "external", "update"] as const) {
       const s = await setup();
       const { perHead, perPr } = MAX[step];
       for (let i = 1; i < perHead.max; i += 1) await s.spend(step, "h1");
@@ -105,6 +105,43 @@ describe("storeGovernor", () => {
       for (let i = perHead.max; i < perPr.max; i += 1) await s.spend(step, `g${String(i)}`);
       assert.equal(await s.may(step, "h2"), `stop limit-${step}-max-rounds-per-pr`);
     }
+  });
+
+  it("a branch that is updated and reviewed again and again stops, with no fix round spent", async () => {
+    const s = await setup();
+    const { max } = MAX.update.perPr;
+    let updates = 0;
+    // Every update makes a new head, which is reviewed, passes, and is behind its base once more.
+    while ((await s.may("update", `h${updates}`)) === "continue") {
+      await s.spend("update", `h${updates}`);
+      updates += 1;
+      if ((await s.may("review", `h${updates}`)) !== "continue") break;
+      await s.review(`h${updates}`, {}, { verdict: "pass" });
+      assert.ok(updates <= max, "the loop did not end");
+    }
+    assert.equal(updates, max);
+    assert.equal(await s.may("update", `h${updates}`), "stop limit-update-max-rounds-per-pr");
+  });
+
+  it("two pull requests that conflict again after every merge each stop on their own", async () => {
+    const s = await setup();
+    for (let i = 0; i < MAX.update.perPr.max; i += 1) await s.spend("update", `h${i}`);
+    assert.match(await s.may("update", "h9"), /^stop/u);
+    const other = { threadKey: "octo-org/widgets#8", headSha: "h1", step: "update" } as const;
+    await s.optIns.open(other.threadKey, START.toISOString());
+    assert.equal((await s.ask(other)).action, "continue");
+  });
+
+  it("counts the requests to external reviewers that ended without a verdict", async () => {
+    const s = await setup();
+    const { max } = DEFAULT_LOOP_LIMITS.unanswered;
+    const spend = () => s.steps.spend({ threadKey: THREAD, headSha: "h1", step: UNANSWERED_STEP });
+    for (let i = 0; i < max; i += 1) {
+      assert.equal(await s.may("external", "h1"), "continue");
+      await spend();
+    }
+    assert.equal(await s.may("external", "h1"), "stop limit-external-max-unanswered-per-head");
+    assert.equal(await s.may("external", "h2"), "continue");
   });
 
   it("a verdict alone is not a round: nothing is counted from the verdict log", async () => {

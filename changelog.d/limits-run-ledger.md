@@ -1,0 +1,1 @@
+Added: two loop limits. `limits.external.max_unanswered_per_head` bounds requests to external reviewers that end without a verdict, and `limits.update` bounds base-branch updates and conflict resolutions per commit and per pull request. Both ask the loop governor, which counts them in the step ledger.

@@ -273,6 +273,10 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   bounded(`${state.step}.max_rounds_per_head`, count(state.roundsAtHead), rounds.perHead, {
     counter: true,
   });
+  if (state.step === "external") {
+    const key = "external.max_unanswered_per_head";
+    bounded(key, count(state.unanswered), config.unanswered, { counter: true });
+  }
   if (state.step === "fix") {
     // A fix nobody may check is not worth its tokens: both rounds are there, or neither starts.
     for (const check of ["review", "external"] as const) {

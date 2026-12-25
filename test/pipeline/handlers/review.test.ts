@@ -254,6 +254,16 @@ test("a result block missing twice re-runs once, then stops with exactly one not
   assert.deepEqual(Object.values(rounds), [2], "each run is a round, its repair turn is not");
 });
 
+test("a run that crashes or is stopped for idleness is tried once more, then stops, and is no round", async () => {
+  const w = world();
+  w.agents.script(fails("failed"), fails("failed"));
+  assert.equal((await run(w)).reason, "review-unusable-retry");
+  assert.equal(notices(await run(w)).length, 1);
+  assert.equal(notices(await run(w)).length, 1);
+  assert.equal(w.agents.calls.length, 2);
+  assert.deepEqual(await w.steps.byHead(THREAD, ROUND_STEPS.review), {});
+});
+
 test("an exhausted budget stops before any model call with one notice", async () => {
   const w = world();
   w.budget.refuse = true;

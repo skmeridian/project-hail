@@ -12,7 +12,7 @@ import { reviewHistory, roundCount } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
-import { ROUND_STEPS } from "./roundSteps.js";
+import { ROUND_STEPS, UNANSWERED_STEP } from "./roundSteps.js";
 import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
@@ -168,22 +168,26 @@ export function storeGovernor(
   return async (question) => {
     const { threadKey, headSha, step } = question;
     const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
-    const [log, reviews, fixes, externals, optIn, work, grants, claims, size] = await Promise.all([
-      deps.verdicts.history(threadKey),
-      deps.steps.byHead(threadKey, ROUND_STEPS.review),
-      deps.steps.byHead(threadKey, ROUND_STEPS.fix),
-      deps.steps.byHead(threadKey, ROUND_STEPS.external),
-      deps.optIns.get(threadKey),
-      deps.workLog.spans(threadKey),
-      deps.grants.list(threadKey),
-      deps.fixClaims(threadKey),
-      deps.measure(question, limits),
-    ]);
+    const [log, reviews, fixes, externals, updates, unanswered, optIn, work, grants, claims, size] =
+      await Promise.all([
+        deps.verdicts.history(threadKey),
+        deps.steps.byHead(threadKey, ROUND_STEPS.review),
+        deps.steps.byHead(threadKey, ROUND_STEPS.fix),
+        deps.steps.byHead(threadKey, ROUND_STEPS.external),
+        deps.steps.byHead(threadKey, ROUND_STEPS.update),
+        deps.steps.byHead(threadKey, UNANSWERED_STEP),
+        deps.optIns.get(threadKey),
+        deps.workLog.spans(threadKey),
+        deps.grants.list(threadKey),
+        deps.fixClaims(threadKey),
+        deps.measure(question, limits),
+      ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
       review: roundCount(reviews, headSha),
       fix: roundCount(fixes, headSha),
       external: roundCount(externals, headSha),
+      update: roundCount(updates, headSha),
     };
     const fixed = await fixedHeads(deps.effects, question, grants, {
       review: reviews,
@@ -199,6 +203,7 @@ export function storeGovernor(
         review: stages.internal === "off" ? null : rounds.review.forPr,
         external: stages.external === "required" ? rounds.external.forPr : null,
       },
+      unanswered: roundCount(unanswered, headSha).atHead,
       fixedHeads: fixed,
       history: reviewHistory(log, claims, blockingSeverities),
       size,

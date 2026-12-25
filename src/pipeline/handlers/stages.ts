@@ -47,6 +47,8 @@ const LOOP_STEPS: Partial<Record<JobKind, LoopStep>> = {
   "run.internal-review": "review",
   "run.external-review": "external",
   "run.fixer": "fix",
+  "run.update-branch": "update",
+  "run.resolve-conflict": "update",
 };
 
 /**

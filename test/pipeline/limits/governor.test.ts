@@ -29,6 +29,7 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   roundsAtHead: 0,
   roundsForPr: 0,
   checks: { review: 0, external: null },
+  unanswered: 0,
   fixedHeads: [],
   history: [],
   size: { pr: lines(10) },
@@ -212,6 +213,21 @@ describe("decideLoop", () => {
       assert.equal(room(ceiling - 5, {}, { ...CONFIG, size }), 5);
       assert.equal(room(ceiling, {}, { ...CONFIG, size }), "stop");
     });
+  });
+
+  it("requests nobody answered have an allowance of their own, and only for asking again", () => {
+    const { max } = CONFIG.unanswered;
+    const ask = (over: Partial<LoopState>) =>
+      decideLoop(state({ step: "external", ...over }), CONFIG);
+    assert.equal(ask({ unanswered: max - 1 }).kind, "continue");
+    const spent = ask({ unanswered: max });
+    assert.equal(spent.kind, "stop");
+    assert.equal(spent.limit, "external.max_unanswered_per_head");
+    assert.match(spent.notice.what, /gave no verdict/u);
+    assert.equal(decideLoop(state({ unanswered: max }), CONFIG).kind, "continue");
+    const more = grant({ limit: "external.max_unanswered_per_head", headSha: "h1" });
+    assert.equal(ask({ unanswered: max, grants: [more] }).kind, "continue");
+    assert.equal(ask({ unanswered: max, grants: [{ ...more, headSha: "h0" }] }).kind, "stop");
   });
 
   it("parks when the time limit has passed, and fails closed on an unreadable clock", () => {

@@ -24,7 +24,7 @@ export interface StagePolicy {
 }
 
 /** A step the loop governor bounds, under the governor's own names (`src/pipeline/limits`). */
-export type LoopStep = "review" | "fix" | "external";
+export type LoopStep = "review" | "fix" | "external" | "update";
 
 /**
  * What the loop governor is asked: may this thread start one more round of

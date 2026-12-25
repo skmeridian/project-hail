@@ -46,7 +46,7 @@ const loopBound = (key: LimitBoundKey) =>
     })
     .prefault({});
 
-const rounds = (step: "fix" | "review" | "external") => ({
+const rounds = (step: "fix" | "review" | "external" | "update") => ({
   /** Rounds of this step at one head commit. A new commit starts a new count. */
   max_rounds_per_head: loopBound(`${step}.max_rounds_per_head`),
   /** Rounds of this step over the whole life of the pull request. A new commit does not reset it. */
@@ -92,7 +92,15 @@ export const limits = z
       })
       .prefault({}),
     review: z.strictObject(rounds("review")).prefault({}),
-    external: z.strictObject(rounds("external")).prefault({}),
+    external: z
+      .strictObject({
+        ...rounds("external"),
+        /** Requests at one commit that no reviewer answered with a verdict: a refusal, silence or a used-up allowance. */
+        max_unanswered_per_head: loopBound("external.max_unanswered_per_head"),
+      })
+      .prefault({}),
+    /** Updates from the base branch and conflict resolutions, whatever caused them. */
+    update: z.strictObject(rounds("update")).prefault({}),
     /** Time in which jobs of the pull request were running since the loop started; waiting and queueing are not counted. */
     max_elapsed: z
       .strictObject({

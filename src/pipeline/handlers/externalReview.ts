@@ -8,8 +8,8 @@ import { buildNotice, roundBrakeNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
-import { ROUND_STEPS } from "../limits/roundSteps.js";
-import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
+import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
+import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";

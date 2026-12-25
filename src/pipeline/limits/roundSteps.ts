@@ -16,4 +16,13 @@ export const ROUND_STEPS = {
   fix: "fix-run",
   /** An external review that ended in a verdict; several reviewers answering one request are one round. */
   external: "external-run",
+  /** An update from the base branch or a conflict resolution, once it has started. */
+  update: "update-run",
 } as const satisfies Readonly<Record<LoopStep, string>>;
+
+/**
+ * The step under which a request to an external reviewer is spent that ended
+ * without a verdict: a refusal, silence, or the reviewer's own usage limit.
+ * It is not a round, and it has a limit of its own.
+ */
+export const UNANSWERED_STEP = "external-unanswered";

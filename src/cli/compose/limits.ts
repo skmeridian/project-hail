@@ -54,7 +54,12 @@ export function toLoopLimits(repo: RepoConfig): LoopLimitsConfig {
         perHead: limits.external.max_rounds_per_head,
         perPr: limits.external.max_rounds_per_pr,
       },
+      update: {
+        perHead: limits.update.max_rounds_per_head,
+        perPr: limits.update.max_rounds_per_pr,
+      },
     },
+    unanswered: limits.external.max_unanswered_per_head,
     maxElapsedMs: {
       max: parseDuration(limits.max_elapsed.max),
       action: limits.max_elapsed.action,
