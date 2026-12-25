@@ -2,7 +2,7 @@
 // It calls no model. It reads the prompt from stdin, records what it could see
 // in a file, and answers in the result protocol.
 //
-//   node fakeAgent.mjs <mode> <record file>
+//   node fakeAgent.mjs <mode> <record file> [<file to wait for before it answers>]
 //
 // Modes: `review` answers with one finding; `pass` with none; `judge` with one until the widget is closed; `fix` closes the widget in a
 // commit and says so, with another value each round; `fix-tested` also adds a test that it names;
@@ -11,8 +11,9 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 
-const [mode, record] = process.argv.slice(2);
+const [mode, record, gate] = process.argv.slice(2);
 let prompt = "";
 for await (const chunk of process.stdin) prompt += chunk;
 
@@ -26,6 +27,7 @@ const seen = {
   spec: prompt.includes("Keep the widget small"),
 };
 appendFileSync(record, `${JSON.stringify(seen)}\n`);
+while (gate !== undefined && !existsSync(gate)) await sleep(50);
 
 if (mode === "hang") {
   // A child that never answers: something must keep its event loop alive.

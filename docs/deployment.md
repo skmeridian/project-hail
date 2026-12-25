@@ -149,6 +149,8 @@ On a host that runs agents, memory is usually what runs out first: each agent jo
 
 Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no agent always takes one, so a small host is slow but never stuck.
 
+Several workers of one installation, on one host or on many, use the same `routing.instance_id` and the same database. They share the [ownership of the repositories](coexistence.md), and one that ends or starts does not disturb the runs of the others.
+
 **Run one agent worker per host** and set its `jobs.concurrency` to what the host can carry. What a worker sets aside for agents that have just started is known to that worker only, so two workers on one host can both take a job against the same free memory. Containers whose memory limits together fit the host do not have this problem: each measures its own limit.
 
 What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. The gate and the setting exist; no released command runs them yet.

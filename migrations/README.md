@@ -78,6 +78,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
 | `180_installation.sql`         | `installation`: the id of the installation this database belongs to; written once                                                                                | `src/core/installation.ts`                              |
 | `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
+| `183_ownership_holders.sql`    | Adds `repo_ownership.holders`: the share each worker process of the instance has in the lease                                                                    | `src/core/ownershipPg.ts`                               |
 | `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
 
 ## Status

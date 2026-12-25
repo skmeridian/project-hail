@@ -44,7 +44,8 @@ export function expiredWaitsSweep(deps: ExpiredWaitsDeps): () => Promise<number>
         const decision = await deps.decide(repo);
         const repoId = deps.leaseKeyOf(repo);
         if (!decision.allowed || repoId === null) continue;
-        decisions.bind({ repoId, instanceId, epoch: decision.epoch }, (threadKey) => {
+        const { epoch, share } = decision;
+        decisions.bind({ repoId, instanceId, epoch, share }, (threadKey) => {
           const of = prRefFromThreadKey(threadKey, deps.defaultForgeId)?.repo;
           return of?.slug === repo.slug && of.forgeId === repo.forgeId;
         });

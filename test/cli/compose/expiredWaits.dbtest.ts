@@ -34,7 +34,7 @@ beforeEach(async () => {
   }
 });
 
-const ownership = () => createRepoOwnershipStore(scratch.db);
+const ownership = () => createRepoOwnershipStore(scratch.db, "process-1");
 
 /** The sweep of one instance, over the leases as they are when it runs. */
 function sweepOf(instanceId: string): () => Promise<number> {
@@ -45,8 +45,8 @@ function sweepOf(instanceId: string): () => Promise<number> {
     now: () => new Date(),
     decide: async (repo) => {
       const held = await ownership().owner(leaseKeyOf(repo));
-      return held?.instanceId === instanceId
-        ? { allowed: true, mode: "live", epoch: held.epoch }
+      return held?.instanceId === instanceId && held.share !== null
+        ? { allowed: true, mode: "live", epoch: held.epoch, share: held.share }
         : { allowed: false, reason: "owned-by-another-instance" };
     },
   });

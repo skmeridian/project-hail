@@ -191,7 +191,9 @@ export async function composeWorker(
     onExhausted: lostNotices.onExhausted(exhaustedNotice),
     ...toQueueLimits(config),
   });
-  const ownership = createRepoOwnershipStore(db);
+  // One name for this process in the job queue and in the ownership lease.
+  const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
+  const ownership = createRepoOwnershipStore(db, workerId);
   const repos = served.map((slug) => ({
     forgeId: config.repos[slug]?.forge ?? config.default_forge,
     slug,
@@ -327,10 +329,13 @@ export async function composeWorker(
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide,
-              onOwned: async ({ job }, repo, epoch) => {
+              onOwned: async ({ job }, repo, { epoch, share }) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId === null) return;
-                decisions.bind({ repoId, instanceId, epoch }, (key) => key === job.threadKey);
+                decisions.bind(
+                  { repoId, instanceId, epoch, share },
+                  (key) => key === job.threadKey,
+                );
                 const pr = prRefFromThreadKey(job.threadKey, forges.defaultForgeId);
                 if (pr === null) return;
                 const id = repoIdOfLease(repoId);
@@ -350,7 +355,7 @@ export async function composeWorker(
             },
           },
           {
-            workerId: makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36)),
+            workerId,
             mode: options.mode,
             capabilities: options.capabilities,
             retryPolicy: toRetryPolicy(config),

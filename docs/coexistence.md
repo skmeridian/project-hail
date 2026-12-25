@@ -5,7 +5,7 @@ How Hail shares a code host with another bot, how two Hail instances are kept of
 **Status.** Hail is pre-alpha and none of this runs end to end yet. On `main` today:
 
 - The configuration keys ([`routing.owned_repos`](configuration.md#routing), a repository's `mode`, a forge's `foreign_bots`) are parsed and validated.
-- The ownership lease exists as a library: the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
+- The worker takes the ownership lease and checks it before each job and each write: the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`, `183_ownership_holders.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`).
 - The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
 
 ## Three layers, each fails closed
@@ -34,12 +34,14 @@ Two instances may run against the same database on purpose (two hosts for capaci
 How the lease behaves:
 
 - One row per repository holds the instance that owns it and when that ends. The key is the forge's base URL plus the repository's immutable id, so two instances that give the same forge different names in their configuration still contend for the same row, and a rename does not free the repository. A repository whose immutable id is not known is refused: its path is no substitute, because a path can change hands.
-- An instance takes the lease when nobody holds it, extends it while it works, and releases it on a clean stop. Extending is an idempotent `hail tick` task; no in-process timer holds it.
+- An instance takes the lease when nobody holds it, extends it while it works, and gives it up on a clean stop.
+- **Several worker processes of one instance share the lease.** Each has a share of its own in the lease's row, under a name made when it starts, and extends only that. A worker that ends gives up its own share, and the lease ends with the last one. Nothing tells Hail that a killed worker is dead, so its share counts until it runs out, at most one lease length later.
+- A worker that was paused until its share ran out gets a new one when it wakes up. What it decided before that is refused, also when another worker kept the lease and the epoch is the same.
 - **Another instance gets the repository only after the lease has expired.** A crashed instance therefore blocks its repositories for at most one lease length; a clean stop frees them at once.
 - Extending and releasing are checked against the instance id. An instance whose lease was taken over learns it on its next attempt and must stop.
 - Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on, and so is the push of a fix; for a push it is read inside the send, right before the commits leave. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it. The stores for thread state, waits, effects, holds, retry budgets, preserved work, verdicts, consent, limit grants, step budgets and budget reservations require it, and so does the job queue for writes made without a job lease (`src/core/README.md` lists them).
 - Expiry is judged by the database clock, so hosts whose clocks disagree still agree on who holds a lease.
-- Before work for a repository, and again before each side effect, the instance reads the lease and asks `mayActOn`. The answer is yes only when the repository is listed, routed to this instance, not `off`, and the lease names this instance. No lease, another instance's lease, or a lease that could not be read all mean no.
+- Before work for a repository, and again before each side effect, the instance reads the lease and asks `mayActOn`. The answer is yes only when the repository is listed, routed to this instance, not `off`, the lease names this instance, and this process has a live share in it. No lease, another instance's lease, or a lease that could not be read all mean no.
 
 Each instance needs an id that is the same after a restart (or it waits out its own old lease) and different from every other instance. Two instances that do not share a database cannot see each other's leases; for them, routing is the only separation, and `hail config check` on both files is the only check.
 

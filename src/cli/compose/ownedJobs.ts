@@ -1,5 +1,6 @@
 import type { OwnershipDecision } from "../../core/ownership.js";
 import type { ClaimedJob, ClassifiedError, Logger, Outcome } from "../../core/types.js";
+import type { OwnershipFence } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
 
@@ -25,10 +26,14 @@ export interface OwnedJobsDeps {
   /** The ownership decision for a repository, read now. May throw. */
   readonly decide: (repo: RepoRef) => Promise<OwnershipDecision>;
   /**
-   * Told the lease epoch a job is about to run under, before its handler starts. When it
+   * Told the lease a job is about to run under, before its handler starts. When it
    * rejects, the job goes back to the queue.
    */
-  readonly onOwned?: (claimed: ClaimedJob, repo: RepoRef, epoch: number) => Promise<void>;
+  readonly onOwned?: (
+    claimed: ClaimedJob,
+    repo: RepoRef,
+    lease: Pick<OwnershipFence, "epoch" | "share">,
+  ) => Promise<void>;
   /** When a job that is not ours right now becomes claimable again. */
   readonly retryAt: () => Date;
   readonly log: Logger;
@@ -62,7 +67,7 @@ export function ownedOrNotNow(
     try {
       const decision = await deps.decide(repo);
       if (decision.allowed) {
-        await deps.onOwned?.(claimed, repo, decision.epoch);
+        await deps.onOwned?.(claimed, repo, decision);
         return null;
       }
       if (decision.reason === "not-listed" || decision.reason === "off") return null;
