@@ -12,7 +12,7 @@ import type { LoopStep } from "../handlers/deps.js";
 export const ROUND_STEPS = {
   /** A review run that handed back an answer, usable or not. */
   review: "review-run",
-  /** A fixer run that finished its round. */
+  /** A fixer run that handed back an answer, usable or not. */
   fix: "fix-run",
   /** An external review that ended in a verdict; several reviewers answering one request are one round. */
   external: "external-run",
