@@ -1,7 +1,7 @@
 /** What an account may do on the pull request, read at most once per job. */
 import { authorize } from "../../authz/matrix.js";
 import { readRole } from "../../authz/roleReader.js";
-import { sameAccount } from "../../forge/types.js";
+import { maybeSameAccount } from "../../forge/types.js";
 import type { Actor, ApprovalSummary, PullRequest } from "../../forge/types.js";
 import { readable, unreadable } from "../types.js";
 import type { ApproverRole, Readable } from "../types.js";
@@ -66,7 +66,7 @@ export async function approverRoles(
   for (const { approver, state, commit } of approval.value.approvers) {
     const accountId = approver.id ?? "";
     if (state !== "approved" || commit !== pull.headSha || accountId === "") continue;
-    if (roles.has(accountId) || sameAccount(approver, pull.author)) continue;
+    if (roles.has(accountId) || maybeSameAccount(approver, pull.author)) continue;
     const { mayApprove, unread } = await accountRole(deps, scope, approver);
     roles.set(accountId, { accountId, mayApprove: mayApprove ? "yes" : unread ? "unread" : "no" });
   }

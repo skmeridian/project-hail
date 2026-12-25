@@ -96,13 +96,26 @@ export interface Actor {
   readonly isBot?: boolean;
 }
 
+const hasId = ({ id }: Actor): boolean => id !== undefined && id !== "";
+
 /**
- * True when two actors are the same account: by stable id when both carry
- * one, otherwise by login. Never true on a login match that the ids contradict.
+ * True when two actors are known to be the same account: both carry a stable
+ * id, and it is the same one. For everything that GRANTS something, such as
+ * taking an edited comment for its author's own words. A login proves
+ * nothing: it can be renamed, and registered again by somebody else.
  */
-export function sameAccount(a: Actor, b: Actor): boolean {
-  if (a.id !== undefined && b.id !== undefined) return a.id === b.id;
-  return a.login === b.login;
+export function surelySameAccount(a: Actor, b: Actor): boolean {
+  return hasId(a) && a.id === b.id;
+}
+
+/**
+ * True unless two actors are known to be different accounts: by stable id
+ * when both carry one, otherwise by login in any case. For everything that
+ * STOPS something, such as the rule that nobody approves an own pull request.
+ */
+export function maybeSameAccount(a: Actor, b: Actor): boolean {
+  if (hasId(a) && hasId(b)) return a.id === b.id;
+  return a.login.toLowerCase() === b.login.toLowerCase();
 }
 
 /** Pull request lifecycle state. */
@@ -274,13 +287,14 @@ export interface Comment {
  * Fail closed: the edit state comes from `edited` when the forge reports it
  * and from the timestamps otherwise, never from the absence of an editor. A
  * trusted author's comment edited by anyone else, or by nobody the forge can
- * name, is data, not instruction.
+ * name, is data, not instruction. An editor without an account id is somebody
+ * else, whatever the login.
  */
 export function commandAuthors(comment: Comment): readonly Actor[] | null {
   if (comment.minimized === true) return null;
   const editor = comment.lastEditor;
   if (editor !== undefined && editor !== null) {
-    return sameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
+    return surelySameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
   }
   // No editor is named. Only a comment KNOWN to be unedited can be a command:
   // the forge says so, or it reports both timestamps and they agree. When it
