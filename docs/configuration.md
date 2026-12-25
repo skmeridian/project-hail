@@ -7,7 +7,7 @@ Project Hail (HAIL: Human AI Loop) is configured by one YAML file, `hail.config.
 Two examples, both checked by the test suite:
 
 - [`examples/minimal.yaml`](../examples/minimal.yaml): one forge, one agent, one repository, every default.
-- [`examples/full.yaml`](../examples/full.yaml): two forges, three agents, an external reviewer, budgets, the security gate, checks and merge windows.
+- [`examples/full.yaml`](../examples/full.yaml): two forges, three agents, an external reviewer, budgets, the security gate, checks and merge windows, declared secrets, roles and permissions, observability, a policy plugin and a repository in shadow mode.
 
 A JSON Schema for editors is published at [`schema/hail.config.schema.json`](../schema/hail.config.schema.json). It describes keys, types and defaults. Rules that span several settings are enforced only by Hail itself, so a file that passes the JSON Schema can still be rejected when it is loaded.
 
@@ -36,7 +36,7 @@ Setting both `HAIL_CONFIG` and `HAIL_CONFIG_FILE` is an error; Hail does not gue
 
 ## Accounts
 
-Wherever the configuration names an account that holds trust (`trust.maintainers`, `trust.command_authors`, `authz.roles.<role>.users`, `authz.blocked`, `forges.<id>.foreign_bots`, `forges.<id>.bot_id`), it takes the forge's **stable account id**, never a login. A login can be renamed, and a deleted login can be registered again by someone else; the id cannot. Write an entry in one of two ways:
+Wherever the configuration names an account that holds trust (`trust.maintainers`, `trust.command_authors`, `authz.roles.<role>.users`, `authz.blocked`, `forges.<id>.foreign_bots`, `forges.<id>.bot_id`, `reviewers.<id>.accounts`), it takes the forge's **stable account id**, never a login. A login can be renamed, and a deleted login can be registered again by someone else; the id cannot. Write an entry in one of two ways:
 
 ```yaml
 maintainers:
@@ -47,6 +47,30 @@ maintainers:
 The id decides. The login is display only: it grants nothing, Hail never looks an id up from it, and it may be out of date without any effect. A bare login is refused when the file is loaded.
 
 An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without braces, exactly as the forge reports it (Azure DevOps, Bitbucket). Quote it, so YAML reads it as text. To find one, ask the forge's user API for the account (on GitHub, `GET /users/<login>` returns `id`), or read the `sender` of a webhook delivery from that account. See [authorization.md](authorization.md).
+
+## Checking a configuration
+
+`checkConfig` (in `src/config/check.ts`) is the logic behind `hail config check`. The command itself is not wired into the CLI yet. Given the YAML text it reports:
+
+- **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
+- **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
+
+The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
+
+```text
+configuration is valid
+
+installation:
+  version = 1
+  forges.main.webhook.secret = (set, not shown)
+  ...
+
+repo octo-org/gadgets:
+  mode = "live"
+  merge.strategy = "squash"
+  merge.mode = "manual"
+```
 
 ## Top-level keys
 
@@ -195,11 +219,13 @@ Keys for `type: direct`:
 
 A map from a reviewer id to one external reviewer: a second opinion outside the agent loop. Repositories choose reviewers in `external_review`. A reviewer has a `type`:
 
-| `type`            | Keys                                                                                | What it is                                              |
-| ----------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `comment-pattern` | `logins`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment` | An account whose comments follow recognisable patterns. |
-| `native-review`   | `logins`                                                                            | An account that leaves the forge's own reviews.         |
-| `status-check`    | `check`                                                                             | A status check whose result is the verdict.             |
+| `type`            | Keys                                                                                  | What it is                                              |
+| ----------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment` | An account whose comments follow recognisable patterns. |
+| `native-review`   | `accounts`                                                                            | An account that leaves the forge's own reviews.         |
+| `status-check`    | `check`                                                                               | A status check whose result is the verdict.             |
+
+`accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
 Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id.
 

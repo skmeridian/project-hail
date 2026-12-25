@@ -18,6 +18,38 @@ describe("createCliRunner", () => {
     assert.equal("probe" in runner, false);
   });
 
+  it("splices a spec option in by its default and lets a runner switch it", () => {
+    const spec = {
+      ...exampleSpec,
+      options: {
+        strict: { default: true, args: ["--strict", "{cwd}"] },
+        trace: { default: false, args: ["--trace"] },
+      },
+      args: [["run"], ["{option:strict}"], ["{option:trace}"], ["{profile}"]],
+    };
+    const plan = (options?: Record<string, boolean>) =>
+      createCliRunner(spec, { id: "example", ...(options === undefined ? {} : { options }) }).plan(
+        request(),
+      ).args;
+    assert.deepEqual(plan(), ["run", "--strict", "workspace", "--mode", "read"]);
+    assert.deepEqual(plan({ strict: false, trace: true }), ["run", "--trace", "--mode", "read"]);
+    assert.throws(
+      () => createCliRunner(spec, { id: "example", options: { typo: true } }),
+      /sets an option "typo" its adapter does not declare/u,
+    );
+  });
+
+  it("rejects an option that is undeclared, shares a group or is not a whole argument", () => {
+    const bad = (args: string[][]) => () =>
+      createCliRunner(
+        { ...exampleSpec, options: { strict: { default: true, args: ["--strict"] } }, args },
+        { id: "broken" },
+      );
+    assert.throws(bad([["{option:missing}"], ["{profile}"]]), /not declared under `options`/u);
+    assert.throws(bad([["run", "{option:strict}"], ["{profile}"]]), /a group of its own/u);
+    assert.throws(bad([["--x={option:strict}"], ["{profile}"]]), /must be a whole argument/u);
+  });
+
   it("rejects an invalid spec at construction, naming the runner", () => {
     assert.throws(
       () => createCliRunner({ ...exampleSpec, command: "" }, { id: "broken" }),
