@@ -21,6 +21,7 @@ import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { seated } from "./externalSeat.js";
 import { reviewAtHead } from "./reviewAtHead.js";
+import type { HandlerDeps } from "./deps.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 
@@ -99,8 +100,25 @@ export interface GateFactSources {
   ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
   /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
+  /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
+  titleTrusted?(pr: PullRequest): Promise<boolean>;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
+}
+
+/**
+ * The external-review, gate and merge dependencies of the handler bundle,
+ * which carries them as its `mergeStep` member. The verdict log is not among
+ * them: there is one, `agentStep.verdicts`.
+ */
+export type MergeStepPorts = Pick<
+  GateDeps,
+  "externalReview" | "agentReviews" | "gateFor" | "facts"
+>;
+
+/** The bundle the stage handlers take, from the one every handler is built from. */
+export function gateDepsOf(deps: HandlerDeps): GateDeps {
+  return { ...deps, ...deps.mergeStep, verdicts: deps.agentStep.verdicts };
 }
 
 /** The stage bundle plus what the gate and the merge decide from. */
@@ -190,11 +208,15 @@ export interface GateFacts {
  * - Verdicts are the ones recorded for exactly the head read here.
  * - Holds are the holds in force in the hold store; an unreadable store
  *   makes the body trust unreadable, which the gate treats as held.
+ * - With `earlier`, facts read before in the same job, only what cannot
+ *   change for one commit (its files, commits, scans) and the rule waivers are
+ *   taken over, and only while the head is the same. All else is read again.
  */
 export async function readGateFacts(
   deps: GateDeps,
   scope: Scope,
   threadKey: string,
+  earlier?: GateFacts,
 ): Promise<GateFacts> {
   const { host, pr: ref, repo } = scope;
   const takenAt = deps.clock.now();
@@ -247,6 +269,7 @@ export async function readGateFacts(
 
   const pull = pr.value;
   const head = pull.headSha;
+  const kept = earlier?.rules.head === head ? earlier : undefined;
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const since = await headSince(deps, scope, threadKey, head);
@@ -287,17 +310,22 @@ export async function readGateFacts(
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
-  const [files, commits, waivers] = await Promise.all([
-    attempt(() => host.prs.files(ref)),
-    wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
-    wired(
-      sources.ruleWaivers && (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
-    ),
-  ]);
+  const readRules = async (): Promise<GateRuleFacts> => {
+    const [files, commits, waivers] = await Promise.all([
+      attempt(() => host.prs.files(ref)),
+      wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
+      wired(
+        sources.ruleWaivers &&
+          (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
+      ),
+    ]);
+    return { head, files, commits, waivers };
+  };
+  const rules = kept?.rules ?? (await readRules());
 
   const [checksInput, scans, pendingInstruction, verifiedFixes] = await Promise.all([
     deps.facts.checks(pull, checks),
-    deps.facts.scans(pull),
+    kept?.inputs ?? deps.facts.scans(pull),
     attempt(async () => {
       const fixing = await deps.jobs.list({
         threadKey,
@@ -338,6 +366,6 @@ export async function readGateFacts(
       replyAuthors: { ...replyAuthors, ...(verifiedFixes === undefined ? {} : { verifiedFixes }) },
       headSince: since,
     },
-    rules: { head, files, commits, waivers },
+    rules,
   };
 }

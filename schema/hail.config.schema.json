@@ -136,7 +136,7 @@
               "auto_reviews_on_push": { "$ref": "#/$defs/__schema26" },
               "allow_time_bound_approval": { "$ref": "#/$defs/__schema27" }
             },
-            "required": ["type", "accounts", "approve_pattern"],
+            "required": ["type", "accounts"],
             "additionalProperties": false
           },
           {
