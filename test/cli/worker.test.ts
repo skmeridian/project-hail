@@ -74,8 +74,7 @@ describe("hail worker", () => {
   });
 
   it("refuses a time limit that no job of a kind it offers fits in", async () => {
-    const shadow = withInstance.replace("widgets: {}", "widgets: { mode: shadow }");
-    const short = await worker(["--mode", "once", "--time-limit", "1m"], shadow);
+    const short = await worker(["--mode", "once", "--time-limit", "1m"]);
     assert.equal(short.code, EXIT_FAILURE);
     assert.match(short.err, /worker cannot start: --time-limit is too short for .*at least 2m\./u);
     assert.equal(short.out, "", "nothing is opened before the refusal");
