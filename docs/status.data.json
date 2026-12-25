@@ -32,7 +32,7 @@
     "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review, run the fixer, ask for an external review, evaluate the merge gate and carry out the merge is a placeholder that ends a job as unhandled, and the worker composes no source for the scans the merge gate asks for and pushes no fix. The only reviews were made by a scripted stand-in on a fake code host: no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
-    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
+    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once`, `hail serve` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
     "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
     "**macOS is not covered by CI at all.**"
@@ -79,12 +79,13 @@
         {
           "item": "GitHub: webhooks (signature verification and event mapping)",
           "level": "docs",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "src/forge/github/README.md",
             "test/forge/github/signature.test.ts",
-            "test/forge/github/webhook.test.ts"
+            "test/forge/github/webhook.test.ts",
+            "test/cli/serve.test.ts"
           ],
           "limits": "Invented payloads. No real delivery has ever been received."
         },
@@ -576,7 +577,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["deploy/README.md", "docs/deployment.md"],
-          "limits": "The units run `hail serve`, `hail worker` and `hail tick`, which do not exist. Never installed on a host. No test reads the unit files.",
+          "limits": "The units run `hail tick`, which does not exist, and `hail worker` with flags it does not have. Never installed on a host. No test reads the unit files.",
           "covers": ["deploy:systemd"]
         },
         {
@@ -629,7 +630,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/deploy/healthcheck.test.ts"],
-          "limits": "With no listener to probe (no `hail serve`), it only proves the runtime starts."
+          "limits": "Never run against `hail serve` in a container. With no listener to probe, it only proves the runtime starts."
         },
         {
           "item": "Windows service",
@@ -849,14 +850,15 @@
         {
           "item": "Webhook ingest function and the `node:http` server",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/webhook/handler.test.ts",
             "test/webhook/server.test.ts",
-            "test/webhook/health.test.ts"
+            "test/webhook/health.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "The server test opens real loopback sockets; the store behind it is the in-memory fake. No command starts the server."
+          "limits": "The server test opens real loopback sockets over the in-memory fake store; an end-to-end test sends invented signed deliveries to `hail serve` over Postgres. No real delivery was ever received."
         },
         {
           "item": "Structured logger with redaction",
@@ -1535,12 +1537,12 @@
         },
         {
           "item": "`hail serve`",
-          "level": "not-built",
-          "wired": "no",
-          "date": "2026-12-24",
-          "evidence": ["src/cli/README.md"],
-          "limits": "Would start webhook ingest. The ingest function and server exist as libraries.",
-          "covers": ["planned-command:serve"]
+          "level": "integration",
+          "wired": "yes",
+          "date": "2026-12-25",
+          "evidence": ["test/cli/serve.test.ts", "test/e2e/workerReview.dbtest.ts"],
+          "limits": "GitHub only. A signed, invented delivery over a loopback socket becomes one job in Postgres, and `hail worker` reviews it in shadow mode. Never received a delivery from github.com and never run behind a reverse proxy.",
+          "covers": ["command:serve"]
         },
         {
           "item": "`hail poll --once`",

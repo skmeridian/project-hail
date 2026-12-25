@@ -22,6 +22,7 @@ import {
 } from "./commands/killSwitch.js";
 import { migrateCommand } from "./commands/migrate.js";
 import { pollCommand } from "./commands/poll.js";
+import { serveCommand } from "./commands/serve.js";
 import { workerCommand } from "./commands/worker.js";
 
 export { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "./commands.js";
@@ -32,6 +33,7 @@ export const COMMANDS: readonly Command[] = [
   configCheckCommand,
   migrateCommand,
   pollCommand,
+  serveCommand,
   breakerListCommand,
   breakerClearCommand,
   killSwitchStatusCommand,

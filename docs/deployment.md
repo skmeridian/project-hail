@@ -2,7 +2,7 @@
 
 Project Hail is one codebase that runs in three shapes: on a virtual machine, as containers, or with serverless webhook ingest. This page explains the roles, which role can run where, and the files under [`deploy/`](../deploy/README.md) for each shape.
 
-> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode only (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). The other commands named below (`hail serve`, `hail tick`, `hail gc`) and the ingest function are **not implemented yet**; their names, flags and settings may change before v0.1. Nothing here has been run in production.
+> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode only (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). `hail serve` receives webhooks and queues jobs (see [Receiving webhooks](#receiving-webhooks)). The other commands named below (`hail tick`, `hail gc`) are **not implemented yet**; their names, flags and settings may change before v0.1. Nothing here has been run in production.
 
 ## Three roles, one program
 
@@ -43,7 +43,7 @@ What it is not yet:
 - **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
 - **Reviews and fixes run in shadow mode only.** A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
 - **The object cache is not cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry, but no janitor runs in this build, so neither the expiry nor `workspace.cache.max_size` is enforced. Set `workspace.cache.enabled: false` to keep none.
-- **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick`, `hail gc` and `hail serve` do not exist.
+- **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick` and `hail gc` do not exist.
 - A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 
@@ -86,6 +86,29 @@ Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in
 **Run one agent worker per host** and set its `jobs.concurrency` to what the host can carry. What a worker sets aside for agents that have just started is known to that worker only, so two workers on one host can both take a job against the same free memory. Containers whose memory limits together fit the host do not have this problem: each measures its own limit.
 
 What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. The gate and the setting exist; no released command runs them yet.
+
+## Receiving webhooks
+
+**For a trial you need none of this.** `hail poll --once` from a scheduler is the simplest way to start: no public address, no webhook, no secret for one. See [Installations without inbound webhooks](#installations-without-inbound-webhooks). Webhooks are for reacting within seconds.
+
+`hail serve [--host <address>] [--port <number>] [--config <file>] [--schema <name>]` receives deliveries, checks the signature over the raw bytes, and queues a job. It does nothing else; a worker does the work. It serves GitHub only in this build.
+
+To set it up:
+
+1. Put the webhook secret where the configuration names it (`forges.<id>.webhook.secret`), and the connection string in `HAIL_DATABASE_URL`. **It needs no credential for the code host,** no agent and no workspace. Do not give it any: this is the process that faces the network.
+2. Run `hail migrate`, then `hail serve`. It listens on `127.0.0.1`, port 8080. In a container, use `--host 0.0.0.0`.
+3. Put a reverse proxy with TLS in front of it. `hail serve` speaks plain HTTP.
+4. On GitHub, set the webhook URL to `https://<your host>/webhook/<id>`, where `<id>` is the forge's key under `forges`. Choose the content type `application/json`, the same secret, and these events: issue comments, pull requests, pull request reviews, pushes, check suites and workflow runs.
+
+What to know when running it:
+
+- **A lost delivery stays lost.** GitHub does not send a failed delivery again by itself. Run at least two copies, or set `polling.enabled` for the same forge as well and run `hail poll --once` every few minutes. A change that arrives both ways is queued once.
+- **To change the secret,** set the new one as `webhook.secret` and the old one as `webhook.previous_secret`, and restart. Then change it on GitHub, and remove `previous_secret` at the next restart. Both are read at start only.
+- **Limits.** A body may have 5 MiB, a request may take 30 seconds, and 128 connections may be open at once.
+- **`GET /health`** answers 200 while the process runs. **`GET /ready`** answers 200 only while the database answers and no stop was requested.
+- **A stop request** (an interrupt or terminate signal) ends it after the requests in flight, or after 10 seconds. It then exits with code 0.
+- **It refuses to start** without the database, with a schema that is not current, or when a webhook secret cannot be read. The message names the setting.
+- **The log** holds the forge, the delivery id, the kind of event and the repository. It never holds a body, a header or a secret.
 
 ## Topology 1: one VM
 

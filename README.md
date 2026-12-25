@@ -96,7 +96,7 @@ These are the invariants the implementation is held to. They are restated as har
 
 ## Where it runs
 
-Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); the worker, `hail tick` and `hail gc` commands they run are not built yet.
+Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); `hail tick` and `hail gc`, which some of them run, are not built yet.
 
 | Part           | Design                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |

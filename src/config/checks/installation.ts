@@ -47,6 +47,9 @@ export function checkInstallation(config: Root, issues: IssueList): void {
         "is required while webhooks are enabled; set it, or set webhook.enabled to false and use polling",
       );
     }
+    if (forge.webhook.previous_secret !== undefined && forge.webhook.secret === undefined) {
+      issues.add([...at, "webhook", "previous_secret"], "needs webhook.secret, the current one");
+    }
     if (!forge.webhook.enabled && !forge.polling.enabled) {
       issues.add(at, "has neither webhooks nor polling enabled, so no event would ever arrive");
     }
