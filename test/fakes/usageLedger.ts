@@ -24,6 +24,11 @@ import {
 export class FakeUsageLedger implements UsageLedger {
   readonly rows = new Map<string, LedgerEntry>();
 
+  /** The fake knows no renames. */
+  currentNames(threadKey: string, repo: string): Promise<{ threadKey: string; repo: string }> {
+    return Promise.resolve({ threadKey, repo });
+  }
+
   reserve(reservation: UsageReservation): Promise<boolean> {
     if (this.rows.has(reservation.runId)) return Promise.resolve(false);
     this.rows.set(reservation.runId, reservationEntry(reservation));

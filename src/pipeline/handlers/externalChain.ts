@@ -2,7 +2,7 @@ import { SupersededError } from "../../core/types.js";
 import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types.js";
 import { currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
-import { isShadowId } from "../../forge/writeGuard.js";
+import { isShadowId, writeModeOf } from "../../forge/writeGuard.js";
 import { evaluateChain } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
@@ -11,9 +11,10 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
+import type { Scope } from "./common.js";
 import { describeEffect, effect, isDone, markDone, standingRow } from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
-import type { ExternalReviewSetup, StageDeps, StageTarget } from "./stageKit.js";
+import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
 /** Effect kind of one summon: key `<reviewer>:<head>:<attempt>`, detail `{ at }`. */
 export const SUMMON_EFFECT = "external-summon";
@@ -112,7 +113,7 @@ interface Summons {
 
 async function readSummons(
   deps: StageDeps,
-  target: StageTarget,
+  target: Scope,
   threadKey: string,
   reviewerId: string,
   policy: ReviewerPolicy,
@@ -195,7 +196,7 @@ export function summonRecord(
 /** What {@link readChain} needs to know about the job it runs in. */
 export interface ChainRun {
   readonly deps: StageDeps;
-  readonly target: StageTarget;
+  readonly target: Scope;
   readonly setup: ExternalReviewSetup;
   readonly threadKey: string;
   readonly activity: PrActivity;
@@ -306,7 +307,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
  */
 export async function spendOnce(
   deps: StageDeps,
-  target: StageTarget,
+  target: Scope,
   what: {
     readonly threadKey: string;
     readonly head: string;
@@ -332,7 +333,7 @@ async function summon(
   const { deps, target, threadKey, setup } = run;
   const { host, pr: ref, settings } = target;
   const head = run.activity.head;
-  const live = target.mode === "live";
+  const live = writeModeOf(host, target.repo) === "live";
   const key = summonKey(reviewer.id, head, attempt);
   const prTarget: Target = { kind: "pr", ...ref };
   const self = deps.self(host.forgeId).accountIds;
