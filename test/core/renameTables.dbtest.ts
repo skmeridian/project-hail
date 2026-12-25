@@ -111,10 +111,6 @@ describe("a repository rename", () => {
     const rows = await testDb.db.query("SELECT thread_key FROM preserved_work");
     assert.deepEqual(rows.rows, [{ thread_key: `${NEW}#7` }]);
   });
-    await see(NEW, 7);
-    assert.equal((await artifacts.latestOpen(`${NEW}#7`))?.runId, "run-1");
-    assert.equal(await artifacts.latestOpen(`${OLD}#7`), null);
-  });
 
   it("keeps a paused pull request paused, and a newer pause stands", async () => {
     const breakers = createBreakerStore(driver(), () => NOW);
