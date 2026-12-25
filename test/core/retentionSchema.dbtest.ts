@@ -235,3 +235,22 @@ it("deletes old patches, usage, commands, audit rows and worker generations, and
   // Retention lifted the protection for its own statement only.
   await assert.rejects(pg.query("DELETE FROM audit"), /append-only/u);
 });
+
+it("a prune in a transaction of the caller leaves the audit protected after it", async () => {
+  await testDb.db.query(
+    `INSERT INTO audit (at, actor, actor_kind, action, outcome)
+     VALUES (now() - interval '3 years', 'tx-old', 'system', 'hold', 'allowed'),
+            (now(), 'tx-new', 'system', 'hold', 'allowed')`,
+  );
+  let deleted: number | undefined;
+  const both = testDb.db.transaction(async (tx) => {
+    const pruned = await runRetention(
+      { query: (text, values) => tx.query(text, values as readonly SqlParam[] | undefined) },
+      rules.filter(({ table }) => table === "audit"),
+    );
+    deleted = pruned[0]?.rows;
+    await tx.query("DELETE FROM audit");
+  });
+  await assert.rejects(both, /append-only/u);
+  assert.equal(deleted, 1);
+});

@@ -33,8 +33,9 @@ export interface RetentionRule {
    */
   readonly pullRequest?: "must-be-closed" | "not-open";
   /**
-   * A setting that lifts the table's append-only trigger. It is set for the
-   * one deleting statement only, so nothing else can delete with it.
+   * A setting that lifts the table's append-only trigger. The deleting
+   * statement sets it and takes it back itself, so nothing else can delete
+   * with it, not even what follows in a transaction of the caller.
    */
   readonly lift?: string;
   /** Rows older than this many days are deleted. `null` keeps everything. */
@@ -241,6 +242,12 @@ function pullRequestEnded(table: string, rule: NonNullable<RetentionRule["pullRe
                      AND (t.closed_at IS NULL OR t.closed_at >= $1))`;
 }
 
+/** The `n` of the one row a counting statement returns. */
+function countIn(rows: readonly unknown[]): number {
+  const first = rows[0];
+  return typeof first === "object" && first !== null ? Number((first as { n?: unknown }).n) : 0;
+}
+
 async function prune(
   db: Queryable,
   rule: RetentionRule & { keepDays: number },
@@ -257,30 +264,29 @@ async function prune(
     const result = await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${condition}`, [
       cutoff,
     ]);
-    const first = result.rows[0];
-    const n = typeof first === "object" && first !== null ? (first as { n?: unknown }).n : 0;
-    return { table, rows: Number(n), status: "done" };
+    return { table, rows: countIn(result.rows), status: "done" };
   }
   const batchSize = options.batchSize ?? 1000;
-  const lifted =
+  const doomed = `doomed AS (
+         SELECT ctid FROM ${table} WHERE ${condition}
+         ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
+       )`;
+  const statement =
     rule.lift === undefined
-      ? "WHERE"
-      : `USING (SELECT set_config('${rule.lift}', 'on', true) AS flag) AS lifted
-         WHERE lifted.flag = 'on' AND`;
+      ? `WITH ${doomed} DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`
+      : // The count is only known when every row is deleted, so the setting is taken back after that.
+        `WITH ${doomed}, gone AS (
+           DELETE FROM ${table} USING (SELECT set_config('${rule.lift}', 'on', true) AS flag) AS lifted
+           WHERE lifted.flag = 'on' AND ctid IN (SELECT ctid FROM doomed) RETURNING 1
+         ), counted AS MATERIALIZED (SELECT count(*) AS n FROM gone)
+         SELECT n, set_config('${rule.lift}', 'off', true) FROM counted`;
   let rows = 0;
   for (let batch = 0; batch < (options.maxBatches ?? 20); batch += 1) {
     if (options.signal?.aborted === true) return { table, rows, status: "more" };
     // Oldest first, skipping rows another session holds, so two janitors
     // pruning at once split the work instead of waiting on each other.
-    const result = await db.query(
-      `WITH doomed AS (
-         SELECT ctid FROM ${table} WHERE ${condition}
-         ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
-       )
-       DELETE FROM ${table} ${lifted} ctid IN (SELECT ctid FROM doomed)`,
-      [cutoff, batchSize],
-    );
-    const deleted = result.rowCount ?? 0;
+    const result = await db.query(statement, [cutoff, batchSize]);
+    const deleted = rule.lift === undefined ? (result.rowCount ?? 0) : countIn(result.rows);
     rows += deleted;
     if (deleted < batchSize) return { table, rows, status: "done" };
   }

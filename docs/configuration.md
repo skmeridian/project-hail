@@ -355,7 +355,7 @@ How long finished rows are kept in the database. All are durations.
 | `effects`        | `90d`   | Records of side effects already performed.                                                                    |
 | `audit`          | `365d`  | Audit rows.                                                                                                   |
 | `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
-| `usage`          | `400d`  | The usage ledger. Keep it longer than your longest budget window.                                             |
+| `usage`          | `400d`  | The usage ledger. A value shorter than the window of a budget (31 days for `per_month`) is refused.           |
 | `preserved_work` | `30d`   | Patches of interrupted agent runs ([cleanup.md](cleanup.md#patches-of-interrupted-runs)).                     |
 
 ## `jobs`
