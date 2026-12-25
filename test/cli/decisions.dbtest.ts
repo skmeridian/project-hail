@@ -122,6 +122,24 @@ describe("hail decisions against Postgres", () => {
     assert.deepEqual(await numbers("--outcome", "would-not-merge"), [], "not of the current head");
   });
 
+  it("a closed pull request left Hail, also when a job is still queued for it", async () => {
+    const [decided, never] = [await thread(1), await thread(2)];
+    await decide(decided, NEW, "would-merge", "2031-03-04T10:00:00Z");
+    await job(never, "queued");
+    await scratch.db.query("UPDATE thread SET closed_at = '2031-03-04T11:00:00Z'");
+    const rows = await json();
+    assert.deepEqual(
+      rows.map(({ number, closedAt, due }) => [number, closedAt, due]),
+      [
+        [1, "2031-03-04T11:00:00.000Z", null],
+        [2, "2031-03-04T11:00:00.000Z", { kind: "ended", reason: "closed" }],
+      ],
+    );
+    const { text } = await hail();
+    assert.match(text, /would-merge +2031-03-04 10:00 UTC, closed 2031-03-04 11:00 UTC$/mu);
+    assert.match(text, /0 where nothing is due$/mu);
+  });
+
   it("says that the head is unknown, and counts such a decision under no outcome", async () => {
     const key = await thread(1);
     await decide(key, NEW, "would-merge", "2031-03-04T10:00:00Z");

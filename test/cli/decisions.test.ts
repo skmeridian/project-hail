@@ -19,7 +19,7 @@ const HEAD = "3f".repeat(20);
 function entry(over: Partial<ShadowListEntry> = {}): ShadowListEntry {
   return {
     ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12 },
-    ...{ currentHead: HEAD, outdated: null, due: null },
+    ...{ currentHead: HEAD, closedAt: null, outdated: null, due: null },
     decision: {
       ...{ threadKey: "octo-org/widgets#12", headSha: HEAD, commitSha: HEAD },
       ...{ outcome: "would-merge-if", because: [], resolvedByFix: 0, notice: null },
@@ -103,6 +103,16 @@ describe("hail decisions", () => {
     assert.deepEqual([json["head"], json["outcome"]], ["9a".repeat(20), null]);
     assert.equal((json["outdated"] as { outcome: string }).outcome, "would-merge-if");
     assert.equal(jsonOf(entry())["outdated"], null);
+  });
+
+  it("marks a closed pull request with the time, whether it has a decision or not", () => {
+    const closedAt = new Date("2031-03-04T09:00:00Z");
+    const closed = entry({ closedAt });
+    assert.equal(columnsOf(closed).at(-1), "2031-03-04 07:50 UTC, closed 2031-03-04 09:00 UTC");
+    assert.equal(jsonOf(closed)["closedAt"], closedAt);
+    const due = { kind: "ended", reason: "closed" } as const;
+    const never = columnsOf(entry({ closedAt, decision: null, due }));
+    assert.deepEqual(never.slice(-2), ["left: closed", "closed 2031-03-04 09:00 UTC"]);
   });
 
   it("a decision whose pull request has no known head is not shown as the current outcome", () => {
