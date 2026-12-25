@@ -2,7 +2,7 @@
 
 **Responsibility:** the job handlers that make up the loop: internal review, fixer, external review, merge gate, merge, and conflict resolution. Handlers decide what to do from stored state and fresh code-host facts, then ask adapters to do it.
 
-**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/authz`, `src/util`, and types from `src/security`.
+**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/authz`, `src/util`, and from `src/security` only the pure secret scan and push decision (`scanDiff`, `decidePush`), which the fix handler calls itself so that the scan before a push cannot be left out by composition.
 
 **Rules:**
 
@@ -10,11 +10,11 @@
 - Rules decide first. A model is called only for judgment (reviewing a diff, writing a fix, resolving a real conflict), and the call is skipped when a rule already decides.
 - A stop that needs a person posts exactly one notice; which stop kinds do is stated in [`AGENTS.md`](../../AGENTS.md) invariant 7.
 
-Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)), and the decisions the handlers will make are implemented and tested as pure libraries: consent policies (`consent/`), trust by provenance and the outbound guard, notices, the result protocol (`protocol/`), verdict acceptance, check verdicts and reactions (`checks/`), the merge gate's predicates and their evaluation (`gate/`), merge preconditions, plan and executor (`merge/`), polling ingest (`poll/`), budgets, step budgets and the exhaustion policy, rule-based skipping of model calls, context budgeting and prompt rendering. In the tree as a handler: internal review (see Handlers below). Not in the tree yet: routing, fixer, external review, merge, conflict resolution, reconcile and the notice handler. Nothing here runs until composition code builds the handlers' dependencies.
+Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)), and the decisions the handlers will make are implemented and tested as pure libraries: consent policies (`consent/`), trust by provenance and the outbound guard, notices, the result protocol (`protocol/`), verdict acceptance, check verdicts and reactions (`checks/`), the merge gate's predicates and their evaluation (`gate/`), merge preconditions, plan and executor (`merge/`), polling ingest (`poll/`), budgets, step budgets and the exhaustion policy, rule-based skipping of model calls, context budgeting and prompt rendering. In the tree as handlers: internal review and the fixer (see Handlers below). Not in the tree yet: routing, external review, merge, conflict resolution, reconcile and the notice handler. Nothing here runs until composition code builds the handlers' dependencies.
 
 ## Handlers
 
-`handlers/` holds the job handlers: thin IO shells the worker's job runner calls with a job. The kit is in place; the handlers themselves arrive one pull request at a time. In the tree: internal review (`run.internal-review`), registered and tested against in-memory fakes only. No composition code builds its agent-step ports yet, and no `run.notice` handler posts the notices it queues.
+`handlers/` holds the job handlers: thin IO shells the worker's job runner calls with a job. The kit is in place; the handlers themselves arrive one pull request at a time. In the tree: internal review (`run.internal-review`) and the fixer (`run.fixer`), both registered and tested against in-memory fakes only. No composition code builds their agent-step ports yet (no adapter from the workspace module to the checkout ports, none from the executor to the agent port), and no `run.notice` handler posts the notices they queue.
 
 | File                       | What it provides                                                                                                                                                                          |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -31,6 +31,10 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 | `handlers/reviewPrompt.ts` | The reviewer's pre-computed context, the stored form of findings, the repair turn                                                                                                         |
 | `handlers/reviewPost.ts`   | The review comment, its one post through `postOnce`, and the routing after a verdict                                                                                                      |
 | `handlers/review.ts`       | `createReviewHandler`: the `run.internal-review` handler                                                                                                                                  |
+| `handlers/fixPrompt.ts`    | The fixer's pre-computed context                                                                                                                                                          |
+| `handlers/fixPush.ts`      | Inside the checkout after the agent answered: host commit, secret scan, push policy, push only when the write mode is live                                                                |
+| `handlers/fixAfter.ts`     | After a push: claims judged against what the host measured, thread replies, resolution, the summary                                                                                       |
+| `handlers/fix.ts`          | `createFixHandler`: the `run.fixer` handler                                                                                                                                               |
 
 Handlers return their follow-up jobs with the outcome, so the next step is stored in the same write as the ending. `test/pipeline/handlers/harness.ts` builds the bundle from the in-memory fakes and runs one job through the real job runner.
 
@@ -40,3 +44,4 @@ Rules the agent steps keep:
 - A verdict comes only from one valid result block carrying the run's nonce, and binds to the head the run started on.
 - The handlers hold no loop limit of their own: the loop governor is asked before every review and fix round. A size finding is never handed to the fixer.
 - An `advisory` internal review is posted and logged and the thread moves on as if it had passed; whether its findings go to the fixer is `advisoryFindings`. A stage that is `off` calls no model.
+- The agent never pushes. The host commits what the agent left, scans the diff for secrets, applies its push policy and pushes with a head guard, and only when the write mode is `live`; in shadow mode the checks run, `effect.would` is logged and nothing is pushed or posted. A thread is resolved only on a claim the host verified.

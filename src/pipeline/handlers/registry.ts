@@ -2,6 +2,7 @@ import { createHandlerRegistry } from "../../core/handlers.js";
 import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/types.js";
 
 import type { HandlerDeps } from "./deps.js";
+import { createFixHandler } from "./fix.js";
 import { createReviewHandler } from "./review.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
@@ -51,7 +52,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   check_suite: notImplemented("check_suite"),
   workflow_run: notImplemented("workflow_run"),
 
-  "run.fixer": notImplemented("run.fixer"),
+  "run.fixer": createFixHandler,
 
   "run.internal-review": createReviewHandler,
 
