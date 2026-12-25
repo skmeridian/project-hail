@@ -12,7 +12,7 @@ import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewer
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
 import type { Scope } from "./common.js";
-import { describeEffect, effect, standingRow } from "./effect.js";
+import { describeEffect, effect, isDone, markDone, standingRow } from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
 import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
@@ -23,6 +23,8 @@ export const SUMMON_COMMENT_EFFECT = "external-summon-comment";
 /** Effect kind noting that a read-back did not find that comment: same key, detail `{ at }` (null: forgotten). */
 export const SUMMON_ABSENT_EFFECT = "external-summon-absent";
 
+/** The step whose count per head bounds unanswered requests, and the effect kind that counts each summon once. */
+export const UNANSWERED_STEP = "external-unanswered";
 /** Effect kind of one more round of asking, granted by a trusted `retry`: key `<head>:<n>`, bound to the head. */
 export const EXTERNAL_RETRY_EFFECT = "external-retry";
 
@@ -141,7 +143,9 @@ async function readSummons(
 }
 
 /**
- * The durable record of one marker-free summon, over the effect ledger.
+ * The durable record of one marker-free summon. It lives on the effect
+ * ledger (`external-summon-comment`, `external-summon-absent`) and has no
+ * table of its own, so it is as durable as every other effect.
  * In shadow mode nothing is stored: a comment that was never sent has no id.
  */
 export function summonRecord(
@@ -212,8 +216,10 @@ export interface ChainReading {
   readonly members: readonly MemberState[];
   /** Reviewer ids asked in this run. */
   readonly summoned: readonly string[];
-  /** Reviewer ids that are due to be asked and were not, because this run only reads. */
+  /** Reviewer ids that are due to be asked and were not, because the run was read only. */
   readonly due: readonly string[];
+  /** Keys of the summons that ended without a verdict: refused, or silent past the limit. */
+  readonly unanswered: readonly string[];
   /** When the next reviewer falls silent, or null when none is being timed. */
   readonly nextSilenceAt: Date | null;
 }
@@ -242,6 +248,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const members: MemberState[] = [];
   const summoned: string[] = [];
   const due: string[] = [];
+  const unanswered: string[] = [];
   let nextSilenceAt: Date | null = null;
   const retries = await retriesGranted(deps.effects, threadKey, head);
 
@@ -262,6 +269,11 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     };
 
     let state = judge();
+    const last = receipts.at(-1);
+    const refusal = state.verdict.kind === "declined" || state.verdict.kind === "unavailable";
+    if (last !== undefined && (refusal || state.silent)) {
+      unanswered.push(summonKey(id, head, last.attempt));
+    }
     const next =
       summons.unsettled !== null
         ? { action: "summon" as const, attempt: summons.unsettled.attempt }
@@ -283,13 +295,31 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       if (nextSilenceAt === null || at < nextSilenceAt) nextSilenceAt = at;
     }
   }
-  return {
-    verdict: evaluateChain(setup.chain, members, head),
-    members,
-    summoned,
-    due,
-    nextSilenceAt,
-  };
+  const verdict = evaluateChain(setup.chain, members, head);
+  return { verdict, members, summoned, due, unanswered, nextSilenceAt };
+}
+
+/**
+ * Spends the commit's small allowance of unanswered requests, which the loop
+ * governor reads: once per summon that ended without a verdict, however
+ * often it is looked at.
+ *
+ * Invariant: a crash between the spend and its record can count one summon
+ * twice, never zero times, so asking stays bounded.
+ */
+export async function spendUnanswered(
+  deps: StageDeps,
+  target: Scope,
+  threadKey: string,
+  head: string,
+  summons: readonly string[],
+): Promise<void> {
+  for (const key of summons) {
+    const spent = { threadKey, kind: UNANSWERED_STEP, key, head };
+    if (await isDone(deps, target, spent)) continue;
+    await deps.agentStep.steps.spend({ threadKey, headSha: head, step: UNANSWERED_STEP });
+    await markDone(deps, target, spent);
+  }
 }
 
 /** Sends one summon through the effect ledger, or records what would be sent in shadow mode. Returns its receipt. */

@@ -31,7 +31,7 @@ import { retryExternal } from "./externalChain.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { optInTime, planStep, standDown } from "./route.js";
+import { optInFacts, planStep, standDown } from "./route.js";
 import { firstStage } from "./stages.js";
 
 /** A command a human can give in a comment. */
@@ -215,7 +215,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     case "on": {
       // Consent itself was refreshed from the comments above; this only starts the loop when it now stands.
       if (!(await deps.readConsent(scope.pr)).granted) return [];
-      await deps.optIns.open(threadKey, comment.createdAt);
+      await deps.optIns.open(threadKey, comment.createdAt, actor.id === "" ? undefined : actor.id);
       return tryAgain(a);
     }
     case "off":
@@ -325,8 +325,11 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   else if (!optedIn.value) optIn = { ok: true, value: null };
   else {
     try {
-      const stored = await deps.optIns.get(threadKey);
-      const value = stored ?? (await deps.optIns.open(threadKey, await optInTime(deps, scope)));
+      let value = await deps.optIns.get(threadKey);
+      if (value === null) {
+        const { at, byId } = await optInFacts(deps, scope, threadKey);
+        value = await deps.optIns.open(threadKey, at, byId);
+      }
       optIn = { ok: true, value };
     } catch {
       optIn = { ok: false, why: "unreadable" };
