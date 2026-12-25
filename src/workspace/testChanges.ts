@@ -106,7 +106,7 @@ function scan(
     } else if (c in CLOSES) {
       if (blocks !== null && open.length === 0) return c === "}" ? { open, last, end: i } : null;
       const block = open.pop();
-      if (block?.char !== CLOSES[c]) return null;
+      if (block === undefined || block.char !== CLOSES[c]) return null;
       if (c === "}") blocks?.set(block.from, i);
       last = c;
       i += 1;
