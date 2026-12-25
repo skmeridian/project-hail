@@ -309,6 +309,46 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
+  it("plans a review again whose job was lost, once, and leaves a stop that was told alone", async () => {
+    assert.equal((await hail("poll", "--once")).code, 0);
+    await hail("worker", "--mode", "once", "--capabilities", "agent");
+    const lost = await scratch.db.query(
+      "DELETE FROM job WHERE kind = 'run.internal-review' AND state = 'queued'",
+    );
+    assert.equal(lost.rowCount, 1);
+    /** An hour passes: one worker queues the look at the repository, and the next one does it. */
+    const hourPasses = async (): Promise<string> => {
+      await scratch.db.query("DELETE FROM scheduled_task WHERE task = 'reconcile.enqueue'");
+      await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      return (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
+    };
+    const kinds = async () =>
+      (await jobs()).map((job) => {
+        const { kind, reason } = job as { kind: string; reason: string };
+        return `${kind} ${reason}`;
+      });
+
+    const text = await hourPasses();
+    const planned = eventsOf(text).filter(({ event }) => event === "reconcile.planned");
+    assert.deepEqual(
+      planned.map(({ thread_key, head: at }) => [thread_key, at]),
+      [[`${SLUG}#7`, head]],
+      text,
+    );
+    const looked = (await kinds()).filter((kind) => !kind.startsWith("run.notice"));
+    assert.deepEqual(looked.slice(-3), [
+      "reconcile.repo work-was-lost",
+      "pr.synchronize job",
+      "run.internal-review review-changes",
+    ]);
+    assert.equal((await agentRuns()).length, 1, "one review");
+
+    const later = await hourPasses();
+    assert.equal((await kinds()).at(-1), "reconcile.repo all-carried", later);
+    assert.equal((await agentRuns()).length, 1, "and no second one");
+    assertNothingWritten(text + later);
+  });
+
   it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
     const good = await readFile(configFile, "utf8");
     const secret = "invented-webhook-secret-value";

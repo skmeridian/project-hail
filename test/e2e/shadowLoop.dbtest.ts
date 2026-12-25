@@ -21,6 +21,8 @@ describe("the whole loop in shadow mode", () => {
       [
         ["pr.opened job", 0],
         ["run.internal-review review-changes", 0],
+        // Queued by the hourly work of the first worker. It finds the fixer's job and plans nothing.
+        ["reconcile.repo all-carried", 0],
         ["run.fixer fix-shadowed", 0],
         ["run.internal-review shadow-to-gate", 0],
         ["run.merge shadow-decided", 1],

@@ -57,6 +57,8 @@ const config = parseConfig(
       },
     },
     routing: { instance_id: "hail-e2e" },
+    // Its hourly job would be claimed between the jobs this story counts.
+    reconcile: { enabled: false },
     defaults: {
       trust: { maintainers: [{ id: "101", login: "alice" }] },
       roles: { review: { agents: ["helper"] } },
