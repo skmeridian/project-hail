@@ -26,7 +26,9 @@ const TAKE_CLAIM_LOCK = `
  * of those kinds, priority threads, lease token.
  *
  * Order: the (repository, lane) served longest ago goes first; within it a
- * priority thread, then first in, first out. The last turn is a row, so the
+ * priority thread, then first in, first out. Priority wins at most every other
+ * turn of a repository, so a priority thread that always has work cannot
+ * starve the others. The last turn is a row, so the
  * order holds across every worker and survives them all.
  *
  * - `pair` finds the repositories and kinds that have queued jobs by jumping
@@ -56,17 +58,19 @@ export const CLAIM_SQL = `
   ),
   turn AS (
     SELECT pair.repo_key, allowed.lane, array_agg(pair.kind) AS kinds,
-           COALESCE(min(t.served), 0) AS served
+           COALESCE(min(t.served), 0) AS served,
+           COALESCE(bool_or(t.priority), false) AS after_priority
     FROM pair
     JOIN unnest($2::text[], $3::text[]) AS allowed(kind, lane) ON allowed.kind = pair.kind
     LEFT JOIN claim_turn t ON t.repo_key = pair.repo_key AND t.lane = allowed.lane
     GROUP BY pair.repo_key, allowed.lane
   ),
   candidate AS (
-    SELECT best.id AS candidate_id, o.repo_key AS turn_repo, o.lane AS turn_lane
+    SELECT best.id AS candidate_id, o.repo_key AS turn_repo, o.lane AS turn_lane,
+           best.urgent AS turn_priority
     FROM (SELECT * FROM turn ORDER BY served, repo_key, lane OFFSET 0) o
     CROSS JOIN LATERAL (
-      SELECT found.id, found.urgent FROM (
+      SELECT found.id, found.urgent AND NOT o.after_priority AS urgent FROM (
         SELECT first_due.id, false AS urgent
         FROM unnest(o.kinds) AS k(kind) CROSS JOIN LATERAL (
           SELECT q.id FROM job q
@@ -89,7 +93,7 @@ export const CLAIM_SQL = `
           FOR UPDATE OF q SKIP LOCKED
         ) urgent
       ) found
-      ORDER BY found.urgent DESC, found.id LIMIT 1
+      ORDER BY 2 DESC, found.id LIMIT 1
     ) best
     ORDER BY o.served, o.repo_key, o.lane
     LIMIT 1
@@ -104,9 +108,10 @@ export const CLAIM_SQL = `
     RETURNING ${JOB_COLUMNS}
   ),
   served AS (
-    INSERT INTO claim_turn (repo_key, lane, served)
-    SELECT turn_repo, turn_lane, nextval('claim_turn_seq') FROM candidate
-    ON CONFLICT (repo_key, lane) DO UPDATE SET served = EXCLUDED.served
+    INSERT INTO claim_turn (repo_key, lane, served, priority)
+    SELECT turn_repo, turn_lane, nextval('claim_turn_seq'), turn_priority FROM candidate
+    ON CONFLICT (repo_key, lane)
+    DO UPDATE SET served = EXCLUDED.served, priority = EXCLUDED.priority
   ),
   spent AS (
     INSERT INTO retry_budget (thread_key, head, step, counter, used)

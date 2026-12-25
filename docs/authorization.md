@@ -16,12 +16,12 @@ Authorization is separate from consent. Consent answers "has a human opted this 
 
 ## Roles
 
-| Role          | Who it is for                           | What it adds                                            |
-| ------------- | --------------------------------------- | ------------------------------------------------------- |
-| `none`        | Everyone else, and every bot            | Nothing                                                 |
-| `contributor` | Known authors                           | Their pull requests can get the full loop once opted in |
-| `maintainer`  | People who decide what the bot works on | Opt in, command, hold, retry, approve, override, waive  |
-| `operator`    | People who run the installation         | Budgets and breakers                                    |
+| Role          | Who it is for                           | What it adds                                                   |
+| ------------- | --------------------------------------- | -------------------------------------------------------------- |
+| `none`        | Everyone else, and every bot            | Nothing                                                        |
+| `contributor` | Known authors                           | Their pull requests can get the full loop once opted in        |
+| `maintainer`  | People who decide what the bot works on | Opt in, command, hold, retry, extend, approve, override, waive |
+| `operator`    | People who run the installation         | Budgets and breakers                                           |
 
 A higher role includes the lower ones.
 
@@ -46,21 +46,22 @@ An account the forge marks as a bot, app or service account never holds a role, 
 
 ## What each role may do
 
-| Action             | What it is                                      | Default minimum | Can be lowered to contributor |
-| ------------------ | ----------------------------------------------- | --------------- | ----------------------------- |
-| `opt-in`           | Opt a pull request in (label, reviewer, branch) | maintainer      | no                            |
-| `consent.on`       | Opt in by command (`bot:on`)                    | maintainer      | no                            |
-| `consent.off`      | Opt out by command (`bot:off`)                  | maintainer      | yes                           |
-| `command.review`   | `bot:review`                                    | maintainer      | yes                           |
-| `command.fix`      | `bot:fix`                                       | maintainer      | yes                           |
-| `hold`             | Place a merge hold                              | maintainer      | yes                           |
-| `unhold`           | Lift a merge hold                               | maintainer      | no                            |
-| `retry`            | Ask for another attempt after a stop            | maintainer      | yes                           |
-| `approve-merge`    | Approve for merge                               | maintainer      | no                            |
-| `override-finding` | Overrule a review finding                       | maintainer      | no                            |
-| `waive`            | Waive an optional rule for one pull request     | maintainer      | no                            |
-| `change-budget`    | Change a budget                                 | operator        | no                            |
-| `resume-breaker`   | Resume a paused runner or scope                 | operator        | no                            |
+| Action             | What it is                                             | Default minimum | Can be lowered to contributor |
+| ------------------ | ------------------------------------------------------ | --------------- | ----------------------------- |
+| `opt-in`           | Opt a pull request in (label, reviewer, branch)        | maintainer      | no                            |
+| `consent.on`       | Opt in by command (`bot:on`)                           | maintainer      | no                            |
+| `consent.off`      | Opt out by command (`bot:off`)                         | maintainer      | yes                           |
+| `command.review`   | `bot:review`                                           | maintainer      | yes                           |
+| `command.fix`      | `bot:fix`                                              | maintainer      | yes                           |
+| `hold`             | Place a merge hold                                     | maintainer      | yes                           |
+| `unhold`           | Lift a merge hold                                      | maintainer      | no                            |
+| `retry`            | Ask for another attempt after a stop                   | maintainer      | yes                           |
+| `extend`           | Raise one limit once for a pull request (`bot:extend`) | maintainer      | no                            |
+| `approve-merge`    | Approve for merge                                      | maintainer      | no                            |
+| `override-finding` | Overrule a review finding                              | maintainer      | no                            |
+| `waive`            | Waive an optional rule for one pull request            | maintainer      | no                            |
+| `change-budget`    | Change a budget                                        | operator        | no                            |
+| `resume-breaker`   | Resume a paused runner or scope                        | operator        | no                            |
 
 By default only maintainers opt in and command. A pull request author without a role can do nothing except be reviewed, and only after a maintainer opted the pull request in.
 
