@@ -109,7 +109,7 @@ The record of everything Hail creates outside the database: workspaces, temporar
 
 ### Janitor
 
-`hail gc`. It removes every ledger resource whose owner is gone or whose time has passed, sweeps the work directory for anything that is not in the ledger, and enforces the disk budget and data retention. A resource the janitor cannot find or remove is a bug in the code that created it. Today only the report exists (`hail gc --dry-run`); nothing is removed yet.
+`hail gc`. It removes every ledger resource whose owner is gone or whose time has passed, sweeps the work directory for anything that is not in the ledger, and enforces the disk budget and data retention. A resource the janitor cannot find or remove is a bug in the code that created it. Today it runs when you call it; no worker starts it yet.
 
 ### Budget
 

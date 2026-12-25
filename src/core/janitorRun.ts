@@ -27,7 +27,7 @@ import type { CleanupLog, Removers } from "./resourceTracking.js";
 import { isRunningKind, mayWriteTo, pathLocators } from "./janitorPlanning.js";
 import { pathRemovers, releaseResource } from "./resourceTracking.js";
 import type { OwnerRef, ResourceRecord, ResourceStore } from "./resources.js";
-import { LEASED_OWNER_KINDS, PATH_KINDS, ownerKey } from "./resources.js";
+import { LEASED_OWNER_KINDS, PATH_KINDS, SHARED_STORE_KINDS, ownerKey } from "./resources.js";
 
 /**
  * Answers which leased owners (jobs, agent runs) are alive. The janitor asks
@@ -80,6 +80,12 @@ export interface JanitorDeps {
    * root-confined remover.
    */
   readonly removers?: Removers;
+  /**
+   * Takes the lock under which a shared store (a `cache` row, or an entry of
+   * a `cache` or `deps` root) is used, by its path, without waiting. Null when
+   * somebody holds it: the store is then kept for a later run.
+   */
+  readonly lockStore: (target: string) => Promise<(() => Promise<void>) | null>;
   /** Run after the removals of a real (not dry) run. A failure is logged, not fatal. */
   readonly maintenance?: readonly MaintenanceTask[];
   readonly log?: CleanupLog;
@@ -201,6 +207,35 @@ async function removeUntracked(
     bytes: result.bytes,
     detail: `${String(result.failureCount)} entries could not be removed (first: ${code})`,
   };
+}
+
+/** The path of a shared store an action removes; null for anything else. */
+function sharedStoreOf(action: JanitorAction): string | null {
+  if (action.type === "release") {
+    return SHARED_STORE_KINDS.has(action.kind) && action.locator !== "" ? action.locator : null;
+  }
+  if (action.type === "forget") return null;
+  return action.role === "cache" || action.role === "deps" ? action.path : null;
+}
+
+/** Carries out one action, holding the store's lock where it needs one. */
+async function performLocked(
+  deps: JanitorDeps,
+  removers: Removers,
+  action: JanitorAction,
+  scannedMtimeMs: number | undefined,
+): Promise<Outcome> {
+  const store = sharedStoreOf(action);
+  if (store === null) return perform(deps, removers, action, scannedMtimeMs);
+  const unlock = await deps.lockStore(store);
+  if (unlock === null) return { status: "skipped", bytes: 0, detail: "in use" };
+  try {
+    return await perform(deps, removers, action, scannedMtimeMs);
+  } finally {
+    await unlock().catch((error: unknown) => {
+      deps.log?.event("gc.lock.lost", { target: store, error: message(error) });
+    });
+  }
 }
 
 async function perform(
@@ -351,11 +386,13 @@ export async function runJanitor(
         action.type === "remove-path" ? scannedMtime.get(path.resolve(action.path)) : undefined;
       // One action failing (even a refusal to touch an unsafe path) must not
       // stop the rest of the cleanup.
-      outcome = await perform(deps, removers, action, mtime).catch((error: unknown): Outcome => ({
-        status: "failed",
-        bytes: 0,
-        detail: message(error),
-      }));
+      outcome = await performLocked(deps, removers, action, mtime).catch(
+        (error: unknown): Outcome => ({
+          status: "failed",
+          bytes: 0,
+          detail: message(error),
+        }),
+      );
     }
     if (row !== undefined && isRunningKind(row) && outcome.status !== "done") unstopped.push(row);
     items.push({ action, ...outcome });

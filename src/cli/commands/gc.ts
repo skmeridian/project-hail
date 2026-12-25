@@ -1,25 +1,26 @@
 import { loadConfig } from "../../config/load.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
-import { formatCleanup, isComplete, previewCleanup } from "../compose/cleanup.js";
+import { formatCleanup, isComplete, runCleanup } from "../compose/cleanup.js";
 import { reportFailure, runtimeOf } from "./worker.js";
 
 /**
- * `hail gc --dry-run`: prints what cleaning up this host and the database
- * would remove, and why. Removing is not built yet, so the flag is required.
+ * `hail gc`: cleans up this host and the database once, and prints what it
+ * removed and why. `--dry-run` prints what it would remove and changes nothing.
  *
- * Exit codes: 0 when everything could be read, whatever was found; 1 when
- * the command could not start or a part could not be read.
+ * Exit codes: 0 when everything could be read and every removal worked or was
+ * left for later on purpose; 1 when the command could not start, a part could
+ * not be read or a removal failed (it is tried again by a later pass).
  *
- * Invariants: it changes nothing; the report goes to standard output and
- * structured log lines to standard error.
+ * Invariants: safe to run late, twice or at the same time on several hosts;
+ * the report goes to standard output and structured log lines to standard error.
  */
 export const gcCommand: Command = {
   path: ["gc"],
-  summary: "Show what cleaning up would remove, and why (with --dry-run; removing is not built)",
+  summary: "Clean up what ended jobs left on this host and in the database (one pass)",
   positionals: [],
   flags: [
-    { name: "dry-run", kind: "boolean", help: "Change nothing, only report. Required" },
+    { name: "dry-run", kind: "boolean", help: "Change nothing, only report what would go and why" },
     {
       name: "config",
       kind: "value",
@@ -34,10 +35,6 @@ export const gcCommand: Command = {
     },
   ],
   run: async (context, args) => {
-    if (args.flags["dry-run"] !== true) {
-      context.stderr("hail: gc needs --dry-run; this build reports and does not remove\n");
-      return EXIT_FAILURE;
-    }
     const configPath = args.flags["config"];
     const schema = args.flags["schema"];
     try {
@@ -49,10 +46,13 @@ export const gcCommand: Command = {
       const logLine = (line: string): void => {
         context.stderr(`${line}\n`);
       };
-      const report = await previewCleanup(
+      const report = await runCleanup(
         config,
         { ...runtimeOf(context), logLine },
-        typeof schema === "string" ? { schema } : {},
+        {
+          dryRun: args.flags["dry-run"] === true,
+          ...(typeof schema === "string" ? { schema } : {}),
+        },
       );
       context.stdout(formatCleanup(report));
       return isComplete(report) ? EXIT_OK : EXIT_FAILURE;

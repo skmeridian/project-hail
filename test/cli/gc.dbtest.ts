@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import path from "node:path";
@@ -9,11 +11,13 @@ import { connectDb } from "../../src/core/db.js";
 import { readInstallationId } from "../../src/core/installation.js";
 import { ensureManagedRoot } from "../../src/core/janitorScan.js";
 import { readMigrations } from "../../src/core/migrate.js";
+import { createProcessControl } from "../../src/runners/process/processControl.js";
+import { createTreeKiller } from "../../src/runners/process/tree.js";
 import { FakeClock } from "../fakes/clock.js";
 import { FakeConfigFiles } from "../fakes/configFiles.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
-import { age, linkDir, useTempRoot, writeFile } from "../util/fsRemove.support.js";
+import { age, exists, linkDir, useTempRoot, writeFile } from "../util/fsRemove.support.js";
 import { testContext } from "./support.js";
 
 const MINIMAL = readFileSync(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
@@ -25,7 +29,7 @@ async function tree(directory: string): Promise<string[]> {
   return (await fs.readdir(directory, { recursive: true })).sort();
 }
 
-describe("hail gc --dry-run against Postgres and real directories", () => {
+describe("hail gc against Postgres and real directories", () => {
   const temp = useTempRoot("gc-cli");
   let scratch: TestDb;
   let base: string;
@@ -39,7 +43,7 @@ describe("hail gc --dry-run against Postgres and real directories", () => {
     await scratch.close();
   });
   beforeEach(async () => {
-    await scratch.db.query("TRUNCATE job, delivery, resource, resource_host CASCADE");
+    await scratch.db.query("TRUNCATE job, agent_run, delivery, resource, resource_host CASCADE");
   });
 
   /** Two fresh, separate roots, removed after `fn`. */
@@ -71,7 +75,11 @@ describe("hail gc --dry-run against Postgres and real directories", () => {
     const args = ["gc", "--config", "hail.yaml", "--schema", scratch.schema, ...argv];
     return { code: await runCli(args, context), out: out(), err: err() };
   };
-  const roots = () => ({ root: work, host_root: host });
+  /** Free space is not what these tests are about, so the machine's own must not matter. */
+  const roots = (over: object = {}) => ({
+    ...{ root: work, host_root: host, min_free_disk: "1B" },
+    ...over,
+  });
 
   /** A checkout of a job, registered by `onHost` and present on this disk. */
   const checkout = async (name: string, jobState: string, onHost = HOST): Promise<string> => {
@@ -167,17 +175,123 @@ describe("hail gc --dry-run against Postgres and real directories", () => {
     assert.doesNotMatch(out, /FAILED|skipped/u);
   });
 
-  it("refuses a missing root, and a run without --dry-run", async () => {
+  it("refuses a missing root before it connects", async () => {
     await withRoots(async () => {
-      const missing = await gc({ root: work, host_root: path.join(base, "missing") });
+      const missing = await gc({ root: work, host_root: path.join(base, "missing") }, []);
       assert.equal(missing.code, EXIT_FAILURE);
       assert.match(missing.err, /gc cannot start: workspace\.root and workspace\.host_root must/u);
+    });
+  });
 
+  it("removes what the dry run named and nothing else, and a second pass finds nothing", async () => {
+    await withRoots(async () => {
       const ended = await checkout("ended", "done");
-      const real = await gc(roots(), []);
-      assert.equal(real.code, EXIT_FAILURE);
-      assert.match(real.err, /gc needs --dry-run/u);
-      assert.equal((await fs.lstat(ended)).isDirectory(), true);
+      const running = await checkout("running", "claimed");
+      const shared = await checkout("other-host", "claimed", "host-b");
+      const endedElsewhere = await checkout("other-host-ended", "done", "host-b");
+      const precious = path.join(base, "elsewhere", "precious");
+      await writeFile(precious);
+      await linkDir(path.dirname(precious), path.join(ended, "repo", "link"));
+      await scratch.db.query(
+        `INSERT INTO delivery (delivery_guid, event, received_at)
+         VALUES ('d-old', 'push', now() - interval '60 days'), ('d-new', 'push', now())`,
+      );
+
+      const { code, out } = await gc(roots(), []);
+
+      assert.equal(code, EXIT_OK, out);
+      assert.match(out, /^hail gc on host-a\n/u);
+      assert.ok(out.includes(`  removed: workspace ${ended} (owner-gone, 2.0 KiB)\n`), out);
+      assert.ok(out.includes("  database: deleted 1 rows from delivery\n"), out);
+      assert.equal(await exists(ended), false);
+      for (const kept of [running, shared, endedElsewhere, precious]) {
+        assert.equal(await exists(kept), true, kept);
+      }
+      const left = await scratch.db.query("SELECT delivery_guid FROM delivery");
+      assert.deepEqual(left.rows, [{ delivery_guid: "d-new" }]);
+      const seen = await scratch.db.query("SELECT host FROM resource_host");
+      assert.deepEqual(seen.rows, [{ host: HOST }]);
+
+      const again = await gc(roots(), []);
+      assert.equal(again.code, EXIT_OK);
+      assert.match(again.out, /\n {2}nothing to remove\n/u);
+    });
+  });
+
+  it("two passes at once remove each thing once", async () => {
+    await withRoots(async () => {
+      for (let n = 0; n < 6; n += 1) await checkout(`ended-${String(n)}`, "done");
+      const passes = await Promise.all([gc(roots(), []), gc(roots(), [])]);
+      assert.deepEqual(
+        passes.map((pass) => pass.code),
+        [EXIT_OK, EXIT_OK],
+        passes.map((pass) => pass.out).join("\n"),
+      );
+      const removed = passes.flatMap((pass) => pass.out.match(/ removed: workspace/gu) ?? []);
+      assert.equal(removed.length, 6);
+      assert.deepEqual(await fs.readdir(path.join(work, "jobs")), []);
+    });
+  });
+
+  it("stops the process of a run whose host died before it deletes the checkout", async () => {
+    await withRoots(async () => {
+      const ended = await checkout("crashed", "done");
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        ...{ cwd: ended, detached: true, stdio: "ignore" },
+      });
+      try {
+        const pid = child.pid ?? assert.fail("the child did not start");
+        const live = await createProcessControl({ killer: createTreeKiller() }).inspect(pid);
+        await scratch.db.query(
+          `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state,
+                                  started_at, heartbeat_at)
+           SELECT gen_random_uuid()::text, id::text, thread_key, true, 'review', 'helper', $1, 'running',
+                  now() - interval '1 day', now() FROM job`,
+          [HOST],
+        );
+        await scratch.db.query(
+          `INSERT INTO resource (kind, locator, generation, host, owner_kind, owner_id,
+                                 created_at, expires_at, last_used_at, updated_at)
+           SELECT 'process', $1, $2, $3, 'run', id::text, now(), now() + interval '1 day', now(), now()
+             FROM agent_run`,
+          [String(pid), live?.generation ?? "", HOST],
+        );
+
+        const alive = await gc(roots(), []);
+        assert.match(alive.out, /nothing to remove/u, "the run has a heartbeat: hands off");
+        assert.equal(child.exitCode ?? child.signalCode, null);
+
+        const exited = once(child, "exit");
+        await scratch.db.query("UPDATE agent_run SET heartbeat_at = now() - interval '1 day'");
+        const { code, out } = await gc(roots(), []);
+        assert.equal(code, EXIT_OK, out);
+        await exited;
+        assert.ok(out.indexOf("removed: process") < out.indexOf("removed: workspace"), out);
+        assert.equal(await exists(ended), false);
+      } finally {
+        child.kill("SIGKILL");
+      }
+    });
+  });
+
+  it("over the disk budget it removes idle kept checkouts, and records that agent jobs must wait", async () => {
+    await withRoots(async () => {
+      const kept = await checkout("kept", "done");
+      await scratch.db.query(
+        "UPDATE resource SET owner_kind = 'thread', owner_id = 'octo-org/widgets#7'",
+      );
+      const busy = await checkout("busy", "claimed");
+      await writeFile(path.join(busy, "big"), 9000);
+
+      const { code, out } = await gc(roots({ max_disk: "8KB" }), []);
+
+      assert.equal(code, EXIT_OK, out);
+      assert.match(out, /removed: workspace \S*kept \(disk-pressure/u);
+      assert.match(out, /warning \(over-budget\)/u);
+      assert.match(out, /disk after: REFUSING agent jobs \(max-disk\)/u);
+      assert.deepEqual([await exists(kept), await exists(busy)], [false, true]);
+      const verdict = await scratch.db.query("SELECT disk_blocked FROM resource_host");
+      assert.deepEqual(verdict.rows, [{ disk_blocked: "max-disk" }]);
     });
   });
 });

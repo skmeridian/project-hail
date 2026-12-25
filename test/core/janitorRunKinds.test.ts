@@ -252,6 +252,38 @@ describe("runJanitor: pruning, stores and the disk budget", () => {
     await world.destroy();
   });
 
+  it("removes a shared store only under its lock, and keeps one that is in use", async () => {
+    const world = await makeWorld(temp);
+    const locator = path.join(world.cache, "m-widgets.git");
+    const row = await world.store.register({
+      kind: "cache",
+      locator,
+      host: HOST,
+      owner: { kind: "host", id: HOST },
+      expiresAt: new Date(Date.now() + MINUTE),
+    });
+    await writeFile(path.join(locator, "pack"), 100);
+    world.advance(HOUR);
+
+    const busy = await runJanitor(world.deps({ lockStore: () => Promise.resolve(null) }));
+    assert.deepEqual(outcome(busy), ["skipped expired m-widgets.git"]);
+    assert.equal(busy.items[0]?.detail, "in use");
+    assert.equal((await world.store.get(row.id))?.state, "active");
+
+    const order: string[] = [];
+    const lockStore = async (target: string) => {
+      order.push(`lock ${path.basename(target)} ${String(await exists(target))}`);
+      return async () => {
+        order.push(`unlock ${String(await exists(target))}`);
+      };
+    };
+    assert.deepEqual(outcome(await runJanitor(world.deps({ lockStore }))), [
+      "done expired m-widgets.git",
+    ]);
+    assert.deepEqual(order, ["lock m-widgets.git true", "unlock false"]);
+    await world.destroy();
+  });
+
   it("evicts idle kept workspaces under disk pressure and reports the verdict once", async () => {
     const world = await makeWorld(temp);
     const idle = await world.workspace("ws-idle", THREAD, 3 * MB);

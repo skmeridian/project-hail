@@ -27,7 +27,7 @@ before(async () => {
     CREATE TABLE delivery (
       delivery_guid text PRIMARY KEY, received_at timestamptz NOT NULL);
     CREATE TABLE agent_run (
-      id bigserial PRIMARY KEY, state text NOT NULL, finished_at timestamptz);
+      id bigserial PRIMARY KEY, job_id text, state text NOT NULL, finished_at timestamptz);
   `);
 });
 after(async () => {
@@ -172,7 +172,8 @@ describe("PgLeaseReader", () => {
          ('run.fixer', 'claimed', 2), ('run.fixer', 'queued', 1), ('run.fixer', 'done', 1)`,
     );
     await database.pool.query(
-      "INSERT INTO agent_run (state) VALUES ('running'), ('exited'), ('starting')",
+      `INSERT INTO agent_run (state, job_id)
+       VALUES ('running', '700'), ('exited', '3'), ('starting', '700')`,
     );
     const reader = new PgLeaseReader(database.pool);
     const live = await reader.liveOwners([
@@ -182,6 +183,7 @@ describe("PgLeaseReader", () => {
       { kind: "job", id: "2", lease: "1" },
       { kind: "job", id: "3" },
       { kind: "job", id: "404" },
+      { kind: "job", id: "700" },
       { kind: "job", id: "not-a-number" },
       { kind: "run", id: "1" },
       { kind: "run", id: "2" },
@@ -191,6 +193,7 @@ describe("PgLeaseReader", () => {
     assert.deepEqual(live, [
       { kind: "job", id: "1", lease: "2" },
       { kind: "job", id: "1" },
+      { kind: "job", id: "700" },
       { kind: "run", id: "1" },
       { kind: "run", id: "3" },
     ]);

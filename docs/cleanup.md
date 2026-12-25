@@ -2,7 +2,7 @@
 
 Project Hail creates things outside its database while it works: checkouts, temporary directories, transcripts, child processes, branches. A bot that forgets them fills the disk. Hail's rule is that nothing is created without a record, and that one component, the janitor, can always remove everything.
 
-**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. `hail gc --dry-run` runs them as a report. **Nothing removes anything yet:** `hail gc` without `--dry-run`, the `hail tick` task and the cleaning at worker start are not in the tree.
+**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. `hail gc` runs them, once per call. **Nothing runs it for you yet:** the `hail tick` task and the cleaning by a worker are not in the tree, so start it from a timer on every host that takes agent jobs. Shared stores (the git object cache) are kept, and reported as `in use`, until the lock that workers use for them is connected.
 
 ## The three rules
 
@@ -46,7 +46,7 @@ By default a checkout lives for one job. Keeping one per pull request is an expl
 
 ## What the janitor removes
 
-An agent run whose host has gone still looks unfinished. So the janitor first ends, as `lost`, every run whose own heartbeat and whose job claim have both been silent for the job lease (`jobs.lease`). While either is alive the run is left alone: a quiet agent sends no heartbeat, and its worker's claim keeps the run. What an ended run owned is then removed by the `owner-gone` rule below, and retention applies to its row. If this step fails, nothing is condemned and the next run tries again.
+An agent run whose host has gone still looks unfinished. So a real pass first ends, as `lost`, every run whose own heartbeat and whose job claim have both been silent for the job lease (`jobs.lease`). While either is alive the run is left alone: a quiet agent sends no heartbeat, and its worker's claim keeps the run. What an ended run owned is then removed by the `owner-gone` rule below, and retention applies to its row. If this step fails, nothing is condemned and the next run tries again.
 
 The decision is one pure function, `planJanitor` in `src/core/janitor.ts`. Given the ledger rows, the live leases, a listing of the managed directories, free disk space and the policy, it returns a list of actions. The executor, `runJanitor`, gathers those facts and carries the actions out.
 
@@ -65,7 +65,7 @@ Processes and containers are always stopped before any file is removed, whatever
 
 ## What the janitor never does
 
-- **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. If leases cannot be read, every leased owner counts as alive.
+- **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. A job also counts as alive while an agent run it started has not ended: the checkout belongs to the job, and the process that writes in it to the run. If leases cannot be read, every leased owner counts as alive.
 - **It never deletes outside a managed directory.** Removal is confined to the configured roots; a ledger row that points elsewhere is refused and reported, not followed.
 - **It never mistakes a reused path or process id for its own.** A directory is removed only if its `.hail-resource` file still holds the registered generation, a file only if it is the same file, a process only if its start time matches. A process id with nothing to verify it by is never killed. When the check fails the thing is left alone and the row is closed with a note.
 - **It never follows a link.** A symbolic link or junction is unlinked and its destination is left alone, so a link from a checkout into a shared store cannot wipe the store. A path that reaches outside a root through a link is refused.
@@ -93,7 +93,7 @@ Deleting old deliveries also forgets their ids. Keep the delivery limit at least
 
 The janitor is idempotent and safe to run late, twice, or on several machines at once. It is meant to run when a worker starts, periodically, and on demand.
 
-`hail gc --dry-run` is what exists today. It performs every read, changes nothing (not even a heartbeat) and prints each planned removal with its reason and byte count:
+`hail gc` does one pass over this host's directories and the database, and prints each removal with its reason and byte count. `hail gc --dry-run` performs every read, changes nothing (not even a heartbeat) and prints what would go:
 
 ```text
 hail gc (dry run: nothing was changed) on worker-a
@@ -107,12 +107,13 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 - **Where it looks.** Only in the directories Hail makes itself: `jobs`, `threads` and `deps` in `workspace.root`, and `jobs`, `threads`, `runs` and `cache` in `workspace.host_root`. Anything else you keep directly in a root is never listed. Run it on the host whose disk it is about, with that host's name and configuration. On a host where neither root is configured it looks only at the database.
 - **What it needs.** `HAIL_DATABASE_URL` and the configuration file. It calls no code host and reads none of its credentials.
 - **Output.** The report goes to standard output, structured log lines to standard error.
-- **Exit code.** 0 when everything could be read, whatever was found. 1 when it could not start, or when a table, the leases or a directory could not be read; the report then says which (`FAILED`, `owners-unreadable`, `root-unreadable`, `root-foreign`). 2 for a wrong option.
-- **What it leaves out.** Only a real pass may end the run of a host that has gone, so what such a run owns is not in the report yet.
+- **Exit code.** 0 when everything could be read and every removal worked, or was left for later on purpose (`skipped`). Being over the disk budget with nothing left that is safe to remove is a warning (`over-budget`), not a failure. 1 when it could not start, when a removal failed (it stays in the ledger and a later pass tries again), or when a table, the leases or a directory could not be read; the report then says which (`FAILED`, `owners-unreadable`, `root-unreadable`, `root-foreign`). 2 for a wrong option.
+- **What a dry run leaves out.** Only a real pass may end the run of a host that has gone, so what such a run and its job own is not in a dry run's report.
+- **Stopping it.** An interrupt or a terminate signal ends the pass between two removals. The next pass goes on.
 
 ## Log events
 
-`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.done`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
+`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.done`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
 
 ## Adding a new kind of resource
 

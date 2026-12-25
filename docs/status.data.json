@@ -32,7 +32,7 @@
     "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review, run the fixer, ask for an external review, evaluate the merge gate and carry out the merge is a placeholder that ends a job as unhandled, and the worker composes no loop governor, without which no review or fix may start, so no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
-    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once`, `hail gc --dry-run` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). `hail gc` only reports. There is no `serve`, `tick`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
+    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once`, `hail gc` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
     "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
     "**macOS is not covered by CI at all.**"
@@ -812,14 +812,15 @@
         {
           "item": "Janitor (reaping, orphan sweep, disk budget) and data retention",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/core/retention.dbtest.ts",
             "test/core/janitorRun.test.ts",
-            "test/core/janitor.test.ts"
+            "test/core/janitor.test.ts",
+            "test/cli/gc.dbtest.ts"
           ],
-          "limits": "Retention SQL runs on a real Postgres; the janitor's planning and run are tested with fakes and a temporary directory. Only `hail gc --dry-run` runs them, so nothing is removed in operation yet."
+          "limits": "Retention SQL runs on a real Postgres; the janitor's planning and run are tested with fakes and a temporary directory. `hail gc` runs them, once per call; no worker starts it. Shared stores are kept."
         },
         {
           "item": "Repository ownership lease",
@@ -1519,12 +1520,12 @@
           "covers": ["planned-command:tick"]
         },
         {
-          "item": "`hail gc --dry-run`",
+          "item": "`hail gc`",
           "level": "integration",
           "wired": "yes",
           "date": "2026-12-25",
           "evidence": ["test/cli/gc.dbtest.ts", "test/core/janitorRun.test.ts"],
-          "limits": "Reports only: `hail gc` without `--dry-run` refuses, so nothing is removed. Tested on a real Postgres and temporary directories.",
+          "limits": "One pass per call; nothing starts it by itself. Shared stores (the git object cache) are kept until their lock is connected. Tested on Linux with a real Postgres, a real child process and temporary directories, never on a host in use.",
           "covers": ["command:gc"]
         },
         {

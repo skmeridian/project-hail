@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import type { HailConfig } from "../../config/types.js";
+import { PgAgentRunStore } from "../../core/agentRunsPg.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import { readInstallationId } from "../../core/installation.js";
 import { formatJanitorReport, reportTitle, retentionLines } from "../../core/janitorReport.js";
@@ -9,11 +10,15 @@ import type { JanitorReport } from "../../core/janitorRun.js";
 import { RootConfigError, ensureManagedRoot, rootState } from "../../core/janitorScan.js";
 import type { ManagedRoot, RootState } from "../../core/janitorScan.js";
 import { PgLeaseReader } from "../../core/leasesPg.js";
+import { ownershipWriteFence } from "../../core/ownershipFence.js";
+import { processRemover } from "../../core/processRemover.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { retentionRules, runRetention } from "../../core/retention.js";
 import type { RetentionResult } from "../../core/retention.js";
-import type { Logger } from "../../core/types.js";
+import type { Clock, Logger } from "../../core/types.js";
+import { createProcessControl } from "../../runners/process/processControl.js";
+import { createTreeKiller } from "../../runners/process/tree.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { WorkRootLayout } from "../../workspace/paths.js";
 import { composeStore } from "./base.js";
@@ -41,6 +46,7 @@ export function cleanupRoots(layout: WorkRootLayout): ManagedRoot[] {
 /** What one cleaning pass found. */
 export interface CleanupReport {
   readonly host: string;
+  readonly dryRun: boolean;
   /** Null when this host has no workspace roots: then only the database was looked at. */
   readonly janitor: JanitorReport | null;
   readonly retention: readonly RetentionResult[];
@@ -97,30 +103,47 @@ export async function claimRoots(config: HailConfig, db: Db, log: Logger): Promi
   }
 }
 
+/** How a cleaning pass is asked to run. */
+export interface CleanupOptions {
+  readonly schema?: string;
+  /** Report what would be removed; change nothing. */
+  readonly dryRun: boolean;
+}
+
+/** What {@link cleanUp} stands on. */
+interface CleanupInput {
+  readonly config: HailConfig;
+  readonly db: Db;
+  readonly log: Logger;
+  readonly clock: Clock;
+  readonly host: string;
+  readonly dryRun: boolean;
+  /** Aborting ends the pass between two removals; the next pass goes on. */
+  readonly signal: AbortSignal;
+}
+
 /**
- * `hail gc --dry-run`: what a cleaning pass on this host would remove, and why.
+ * One cleaning pass over this host's directories and the database.
  *
  * Invariants:
- * - It changes nothing: no file, no row, not even this host's heartbeat.
- * - It calls no code host and reads none of their credentials.
- * - A run whose host has gone still counts as alive, because only a real pass
- *   may end it; what that run owns is therefore not in the report.
+ * - It takes no ownership lease and decides nothing about a pull request.
+ *   Several may run at once, on one host or on many: each removal is taken by
+ *   compare-and-set, and each delete re-checks what it is about to delete.
+ * - A dry run changes nothing: no file, no row, not even this host's
+ *   heartbeat. A run whose host has gone still counts as alive in it, because
+ *   only a real pass may end one; what that run and its job own is therefore
+ *   not in a dry run's report.
  *
- * @throws {ComposeError} when the process cannot be composed or a root is unusable.
+ * @throws {ComposeError} when a root is unusable.
  */
-export async function previewCleanup(
-  config: HailConfig,
-  runtime: HostRuntime,
-  options: { readonly schema?: string } = {},
-): Promise<CleanupReport> {
-  const roots = await rootsOf(config);
-  const { db, log } = await composeStore(config, runtime, options);
-  const now = (): Date => runtime.clock.now();
-  const host = runtime.hostname;
+export async function cleanUp(input: CleanupInput): Promise<CleanupReport> {
+  const { config, db, log, clock, host, dryRun, signal } = input;
+  const now = (): Date => clock.now();
   // The stores only pass text, numbers, dates and null, which is what the driver accepts.
   const rows: Queryable = {
     query: (text, values = []) => db.query(text, values as readonly SqlParam[]),
   };
+  const roots = await rootsOf(config);
   try {
     const janitor =
       roots === null
@@ -130,20 +153,55 @@ export async function previewCleanup(
               ...{ host, roots, log, now, installation: await readInstallationId(db) },
               store: new PgResourceStore(rows, now),
               leases: new PgLeaseReader(rows),
-              runs: { markLost: () => Promise.reject(new Error("a dry run ends no agent run")) },
+              // Only `markLost` is used, which is not fenced; starting a run from here is refused.
+              runs: new PgAgentRunStore(db, {
+                fence: ownershipWriteFence(() => null),
+                isShadow: () => true,
+              }),
               policy: toJanitorPolicy(config),
+              removers: {
+                process: processRemover(createProcessControl({ killer: createTreeKiller() })),
+              },
+              // No worker of this build shares a store yet. Until the lock they will use is
+              // connected, a store counts as in use.
+              lockStore: () => Promise.resolve(null),
             },
-            { dryRun: true },
+            { dryRun, signal },
           );
     const retention = await runRetention(rows, retentionRules(toRetentionDays(config)), {
-      ...{ now, log },
-      dryRun: true,
+      ...{ now, log, dryRun, signal },
+      batchSize: config.cleanup.batch_size,
     });
-    return { host, janitor, retention };
+    return { host, dryRun, janitor, retention };
   } catch (error) {
     if (error instanceof RootConfigError) throw new ComposeError(error.message);
     throw error;
+  }
+}
+
+/**
+ * `hail gc`: one cleaning pass, then everything is closed. A stop request
+ * ends it between two removals. It calls no code host and reads none of
+ * their credentials.
+ *
+ * @throws {ComposeError} when the process cannot be composed or a root is unusable.
+ */
+export async function runCleanup(
+  config: HailConfig,
+  runtime: HostRuntime,
+  { dryRun, ...options }: CleanupOptions,
+): Promise<CleanupReport> {
+  await rootsOf(config); // refuse before anything is connected
+  const { db, log } = await composeStore(config, runtime, options);
+  const stop = new AbortController();
+  const removeStop = runtime.onStop(() => {
+    stop.abort();
+  });
+  try {
+    const { clock, hostname: host } = runtime;
+    return await cleanUp({ config, db, log, clock, host, dryRun, signal: stop.signal });
   } finally {
+    removeStop();
     await db.close().catch(() => undefined);
   }
 }
@@ -165,12 +223,12 @@ export function isComplete({ janitor, retention }: CleanupReport): boolean {
 }
 
 /** The report as text, ending in a line break. */
-export function formatCleanup({ host, janitor, retention }: CleanupReport): string {
+export function formatCleanup({ host, dryRun, janitor, retention }: CleanupReport): string {
   if (janitor !== null) return `${formatJanitorReport(janitor, retention)}\n`;
   const lines = [
-    reportTitle(host, true),
+    reportTitle(host, dryRun),
     "  no directory was looked at: workspace.root and workspace.host_root are not set",
-    ...retentionLines(retention, true),
+    ...retentionLines(retention, dryRun),
   ];
   return `${lines.join("\n")}\n`;
 }

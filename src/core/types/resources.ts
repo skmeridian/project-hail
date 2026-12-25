@@ -102,6 +102,6 @@ export interface ResourceTracker {
   register(resource: NewResource): Promise<ResourceRecord>;
   /** Marks a resource as released after it was removed. Idempotent. */
   release(resourceId: string): Promise<void>;
-  /** Extends a time-to-live, for a resource reused on purpose. */
+  /** Extends a time-to-live, for a resource reused on purpose. This counts as a use. */
   extend(resourceId: string, expiresAt: Date): Promise<void>;
 }

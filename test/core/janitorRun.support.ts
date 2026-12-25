@@ -108,6 +108,7 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
       runs,
       host: HOST,
       installation: INSTALLATION,
+      lockStore: () => Promise.resolve(() => Promise.resolve()),
       roots: [
         { role: "work", path: work },
         { role: "cache", path: cache },
