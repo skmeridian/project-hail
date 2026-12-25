@@ -65,7 +65,7 @@ function helperText(
   const file = shownPath(first.path);
   const by = shownPath(first.importedBy ?? "");
   const why = {
-    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    "only-tests": `${by} imports ${file} and no product code uses it, so it looks like a helper of the tests.`,
     unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
     limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
   }[first.basis];

@@ -223,6 +223,59 @@ describe("findTestHelpers", () => {
     assert.deepEqual(open(await findTestHelpers(root.git, at, sha, changed, isTest, none)), []);
   });
 
+  it("is not misled by an index file that only tests import", async () => {
+    const helper = "src/testing/clock.ts";
+    const index = "src/testing/index.ts";
+    const files: Record<string, string> = {
+      [helper]: "export const start = (x) => work(x);\n",
+      "src/testing/all.ts": 'export * from "./clock.js";\n',
+      [index]: 'export * from "./all.js";\n',
+      "test/a.test.ts": 'import { start } from "../src/testing";\n',
+    };
+    const held = [`only-tests ${helper} < src/testing/all.ts`];
+    assert.deepEqual(await find(files, [helper]), held);
+    assert.deepEqual(await find(files, [index]), [`only-tests ${index} < test/a.test.ts`]);
+    // Through an alias that does not name the folder.
+    const alias = '{ "compilerOptions": { "paths": { "@kit": ["./src/testing/index.ts"] } } }';
+    const aliased = { "tsconfig.json": alias, "test/a.test.ts": 'import "@kit";\n' };
+    assert.deepEqual(await find({ ...files, ...aliased }, [helper]), held);
+    // A test of its own does not help, product code further up does.
+    const own = { "src/testing/clock.test.ts": 'import "./clock.js";\n' };
+    assert.deepEqual(await find({ ...files, ...own }, [helper]), held);
+    const used = {
+      "src/app.ts": 'import "./testing/index.js";\n',
+      "src/main.ts": 'import "./app.js";\n',
+    };
+    assert.deepEqual(await find({ ...files, ...used }, [helper]), []);
+    // Files that import each other and nothing else are no product code.
+    const loop = { [helper]: 'export * from "./index.js";\n' };
+    assert.deepEqual(await find({ ...files, ...loop }, [helper]), held);
+  });
+
+  it("knows a private package that is a kit for tests from one that code uses", async () => {
+    const entry = "packages/kit/src/index.ts";
+    const files = {
+      [entry]: "export const start = (x) => work(x);\n",
+      "packages/kit/package.json":
+        '{ "name": "@octo-org/kit", "private": true, "main": "dist/index.js" }',
+      "packages/app/test/a.test.ts": 'import "@octo-org/kit";\n',
+    };
+    assert.deepEqual(await find(files, [entry]), [
+      `only-tests ${entry} < packages/app/test/a.test.ts`,
+    ]);
+    const used = { "packages/app/src/main.ts": 'import "@octo-org/kit";\n' };
+    assert.deepEqual(await find({ ...files, ...used }, [entry]), []);
+  });
+
+  it("follows a long chain up to the entry", async () => {
+    const files: Record<string, string> = { "test/a.test.ts": 'import "../src/s0.js";\n' };
+    for (let i = 0; i < 30; i += 1) files[`src/s${String(i)}.ts`] = "export {};\n";
+    for (let i = 0; i < 29; i += 1) {
+      files[`src/s${String(i + 1)}.ts`] = `import "./s${String(i)}.js";\n`;
+    }
+    assert.deepEqual(await find(files, ["src/s0.ts"]), []);
+  });
+
   it("asks about an import it cannot resolve only when a changed file may be its target", async () => {
     const unclear = [`unclear ${STUB} < test/a.test.ts`];
     const manifest = { "package.json": '{ "devDependencies": { "stub-kit": "1.0.0" } }' };
