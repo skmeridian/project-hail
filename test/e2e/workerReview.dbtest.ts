@@ -39,6 +39,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   /** Comments on the pull request, as GraphQL nodes. A test adds one to play the reviewer. */
   const comments: { databaseId: number; body: string; createdAt: string }[] = [];
   let pull: Record<string, unknown>;
+  /** The required check at the head. A test changes it to play the CI system. */
+  let build: Record<string, unknown>;
 
   before(async () => {
     root = await makeTempRoot();
@@ -60,7 +62,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       additions: 2,
       deletions: 0,
     });
-    const build = {
+    build = {
       id: 1,
       name: "build",
       head_sha: head,
@@ -475,6 +477,45 @@ describe("hail worker with an agent, in shadow mode", () => {
         (await jobs()).filter((job) => JSON.stringify(job).includes("run.scan")).length,
         0,
       );
+    });
+  });
+
+  it("a gate parked at a check goes on at its hourly look, although no event about the check arrives", async () => {
+    await withPassingReview(async () => {
+      const green = { status: build["status"], conclusion: build["conclusion"] };
+      const good = await readFile(configFile, "utf8");
+      try {
+        // Longer than the hour of the look, so that it is the look and not the limit that wakes the gate.
+        const patient = good.replace('"required":[', '"wait_timeout":"6h","required":[');
+        assert.notEqual(patient, good);
+        await writeFile(configFile, patient);
+        Object.assign(build, { status: "in_progress", conclusion: null });
+        const first = await drainAgent();
+        const waits = async () =>
+          (
+            await scratch.db.query(
+              `SELECT reason, round(extract(epoch FROM expires_at - now()) / 60)::int AS minutes
+               FROM thread_wait WHERE reason LIKE 'checks-%'`,
+            )
+          ).rows;
+        assert.deepEqual(await waits(), [{ reason: "checks-pending", minutes: 60 }], first);
+        const parked = await jobs();
+        assert.ok(!JSON.stringify(parked).includes("gate-pass"));
+
+        // The check passes, and nobody tells Hail.
+        Object.assign(build, green);
+        const early = await hail("worker", "--mode", "drain");
+        assert.deepEqual(await jobs(), parked, "the look is not due yet");
+        await scratch.db.query("UPDATE thread_wait SET expires_at = now() - interval '1 second'");
+        const { text } = await hail("worker", "--mode", "drain");
+        const passed = { kind: "run.merge", state: "done", attempts: 1, reason: "gate-pass" };
+        assert.deepEqual(await jobs(), [...parked, passed, merged], text);
+        assert.deepEqual(await waits(), []);
+        assertNothingWritten(first + early.text + text);
+      } finally {
+        Object.assign(build, green);
+        await writeFile(configFile, good);
+      }
     });
   });
 
