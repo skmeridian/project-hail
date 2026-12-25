@@ -32,7 +32,7 @@
     "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review and run the fixer is a placeholder that ends a job as unhandled, and the worker composes no agent to run a review with, so no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
-    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
+    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail poll --once` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
     "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
     "**macOS is not covered by CI at all.**"
@@ -343,15 +343,17 @@
         },
         {
           "item": "Polling ingest (every forge)",
-          "level": "unit",
-          "wired": "no",
+          "level": "integration",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "src/pipeline/poll/README.md",
             "test/pipeline/poll/task.test.ts",
-            "test/pipeline/poll/diff.test.ts"
+            "test/pipeline/poll/diff.test.ts",
+            "test/pipeline/poll/pgCursorStore.dbtest.ts",
+            "test/e2e/pollOnce.dbtest.ts"
           ],
-          "limits": "Tested against the in-memory fake code host only, never against an adapter. There is no Postgres store for the poll cursor and no `hail tick` command to run it. Push and check events are not synthesised. A comment that does not move the pull request's update time is found by an hourly re-read."
+          "limits": "`hail poll --once` runs it through the GitHub adapter over an in-memory network, with the cursor and the queue in Postgres. No other adapter was run under it, and it was never run against a real code host. Push and check events are not synthesised."
         },
         {
           "item": "Shared HTTP layer (transport, pagination, rate budget, conditional requests, write throttle)",
@@ -1453,6 +1455,15 @@
           "evidence": ["src/cli/README.md"],
           "limits": "Would start webhook ingest. The ingest function and server exist as libraries.",
           "covers": ["planned-command:serve"]
+        },
+        {
+          "item": "`hail poll --once`",
+          "level": "integration",
+          "wired": "yes",
+          "date": "2026-12-24",
+          "evidence": ["test/e2e/pollOnce.dbtest.ts", "test/cli/poll.test.ts"],
+          "limits": "One polling pass over served GitHub repositories, for an external timer; there is no loop. Tested against Postgres 17 with an in-memory network; never run against github.com.",
+          "covers": ["command:poll"]
         },
         {
           "item": "`hail worker`",
