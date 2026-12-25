@@ -105,7 +105,7 @@ Preventing that is a core requirement, because the earlier system did. Everythin
 
 ### What if my code host cannot reach my network with webhooks?
 
-A polling mode is planned: a scheduled `hail tick` lists recently updated pull requests and produces the same events a webhook would.
+Set `forges.<id>.polling.enabled`. A scheduled `hail tick` (or `hail poll --once`) then lists recently updated pull requests and queues the same jobs a webhook would. It has not been run against a real code host yet.
 
 ## Safety
 
