@@ -91,8 +91,8 @@ const LASTING: Readonly<Record<string, string>> = {
   limit_grant: `INSERT INTO limit_grant (thread_key, shadow, comment_id, head, granted_by_id, granted_by_login,
                                          write_id, used_limit, used_amount, used_history, used_at, use_write_id)
                 VALUES ($1, false, 'spent', 'h', 'u-1', 'octo-maintainer', 'w', 'fix.max_rounds_per_pr', 1, 3, now(), 'u')`,
-  effect: `INSERT INTO effect (thread_key, kind, key, head, state, detail)
-           VALUES ($1, 'fix-push', 'h2', 'h2', 'confirmed', '{"startHead": "h"}')`,
+  effect: `INSERT INTO effect (thread_key, kind, key, head, state, detail, created_at)
+           VALUES ($1, 'fix-push', 'h2', 'h2', 'confirmed', '{"startHead": "h"}', now() - interval '1 year')`,
   work_log: `INSERT INTO work_log (thread_key, kind, started_at, ended_at)
              VALUES ($1, 'sum', now() - interval '300 days', now() - interval '299 days')`,
   conflict_try: `INSERT INTO conflict_try (thread_key, shadow, head, base, files)
