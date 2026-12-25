@@ -35,6 +35,15 @@ const KIND = "run.internal-review";
 const PLANTED = "planted-value-nobody-may-see";
 const TABLES = "agent_run, breaker, resource, step_budget, usage_ledger, verdict";
 
+/** Runs one named test with Node's own runner. */
+const CLAIM_TEST = {
+  ...{ files: ["**/*.test.mjs"], report: "junit" },
+  run: [
+    ...[process.execPath, "--test", "--test-reporter=junit"],
+    ...["--test-reporter-destination={report}", "--test-name-pattern={name_pattern}", "{file}"],
+  ],
+};
+
 /** What the fake agent saw, one entry per process. */
 interface Seen {
   readonly mode: string;
@@ -89,6 +98,8 @@ describe("composeAgentStep", () => {
       readonly timeout?: string;
       readonly fix?: boolean;
       readonly mode?: "live" | "shadow";
+      /** Configures how a claimed test is run. */
+      readonly claimTests?: boolean;
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -128,6 +139,7 @@ describe("composeAgentStep", () => {
           ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
         },
         fix: { enabled: options.fix === true },
+        ...(options.claimTests === true ? { checks: { claim_tests: [CLAIM_TEST] } } : {}),
       },
       budgets: {
         limits:
@@ -150,6 +162,7 @@ describe("composeAgentStep", () => {
       clock: systemClock,
       log: new MemoryLogger(),
       hostname: "host-a",
+      platform: process.platform,
       env: {
         ...process.env,
         EXAMPLE_AGENT_KEY: "the-agents-own-key",
@@ -268,9 +281,9 @@ describe("composeAgentStep", () => {
   });
 
   /** Runs the fixer on a head with one finding against it, in shadow mode. */
-  const fix = async (w: World, mode: string) => {
+  const fix = async (w: World, mode: string, claimTests = false) => {
     w.harness.mode = "shadow";
-    const ports = await compose(w, [mode], { fix: true, mode: "shadow" });
+    const ports = await compose(w, [mode], { fix: true, mode: "shadow", claimTests });
     const finding: Finding = {
       ...{ id: "F1", severity: "MAJOR" as const, title: "The widget is not closed" },
       ...{ body: "Close it.", file: "src/widget.ts", line: 1 },
@@ -294,6 +307,21 @@ describe("composeAgentStep", () => {
     assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
     assert.deepEqual(w.posted(), []);
     await assertNothingLeft();
+  });
+
+  it("verifies a claim by running its test when `checks.claim_tests` is set, and only then", async () => {
+    for (const [configured, verified] of [
+      [true, 1],
+      [false, 0],
+    ] as const) {
+      const w = await realWorld();
+      const outcome = await fix(w, "fix-tested", configured);
+      assert.equal(outcome.reason, "fix-shadowed", JSON.stringify(outcome));
+      const claims = w.log.events.find((event) => event.name === "fix.claims");
+      assert.equal(claims?.fields["verified"], verified);
+      assert.equal(claims.fields["refuted"], 0);
+      await assertNothingLeft();
+    }
   });
 
   it("refuses a fix that edits what the test command runs", async () => {

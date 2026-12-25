@@ -38,6 +38,7 @@ import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
 import { toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
 import { composeCheckouts } from "./checkouts.js";
+import { claimSettingsFor } from "./claimTests.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toPushPolicy } from "./pushPolicy.js";
@@ -71,6 +72,8 @@ export interface AgentStepInput {
   readonly clock: Clock;
   readonly log: Logger;
   readonly hostname: string;
+  /** The platform the commands that check a fix claim run on. */
+  readonly platform: NodeJS.Platform;
   /** The host's environment. An agent sees only the names its own policy allows. */
   readonly env: ConfigEnv;
   /** Registers a credential for redaction; see `composeSecrets`. */
@@ -203,6 +206,8 @@ function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
  * - Every push goes through the repository's own push policy
  *   (`toPushPolicy`); a repository that is not configured has none and
  *   refuses.
+ * - A fix claim counts as verified only through the claim runner, with the
+ *   commands of `checks.claim_tests`. Without a matching one it is unproven.
  */
 export async function composeAgentStep(input: AgentStepInput): Promise<AgentStepPorts> {
   const { config, forges, db, clock, log, stores, tracker, hostname, env } = input;
@@ -308,6 +313,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       const found = repoOf(repo);
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
+    },
+    claimTests: {
+      ...{ processHost: host, tracker, platform: input.platform },
+      inspect: (pid) => createProcessControl({ killer }).inspect(pid),
+      settingsFor: (repo) => claimSettingsFor(config, repo),
     },
   });
   const fixCheckouts: FixCheckoutPort = {
