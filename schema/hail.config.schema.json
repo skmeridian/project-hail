@@ -577,7 +577,7 @@
           "additionalProperties": false
         }
       },
-      "required": ["kind", "auth"],
+      "required": ["kind", "auth", "bot_id"],
       "additionalProperties": false
     },
     "__schema9": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
