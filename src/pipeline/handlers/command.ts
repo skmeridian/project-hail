@@ -17,6 +17,7 @@ import type { HandlerContext, NewJob } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
+import { holdMarks } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
@@ -319,7 +320,13 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const comment = await host.comments.get(scope.repo, commentId, target);
   if (comment === null)
     return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
-  const named = COMMAND_ORDER.filter((name) => mentionsTag(comment.body, settings.tags[name]));
+  // People write the tag of the description in a comment too. Both hold, in every form.
+  const holdTags = [settings.tags.hold, settings.holdMarker];
+  const named = COMMAND_ORDER.filter(
+    (name) =>
+      mentionsTag(comment.body, settings.tags[name]) ||
+      (name === "hold" && holdTags.some((tag) => holdMarks(comment.body, tag).length > 0)),
+  );
   if (named.length === 0) {
     return ignore(ctx, "command.ignored", "not-a-command", "the comment carries no command");
   }
@@ -388,6 +395,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     let decision: Decision = authorizeCommand({
       action,
       tag: settings.tags[name],
+      holdTags,
       comment: {
         id: comment.id,
         author: actor,

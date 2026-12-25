@@ -8,20 +8,22 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { buildNotice, fixRejectedNotice } from "../notices.js";
+import { failureLogText } from "../checks/failureText.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import { parseResult } from "../protocol/parse.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
+import { LOG_NOT_AVAILABLE, readCheckLogs } from "./checkLogs.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
+import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
-import { renderFixPrompt } from "./fixPrompt.js";
 import type { FailedCheck, FixPromptInput } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
@@ -71,7 +73,8 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   head, from the internal review and the external reviewers
  *   (`readFixWork`). None, or only size findings: no model call. A size
  *   finding is never handed to the fixer.
- * - A failing required check is work too, when no review finding is open.
+ * - A failing required check is work too, when no review finding is open. Its
+ *   log is redacted and quoted as data; without a log the prompt says so.
  * - Without a fixer, open blocking findings end in one notice to a person;
  *   advisory ones move on.
  * - A gate that keeps sending a head the fixer finds nothing at is stopped
@@ -178,7 +181,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fixSeverities: settings.fixSeverities,
       answeredBefore: await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }),
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
-      failingChecks: () => fix?.failingChecks(pull) ?? Promise.resolve([]),
+      failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });
     const { findings } = work;
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
@@ -216,7 +219,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const newest = newestReviewAt(history, headSha, shadow);
     if (findings.length === 0) {
       const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
-      const reason = answered ? "already-answered" : "nothing-to-fix";
+      // Without a fixer the checks were not read, so this is not "nothing is open".
+      const reason = answered ? "already-answered" : fix === null ? "no-fixer" : "nothing-to-fix";
       skipped(reason);
       if (typeof job.payload["reason"] === "string") {
         // The gate sent this job. Once per head it may have changed its mind meanwhile; twice is a circle.
@@ -231,13 +235,18 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         }
         await markDone(kit, scope, sent);
       }
-      const nothing = `Nothing is open at commit ${short} that the fixer could work on.`;
+      const nothing =
+        fix === null
+          ? `This repository has no fixer, so nothing was run for commit ${short}. A person makes the change.`
+          : `Nothing is open at commit ${short} that the fixer could work on.`;
       return idle(nothing, {
         kind: "ignored",
         reason,
         summary: answered
           ? "every blocking finding of this head was declined on a trusted instruction"
-          : "no fixable finding is open at this head",
+          : fix === null
+            ? "this repository has no fixer, and no review finding is open"
+            : "no fixable finding is open at this head",
         // Only an open size finding ends the thread here: its reviewer already told a human.
         followUps: work.internalBlockingIds.length === 0 ? [onward] : [],
       });
@@ -306,7 +315,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       (thread) => thread.body === null || thread.withheldReplies > 0,
     ).length;
     if (withheld > 0) log.event("fix.text-withheld", { head: headSha, threads: withheld });
+    const { checkLog } = fix;
+    const checkOutput = await readCheckLogs({
+      ...{ host, repo: pr.repo, clock, log, checks: work.checks, settings: checkLog },
+      signal: ctx.signal,
+      maxBytes: Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars)),
+    });
     const promptInput: FixPromptInput = {
+      checkOutput,
       pull,
       headSha,
       files,
@@ -373,6 +389,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         onActivity: () => ctx.activity(),
       };
       const authors: string[] = [];
+      /** The check's output goes to a model: redacted and cut like the log of a code host's check. */
+      const shownCheck = ({ name, output }: FailedCheck): FailedCheck => {
+        const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars));
+        const text = failureLogText(output, {
+          ...{ check: name, maxBytes, locate: checkLog.locateSecrets },
+        });
+        return { name, output: text ?? LOG_NOT_AVAILABLE };
+      };
       /** One round: the agent's turn, a repair of an unreadable answer, and the host's half. */
       const round = async (
         turn: TurnInput,
@@ -381,7 +405,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> => {
         const prompt = renderFixPrompt({
           ...promptInput,
-          ...(failedCheck === undefined ? {} : { failedCheck }),
+          ...(failedCheck === undefined ? {} : { failedCheck: shownCheck(failedCheck) }),
         });
         const run = { ...base, prompt: prompt.text };
         const first = await runTurn(deps, turn, run, ticket);

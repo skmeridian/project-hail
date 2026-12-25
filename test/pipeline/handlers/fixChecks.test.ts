@@ -64,7 +64,7 @@ test("a failed check is not pushed; the fixer corrects it in the same checkout, 
   assert.equal(w.agents.calls.length, 2);
   const [first, second] = w.agents.calls.map((call) => call.request.prompt);
   assert.doesNotMatch(first ?? "", /unit-tests/u);
-  assert.match(second ?? "", /^#+ Failing check output/mu);
+  assert.match(second ?? "", /^#+ Failed check of your commits/mu);
   assert.match(second ?? "", /unit-tests[\s\S]*expected 2, got 3/u);
   assert.match(second ?? "", /Off by one/u, "it still has the findings to answer");
   assert.equal(w.budget.settled.length, 2);

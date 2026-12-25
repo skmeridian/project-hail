@@ -8,6 +8,7 @@ import type { ForgeRegistry } from "../../forge/types.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import type { AgentStepPorts } from "../../pipeline/handlers/ports.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity, composeAgentStep } from "./agentStep.js";
 import { composeLoopGovernor } from "./governor.js";
@@ -27,6 +28,7 @@ export interface StepsInput {
   readonly db: Db;
   readonly log: Logger;
   readonly protect: (value: string) => void;
+  readonly secrets: Pick<SecretValueRegistry, "spans">;
   readonly state: StateStores;
   /** The handlers' effect ledger. */
   readonly effects: EffectLedger;
@@ -84,6 +86,7 @@ export async function composeSteps(input: StepsInput): Promise<ComposedSteps> {
         ...{ config, db, stores: state, workRoot, hostRoot, tracker, shared, forges },
         ...{ configDir: input.configDir, files: runtime.files, fence: input.fence },
         ...{ log, protect: input.protect, clock, hostname, env },
+        registry: input.secrets,
         platform: runtime.platform,
       }),
       loopGovernor: await composeLoopGovernor({

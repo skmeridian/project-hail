@@ -47,6 +47,16 @@ export function fixChecksFor(config: HailConfig, repo: RepoRef): FixCheckSetting
   };
 }
 
+/**
+ * The last whole lines of `text` that fit. A line is never cut: half a
+ * credential would no longer be recognised by the redaction that follows.
+ */
+function lastLines(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const from = text.indexOf("\n", text.length - max - 1);
+  return from === -1 ? "" : text.slice(from + 1);
+}
+
 /** One commit to check. */
 export interface CheckRequest {
   readonly workspace: Workspace;
@@ -98,12 +108,12 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
             onActivity?.();
             output = `${output}${stripVTControlCharacters(line)}\n`;
             // Cut only now and then: a cut per line would copy the whole tail each time.
-            if (output.length > 2 * maxOutputChars) output = output.slice(-maxOutputChars);
+            if (output.length > 2 * maxOutputChars) output = lastLines(output, maxOutputChars);
           },
         });
         if (end === "passed") continue;
         if (end === "failed" && !isSetup) {
-          return { kind: "failed", name, output: output.slice(-maxOutputChars) };
+          return { kind: "failed", name, output: lastLines(output, maxOutputChars) };
         }
         const why = end === "failed" ? "setup-failed" : end;
         return { kind: "unknown", name, why };

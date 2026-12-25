@@ -123,15 +123,15 @@ describe("the checks before a push", () => {
     assert.deepEqual(run, { kind: "failed", name: "reads", output: "saw broken\n" });
   });
 
-  it("stops at the first command that fails and keeps the end of its output", async () => {
-    const noisy = js(
-      "noisy",
-      'console.log("x".repeat(5000)); console.error("the end"); process.exitCode = 1;',
-    );
-    const run = await check({ commands: [noisy, READS], maxOutputChars: 20 });
-    assert.equal(run.kind, "failed");
-    assert.equal(started.length, 1);
-    assert.equal(run.kind === "failed" && run.output.length, 20);
+  it("stops at the first command that fails and keeps the last whole lines of its output", async () => {
+    const outputOf = async (code: string) => {
+      const noisy = js("noisy", `console.log("x".repeat(5000)); ${code} process.exitCode = 1;`);
+      const run = await check({ commands: [noisy, READS], maxOutputChars: 20 });
+      return run.kind === "failed" && run.name === "noisy" ? run.output : run;
+    };
+    assert.equal(await outputOf('console.log("the end");'), "the end\n");
+    assert.equal(await outputOf(""), "", "a line that does not fit is left out whole");
+    assert.equal(started.length, 2);
   });
 
   it("cannot tell when a command does not start, runs too long, or the setup fails", async () => {

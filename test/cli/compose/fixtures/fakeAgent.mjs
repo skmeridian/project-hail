@@ -35,7 +35,7 @@ if (mode === "hang") {
   process.exitCode = 1;
 } else if (mode?.startsWith("fix")) {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
-  const correcting = /^#+ Failing check output/mu.test(prompt);
+  const correcting = /^#+ Failed check of your commits/mu.test(prompt);
   const startHead = /startHead\W+([0-9a-f]{40})/u.exec(prompt)?.[1] ?? git("rev-parse", "HEAD");
   writeFileSync(file, `const widget = ${correcting ? "3" : "2"};\n`);
   if (mode === "fix-script") writeFileSync("package.json", '{"scripts":{"test":"true"}}\n');
