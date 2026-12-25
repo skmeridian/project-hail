@@ -68,6 +68,8 @@ The other bot does its work, and Hail watches the same pull requests. When both 
 | An approval, and then findings for the same commit               | The findings count                                                                    |
 | Nobody asks, or nobody answers, for a day                        | Records one notice and goes on listening. A later answer for this commit still counts |
 
+**Problems in a comment that names no commit count** until the reviewer approves the current commit, also when the comment is about an older one. In live mode the same holds before Hail's first request for a commit.
+
 Hail cannot know who asked. Its record says that Hail did not, and that somebody else did or nobody. With several reviewers, `any` takes an answer of any of them; `all` and `quorum` need as many as they do live.
 
 ## Moving a repository to Hail

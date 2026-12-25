@@ -147,7 +147,7 @@ describe("run.external-review in shadow mode, where no request is sent", () => {
   it("records one notice at the limit and still takes an answer that comes after it", async () => {
     const s = scene();
     const notice = await pastTheLimit(s);
-    assert.match(String(notice.payload["detail"]), /would have asked helper about commit/u);
+    assert.match(JSON.stringify(notice.payload["detail"]), /would have asked helper about commit/u);
     for (let day = 0; day < 3; day += 1) {
       const [wait] = await s.h.waits.list(s.key);
       assert.equal(wait?.followUp?.kind, "run.external-review");
