@@ -202,6 +202,8 @@ describe("reviewer contracts", () => {
       head,
       attempt: 1,
       now: new Date(0),
+      markerNamespace: "hail",
+      listOwnComments: () => Promise.resolve([]),
       postComment: (body) => Promise.resolve(void posted.push(body)),
       requestReview: () => Promise.resolve(),
     });

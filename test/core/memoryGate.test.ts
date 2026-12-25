@@ -30,13 +30,30 @@ describe("decideMemoryGate", () => {
     );
   });
 
-  it("does not hold with enough memory or with an unreadable sample", () => {
+  it("does not hold with enough memory", () => {
     assert.equal(
       decideMemoryGate({ availableBytes: 8 * GIB, totalBytes: 16 * GIB }, 3, policy).hold,
       false,
     );
+  });
+
+  it("fails closed: holds a busy worker when memory cannot be read", () => {
+    const unreadable = { hold: true, reason: "memory-unreadable" };
+    for (const sample of [
+      { availableBytes: Number.NaN, totalBytes: 16 * GIB },
+      { availableBytes: -1, totalBytes: 16 * GIB },
+      { availableBytes: Number.POSITIVE_INFINITY, totalBytes: 16 * GIB },
+      { availableBytes: 8 * GIB, totalBytes: 0 },
+      { availableBytes: 8 * GIB, totalBytes: Number.NaN },
+    ]) {
+      assert.deepEqual(decideMemoryGate(sample, 3, policy), unreadable);
+      // An idle worker is still never held, so an unreadable probe cannot stop the worker.
+      assert.deepEqual(decideMemoryGate(sample, 0, policy), { hold: false });
+    }
+    // The total is needed only for the fraction check.
+    const bytesOnly = { minAvailableBytes: GIB, minAvailableFraction: 0 };
     assert.equal(
-      decideMemoryGate({ availableBytes: Number.NaN, totalBytes: 0 }, 3, policy).hold,
+      decideMemoryGate({ availableBytes: 8 * GIB, totalBytes: 0 }, 3, bytesOnly).hold,
       false,
     );
   });
@@ -48,7 +65,7 @@ describe("decideMemoryGate", () => {
 });
 
 describe("createMemoryGate", () => {
-  it("does not hold when the probe throws", () => {
+  it("holds a busy worker, and never an idle one, when the probe throws", () => {
     const gate = createMemoryGate(
       {
         sample() {
@@ -57,7 +74,8 @@ describe("createMemoryGate", () => {
       },
       policy,
     );
-    assert.deepEqual(gate(4), { hold: false });
+    assert.deepEqual(gate(4), { hold: true, reason: "memory-unreadable" });
+    assert.deepEqual(gate(0), { hold: false });
   });
 
   it("reads a plausible sample from the real probe on this platform", () => {
