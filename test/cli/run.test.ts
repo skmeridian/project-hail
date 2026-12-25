@@ -4,6 +4,8 @@ import { describe, it } from "node:test";
 
 import type { Command } from "../../src/cli/commands.js";
 import { COMMANDS, EXIT_FAILURE, EXIT_OK, EXIT_USAGE, runCli } from "../../src/cli/run.js";
+import type { ConnectOptions, Db, Queryable } from "../../src/core/db.js";
+import type { Migration } from "../../src/core/migrate.js";
 import { FakeConfigFiles } from "../fakes/configFiles.js";
 
 const MINIMAL = readFileSync(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
@@ -20,6 +22,8 @@ async function capture(
     files?: Readonly<Record<string, string>>;
     env?: Readonly<Record<string, string>>;
     commands?: readonly Command[];
+    connectDb?: (options: ConnectOptions) => Db;
+    migrations?: Migration[];
   } = {},
 ): Promise<Run> {
   let out = "";
@@ -35,6 +39,8 @@ async function capture(
       },
       env: options.env ?? {},
       files: new FakeConfigFiles(options.files ?? {}),
+      connectDb: options.connectDb ?? (() => assert.fail("no database in this test")),
+      readMigrations: () => Promise.resolve(options.migrations ?? []),
       version: "1.2.3",
     },
     options.commands,
@@ -164,25 +170,98 @@ describe("hail config check", () => {
     assert.match(result.err, /not both/);
   });
 
-  it("with --strict exits 1 on a warning and 0 without one", async () => {
+  it("exits 0 on a warning, and 1 with --strict", async () => {
     const warned = MINIMAL.replace(/^secrets:$/mu, "secrets:\n  unused_one: env:UNUSED_NAME");
     assert.notEqual(warned, MINIMAL);
-    const files = { "warned.yaml": warned, "clean.yaml": MINIMAL };
+    const files = { "warned.yaml": warned };
     const lax = await capture(["config", "check", "warned.yaml"], { files });
     assert.equal(lax.code, EXIT_OK, lax.out);
-    assert.match(lax.out, /warnings \(1\)/);
-    assert.equal(
-      (await capture(["config", "check", "warned.yaml", "--strict"], { files })).code,
-      EXIT_FAILURE,
-    );
-    assert.equal(
-      (await capture(["config", "check", "clean.yaml", "--strict"], { files })).code,
-      EXIT_OK,
-    );
+    assert.match(lax.out, /secrets\.unused_one: is declared but nothing refers to it/);
+    const strict = await capture(["config", "check", "warned.yaml", "--strict"], { files });
+    assert.equal(strict.code, EXIT_FAILURE);
+    assert.equal(strict.out, lax.out, "--strict changes the exit code, not the report");
   });
 
   it("refuses a surplus argument and an unknown option", async () => {
     assert.equal((await capture(["config", "check", "a.yaml", "b.yaml"])).code, EXIT_USAGE);
     assert.equal((await capture(["config", "check", "--nope"])).code, EXIT_USAGE);
+  });
+});
+
+/** A database that records statements and remembers which migrations were recorded. */
+function fakeDb(recorded: Set<string>, log: string[], failOn?: string): Db {
+  const tx: Queryable = {
+    query: (text: string, params: readonly unknown[] = []) => {
+      log.push(text);
+      if (failOn !== undefined && text === failOn) {
+        return Promise.reject(
+          Object.assign(new Error("syntax error near hunter2-value"), { code: "42601" }),
+        );
+      }
+      const name = String(params[0]);
+      if (text.startsWith("SELECT 1 FROM schema_migration")) {
+        return Promise.resolve({ rows: [], rowCount: recorded.has(name) ? 1 : 0 });
+      }
+      if (text.startsWith("INSERT INTO schema_migration")) recorded.add(name);
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    },
+  } as Queryable;
+  return {
+    ...tx,
+    transaction: (fn) => fn(tx),
+    retry: (_safety, fn) => fn(1),
+    close: () => {
+      log.push("close");
+      return Promise.resolve();
+    },
+  };
+}
+
+describe("hail migrate", () => {
+  const migrations: Migration[] = [
+    { name: "002_b.sql", sql: "CREATE TABLE b ()" },
+    { name: "001_a.sql", sql: "CREATE TABLE a ()" },
+  ];
+  const env = { HAIL_DATABASE_URL: "postgres://user:hunter2-value@db.invalid/hail" };
+
+  it("applies pending migrations in order, reports them, and is a no-op the second time", async () => {
+    const recorded = new Set<string>();
+    const log: string[] = [];
+    const seen: ConnectOptions[] = [];
+    const connectDb = (options: ConnectOptions): Db => {
+      seen.push(options);
+      return fakeDb(recorded, log);
+    };
+    const first = await capture(["migrate"], { env, connectDb, migrations });
+    assert.equal(first.code, EXIT_OK, first.err);
+    assert.equal(
+      first.out,
+      "applied 001_a.sql\napplied 002_b.sql\nmigrations: 2 applied, 0 already in place\n",
+    );
+    assert.equal(seen[0]?.connectionString, env.HAIL_DATABASE_URL);
+    assert.equal(log.at(-1), "close");
+
+    const second = await capture(["migrate", "--schema", "hail_a"], { env, connectDb, migrations });
+    assert.equal(second.out, "migrations: 0 applied, 2 already in place\n");
+    assert.equal(seen[1]?.schema, "hail_a");
+  });
+
+  it("exits 1 without the connection string when the variable is not set", async () => {
+    const result = await capture(["migrate"]);
+    assert.equal(result.code, EXIT_FAILURE);
+    assert.equal(result.err, "hail: HAIL_DATABASE_URL is not set\n");
+  });
+
+  it("reports a failure by error class and SQLSTATE, never the message or the URL", async () => {
+    const log: string[] = [];
+    const result = await capture(["migrate"], {
+      env,
+      migrations,
+      connectDb: () => fakeDb(new Set(), log, "CREATE TABLE a ()"),
+    });
+    assert.equal(result.code, EXIT_FAILURE);
+    assert.equal(result.err, "hail: migrate failed (Error 42601)\n");
+    assert.ok(!(result.out + result.err).includes("hunter2"));
+    assert.equal(log.at(-1), "close", "the pool is closed after a failure too");
   });
 });

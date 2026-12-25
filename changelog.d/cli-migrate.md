@@ -1,0 +1,1 @@
+Added: `hail migrate [--schema <name>]` applies pending migrations to the database named by `HAIL_DATABASE_URL`. It is safe to run again and from several hosts at once, prints migration file names and counts only, and reports a failure by error class and SQLSTATE, never by the driver's message.

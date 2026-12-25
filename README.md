@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Nothing is usable yet.**
-> The repository holds the contracts and a growing set of tested building blocks (listed under [What exists today](#what-exists-today)), but they are not yet wired together: there is no job store, no worker and no command beyond `hail --version`, `hail --help` and `hail config check`. Everything else below describes the design being implemented, not features you can run today.
+> The repository holds the contracts and a growing set of tested building blocks (listed under [What exists today](#what-exists-today)), but they are not yet wired together: there is no job store, no worker and no command beyond `hail --version`, `hail --help`, `hail config check` and `hail migrate`. Everything else below describes the design being implemented, not features you can run today.
 
 ## Contents
 
@@ -132,7 +132,7 @@ As of 2026-12-24, by module. "Library" means tested code that nothing calls yet.
 | `src/observability` | Metric registry and catalogue; Prometheus, OTLP and StatsD exporters; log sinks; a tracer; status snapshot queries                                                                                                                                 | Modules that record into it                                                                          |
 | `src/supervisor`    | Worker-generation state machine and stores, the supervisor shell, reload triggers, health probe                                                                                                                                                    | The `hail supervise` and `hail reload` commands                                                      |
 | `src/deploy`        | AWS Lambda and Azure Functions ingest wrappers, container health check                                                                                                                                                                             | Composition with the ingest function                                                                 |
-| `src/cli`           | `hail --version`, `hail --help`, `hail config check`; pure mappers from configuration to some modules' options                                                                                                                                     | Every other command                                                                                  |
+| `src/cli`           | `hail --version`, `hail --help`, `hail config check`, `hail migrate`; pure mappers from configuration to some modules' options                                                                                                                     | Every other command                                                                                  |
 
 ## Planned support
 
@@ -215,6 +215,7 @@ pnpm db:up            # start Postgres 17 on localhost:54329 (dev-only credentia
 pnpm test:db          # integration tests; skipped unless HAIL_TEST_DATABASE_URL is set
 pnpm cli --help       # run the CLI from source
 pnpm cli config check examples/minimal.yaml   # validate a configuration and print its effective settings
+HAIL_DATABASE_URL=postgres://... pnpm cli migrate   # apply pending database migrations
 ```
 
 Copy `.env.example` to `.env` for local settings. The source layout and its dependency rules are described in [src/README.md](src/README.md); the reasons behind the design are in [docs/decisions/](docs/decisions/README.md).
