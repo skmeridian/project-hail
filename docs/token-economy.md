@@ -96,10 +96,10 @@ Every cut inserts a line such as `[... 295 leading lines omitted by Hail to fit 
 
 ## Brakes against loops
 
-Loops that do not converge are the costliest failure, so two brakes are counted per thread, head commit and step, never per job (`src/pipeline/stepBudget.ts`):
+Loops that do not converge are the costliest failure, so two brakes hold the loop back. Neither counts jobs:
 
-- **Retry brake (`decideRetry`).** A step that produced no usable result is retried automatically once at the same head. After that the thread stops with one notice. A new head commit starts a fresh count. Re-queues that spend nothing (a rate limit, a paused runner) are not attempts.
-- **Round brake (`roundBrake`).** After the configured number of fix rounds, or when the same finding comes back after being fixed the configured number of times, the thread is parked for a human.
+- **Retry brake (`decideRetry` in `src/pipeline/stepBudget.ts`), counted per thread, head commit and step.** A step that produced no usable result is retried automatically once at the same head. After that the thread stops with one notice. A new head commit starts a fresh count. Re-queues that spend nothing (a rate limit, a paused runner) are not attempts.
+- **Round brake (the loop governor in `src/pipeline/limits/`).** After the configured number of rounds, or when the loop does not converge, the thread stops or is parked for a human. See [limits.md](limits.md).
 
 ## Model choice
 

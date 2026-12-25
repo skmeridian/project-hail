@@ -117,6 +117,7 @@ export function githubCapabilities(botAccount: "app" | "user" = "app"): ForgeCap
     mergeHeadGuard: "native",
     mergeQueue: true,
     checks: true,
+    requiredChecks: true,
     approvals: "commit-bound",
     webhookAuth: "hmac-sha256",
     editHistory: true,
