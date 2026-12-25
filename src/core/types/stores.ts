@@ -150,6 +150,18 @@ export interface AgentRunRecord {
   readonly exitCode: number | null;
   /** The runner's failure class as text, or null for a run that has not failed. */
   readonly failure: string | null;
+  /** The tool call the agent has waited for longest, or null when none is open. The name only. */
+  readonly tool: OpenToolCall | null;
+  /** How long the run may be silent before the host ends it; null when it has no such limit. */
+  readonly idleLimitMs: number | null;
+  /** Why the run ended, as a code such as `silent` or `time-limit`; null while it runs or when nobody could say. */
+  readonly ended: string | null;
+}
+
+/** A tool call whose result has not come yet. */
+export interface OpenToolCall {
+  readonly name: string;
+  readonly since: Date;
 }
 
 /** Input for {@link AgentRunStore.start}. */
@@ -179,6 +191,9 @@ export interface AgentRunProgress {
   readonly pid?: number;
   readonly state?: Extract<AgentRunState, "running">;
   readonly lastActivityAt?: Date;
+  /** Null: no tool call is open. Omitted: unchanged. */
+  readonly tool?: OpenToolCall | null;
+  readonly idleLimitMs?: number;
 }
 
 /** How a run ended. */
@@ -186,6 +201,8 @@ export interface AgentRunEnd {
   readonly state: Extract<AgentRunState, "exited" | "killed" | "lost">;
   readonly exitCode: number | null;
   readonly failure: string | null;
+  /** See {@link AgentRunRecord.ended}. */
+  readonly ended?: string;
 }
 
 /** Store for {@link AgentRunRecord} rows. The row is written before the process is created. */
