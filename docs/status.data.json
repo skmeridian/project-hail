@@ -1,5 +1,5 @@
 {
-  "asOf": "2026-12-24",
+  "asOf": "2026-12-25",
   "levels": [
     {
       "id": "live",
@@ -1476,6 +1476,15 @@
           ],
           "limits": "Works against Postgres 17 in tests: applies pending migrations under one lock, records a checksum per file, refuses an edited migration and a database that is ahead of the build. Never run against a production database.",
           "covers": ["command:migrate"]
+        },
+        {
+          "item": "`hail breaker list` and `hail breaker clear`",
+          "level": "integration",
+          "wired": "yes",
+          "date": "2026-12-25",
+          "evidence": ["test/cli/breaker.dbtest.ts", "test/cli/breaker.test.ts"],
+          "limits": "Works against Postgres 17 in tests: lists open pauses, ends one with an audit row naming who did it, and queues the waiting pull requests again. No worker command exists yet that would open a pause or run those jobs.",
+          "covers": ["command:breaker list", "command:breaker clear"]
         },
         {
           "item": "`hail status`",
