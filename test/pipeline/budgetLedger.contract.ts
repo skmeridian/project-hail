@@ -190,6 +190,37 @@ export function budgetLedgerContract(
       assert.equal(await used("day-usd"), 0.125);
     });
 
+    it("does not let a run that reports no cost settle under a cost limit", async () => {
+      await budget.reserve(subject("u1"), priced(0.3));
+      // The runner reported tokens but no cost: the held 0.3 stands.
+      assert.equal(await budget.settle("u1", actual(10, 5)), true);
+      assert.equal(await used("day-usd"), 0.3);
+      const refused = await budget.reserve(
+        subject("u2", { threadKey: "octo-org/widgets#8" }),
+        priced(0.3),
+      );
+      assert.equal(refused.ok, false);
+      assert.equal(
+        !refused.ok && "id" in refused.status.limit && refused.status.limit.id,
+        "day-usd",
+      );
+    });
+
+    it("clears the hold of an expired reservation released late", async () => {
+      await budget.reserve(subject("never"), { ...tokens(900), costUsd: 0.4 });
+      clock.now = new Date("2026-03-01T10:02:00Z");
+      assert.equal(await budget.expire(), 1);
+      assert.equal(await used("pr-tokens"), 900);
+      assert.equal(await used("day-usd"), 0.4);
+      // The run never started; the host learns it only after the expiry tick.
+      await budget.release("never");
+      await budget.release("never");
+      assert.equal(await used("pr-tokens"), 0);
+      assert.equal(await used("day-usd"), 0);
+      assert.equal(await used("day-runs"), 0);
+      assert.equal((await budget.reserve(subject("r2"), tokens(900))).ok, true);
+    });
+
     it("lets only as many concurrent runs through as a cost limit has room for", async () => {
       // Cost limit 0.5 per day for the repository: of eight simultaneous runs
       // on eight threads, each estimated at 0.25, two fit.

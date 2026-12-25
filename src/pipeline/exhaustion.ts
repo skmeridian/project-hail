@@ -12,7 +12,9 @@
  * per-job notices and spends no job attempts; a pause only a human can end is
  * always announced; a review role is paused rather than downgraded; a
  * failover away from an exhausted runner also pauses that runner, so it is
- * not assigned again while it is still exhausted.
+ * not assigned again while it is still exhausted; a failover away from a
+ * signed-out or outdated runner pauses it until an operator resumes it and
+ * tells the operator exactly once, because no probe or clock can repair it.
  */
 import type { ProbeSchedule } from "../core/breakers.js";
 import { DEFAULT_PROBE_SCHEDULE, nextProbeAt } from "../core/breakers.js";
@@ -180,7 +182,9 @@ export interface ExhaustionDecision {
    * spending an attempt. For a failover away from an exhausted runner it is a
    * runner breaker on the runner being left: assignment reads only breakers,
    * so without one the very next assignment would pick the exhausted runner
-   * again. It ends at the stated reset time, else when a probe succeeds.
+   * again. After usage ran out it ends at the stated reset time, else when
+   * a probe succeeds. After `auth` or `outdated` it is manual: only an
+   * operator resume ends it.
    */
   readonly breaker: Omit<BreakerRecord, "openedAt"> | null;
   readonly notify: Notify;
@@ -281,9 +285,13 @@ function pause(
 
 /**
  * The breaker that keeps an exhausted runner out of assignment after a
- * failover: until the stated reset when one is known and ahead, else until a
- * probe succeeds. `null` when what ran out is not a runner (a thread budget,
- * say): then no runner is exhausted and none may be paused for it.
+ * failover. Usage ran out: until the stated reset when one is known and
+ * ahead, else until a probe succeeds. Signed out or outdated: manual, with
+ * no end time and no probe, because only a person can sign in or update the
+ * tool; a probing breaker would send work back to a runner that is still
+ * broken, or close on a probe that proves nothing. `null` when what ran out
+ * is not a runner (a thread budget, say): then no runner is exhausted and
+ * none may be paused for it.
  */
 function exhaustedRunnerBreaker(
   event: ExhaustionEvent,
@@ -294,6 +302,17 @@ function exhaustedRunnerBreaker(
   if (scope !== "runner") return null;
   // A runner budget rule without a scope id applies to each runner separately.
   const runner = scopeId === "" ? state.runner : scopeId;
+  const detail = { code: reasonCode(event), probeAttempts: state.probeAttempts, failover: true };
+  if (needsOperator(event)) {
+    return {
+      scope: "runner",
+      scopeId: runner,
+      reason: event.reason,
+      until: null,
+      nextProbeAt: null,
+      detail,
+    };
+  }
   const now = state.now.getTime();
   const stated = event.kind === "budget" ? event.status.resetsAt : (event.resetAt ?? null);
   const until = stated !== null && stated.getTime() > now ? stated : null;
@@ -304,8 +323,24 @@ function exhaustedRunnerBreaker(
     reason: event.kind === "budget" ? "budget" : event.reason,
     until,
     nextProbeAt: until === null ? nextProbeAt(state.now, state.probeAttempts, probe) : null,
-    detail: { code: reasonCode(event), probeAttempts: state.probeAttempts, failover: true },
+    detail,
   };
+}
+
+/**
+ * True when the runner cannot come back by itself: it is signed out, its key
+ * was revoked, or the tool is too old. Usage running out is different: it
+ * ends with the provider's window.
+ */
+function needsOperator(
+  event: ExhaustionEvent,
+): event is ExhaustionEvent & { kind: "provider"; reason: "auth" | "outdated" } {
+  return event.kind === "provider" && event.reason !== "usage-exhausted";
+}
+
+/** A breaker only an operator can end: no end time and no probe. */
+function isManual(breaker: Chosen["breaker"]): boolean {
+  return breaker !== null && breaker.until === null && breaker.nextProbeAt === null;
 }
 
 function stop(event: ExhaustionEvent): Chosen {
@@ -387,14 +422,23 @@ function notifyFor(
     case "complete":
       return log("run.completed-despite-exhaustion");
     case "failover":
-      return log("assignment.failover");
+      // Work moved on, but the runner left behind now waits for a person:
+      // that is announced once, under the same per-opening key as any other
+      // manual pause. A failover whose breaker ends by itself is log-only.
+      return isManual(chosen.breaker)
+        ? {
+            audience: "operator",
+            event: "assignment.failover",
+            key: `${key}:manual:${state.now.toISOString()}`,
+            webhook,
+          }
+        : log("assignment.failover");
     case "downgrade":
       return log("assignment.downgrade");
     case "pause": {
       // A pause only a human can end must always be announced: its key is
       // unique per opening, so no earlier notice can suppress it.
-      const manual = chosen.breaker?.until === null && chosen.breaker.nextProbeAt === null;
-      const unique = manual ? `${key}:manual:${state.now.toISOString()}` : key;
+      const unique = isManual(chosen.breaker) ? `${key}:manual:${state.now.toISOString()}` : key;
       return { audience: "operator", event: "breaker.opened", key: unique, webhook };
     }
     case "stop": {
