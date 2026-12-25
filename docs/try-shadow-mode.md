@@ -5,13 +5,14 @@ Hail lets AI agents review your pull requests, fix what they find, and decide wh
 This page takes you from nothing to the first result, on one machine. Allow about an hour.
 
 > [!WARNING]
-> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed with a simulated GitHub and simulated agents, except for the GitHub pages in step 4. Nobody has run Hail with the real GitHub or with a real model yet. Use a repository where a surprise does no harm.
+> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub, except for the GitHub pages in step 4. Real sessions of Claude Code and Codex have gone through Hail in this mode, on an invented repository. Nothing has run against the real GitHub yet. Use a repository where a surprise does no harm.
 
 **Before you start, know this:**
 
 - **It costs real tokens.** The agents really run. [What it costs](#what-it-costs-and-what-limits-it) says what limits that.
 - **Your code goes to the companies behind your agents,** as when you use those agents yourself.
 - **Hail runs your project's install and test commands on this machine,** on the code of the pull request. Give it only pull requests from people you trust.
+- **Agents and test commands can read what your user can read.** They run as the same user as Hail. That includes your other files, and the key file from step 4, with which Hail signs in to GitHub. In this trial that key can only read, and only the one repository, and only pull requests of the people you list are taken. So never give the app more rights or more repositories than step 4 says, and delete it after the trial. Safer: run Hail in a virtual machine, or as a user of its own that owns nothing else. The key is still readable there, but your other files are not.
 
 ## 1. What you need
 
@@ -19,7 +20,7 @@ This page takes you from nothing to the first result, on one machine. Allow abou
 - `git`, Docker, and Node.js 22.14 or newer. Check with `node --version`.
 - What your project needs to run its tests.
 - Two agent command lines, installed and signed in: Claude Code (`claude`) and Codex (`codex`). You have only one? See [the table in step 5](#5-write-the-configuration).
-- A GitHub repository that you administer.
+- A GitHub repository that you administer. Its commit ids must have 40 digits, as nearly all do: a repository with SHA-256 ids (64 digits) cannot be checked out yet.
 
 ## 2. Get Hail
 
@@ -47,12 +48,12 @@ The short name lasts as long as the terminal is open. Type the `hail()` line aga
 
 ## 3. Start a database
 
-Hail keeps everything it knows in Postgres (17 or newer). Choose a password without special characters and start one that only this machine can reach:
+Hail keeps everything it knows in Postgres (17 or newer). Start one that only this machine can reach. Replace `your-password` in both places by a password without special characters:
 
 ```sh
 docker run -d --name hail-db -p 127.0.0.1:54330:5432 \
-  -e POSTGRES_PASSWORD=choose-a-password -e POSTGRES_DB=hail postgres:17
-export HAIL_DATABASE_URL=postgres://postgres:choose-a-password@127.0.0.1:54330/hail
+  -e POSTGRES_PASSWORD=your-password -e POSTGRES_DB=hail postgres:17
+export HAIL_DATABASE_URL=postgres://postgres:your-password@127.0.0.1:54330/hail
 hail migrate
 ```
 
@@ -197,7 +198,14 @@ It must say `configuration is valid`. It does not ask GitHub, so a wrong number 
 
 ## 6. Start Hail
 
-One command is the whole installation. Run it in `~/hail-trial`, in a terminal that stays open:
+First say where your agents keep their sign-in. Hail starts every agent with an empty home directory, so without these lines an agent is not signed in. These are the normal places; if yours are elsewhere, name those:
+
+```sh
+export CLAUDE_CONFIG_DIR=~/.claude
+export CODEX_HOME=~/.codex
+```
+
+Then one command is the whole installation. Run it in the same terminal, in `~/hail-trial`, and leave the terminal open:
 
 ```sh
 hail worker --mode loop --capabilities agent | tee -ia hail.log
@@ -253,11 +261,16 @@ octo-org/widgets#10  c07d5518e2ab  stored fix 66ab09d1f3c4  would-merge-if (not 
 
 If it says that a rule of the branch could not be read, the line in the log names the permission that is missing. Compare with step 4. If all of them are set, the branch has a rule that Hail cannot judge yet, and a person has to decide there.
 
-If a step failed, look at the last agent run. `spawn claude ENOENT` means that Hail does not find the program; a sign-in that has run out shows here, too. Correct it, then comment `bot:retry` on the pull request.
+If nothing goes on, or a step failed, look at the last agent run:
 
 ```sh
 grep '"agent.done"' hail.log | tail -1
 ```
+
+| It says                             | Do this                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"failure":"auth"`, `Not logged in` | The agent is not signed in, and Hail starts it no more. Sign in with the agent's own program. If the two `export` lines of step 6 were missing, stop Hail, type them and start it again. Then run `hail breaker list` in the second terminal, and `hail breaker clear runner:checker` with the name it shows. The pull request goes on by itself. |
+| `spawn claude ENOENT`               | Hail does not find the program. Correct that, then comment `bot:retry` on the pull request.                                                                                                                                                                                                                                                       |
 
 To read what Hail would have written on GitHub, look for `effect.would` in the log. The text is in `detail`:
 

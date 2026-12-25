@@ -115,7 +115,7 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 The short version, as of 2026-12-24:
 
 - **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, and on a worker that takes agent jobs a labelled pull request is measured, reviewed, fixed and brought to the merge gate. Nothing is posted, pushed or merged: the log says what would have been. The other commands that do anything are `hail config check`, `hail migrate`, `hail poll --once`, which queues jobs by polling, `hail serve`, which queues them from webhooks, and `hail tick`, which polls and applies the database retention.
-- **The loop has run end to end only in tests,** with a simulated code host and simulated agents. Nothing has been run against a real code host, agent CLI, model API or cloud service.
+- **The loop has run end to end only against a simulated code host.** Real sessions of Claude Code and Codex have gone through `hail worker` in shadow mode there, on an invented repository. Nothing has been run against a real code host, a model API called directly or a cloud service.
 - **What has the strongest evidence:** the Postgres job queue and stores (tested against a real Postgres in CI) and the process, workspace and supervisor code (tested with real child processes and real `git` on Linux and Windows).
 
 The item-by-item plan is in [docs/roadmap.md](docs/roadmap.md).
@@ -185,7 +185,7 @@ What those tools have and Hail does not: they exist, they are mature, and many n
 
 ## Quick start
 
-**[Try Hail in shadow mode](docs/try-shadow-mode.md)** takes you from nothing to the first result on one machine: Hail reviews, fixes and decides, and writes nothing to GitHub. You would be among the first: it has only run with a simulated GitHub and simulated agents. There is no release and no live mode yet.
+**[Try Hail in shadow mode](docs/try-shadow-mode.md)** takes you from nothing to the first result on one machine: Hail reviews, fixes and decides, and writes nothing to GitHub. You would be among the first: it has only run against a simulated GitHub, with real sessions of Claude Code and Codex on an invented repository. There is no release and no live mode yet.
 
 ## Development
 

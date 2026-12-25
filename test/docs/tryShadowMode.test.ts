@@ -60,7 +60,7 @@ describe("docs/try-shadow-mode.md", () => {
       assert.equal(routeRepo(config, slug), "shadow", slug);
       const required = configFor(config, slug)?.checks.required ?? [];
       assert.ok(required.length > 0, "without a required check nothing ever would merge");
-      for (const { source } of required) assert.ok(source !== undefined, "bound to its app");
+      for (const check of required) assert.ok(typeof check !== "string", "bound to its app");
     }
   });
 
