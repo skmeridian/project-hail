@@ -240,7 +240,7 @@ After the notice, a maintainer can comment `bot:retry` to ask again, ask the rev
 
 The rest of this page is for people who work on Hail. The logic is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (the `run.external-review` handler in `src/pipeline/handlers`) is tested against in-memory fakes. Nothing registers it with a worker, and nothing builds a reviewer chain from the configuration file yet. That handler does not launch `agent` reviewers: it reads the results the host recorded for them.
 
-Hail ships no preset for any product. A reviewer is recognised only by what is configured. The files in [`examples/reviewers/`](../examples/reviewers/README.md) are illustrations with invented names and phrases, in the richer form the code uses inside. The configuration file does not accept that form.
+Hail ships no preset for any product. A reviewer is recognised only by what is configured. The files in [`examples/reviewers/`](../examples/reviewers/README.md) are illustrations in the richer form the code uses inside: some with invented names and phrases, and one for each hosted service above with only what its maker documents. A value that starts with `FILL IN` is not documented, and a definition that still holds one is refused. The configuration file does not accept that form.
 
 ### The contract
 
