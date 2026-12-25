@@ -1,0 +1,1 @@
+Changed: `bot:approve` counts only with the commit it is for, as in `bot:approve 1a2b3c4`. Without one, nothing is recorded, and one answer holds the line to copy with the current commit. A branch that was moved and forced back could otherwise turn an approval of one commit into one of another. No check reads the approval of the command yet.

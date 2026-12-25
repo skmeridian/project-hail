@@ -1,0 +1,9 @@
+{
+  "item": "VM with systemd units (`deploy/systemd`)",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-25",
+  "evidence": ["deploy/README.md", "docs/deployment.md"],
+  "limits": "The worker unit gives `hail worker` flags it does not have. Never installed on a host. No test reads the unit files.",
+  "covers": ["deploy:systemd"]
+}

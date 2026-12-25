@@ -1,0 +1,15 @@
+{
+  "item": "Fixer handler",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/pipeline/handlers/fix.test.ts",
+    "test/pipeline/handlers/checkLogs.test.ts",
+    "test/cli/compose/requiredChecks.test.ts",
+    "test/cli/compose/agentStep.dbtest.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. `composeAgentStep` builds its ports from the configuration for repositories in shadow mode, tested with a scripted agent as a real child process, real git and Postgres; a live repository is refused. One end-to-end test runs a review and a fix through the command, and the fix is refused because it edits the test script. A claim is checked by running the test it names when `checks.claim_tests` covers it, tested through the same composition; without that setting every claim is unproven. No model has ever produced a fix for it.",
+  "covers": ["job:run.fixer"]
+}

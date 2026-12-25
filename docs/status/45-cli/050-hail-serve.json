@@ -1,0 +1,9 @@
+{
+  "item": "`hail serve`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/serve.test.ts", "test/e2e/workerReview.dbtest.ts"],
+  "limits": "GitHub only. A signed, invented delivery over a loopback socket becomes one job in Postgres, and `hail worker` reviews it in shadow mode. Never received a delivery from github.com and never run behind a reverse proxy.",
+  "covers": ["command:serve"]
+}

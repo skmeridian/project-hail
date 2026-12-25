@@ -1,0 +1,8 @@
+{
+  "item": "Postgres",
+  "level": "integration",
+  "wired": "n/a",
+  "date": "2026-12-24",
+  "evidence": [".github/workflows/ci.yml", "test/db/connection.dbtest.ts"],
+  "limits": "Postgres 17 only (one pinned image). No other version, and no managed Postgres service, has been tried."
+}

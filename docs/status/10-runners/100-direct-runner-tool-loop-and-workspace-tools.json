@@ -1,0 +1,13 @@
+{
+  "item": "Direct runner: tool loop and workspace tools",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/runners/direct/toolLoop.test.ts",
+    "test/runners/direct/workspaceToolHost.test.ts",
+    "test/runners/direct/commandPolicy.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "File tools run against a real temporary directory; the model side is scripted. Several runner settings have no configuration key yet (see `docs/open-models.md`)."
+}

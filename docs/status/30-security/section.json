@@ -1,0 +1,4 @@
+{
+  "title": "Security gate",
+  "intro": "`hail worker` runs both scans before the merge gate decides, in shadow mode only. The secret scanner is the one part in real use: CI runs it on this repository. To raise an audit format, feed the real tool's output for a project with known advisories through the mapping in a test, and record the tool version in `docs/security-gate.md`."
+}
