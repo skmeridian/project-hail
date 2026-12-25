@@ -4,13 +4,13 @@ An external reviewer gives a second opinion on a pull request, from outside Hail
 
 **What works today: the settings load and are checked, and nothing more.** External review is not connected to the worker, so no reviewer is asked or read yet. The logic behind it is written and tested only against invented data. [status.md](status.md) has the evidence.
 
-| Part                                                    | Today                                          |
-| ------------------------------------------------------- | ---------------------------------------------- |
-| The settings on this page                               | Load, and `hail config check` checks them      |
-| Asking a reviewer, reading the answer, blocking a merge | Written and unit-tested; not connected         |
-| An agent that Hail runs itself as the external reviewer | Planned; no setting yet                        |
-| Rotating between reviewers                              | Planned; no setting yet                        |
-| Requiring a different agent or vendor than the fixer's  | Planned for external reviewers; no setting yet |
+| Part                                                    | Today                                                              |
+| ------------------------------------------------------- | ------------------------------------------------------------------ |
+| The settings on this page                               | Load, and `hail config check` checks them                          |
+| Asking a reviewer, reading the answer, blocking a merge | Written and unit-tested; not connected                             |
+| An agent that Hail runs itself as the external reviewer | Written and unit-tested; not connected. The settings load          |
+| Agents taking turns inside one reviewer                 | Settings load. Turns between different reviewers: planned          |
+| Requiring a different agent than the fixer's            | Settings load, for a reviewer that is an agent. By vendor: planned |
 
 ## Is it worth having?
 
@@ -28,7 +28,7 @@ Hail's internal review is done by an agent that Hail runs. An external review co
 | A required check, such as a scanner in CI              | `status-check`                      | Settings load                                   |
 | A hosted review service                                | `status-check` or `comment-pattern` | Settings load; see the next table               |
 | A team                                                 | none yet                            | Planned. Until then, list its members' accounts |
-| Any agent command line that Hail runs, Grok's included | none yet                            | Planned                                         |
+| Any agent command line that Hail runs, Grok's included | `agent`                             | Settings load                                   |
 
 ### Hosted review services
 
@@ -202,7 +202,30 @@ With `mode: shadow` on a repository, Hail decides and logs, and posts nothing, s
 
 ### 7. An agent as the external reviewer
 
-**Planned.** Hail will run an agent command line you have configured as an independent reviewer, read-only, and post the result itself. There is no setting for this yet, and a file that tries to use one does not load.
+Hail runs one of your configured agents as the external reviewer: read-only, without code-host credentials, and Hail posts the result. Nothing is asked of a hosted service, and the run counts against your budgets like any other.
+
+The complete file, with two agents that take turns, is [`examples/external-review-agent.yaml`](../examples/external-review-agent.yaml).
+
+```yaml
+reviewers:
+  second-opinion:
+    type: agent
+    agents: [gamma, delta] # ids from `agents`
+    rotate_every_rounds: 1 # take turns, one review each
+    failover: [beta] # when gamma and delta are paused
+```
+
+| Setting                                                    | Default        | What it does, and when to change it                                                                                                                                    |
+| ---------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`                                                   | none, required | Who may review, in order of preference.                                                                                                                                |
+| `rotate_every_rounds`                                      | `0`            | `0` always prefers the first agent. `1` changes agent with every external review round.                                                                                |
+| `failover`, `pinned`, `min_enforcement`, `model`, `effort` | as for a role  | See [`roles`](configuration.md#roles).                                                                                                                                 |
+| `distinct_from_fixer`                                      | `require`      | An agent never reviews its own fix. If no other agent can run, there is no review, and that is never a pass. `prefer` allows it as a last resort.                      |
+| `distinct_from_reviewer`                                   | `prefer`       | Avoids the agent that did the internal review of the same commit, and logs when it cannot. Use `require` if the second opinion is only worth having from someone else. |
+
+With both rules on `require` you need at least three agents in all: one that fixes, one that reviews and one for the second opinion. `hail config check` warns when the rules can leave a reviewer with nobody.
+
+A usage limit, a crash or an unusable answer means that no review happened. It is never read as a pass.
 
 ## Turn it off for one repository
 
@@ -356,9 +379,9 @@ A named check at the head commit acting as a reviewer. `createStatusCheckReviewe
 
 `skipped` and `neutral` pass only if you list them. Failing conclusions cannot be listed. `source` is required and is compared with the stable producer identity the code-host adapter reports for a check (`CheckRun.sourceId`, an app or integration id), never with a display name. A check name is free text: a workflow added in the pull request itself, or anyone able to post a status, can report under the same name, so a check with the right name from another producer, or from no stated producer, is ignored. Only results that state they are for the head commit count. When the producer reported the name several times at the head, the newest run alone decides (highest attempt, then latest creation): a passing re-run replaces an earlier failure, and a failing or still-running re-run replaces an earlier pass. A check is never summoned; one that never appears or never finishes becomes silence after `silence_minutes`.
 
-### The agent reviewer (placeholder)
+### The agent reviewer
 
-A second local agent could act as a reviewer: the host would run it read-only and record its validated result as an `AgentReviewRecord`, which reaches the reviewer through `PrActivity.agentReviews`. The interface (`createAgentReviewer`, `AgentReviewLauncher`) exists so a chain can name such a reviewer, and its verdict rule is implemented and tested: the newest record for this reviewer and head decides, and no record is no verdict. **Nothing launches the agent or writes the record yet**, and `buildReviewer` refuses an `agent` reviewer unless the host supplies a launcher.
+The host runs a local agent read-only and records its validated result as an `AgentReviewRecord`, which reaches the reviewer through `PrActivity.agentReviews`. This module only judges the record: the newest one for this reviewer and head decides, and no record is no verdict. The run is the `run.external-agent` job (`src/pipeline/handlers/externalAgent.ts`); its result is stored once per reviewer, head and attempt. In the configuration file this reviewer is `type: agent`; `distinct_from_fixer: require` becomes `independence: different-runner`, and the other values become `allow`, because the choice of the agent then already honoured the preference. **No worker runs the job yet**, and `buildReviewer` refuses an `agent` reviewer unless the host supplies a launcher.
 
 **Independence.** `independence` is `different-runner` (the default) or `allow`. Under `different-runner` the review must be run by a runner other than the one that wrote the head commit; otherwise an agent could approve its own fix. Every record names the reviewing runner and states who wrote the head commit: a named runner (Hail pushed the head and that runner's fixer wrote it), `human` (the host established that Hail did not push the head), or `unknown`. The verdict carries the rule, the reviewing runner and that author. The verdict is `unavailable` (never a pass, not asked again, and in a chain that member is out of the running) when the same runner reviewed, when the record does not name its runner, when the author is `unknown` or missing, or when the host reports that it had no other runner. Nothing is inferred from an absent value: only an explicit `human`, or a different named runner, is independence. `allow` lets the same runner review its own change and has to be written explicitly.
 

@@ -221,11 +221,12 @@ Keys for `type: direct`:
 
 A map from a reviewer id to one external reviewer: a second opinion outside the agent loop. Repositories choose reviewers in `external_review`. A reviewer has a `type`:
 
-| `type`            | Keys                                                                                  | What it is                                              |
-| ----------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment` | An account whose comments follow recognisable patterns. |
-| `native-review`   | `accounts`                                                                            | An account that leaves the forge's own reviews.         |
-| `status-check`    | `check`                                                                               | A status check whose result is the verdict.             |
+| `type`            | Keys                                                                                   | What it is                                              |
+| ----------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment`  | An account whose comments follow recognisable patterns. |
+| `native-review`   | `accounts`                                                                             | An account that leaves the forge's own reviews.         |
+| `status-check`    | `check`                                                                                | A status check whose result is the verdict.             |
+| `agent`           | `agents` and the other keys of a role, `distinct_from_fixer`, `distinct_from_reviewer` | An agent that Hail runs itself, read-only.              |
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
@@ -240,6 +241,17 @@ Keys for every type:
 | `summon_identity`           | `bot`   | `bot` or `operator`: who posts the request. `operator` needs `operator_token` on the repository's forge. |
 | `auto_reviews_on_push`      | `false` | The reviewer reviews every push by itself; no request is posted.                                         |
 | `allow_time_bound_approval` | `false` | Accept an approval that names no commit when it came after the head was pushed. Weaker, so it is opt-in. |
+
+A reviewer of type `agent` takes only the first two of these keys, and these of its own:
+
+| Key                                                                               | Default       | Meaning                                                                                                                                                                                      |
+| --------------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`                                                                          | none          | Required. Agent ids from `agents`, in order of preference.                                                                                                                                   |
+| `rotate_every_rounds`, `pinned`, `failover`, `min_enforcement`, `model`, `effort` | as for a role | The same as under [`roles`](#roles).                                                                                                                                                         |
+| `distinct_from_fixer`                                                             | `require`     | `require`: an agent that wrote the commit never reviews it; when no other can, the review is unavailable, which is never a pass. `prefer`: only when no other agent can run. `off`: no rule. |
+| `distinct_from_reviewer`                                                          | `prefer`      | The same choice, for the agent that did the internal review of the commit.                                                                                                                   |
+
+The worker does not run the external review stage yet, so today these settings are only checked.
 
 ## `budgets`
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { staffing } from "./agents.js";
 import { boundedCount } from "./limits.js";
 import {
   account,
@@ -19,7 +20,7 @@ import {
  * now, else the same one. `off`: no rule. The older booleans still read:
  * `true` as `require`, `false` as `off`.
  */
-const distinctFromFixer = z.union([
+const distinctFrom = z.union([
   z.enum(["require", "prefer", "off"]),
   z.boolean().transform((value): "require" | "off" => (value ? "require" : "off")),
 ]);
@@ -125,7 +126,7 @@ export const review = z
     /** When every changed file matches, no model is called and the review passes by rule. */
     skip_paths: globs.default([]),
     /** Whether the reviewer may be the agent that wrote the change under review. */
-    distinct_from_fixer: distinctFromFixer.prefault("require"),
+    distinct_from_fixer: distinctFrom.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
   })
@@ -148,11 +149,15 @@ export const fix = z
   })
   .prefault({});
 
-const reviewerPolicy = {
+const requests = {
   /** Requests per head before the host stops with one notice. */
   max_summons_per_head: positiveInt.default(3),
   /** Time without any answer before the reviewer counts as silent. Omitted: never. */
   silence: duration.optional(),
+};
+
+const reviewerPolicy = {
+  ...requests,
   summon_identity: z.enum(["bot", "operator"]).default("bot"),
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
@@ -161,9 +166,9 @@ const reviewerPolicy = {
 };
 
 /**
- * One external reviewer. Three kinds: an account whose comments follow
- * recognisable patterns, an account that leaves native reviews, and a
- * required status check.
+ * One external reviewer. Four kinds: an account whose comments follow
+ * recognisable patterns, an account that leaves native reviews, a required
+ * status check, and an agent that Hail runs itself, read-only.
  */
 export const reviewer = z.discriminatedUnion("type", [
   z.strictObject({
@@ -187,6 +192,15 @@ export const reviewer = z.discriminatedUnion("type", [
     type: z.literal("status-check"),
     check: text,
     ...reviewerPolicy,
+  }),
+  z.strictObject({
+    type: z.literal("agent"),
+    ...staffing,
+    ...requests,
+    /** Whether the agent may be one that wrote the commit under review. */
+    distinct_from_fixer: distinctFrom.prefault("require"),
+    /** Whether the agent may be the one that did the internal review of the same commit. */
+    distinct_from_reviewer: distinctFrom.prefault("prefer"),
   }),
 ]);
 

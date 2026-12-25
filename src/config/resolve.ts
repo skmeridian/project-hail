@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { checkInstallation, settleDefaultForge } from "./checks/installation.js";
-import { checkRepo } from "./checks/repo.js";
+import { checkRepo, checkSeat } from "./checks/repo.js";
 import { checkSecrets } from "./checks/secrets.js";
 import { IssueList } from "./issues.js";
 import { deepFreeze, hasPath, isPlainObject, mergeOverrides } from "./merge.js";
@@ -40,6 +40,12 @@ export function resolveConfig(
 
   const rawRoot = isPlainObject(raw) ? raw : {};
   checkSecrets(rawRoot, issues);
+  for (const [id, reviewer] of Object.entries(parsed.reviewers)) {
+    if (reviewer.type !== "agent") continue;
+    checkSeat(reviewer, parsed.agents, (path, message) => {
+      issues.add(["reviewers", id, ...path], message);
+    });
+  }
   const owned = parsed.routing.owned_repos?.map((slug) => slug.toLowerCase());
   const rawDefaults = rawRoot["defaults"] ?? {};
   const rawRepos = isPlainObject(rawRoot["repos"]) ? rawRoot["repos"] : {};

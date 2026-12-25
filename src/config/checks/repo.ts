@@ -18,6 +18,31 @@ function isTimeZone(name: string): boolean {
   }
 }
 
+/** The parts of a seat that name agents: a role, or a reviewer that is an agent. */
+interface Seat {
+  readonly agents: readonly string[];
+  readonly failover: readonly string[];
+  readonly pinned?: string | undefined;
+}
+
+/** Every agent a seat names must be configured, and a pinned one must be among its own. */
+export function checkSeat(
+  seat: Seat,
+  agents: Root["agents"],
+  report: (path: readonly PropertyKey[], message: string) => void,
+): void {
+  for (const list of ["agents", "failover"] as const) {
+    seat[list].forEach((agentId, index) => {
+      if (!Object.hasOwn(agents, agentId)) {
+        report([list, index], "names an agent that is not configured under agents");
+      }
+    });
+  }
+  if (seat.pinned !== undefined && !seat.agents.includes(seat.pinned)) {
+    report(["pinned"], "must be one of the role's agents");
+  }
+}
+
 function checkRoles(settings: Settings, config: Root, report: RepoIssueSink): void {
   const { roles } = settings;
   if (reviewStagesOf(settings).internal !== "off" && roles.review === undefined) {
@@ -29,26 +54,9 @@ function checkRoles(settings: Settings, config: Root, report: RepoIssueSink): vo
   for (const name of ["review", "fix", "resolve"] as const) {
     const role = roles[name];
     if (role === undefined) continue;
-    const known = (agentId: string): boolean => Object.hasOwn(config.agents, agentId);
-    role.agents.forEach((agentId, index) => {
-      if (!known(agentId)) {
-        report(
-          ["roles", name, "agents", index],
-          "names an agent that is not configured under agents",
-        );
-      }
+    checkSeat(role, config.agents, (path, message) => {
+      report(["roles", name, ...path], message);
     });
-    role.failover.forEach((agentId, index) => {
-      if (!known(agentId)) {
-        report(
-          ["roles", name, "failover", index],
-          "names an agent that is not configured under agents",
-        );
-      }
-    });
-    if (role.pinned !== undefined && !role.agents.includes(role.pinned)) {
-      report(["roles", name, "pinned"], "must be one of the role's agents");
-    }
   }
 }
 
@@ -66,7 +74,11 @@ function checkExternalReview(
         ["external_review", "reviewers", index],
         "names a reviewer that is not configured under reviewers",
       );
-    } else if (reviewer.summon_identity === "operator" && forge?.operator_token === undefined) {
+    } else if (
+      reviewer.type !== "agent" &&
+      reviewer.summon_identity === "operator" &&
+      forge?.operator_token === undefined
+    ) {
       report(
         ["external_review", "reviewers", index],
         "summons as the operator, but the repository's forge has no operator_token",

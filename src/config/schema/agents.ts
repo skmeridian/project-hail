@@ -83,8 +83,8 @@ const directAgent = z.strictObject({
 /** One configured agent (runner). */
 export const agent = z.discriminatedUnion("type", [cliAgent, directAgent]);
 
-/** How one role is staffed. */
-const role = z.strictObject({
+/** Which agents hold a seat, and how they take turns. Shared by the roles and by a reviewer that is an agent. */
+export const staffing = {
   /** Agent ids in order of preference; rotation walks this list. */
   agents: z.array(text).min(1),
   /** Move to the next agent every N rounds. 0: no rotation. */
@@ -98,6 +98,11 @@ const role = z.strictObject({
   /** Per-role overrides of the agent's own settings. */
   model: text.optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
+};
+
+/** How one role is staffed. */
+const role = z.strictObject({
+  ...staffing,
   /**
    * Whether an exhaustion policy may downgrade this role's model or effort.
    * Omitted: no for `review` (a weaker review is not the review that was

@@ -193,6 +193,53 @@ function reviewStageFindings(config: HailConfig): {
   return { warnings, notes };
 }
 
+/** The agents that may end up in a seat: its own, or only the pinned one, and its failover. */
+function able(seat: {
+  readonly agents: readonly string[];
+  readonly failover: readonly string[];
+  readonly pinned?: string | undefined;
+}): string[] {
+  return [...(seat.pinned === undefined ? seat.agents : [seat.pinned]), ...seat.failover];
+}
+
+/**
+ * One warning per repository and external reviewer that is an agent, when its
+ * `require` rules can bar every agent it has. Hail then says the review is
+ * unavailable, which never counts as a pass.
+ */
+function agentReviewerWarnings(config: HailConfig): ConfigIssue[] {
+  const warnings: ConfigIssue[] = [];
+  for (const repo of Object.values(config.repos)) {
+    const stages = reviewStagesOf(repo);
+    if (repo.mode === "off" || stages.external === "off") continue;
+    const seats = {
+      fix: repo.fix.enabled && repo.roles.fix !== undefined ? able(repo.roles.fix) : [],
+      review:
+        stages.internal !== "off" && repo.roles.review !== undefined ? able(repo.roles.review) : [],
+    };
+    for (const id of repo.external_review.reviewers) {
+      const reviewer = config.reviewers[id];
+      if (reviewer?.type !== "agent") continue;
+      const fixers = reviewer.distinct_from_fixer === "require" ? seats.fix : [];
+      const reviewers = reviewer.distinct_from_reviewer === "require" ? seats.review : [];
+      const barsAll = (barred: readonly (string | undefined)[]): boolean =>
+        able(reviewer).every((agent) => barred.includes(agent));
+      const pairs = [undefined, ...fixers].flatMap((fixer) =>
+        [undefined, ...reviewers].map((other) => [fixer, other]),
+      );
+      if (!pairs.some(barsAll)) continue;
+      warnings.push({
+        path: formatPath(["repos", repo.slug, "external_review", "reviewers"]),
+        message:
+          `${id} can be left with no agent: its distinct_from_fixer and distinct_from_reviewer rules can bar all of ` +
+          `${[...new Set(able(reviewer))].join(", ")}, and its review is then unavailable, never a pass. ` +
+          `Name another agent in reviewers.${id} (agents or failover), or set a rule to prefer`,
+      });
+    }
+  }
+  return warnings;
+}
+
 /**
  * One warning per repository whose review would stop after a fix because the
  * only agents that may review are also the ones that fix.
@@ -210,10 +257,6 @@ function selfReviewWarnings(config: HailConfig): ConfigIssue[] {
     if (reviewStagesOf(repo).internal === "off" || review === undefined || fix === undefined) {
       continue;
     }
-    const able = (role: typeof review): string[] => [
-      ...(role.pinned === undefined ? role.agents : [role.pinned]),
-      ...role.failover,
-    ];
     const stuck = [...new Set(able(fix))].filter((id) => able(review).every((one) => one === id));
     if (stuck.length === 0) continue;
     warnings.push({
@@ -260,6 +303,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ...secretWarnings(config),
     ...stageFindings.warnings,
     ...selfReviewWarnings(config),
+    ...agentReviewerWarnings(config),
   ];
   for (const repo of Object.values(repos)) {
     if (!repo.owned) {
