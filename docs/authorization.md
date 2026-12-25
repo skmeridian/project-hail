@@ -113,13 +113,23 @@ There is no automatic mode. Whatever the pull request, configuration, prompts, p
 
 A comment can be handled long after it was written: polling, a worker that was down, or a command that had to be tried again. By then somebody may have pushed a commit or placed a hold. So a command counts from the time its comment was written, or last edited, as the code host states it. Hail's own clock is not used for this.
 
-- `approve` and `extend` count for one commit. They count for the current one only when Hail knows that the pull request was already there before the comment was written. Otherwise nothing is recorded, and one answer names the current commit.
-- `bot:approve <commit>` and `bot:extend <commit>` name the commit, with at least 7 characters. They count exactly when it is the current one, whatever the times say.
+- `approve` counts for the commit it names: `bot:approve <commit>`, with at least 7 characters. Without a commit, or with one that is not the current one, nothing is recorded. One answer per comment names the current commit and holds the line to copy. Look at that commit before you copy it.
+- `extend` counts for one commit too, and may name it in the same way. Without a commit it counts only when Hail knows that the pull request was at the current one before the comment was written; otherwise it is answered like an approval. It never lets a merge through.
 - `unhold` lifts only holds that are older than it. A newer hold stays, and so does one whose time is not known; one answer says so.
 - `retry`, `unhold` and `on` void the notice of a stop only at a commit that was there when they were written. At a newer commit they still start the next step when nothing else does.
 - With consent by command, the newest of `on` and `off` counts. An `off` that was edited counts from its edit, an `on` always from its creation: to start again after an `off`, write a new comment.
 
-Hail learns since when a pull request is at a commit when it handles the push. When it was down, or polls, an approval that was written before it looked is asked for again.
+Hail learns since when a pull request is at a commit when it handles the push. When it was down, or polls, an `extend` without a commit that was written before it looked is asked for again.
+
+### Two ways to approve
+
+|                 | Approving review on the code host                                                                                                                                                               | `bot:approve <commit>`                                             |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Which commit    | The code host binds the review to a commit                                                                                                                                                      | The person names the commit                                        |
+| Who             | Any person but the author; bots do not count                                                                                                                                                    | The role that `approve-merge` needs, `maintainer` by default       |
+| Where it counts | The rules `human-approvals` and `dependency-added-needs-approval`, and rules that ask for `human-approval` of a risky change; a person's review can also be the [external review](reviewers.md) | **Nowhere yet.** It is recorded and audited, and no check reads it |
+
+So today only an approving review can meet a rule that asks for a human approval. The command is meant for code hosts whose approvals are not bound to a commit.
 
 ## Abuse limits
 

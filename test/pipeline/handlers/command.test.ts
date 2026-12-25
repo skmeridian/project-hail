@@ -403,7 +403,7 @@ describe("command handler", () => {
 
   it("approve records an approval bound to the current head and sends the thread to its next step", async () => {
     const s = await setup({ stages: { internal: "off", external: "off" } });
-    const report = await s.say(MONA, "bot:approve");
+    const report = await s.say(MONA, `bot:approve ${s.pr.headSha.slice(0, 7)}`);
     assert.deepEqual(kinds(report), ["run.merge"]);
     const key = `${s.pr.headSha}:u-mona`;
     assert.equal(await s.harness.effects.has(s.threadKey, APPROVAL_EFFECT, key), true);
@@ -533,7 +533,7 @@ describe("command handler", () => {
           [BOB, "bot:fix"],
           [BOB, "bot:review"],
           [MONA, "bot:hold"],
-          [MONA, "bot:approve"],
+          [MONA, `bot:approve ${pr.headSha}`],
           [MONA, "bot:extend"],
         ] as const
       ).map(([author, body]) => {
