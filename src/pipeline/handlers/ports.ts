@@ -28,7 +28,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { PromptOverlay } from "../prompts.js";
-import type { Severity } from "../types.js";
+import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { FixCheckoutPort, FixSettings } from "./fixPorts.js";
@@ -58,7 +58,8 @@ export interface RoleSettings {
  * repository has no agent configuration, and nothing is run.
  */
 export interface AgentRepoSettings {
-  readonly review: RoleSettings;
+  /** The internal review's role, or null when the repository has none (`review.internal: off`). */
+  readonly review: RoleSettings | null;
   /** `review.advisory_findings`: what happens to the findings of an advisory internal review. */
   readonly advisoryFindings: "fix" | "post-only";
   /**
@@ -66,6 +67,12 @@ export interface AgentRepoSettings {
    * must have to be worth a fix round. A finding of an external reviewer ranks as MAJOR.
    */
   readonly fixSeverities: readonly Severity[];
+  /**
+   * `review.distinct_from_fixer`: a head Hail's own fixer pushed is never
+   * reviewed by an agent that worked on it (`require`), or only when no other
+   * agent can run now (`prefer`).
+   */
+  readonly distinctFromFixer: "require" | "prefer" | "off";
   /** Automatic re-runs of a step that produced no usable result, per head. */
   readonly maxAutoRetries: number;
 }
@@ -143,6 +150,8 @@ export interface StepLedger {
 export interface TrustedInstructions {
   /** `Spec:` lines taken from a body whose last editor is trusted; empty otherwise. */
   readonly specLines: readonly string[];
+  /** `Spec:` lines that do not count. The handlers log it, and a review says so in its summary. */
+  readonly ignoredSpecLines?: IgnoredSpecLines;
   readonly overlay?: PromptOverlay;
 }
 
@@ -154,7 +163,7 @@ export interface TrustedInstructions {
 export interface AgentStepPorts {
   /** The agent settings of a repository, or null when it has none (nothing is run). */
   settingsFor(repo: RepoRef): AgentRepoSettings | null;
-  /** The fix step's settings, or null when the repository has no fixer (nothing is run). */
+  /** The fix step's settings, or null when the repository has no fixer: nothing is run, and open findings go to a person. */
   fixSettingsFor(repo: RepoRef): FixSettings | null;
   /** Reads what may instruct the agent for this pull request. Text of the pull request itself is never among it unless trusted. */
   instructionsFor(pull: PullRequest): Promise<TrustedInstructions>;

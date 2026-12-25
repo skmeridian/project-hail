@@ -15,6 +15,16 @@ import {
 } from "./primitives.js";
 
 /**
+ * `require`: never the same agent. `prefer`: another agent when one can run
+ * now, else the same one. `off`: no rule. The older booleans still read:
+ * `true` as `require`, `false` as `off`.
+ */
+const distinctFromFixer = z.union([
+  z.enum(["require", "prefer", "off"]),
+  z.boolean().transform((value): "require" | "off" => (value ? "require" : "off")),
+]);
+
+/**
  * Who is trusted. `maintainers` has no default on purpose: Hail refuses to
  * start for a repository without an explicit allowlist.
  */
@@ -114,8 +124,8 @@ export const review = z
     categories: z.array(id).min(1).default(["security", "data-loss", "correctness", "ci-gate"]),
     /** When every changed file matches, no model is called and the review passes by rule. */
     skip_paths: globs.default([]),
-    /** The reviewer may not be the agent that wrote the change under review. */
-    distinct_from_fixer: z.boolean().default(true),
+    /** Whether the reviewer may be the agent that wrote the change under review. */
+    distinct_from_fixer: distinctFromFixer.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
   })
@@ -137,6 +147,33 @@ export const fix = z
     max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })
   .prefault({});
+
+/**
+ * Who reported a check, as the forge adapters write it (`CheckRun.sourceId`):
+ * `app:<id>`, `app:<id>:workflow:<path>` for a check of a workflow file, or
+ * `user:<id>` for a status an account posted. Always the stable id: anyone
+ * can report a check under any name.
+ */
+const checkSource = z
+  .string()
+  .regex(
+    /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u,
+    "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
+  );
+
+/**
+ * The comment that asks a reviewer. A bare mention is refused: some services
+ * take it as a request to change code, not to review it, so the comment must
+ * say what is wanted. `{head}` and punctuation are not a command.
+ */
+const summonComment = z
+  .string()
+  .min(1)
+  .refine((comment) => {
+    const words = comment.replaceAll("{head}", " ").split(/\s+/u);
+    const command = words.some((word) => !word.startsWith("@") && /[\p{L}\p{N}]/u.test(word));
+    return command || !words.some((word) => word.startsWith("@"));
+  }, "only mentions an account and names no command: some services take a bare mention as a request to change code. Add the maker's review command after it");
 
 const reviewerPolicy = {
   /** Requests per head before the host stops with one notice. */
@@ -164,7 +201,9 @@ export const reviewer = z.discriminatedUnion("type", [
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
     /** The comment that asks for a review. `{head}` is replaced by the commit id. */
-    summon_comment: z.string().min(1).optional(),
+    summon_comment: summonComment.optional(),
+    /** `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction. */
+    summon_marker: z.enum(["hidden", "none"]).default("hidden"),
     ...reviewerPolicy,
   }),
   z.strictObject({
@@ -175,7 +214,10 @@ export const reviewer = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("status-check"),
+    /** The exact name of the check. */
     check: text,
+    /** Who must have reported it. The same name from any other producer is ignored. */
+    source: checkSource,
     ...reviewerPolicy,
   }),
 ]);

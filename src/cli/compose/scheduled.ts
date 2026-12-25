@@ -1,0 +1,116 @@
+import { routeRepo } from "../../config/resolve.js";
+import type { HailConfig } from "../../config/types.js";
+import type { Db } from "../../core/db.js";
+import { ownershipWriteFence } from "../../core/ownershipFence.js";
+import { createProcessedEventStore } from "../../core/processedEventsPg.js";
+import { PgJobStore } from "../../core/queue.js";
+import { runTick } from "../../core/tick.js";
+import type { TickReport } from "../../core/tick.js";
+import type { ProcessedEventStore, TickTask } from "../../core/types.js";
+import type { RepoRef } from "../../forge/types.js";
+import { PgPollCursorStore, createPollTask } from "../../pipeline/poll/index.js";
+import { createStateStores } from "../../pipeline/stores/index.js";
+import { composeBase, requireServed } from "./base.js";
+import type { ProcessBase } from "./base.js";
+import { exhaustedNotice } from "./exhaustedNotice.js";
+import { ComposeError } from "./runtime.js";
+import type { HostRuntime } from "./runtime.js";
+
+/** The processed-event record on the core database type; the store's own type is wider, its values are text and dates. */
+export function processedEventsOn(db: Db): ProcessedEventStore {
+  return createProcessedEventStore({ query: (text, values) => db.query(text, values) });
+}
+
+/** The served repositories (shadow and live alike) whose forge has polling enabled. */
+export function polledRepos(config: HailConfig): RepoRef[] {
+  return Object.values(config.repos)
+    .filter((repo) => routeRepo(config, repo.slug) !== "drop")
+    .filter((repo) => config.forges[repo.forge]?.polling.enabled === true)
+    .map((repo) => ({ forgeId: repo.forge, slug: repo.slug }));
+}
+
+/**
+ * Polling ingest over the composed code hosts and the Postgres queue.
+ *
+ * Invariant: it only reads the forge, and only records deliveries and
+ * enqueues jobs. It decides nothing, so it needs no ownership lease: two
+ * hosts polling at once record each delivery once.
+ */
+export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): TickTask {
+  // Polling only ingests, which needs no lease; any other write from here is refused.
+  const readOnly = ownershipWriteFence(() => null);
+  return createPollTask({
+    repos: () => polledRepos(config),
+    sourceFor: (forgeId) => {
+      const host = forges.get(forgeId);
+      const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
+      return {
+        listPrs: (repo, filter) => host.prs.list(repo, filter),
+        getPr: (pr) => host.prs.get(pr),
+        listComments: (target, options) => host.comments.list(target, options),
+        listReviews: (pr) => host.reviews.list(pr),
+        listThreads: (pr) => host.threads.list(pr),
+        ...(labelAppliedBy === undefined
+          ? {}
+          : {
+              labelAppliedBy: async (pr, label) =>
+                (await labelAppliedBy({ kind: "pr", ...pr }, label))?.actor ?? null,
+            }),
+      };
+    },
+    cursors: new PgPollCursorStore(db),
+    // The handlers write the opt-ins; from here they are only read, by the same rule for shadow mode.
+    optIns: createStateStores(db, forges, readOnly).optIns,
+    jobs: new PgJobStore(db, {
+      fence: readOnly,
+      onExhausted: exhaustedNotice,
+      maxAttempts: config.jobs.max_attempts,
+    }),
+    processedEvents: processedEventsOn(db),
+    defaultForgeId: forges.defaultForgeId,
+  });
+}
+
+/**
+ * `hail poll --once`: one polling pass over every served repository whose
+ * forge has polling enabled, then everything is closed.
+ *
+ * @throws {ComposeError} when there is nothing to poll or the process cannot be composed.
+ */
+export async function runPollOnce(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): Promise<TickReport> {
+  requireServed(config);
+  if (polledRepos(config).length === 0) {
+    throw new ComposeError(
+      "no served repository is on a forge with polling enabled (forges.*.polling.enabled)",
+    );
+  }
+  const base = await composeBase(config, runtime, options);
+  return runTasks(base, runtime, [pollTaskOf(config, base)]);
+}
+
+/** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */
+async function runTasks(
+  base: ProcessBase,
+  runtime: HostRuntime,
+  tasks: readonly TickTask[],
+): Promise<TickReport> {
+  const stop = new AbortController();
+  const removeStop = runtime.onStop(() => {
+    stop.abort();
+  });
+  try {
+    return await runTick(tasks, {
+      capabilities: new Set(),
+      clock: runtime.clock,
+      log: base.log,
+      signal: stop.signal,
+    });
+  } finally {
+    removeStop();
+    await base.db.close().catch(() => undefined);
+  }
+}

@@ -3,7 +3,7 @@
  * checkout the host can commit in, inspect and push from, and the settings
  * that decide what may leave the host.
  */
-import type { ReviewThread } from "../../forge/types.js";
+import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -64,8 +64,14 @@ export type PreserveOutcome =
 export interface FixCheckout extends Checkout {
   /** Commits changes the agent left uncommitted, as the host. Resolves true when a commit was made. */
   commitLeftovers(): Promise<boolean>;
-  /** The unified diff between the starting head and the local head; empty when nothing was committed. */
+  /**
+   * What each commit between the starting head and the local head adds, commit by commit, as
+   * `git log -p` prints it; empty when nothing was committed. One net diff would hide a secret that
+   * one commit adds and a later one removes, and both would be pushed.
+   */
   pendingDiff(): Promise<string>;
+  /** The local head: the commit id a push would send. The starting head when nothing was committed. */
+  head(): Promise<string>;
   /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
@@ -84,12 +90,19 @@ export interface FixCheckout extends Checkout {
   observeClaim(claim: {
     readonly sha: string;
     readonly test?: string;
+    readonly testName?: string;
   }): Promise<FixClaimObservation>;
 }
 
 /** The only way the fix handler gets a checkout. */
 export interface FixCheckoutPort {
   acquire(request: CheckoutRequest): Promise<FixCheckout>;
+}
+
+/** A required check that failed at the head. The name and the link are untrusted text. */
+export interface FailingCheck {
+  readonly name: string;
+  readonly url?: string;
 }
 
 /** The per-repository settings of the fix step. Read from configuration or the base branch only. */
@@ -104,6 +117,13 @@ export interface FixSettings {
    */
   scanPush(diff: string): PushScan;
   readonly claimPolicy: FixClaimPolicy;
+  /**
+   * The required checks that fail at the pull request's head, read now. It
+   * must be the gate's own answer (the same required set and producers), or
+   * the gate and the fixer disagree about what is red. A failed read throws;
+   * it is never "nothing fails".
+   */
+  failingChecks(pull: PullRequest): Promise<readonly FailingCheck[]>;
   /** False for a thread the host must not resolve, such as one an external reviewer opened. */
   mayResolveThread(thread: ReviewThread): boolean;
 }

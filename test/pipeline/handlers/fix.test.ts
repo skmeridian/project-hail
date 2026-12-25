@@ -32,7 +32,13 @@ function fixed(seed: FixSeed = {}): ScriptedStep {
     startHead: seed.startHead ?? request.headSha,
     commits: [COMMIT],
     dispositions: seed.dispositions ?? [
-      { finding: "F1", kind: "fixed", sha: COMMIT, test: "test/widget.test.ts" },
+      {
+        finding: "F1",
+        kind: "fixed",
+        sha: COMMIT,
+        test: "test/widget.test.ts",
+        testName: "counts",
+      },
     ],
     evidence: [{ command: "pnpm test", outcome: "passed" }],
     threadReplies: seed.threadReplies ?? [],
@@ -46,6 +52,7 @@ function withThreads(...threadIds: string[]): readonly unknown[] {
     kind: "fixed",
     sha: COMMIT,
     test: "test/widget.test.ts",
+    testName: "counts",
   }));
 }
 
@@ -626,7 +633,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.equal(after.get(named.id)?.resolved, true);
   assert.equal(after.get(farAway.id)?.resolved, true, "position plays no part");
   assert.equal(after.get(nearby.id)?.resolved, false, "F1's fix does not count for it");
-  assert.equal(after.get(untested.id)?.resolved, false, "the canonical form names a test");
+  assert.equal(after.get(untested.id)?.resolved, false, "it names no test");
   assert.equal(after.get(deferred.id)?.resolved, false, "a deferral closes nothing");
 
   // The first line is what the merge gate reads.
@@ -636,7 +643,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   );
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
-  assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, verified\./u);
+  assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
   assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
 });
 
@@ -806,6 +813,16 @@ async function answering(
   w.agents.script(fixed({ dispositions: [disposition] }));
   return w;
 }
+
+test("a fix says in the log that `Spec:` lines were not used", async () => {
+  const w = await answering(decline(SPEC));
+  w.agent.instructions = {
+    specLines: [],
+    ignoredSpecLines: { count: 1, reason: "last-editor-not-trusted" },
+  };
+  await run(w);
+  assert.ok(w.log.names().includes("instructions.ignored"));
+});
 
 test("accepted declines are that head's pass, and the head is not handed to a model again", async () => {
   const w = await answering(decline(SPEC));
@@ -1030,12 +1047,16 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
   });
 });
 
-test("a mode that leaves live right before the push: nothing is recorded and the job is retried", async () => {
+test("a mode that leaves live right before the push: no push is recorded and the job is retried", async () => {
   const w = await ready();
   w.fixCheckouts.pushOutcome = { kind: "would-push", head: COMMIT, files: 1 };
   w.agents.script(fixed());
   await assert.rejects(run(w), TransientError);
-  assert.deepEqual(w.effects.all(), []);
+  // Only who wrote the commit that was about to leave, which no pull request has as its head.
+  assert.deepEqual(
+    w.effects.all().map((row) => row.kind),
+    ["fix-author"],
+  );
   assert.deepEqual(w.posted(), []);
 });
 
@@ -1071,11 +1092,28 @@ test("shadow mode: a head another notice already stands at still runs its fix on
   assert.equal(w.agents.calls.length, 2);
 });
 
-test("a repository with no fixer configured runs nothing", async () => {
+test("without a fixer, open findings end in one notice to a person", async () => {
   const w = await ready();
   w.agent.fixSettings = null;
   const outcome = await run(w);
-  assert.equal(outcome.reason, "repo-not-configured");
+  assert.equal(outcome.reason, "no-fixer");
+  assert.equal(notices(outcome).length, 1);
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0);
+});
+
+test("a gate that keeps asking for a fix where there is none is stopped with one notice", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  const sent = () => createFixHandler(w.deps)(w.context(KIND, { reason: "checks-red" }));
+  const first = await sent();
+  assert.deepEqual(
+    followUpKinds(first),
+    ["run.merge"],
+    "the check may have turned green meanwhile",
+  );
+  const second = await sent();
+  assert.equal(second.reason, "nothing-to-fix");
+  assert.deepEqual(followUpKinds(second), ["run.notice"]);
   assert.equal(w.agents.calls.length, 0);
 });
 

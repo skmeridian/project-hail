@@ -112,7 +112,9 @@ function rejected(code: Extract<MergeCallOutcome, { kind: "rejected" }>["code"])
  *   by a call that reported success until a later read confirms it.
  * - An unknown call outcome is settled by reading, never by calling again.
  *   While it cannot be settled the result is `unconfirmed`.
- * - A definite rejection or rate limit needs no confirmation: nothing was written.
+ * - A definite rejection or rate limit needs no confirmation: nothing was
+ *   written. An entry already in the merge queue is still followed, whatever
+ *   the call said.
  * - A merge at any other commit than the expected one is never reported as success.
  */
 export function interpretMergeResult(
@@ -122,7 +124,8 @@ export function interpretMergeResult(
 ): MergeOutcome {
   if (call.kind === "rate-limited") return notMerged("rate-limited", "retry", false);
   if (!after.ok) {
-    return call.kind === "rejected"
+    // A queue refuses what it already holds, so its refusal is final only once the entry was looked for.
+    return call.kind === "rejected" && before.mode !== "queue"
       ? rejected(call.code)
       : { kind: "unconfirmed", reason: "re-read-failed" };
   }
@@ -134,13 +137,14 @@ export function interpretMergeResult(
   }
   if (pr.state === "closed") return notMerged("closed", "skip", false);
   if (pr.headSha !== before.expectedHead) return notMerged("head-moved", "skip", false);
-  if (call.kind === "rejected") return rejected(call.code);
-
-  // Open, at the expected head, and the call either reported success or did not answer.
+  // Open, at the expected head. What stands on the code host outranks a refusal: "already queued" is one.
   if (before.mode === "auto-merge" && pr.autoMergeArmed === true)
     return { kind: "requested", what: "armed" };
   if (before.mode === "queue" && pr.inQueue === true)
     return { kind: "requested", what: "enqueued" };
+  if (call.kind === "rejected") return rejected(call.code);
+
+  // The call either reported success or did not answer.
   if (before.mode === "manual" && call.kind === "ok")
     return { kind: "requested", what: "marked-ready" };
 

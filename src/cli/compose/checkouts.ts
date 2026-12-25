@@ -146,6 +146,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       ...directories(lease),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
+      head: () => hostGit.head(workspace, signal),
       push: async (mode) => {
         let outcome: PushOutcome;
         try {

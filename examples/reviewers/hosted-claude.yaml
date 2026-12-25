@@ -1,0 +1,38 @@
+# ILLUSTRATION ONLY. Claude Code Review, as far as Anthropic documents it.
+# Verify every value against the product before use. THIS FILE DOES NOT LOAD
+# until each "FILL IN" is replaced.
+#
+# Sources, read 2026-12-25:
+#   https://code.claude.com/docs/en/code-review-pull-requests
+#   https://code.claude.com/docs/en/code-review-troubleshooting
+# Documented: the request text, who may post it, and the budget message.
+# "By itself, a review doesn't approve or block your pull request", and its
+# check ends neutral with and without findings, so do not describe it as a
+# status check that accepts neutral. A note is posted when nothing was found;
+# its words are not documented.
+kind: comment-summoned
+id: hosted-claude
+actors:
+  # Let it review one pull request by hand, then read the id of the author:
+  # gh api repos/OWNER/REPO/pulls/NUMBER/reviews --jq '.[].user | {id, login, type}'
+  - { id: "FILL IN: the account id of the reviewer", bot: true }
+summon:
+  # Always the whole command: a bare mention may start work instead of a review.
+  comment: "@claude review"
+approved:
+  in: [comment, review]
+  # Copy the words of a real answer without findings. Do not guess: a wrong
+  # phrase could read a refusal as a pass.
+  match: "FILL IN: the words of the note posted when nothing was found"
+  # GitHub records the commit on every review.
+  commit_from_review: true
+changes:
+  unresolved_threads: true
+  changes_requested_reviews: true
+declined:
+  - match: "^⚠️ Code review skipped"
+    reason: "the reviewer's budget could not cover a review"
+    retryable: false
+policy:
+  # "Comments from bots don't start reviews": ask as a person with write access.
+  summon_identity: operator

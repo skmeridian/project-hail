@@ -28,6 +28,7 @@ const fix = (finding: string): JsonObject => ({
   kind: "fixed",
   sha: COMMIT,
   test: "test/widget.test.ts",
+  testName: "counts",
 });
 const decline = (finding: string): JsonObject => ({
   finding,
@@ -319,4 +320,43 @@ test("only the newest row of each reviewer at the head counts; malformed entries
   assert.equal(externalFindingId({ source: "thread", id: "T2" }), "T2");
   assert.equal(externalFindingId({ source: "review", id: "55" }), "review:55");
   assert.match(externalFindingId({ source: "check", id: "deep scan" }), /^check:[0-9a-f]{16}$/u);
+});
+
+test("a failing required check is the fixer's work, and is handed out once when declined", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  w.agent.failingChecks = [{ name: "build", url: "https://ci.example/runs/1" }];
+  w.agent.instructions = { specLines: [SPEC] };
+  answersOnly(w);
+  w.agents.script(says([decline("check:build")]));
+  const first = await run(w);
+  assert.deepEqual(followUpKinds(first), ["run.merge"]);
+  const prompt = w.agents.calls[0]?.request.prompt ?? "";
+  const named = prompt.indexOf('Required check "build" failed');
+  assert.ok(named > prompt.indexOf("## Data"), "the check's name is quoted as data");
+  assert.ok(prompt.includes("https://ci.example/runs/1"));
+
+  const second = await run(w);
+  assert.equal(second.reason, "check-declined");
+  assert.equal(notices(second).length, 1);
+  assert.equal(w.agents.calls.length, 1);
+});
+
+test("a check that cannot be read stops the job, it is not taken as green", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  const { fixSettings } = w.agent;
+  assert.ok(fixSettings);
+  const failingChecks = () => Promise.reject(new Error("unreadable"));
+  w.agent.fixSettings = { ...fixSettings, failingChecks };
+  await assert.rejects(run(w), /unreadable/u);
+});
+
+test("review findings come first; the checks are not asked about in that round", async () => {
+  const { w } = await asked([F1]);
+  w.agent.failingChecks = [{ name: "build" }];
+  w.agents.script(
+    () => ({ finalMessage: "no block" }),
+    () => ({ finalMessage: "still none" }),
+  );
+  await run(w);
+  assert.doesNotMatch(w.agents.calls[0]?.request.prompt ?? "", /Required check/u);
 });

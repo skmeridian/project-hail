@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { composeWorker, exhaustedNotice } from "../../src/cli/compose/root.js";
+import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
+import { composeWorker } from "../../src/cli/compose/root.js";
 import type { ComposedWorker, ComposeWorkerOptions } from "../../src/cli/compose/root.js";
 import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
 import type { HostRuntime } from "../../src/cli/compose/runtime.js";
@@ -133,8 +134,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     });
   };
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
-  const once = async (): Promise<{ claimed: number; failed: number }> => {
-    const { claimed, failed } = await (await compose()).run();
+  const once = async (
+    capabilities: ComposeWorkerOptions["capabilities"] = new Set(),
+  ): Promise<{ claimed: number; failed: number }> => {
+    const { claimed, failed } = await (await compose(scratch.schema, { capabilities })).run();
     return { claimed, failed };
   };
   const jobs = async (): Promise<Job[]> => {
@@ -231,17 +234,18 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       await queueOf(worker).enqueue({
-        kind: "run.merge",
+        kind: "run.cleanup-workspace",
         threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.merge`,
+        dedupeKey: `${THREAD}:run.cleanup-workspace`,
         payload: { headSha: HEAD },
       });
     } finally {
       await worker.close();
     }
-    assert.deepEqual(await once(), { claimed: 1, failed: 1 }, "the run reports its failed job");
+    const offered = new Set(["workspace"] as const);
+    assert.deepEqual(await once(offered), { claimed: 1, failed: 1 }, "it reports its failed job");
     const all = await jobs();
-    const failed = only(all, "run.merge");
+    const failed = only(all, "run.cleanup-workspace");
     assert.equal(failed.state, "failed");
     assert.equal(failed.outcome?.reason, "unhandled");
     const notice = only(all, "run.notice");
