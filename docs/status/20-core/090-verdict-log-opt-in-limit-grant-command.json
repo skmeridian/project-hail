@@ -1,0 +1,12 @@
+{
+  "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/pipeline/stores/stateStores.dbtest.ts",
+    "test/pipeline/stores/mode.test.ts",
+    "test/e2e/shadowOnce.dbtest.ts"
+  ],
+  "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. Composed into `hail worker` behind the ownership fence. Only the opt-in store is written through it in a test; the command handler, which writes the grants and consents, has not been run through it."
+}
