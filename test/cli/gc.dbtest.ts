@@ -7,6 +7,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { EXIT_FAILURE, EXIT_OK, runCli } from "../../src/cli/run.js";
+import { createAdvisoryLock } from "../../src/core/advisoryLock.js";
 import { connectDb } from "../../src/core/db.js";
 import { readInstallationId } from "../../src/core/installation.js";
 import { ensureManagedRoot } from "../../src/core/janitorScan.js";
@@ -271,6 +272,31 @@ describe("hail gc against Postgres and real directories", () => {
       } finally {
         child.kill("SIGKILL");
       }
+    });
+  });
+
+  it("removes an expired object cache only when no worker holds its lock", async () => {
+    await withRoots(async () => {
+      const mirror = path.join(await fs.realpath(host), "cache", "m-widgets.git");
+      await writeFile(path.join(mirror, "objects", "pack"), 1024);
+      await scratch.db.query(
+        `INSERT INTO resource (kind, locator, host, owner_kind, owner_id,
+                               created_at, expires_at, last_used_at, updated_at)
+         VALUES ('cache', $1, $2, 'host', $2, now() - interval '9 days', now() - interval '2 days',
+                 now() - interval '9 days', now() - interval '9 days')`,
+        [mirror, HOST],
+      );
+      const release = await createAdvisoryLock(scratch.db)(mirror);
+      const used = await gc(roots(), []);
+      assert.equal(used.code, EXIT_OK, used.out);
+      assert.match(used.out, /in use/u);
+      assert.equal(await exists(mirror), true);
+
+      await release();
+      const free = await gc(roots(), []);
+      assert.equal(free.code, EXIT_OK, free.out);
+      assert.ok(free.out.includes(`removed: cache ${mirror}`), free.out);
+      assert.equal(await exists(mirror), false);
     });
   });
 

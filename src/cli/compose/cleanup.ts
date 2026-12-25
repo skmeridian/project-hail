@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import type { HailConfig } from "../../config/types.js";
+import { createTryAdvisoryLock } from "../../core/advisoryLock.js";
 import { PgAgentRunStore } from "../../core/agentRunsPg.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import { readInstallationId } from "../../core/installation.js";
@@ -162,9 +163,8 @@ export async function cleanUp(input: CleanupInput): Promise<CleanupReport> {
               removers: {
                 process: processRemover(createProcessControl({ killer: createTreeKiller() })),
               },
-              // No worker of this build shares a store yet. Until the lock they will use is
-              // connected, a store counts as in use.
-              lockStore: () => Promise.resolve(null),
+              // The lock workers hold while they use the object cache (`MirrorCache`): same key, the path.
+              lockStore: createTryAdvisoryLock(db),
             },
             { dryRun, signal },
           );

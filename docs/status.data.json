@@ -833,7 +833,7 @@
             "test/core/janitor.test.ts",
             "test/cli/gc.dbtest.ts"
           ],
-          "limits": "Retention SQL runs on a real Postgres; the janitor's planning and run are tested with fakes and a temporary directory. `hail gc` runs them, once per call; no worker starts it. Shared stores are kept."
+          "limits": "Retention SQL runs on a real Postgres; the janitor's planning and run are tested with fakes and a temporary directory. `hail gc` runs them, once per call; no worker starts it. A shared store goes only under the lock its users take."
         },
         {
           "item": "Repository ownership lease",
@@ -1577,7 +1577,7 @@
           "wired": "yes",
           "date": "2026-12-25",
           "evidence": ["test/cli/gc.dbtest.ts", "test/core/janitorRun.test.ts"],
-          "limits": "One pass per call; nothing starts it by itself. Shared stores (the git object cache) are kept until their lock is connected. Tested on Linux with a real Postgres, a real child process and temporary directories, never on a host in use.",
+          "limits": "One pass per call; nothing starts it by itself. The git object cache is removed only under the lock its users take. Tested on Linux with a real Postgres, a real child process and temporary directories, never on a host in use.",
           "covers": ["command:gc"]
         },
         {

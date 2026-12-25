@@ -2,7 +2,7 @@
 
 Project Hail creates things outside its database while it works: checkouts, temporary directories, transcripts, child processes, branches. A bot that forgets them fills the disk. Hail's rule is that nothing is created without a record, and that one component, the janitor, can always remove everything.
 
-**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. `hail gc` runs them, once per call. **Nothing runs it for you yet:** the `hail tick` task and the cleaning by a worker are not in the tree, so start it from a timer on every host that takes agent jobs. Shared stores (the git object cache) are kept, and reported as `in use`, until the lock that workers use for them is connected.
+**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. `hail gc` runs them, once per call. **Nothing runs it for you yet:** the `hail tick` task and the cleaning by a worker are not in the tree, so start it from a timer on every host that takes agent jobs. A shared store (the git object cache) is removed only under the lock that workers take to use it; one that is in use is reported as `in use` and left for the next pass.
 
 ## The three rules
 
