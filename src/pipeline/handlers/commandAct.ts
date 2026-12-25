@@ -6,6 +6,7 @@ import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
 import { MIN_COMMIT_CHARS, commitsNamed, heldBefore, namesHead } from "./commandTime.js";
+import { holdsInForce } from "./holds.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { postOnce } from "./post.js";
@@ -95,6 +96,11 @@ export const HOLD_STAYS_EFFECT = "command.hold-stays";
 export async function liftHolds(act: Act): Promise<boolean> {
   const { deps, scope, threadKey, comment, actor } = act;
   let stay = 0;
+  // A comment that no job has handled may hold as well.
+  const { byCommand } = await holdsInForce(deps, scope, threadKey, act.pr);
+  for (const { id } of byCommand.filter((hold) => hold.unsure === true)) {
+    await deps.holds.place(threadKey, id, "held by command", { id: "", login: "" });
+  }
   for (const hold of await deps.holds.active(threadKey)) {
     if (await heldBefore(scope, hold, comment)) {
       await deps.holds.lift(threadKey, hold.id, { id: actor.id, login: actor.login });

@@ -205,14 +205,13 @@ describe("a command that is handled late", () => {
   it("unhold compares when both were written, not when Hail handled them", async () => {
     const s = await late();
     const { comment, retry } = await s.sayUnread("bot:hold");
-    // Handled long before the hold is placed, yet written after it.
+    // Handled long before the job of the hold, yet written after it: it finds the hold and lifts it.
     await s.say(MONA, "bot:unhold");
-    await retry();
-    const [hold] = await s.h.holds.active(s.key);
+    const [hold] = await s.h.holds.history(s.key);
     assert.equal(hold?.saidAt?.toISOString(), new Date(comment.createdAt).toISOString());
     assert.ok(hold.placedAt.getTime() > Date.parse(comment.createdAt));
-    await s.say(MONA, "bot:unhold");
-    assert.deepEqual(await s.h.holds.active(s.key), []);
+    await retry();
+    assert.deepEqual(await s.h.holds.active(s.key), [], "the late job does not place it again");
   });
 
   it("a hold whose time nobody knows stays", async () => {

@@ -70,16 +70,18 @@ const summonKey = (reviewerId: string, head: string, attempt: number): string =>
  *
  * Invariant: the activity names the head it was read for, and only checks
  * reported for that head are in it, so no reviewer can judge another commit.
+ * `listed` is the read of its comments when the caller has just made it.
  */
 export async function readActivity(
   deps: Pick<StageDeps, "agentReviews">,
   host: CodeHost,
   pr: PullRequest,
   threadKey: string,
+  listed?: Promise<Comment[]>,
 ): Promise<PrActivity> {
   const head = pr.headSha;
   const [comments, reviews, threads, checks, agentReviews] = await Promise.all([
-    host.comments.list({ kind: "pr", ...pr.ref }),
+    listed ?? host.comments.list({ kind: "pr", ...pr.ref }),
     host.reviews.list(pr.ref),
     host.threads.list(pr.ref),
     host.checks.atCommit(pr.ref.repo, head),

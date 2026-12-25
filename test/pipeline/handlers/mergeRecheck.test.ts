@@ -12,7 +12,7 @@ import { createAgentReviewer } from "../../../src/reviewers/agent.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import type { AgentReviewRecord } from "../../../src/reviewers/types.js";
 import { FakeAgentReviewLauncher } from "../../fakes/agentReviewLauncher.js";
-import { BOB, BOT } from "./harness.js";
+import { BOB, BOT, MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -129,6 +129,8 @@ const CHANGES: Readonly<Record<string, (s: Scene) => unknown>> = {
     s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" }),
   "a hold was written into the description": (s) =>
     s.h.host.editPr(s.pr.ref, { body: "Adds a widget.\n\nbot:hold-merge until Friday" }),
+  "a hold was written in a comment that no job has handled": (s) =>
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:hold"),
   "the external verdict changed": (s) => {
     s.h.clock.advance(MINUTE);
     const finding = { source: "review", id: "f-1", body: "Off by one" } as const;
@@ -170,6 +172,7 @@ describe("merge executor: the last look at the pull request", () => {
       "threads.list",
       "reviews.approvals",
       "reviews.list",
+      "comments.list",
     ] as const;
     for (const read of reads) {
       for (const failure of ["transient", "forbidden"] as const) {
