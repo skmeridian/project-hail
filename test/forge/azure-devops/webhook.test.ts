@@ -117,6 +117,7 @@ describe("azure devops webhook source", () => {
     assert.equal(vote?.kind, "review");
     assert.equal(vote?.dedupeKey, `${KEY}:review:${EVENT_ID}`);
     assert.equal(hinted("something-else")?.kind, "pr.synchronize");
+    assert.equal(hinted("constructor")?.kind, "pr.synchronize");
   });
 
   it("reports completed and abandoned pull requests as closed, whatever the hint says", () => {
