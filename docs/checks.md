@@ -106,7 +106,7 @@ Hail reads the log from the code host when it starts the fixer. It only reads, a
 
 Every cut leaves a note such as `[... 212 lines omitted ...]`, so a trimmed log never reads as a complete one.
 
-**Redaction can miss a credential.** Hail does not know the secrets of your CI system. One without a known shape, such as a plain password that a script prints, stays in the text and reaches the agent and its model provider. Keep secrets out of your logs, and use your CI system's own masking. A credential that a tool wraps over many lines can be missed too.
+**Redaction can miss a credential.** Hail does not know the secrets of your CI system. One without a known shape, such as a plain password that a script prints, stays in the text and reaches the agent and its model provider. Keep secrets out of your logs, and use your CI system's own masking. A credential that a tool wraps over many lines can be missed too. Hail reads only the end of a long log. Where that cuts a private key in two, the rest of the key is recognised by its form.
 
 **A log is untrusted text,** whoever opened the pull request, because anything that runs in a check can write to it. It enters the prompt only inside a quoted data block. Hail never runs the fixer for a pull request from a fork, so it does not read those logs.
 

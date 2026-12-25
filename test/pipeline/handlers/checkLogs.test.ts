@@ -155,3 +155,15 @@ test("the end of the job itself is passed on, not taken for a missing log", asyn
   await assert.rejects(text, /shutting down/u);
   assert.equal(clock.pendingTimers, 0);
 });
+
+test("without a fixer the checks are not read, and nobody is told that nothing fails", async () => {
+  const w = failed("error: boom");
+  w.agent.fixSettings = null;
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "no-fixer");
+  assert.doesNotMatch(outcome.summary ?? "", /nothing|no fixable/iu);
+  assert.deepEqual(
+    outcome.followUps?.map((job) => job.kind),
+    ["run.merge"],
+  );
+});
