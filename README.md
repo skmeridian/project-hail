@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Nothing is usable yet.**
-> The repository holds the contracts and a growing set of tested building blocks, but little of it is wired together: the only job handler implemented is the one that posts notices, and the only commands are `hail --version`, `hail --help`, `hail config check`, `hail migrate` and a shadow-mode-only `hail worker` (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). No full loop has ever run, and nothing has been run against a real code host or agent. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
+> The repository holds the contracts and a growing set of tested building blocks, but little of it is wired together: the only job handlers implemented are the ones that post notices and run the internal review, and the only commands are `hail --version`, `hail --help`, `hail config check`, `hail migrate` and a shadow-mode-only `hail worker` (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). No full loop has ever run, no write has been sent to a real code host, and no agent has been run. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
 
 ## Contents
 
@@ -114,8 +114,8 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 
 The short version, as of 2026-12-24:
 
-- **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, but every job handler except the one that posts notices is a placeholder. The other commands that do anything are `hail config check` and `hail migrate`.
-- **No full loop has ever run end to end,** and nothing has been run against a real code host, agent CLI, model API or cloud service.
+- **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, but only the notice and internal-review handlers are real, and no agent is composed, so nothing is reviewed yet. The other commands that do anything are `hail config check` and `hail migrate`.
+- **No full loop has ever run end to end,** and nothing has been run against an agent CLI, model API or cloud service. No write has ever been sent to a real code host.
 - **What has the strongest evidence:** the Postgres job queue and stores (tested against a real Postgres in CI) and the process, workspace and supervisor code (tested with real child processes and real `git` on Linux and Windows).
 
 The item-by-item plan is in [docs/roadmap.md](docs/roadmap.md).

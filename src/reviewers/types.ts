@@ -187,14 +187,22 @@ export interface PostedComment {
  * What the host has stored about one summon.
  *
  * - `attempted`: a post was started at `since` and its outcome was never
- *   learned (the id was not stored). Do not post again blind.
+ *   learned (the id was not stored). Do not post again blind. `absentSince`
+ *   is when a read-back first failed to find the comment; one such read is
+ *   not proof that the post never arrived, because a forge's comment list
+ *   can lag behind a post it accepted.
  * - `posted`: the summon is the comment `commentId`.
  *
  * `taken` lists the comment ids stored for OTHER summons on the same pull
  * request, so one comment is never counted as two summons.
  */
 export type SummonRecordState =
-  | { readonly state: "attempted"; readonly since: string; readonly taken: readonly string[] }
+  | {
+      readonly state: "attempted";
+      readonly since: string;
+      readonly taken: readonly string[];
+      readonly absentSince?: string;
+    }
   | { readonly state: "posted"; readonly commentId: string };
 
 /**
@@ -204,13 +212,21 @@ export type SummonRecordState =
  * Invariant: `begin` is written before the post and `confirm` after it, so
  * at every moment the store says either "nothing was sent", "a post may have
  * been sent" or "this comment is the summon". A reviewer never posts on
- * "may have been sent" without first looking for the comment.
+ * "may have been sent" without first looking for the comment, and posts
+ * again only after two read-backs, spaced apart, both failed to find it.
  */
 export interface SummonRecord {
   /** The stored state, or null when no post was ever started. */
   read(): Promise<SummonRecordState | null>;
   /** Records that a post is about to be sent. Idempotent: the earliest `at` is kept. */
   begin(at: Date): Promise<void>;
+  /**
+   * Records, on an `attempted` summon, that a read-back at `at` did not find
+   * the comment. Idempotent: the earliest `at` is kept. `null` forgets it,
+   * which is done right before posting again, so the new post gets the same
+   * two spaced read-backs before anyone concludes that it too was lost.
+   */
+  noteAbsent(at: Date | null): Promise<void>;
   /** Records the comment that is this summon. Idempotent. */
   confirm(commentId: string): Promise<void>;
 }
