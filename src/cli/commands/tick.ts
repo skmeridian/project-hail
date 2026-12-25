@@ -15,7 +15,7 @@ import { reportFailure, runtimeOf } from "./worker.js";
  */
 export const tickCommand: Command = {
   path: ["tick"],
-  summary: "Run the scheduled work once: polling, stale jobs, database retention",
+  summary: "Run the scheduled work once: polling, stale jobs, missed closings, database retention",
   positionals: [],
   flags: [
     {

@@ -10,7 +10,13 @@ import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
 import type { TickReport } from "../../core/tick.js";
 import type { ProcessedEventStore, TickTask } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { PgPollCursorStore, createPollTask } from "../../pipeline/poll/index.js";
+import {
+  PgPollCursorStore,
+  UNSEEN_AFTER_SECONDS,
+  createPollTask,
+  createUnseenTask,
+  takeUnseen,
+} from "../../pipeline/poll/index.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
@@ -25,12 +31,18 @@ export function processedEventsOn(db: Db): ProcessedEventStore {
   return createProcessedEventStore({ query: (text, values) => db.query(text, values) });
 }
 
-/** The served repositories (shadow and live alike) whose forge has polling enabled. */
-export function polledRepos(config: HailConfig): RepoRef[] {
+/** The served repositories, shadow and live alike. */
+function servedRefs(config: HailConfig): RepoRef[] {
   return Object.values(config.repos)
     .filter((repo) => routeRepo(config, repo.slug) !== "drop")
-    .filter((repo) => config.forges[repo.forge]?.polling.enabled === true)
     .map((repo) => ({ forgeId: repo.forge, slug: repo.slug }));
+}
+
+/** The served repositories whose forge has polling enabled. */
+export function polledRepos(config: HailConfig): RepoRef[] {
+  return servedRefs(config).filter(
+    ({ forgeId }) => config.forges[forgeId]?.polling.enabled === true,
+  );
 }
 
 /** The queue of a process that runs no handler: it ingests and reaps, and any other write is refused. */
@@ -62,6 +74,23 @@ export function retentionTaskOf(config: HailConfig, { db }: Pick<ProcessBase, "d
     query: (text: string, values: unknown[] = []) => db.query(text, values as readonly SqlParam[]),
   };
   return retentionTask(rows, retentionRules(toRetentionDays(config)), config.cleanup.batch_size);
+}
+
+/**
+ * Asks the code host about open pull requests nothing has touched for a day.
+ * It covers every served repository: polling loses a closing as well when its
+ * cursor starts anew.
+ */
+export function unseenTaskOf(config: HailConfig, { forges, db }: ProcessBase): TickTask {
+  const { defaultForgeId } = forges;
+  return createUnseenTask({
+    repos: servedRefs(config),
+    take: (repos) => takeUnseen(db, repos, defaultForgeId, UNSEEN_AFTER_SECONDS),
+    getPr: (pr) => forges.get(pr.repo.forgeId).prs.get(pr),
+    stableId: async (repo) => (await forges.get(repo.forgeId).repo.stableId?.(repo)) ?? null,
+    jobs: ingestQueueOf(config, db),
+    defaultForgeId,
+  });
 }
 
 /**
@@ -127,8 +156,8 @@ export async function runPollOnce(
 
 /**
  * `hail tick`: everything that needs a schedule, once, then everything is
- * closed: polling where a forge has it enabled, queue upkeep, and database
- * retention. A new kind of scheduled work is added here.
+ * closed: polling where a forge has it enabled, queue upkeep, the look for
+ * closings nobody saw, and database retention. A new kind of scheduled work is added here.
  *
  * Invariant: every task is idempotent and safe to run at the same time on
  * several hosts, so a tick may come late, twice or not at all.
@@ -144,6 +173,7 @@ export async function runScheduled(
   return runTasks(base, runtime, [
     ...(polledRepos(config).length === 0 ? [] : [pollTaskOf(config, base)]),
     ...queueTasksOf(config, base),
+    unseenTaskOf(config, base),
     retentionTaskOf(config, base),
   ]);
 }

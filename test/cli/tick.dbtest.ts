@@ -105,8 +105,12 @@ describe("hail tick against Postgres", () => {
     const first = await tick();
 
     assert.equal(first.code, EXIT_OK);
-    assert.deepEqual(first.tasks, ["queue.reap", "retention"]);
-    assert.deepEqual(first.seen, [], "without polling the code host is not asked");
+    assert.deepEqual(first.tasks, ["queue.reap", "threads.unseen", "retention"]);
+    assert.deepEqual(
+      first.seen,
+      [],
+      "nothing has been silent for long, so the code host is not asked",
+    );
     assert.equal(first.rows, 26);
     assert.equal(await count("delivery"), 1);
     const effects = await scratch.db.query("SELECT thread_key FROM effect");
@@ -140,7 +144,7 @@ describe("hail tick against Postgres", () => {
     try {
       const { code, tasks, events } = await tick();
       assert.equal(code, EXIT_FAILURE);
-      assert.deepEqual(tasks, ["queue.reap"]);
+      assert.deepEqual(tasks, ["queue.reap", "threads.unseen"]);
       const failed = events.find(({ event }) => event === "tick.failed");
       assert.match(String(failed?.["error"]), /retention failed for scan_result \(42703\)/u);
       assert.equal(await count("delivery"), 0);
