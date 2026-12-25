@@ -1,6 +1,6 @@
 /**
  * The handlers' durable state on Postgres: opt-ins, limit grants, command
- * consent, the verdict log, step budgets and agent runs. Composition code builds all of
+ * consent, the verdict log, step budgets, agent runs and the merge line. Composition code builds all of
  * them with {@link createStateStores}.
  */
 import { PgAgentRunStore } from "../../core/agentRunsPg.js";
@@ -14,12 +14,14 @@ import { writeModeOf } from "../../forge/writeGuard.js";
 
 import { PgCommandConsentStore } from "./commandConsent.js";
 import { PgLimitGrantStore } from "./limitGrants.js";
+import { PgMergeLineStore } from "./mergeLine.js";
 import { PgOptInStore } from "./optIns.js";
 import { PgStepLedger } from "./stepLedger.js";
 
 export { PgCommandConsentStore } from "./commandConsent.js";
 export { PgLimitGrantStore } from "./limitGrants.js";
 export type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "./limitGrants.js";
+export { PgMergeLineStore } from "./mergeLine.js";
 export { PgOptInStore } from "./optIns.js";
 export { PgStepLedger } from "./stepLedger.js";
 
@@ -50,6 +52,8 @@ export interface StateStores {
   readonly verdicts: PgVerdictLog;
   /** `agentStep.steps`. */
   readonly steps: PgStepLedger;
+  /** `store` of the gate's merge line. */
+  readonly mergeLine: PgMergeLineStore;
   /** `agentStep.runs`, and the agent executor's `runs`. */
   readonly runs: PgAgentRunStore;
 }
@@ -63,6 +67,7 @@ export function createStateStores(db: Db, forges: ForgeRegistry, fence: WriteFen
     commandConsent: new PgCommandConsentStore(db, options),
     verdicts: new PgVerdictLog(db, options),
     steps: new PgStepLedger(db, options),
+    mergeLine: new PgMergeLineStore(db, options),
     runs: new PgAgentRunStore(db, options),
   };
 }

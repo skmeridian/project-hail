@@ -1,5 +1,15 @@
 import { z } from "zod";
-import { argv, count, duration, glob, globs, namedCommand, size, text } from "./primitives.js";
+import {
+  argv,
+  count,
+  duration,
+  glob,
+  globs,
+  namedCommand,
+  positiveInt,
+  size,
+  text,
+} from "./primitives.js";
 
 /** Check names Hail publishes on a pull request, so branch protection can require them. */
 const publish = z
@@ -168,5 +178,32 @@ export const sync = z
     max_attempts: count.default(3),
     backoff: duration.default("10m"),
     lockfiles: z.array(lockfile).default([]),
+  })
+  .prefault({});
+
+/** How much of one repository's queue may run at a time, over all workers. */
+export const queue = z
+  .strictObject({
+    /**
+     * Pull requests agents may review, fix or resolve at the same time. Open
+     * pull requests that wait for something do not count.
+     */
+    max_working: positiveInt.default(4),
+    /** Background jobs (bringing branches up to date, reconciling) at the same time. */
+    max_sync: positiveInt.default(1),
+    /**
+     * Which pull requests for the same base branch take turns to merge and to
+     * be brought up to date, oldest ready first. `overlap`: those that change
+     * the same files. `serial`: all. `off`: none. Not used where Hail does not
+     * decide the order: merge modes `queue`, `manual` and `dry-run`.
+     */
+    conflict_order: z.enum(["off", "overlap", "serial"]).default("overlap"),
+    /**
+     * Files whose overlap does not count, besides the lockfiles of `sync`:
+     * registries, translation files, generated indexes, changelogs.
+     */
+    conflict_ignore: globs.default([]),
+    /** Longest time one pull request holds others back. */
+    conflict_wait: duration.default("1h"),
   })
   .prefault({});

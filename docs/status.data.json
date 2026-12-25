@@ -668,12 +668,13 @@
           "limits": "Behind `hail migrate`. The worker compares the schema with its own files at start and refuses unless they match."
         },
         {
-          "item": "Job queue (`PgJobStore`): ingest, dedupe, claim, one claimed job per pull request, follow-ups in the finishing write",
+          "item": "Job queue (`PgJobStore`): ingest, dedupe, claim, one claimed job per pull request, repositories served in turn, follow-ups in the finishing write",
           "level": "integration",
           "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/core/jobStore.dbtest.ts",
+            "test/core/fairClaims.dbtest.ts",
             "test/core/suites/jobStore.suite.ts",
             "test/core/jobStore.conformance.test.ts",
             "test/e2e/shadowOnce.dbtest.ts"
@@ -752,6 +753,17 @@
             "test/e2e/shadowOnce.dbtest.ts"
           ],
           "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. Composed into `hail worker` behind the ownership fence. Only the opt-in store is written through it in a test; the command handler, which writes the grants and consents, has not been run through it."
+        },
+        {
+          "item": "Merge line: overlapping pull requests of one repository take turns",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-24",
+          "evidence": [
+            "test/pipeline/ordering/mergeLine.test.ts",
+            "test/pipeline/stores/mergeLine.dbtest.ts"
+          ],
+          "limits": "The rule and its Postgres store. The merge gate does not call it yet."
         },
         {
           "item": "Agent-run store",

@@ -1,0 +1,1 @@
+Added: `queue.conflict_ignore`: files whose overlap does not make pull requests take turns, such as registries and translation files. The log event `merge-line.shared-path.warn` names a path that alone causes most of the waiting.

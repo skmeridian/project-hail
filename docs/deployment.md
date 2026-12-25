@@ -68,18 +68,58 @@ Two notes on the agent worker:
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. The janitor (`hail gc`) runs at worker start and from the tick.
 
+### Several repositories
+
+Repositories take turns. A free worker slot goes to the repository that was served longest ago, however many jobs another one has queued, and agent jobs and short jobs take separate turns. This holds across all workers, because the last turn is stored in Postgres. Within one repository jobs run first in, first out, at most one per pull request.
+
+An operator can put pull requests at the front of their own repository's queue with the runtime setting `queue.priority_threads`, a list of thread keys such as `octo-org/widgets#7`. It never takes another repository's turn, and every other turn of its own repository still goes to the job that waited longest. There is no command to set it yet.
+
 ### Memory
 
 On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
 
 - `jobs.concurrency` is the most agent jobs one worker runs at a time.
-- `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well.
+- `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well. Raise it, for example to `4GB`, when agents install dependencies or run tests on the same machine: those take more than the agent itself.
 
 Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no agent always takes one, so a small host is slow but never stuck.
 
 **Run one agent worker per host** and set its `jobs.concurrency` to what the host can carry. What a worker sets aside for agents that have just started is known to that worker only, so two workers on one host can both take a job against the same free memory. Containers whose memory limits together fit the host do not have this problem: each measures its own limit.
 
-What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. The gate and the setting exist; no released command runs them yet.
+What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. `hail worker` applies it.
+
+### Limits across workers
+
+`jobs.concurrency` limits one worker. Two more limits are counted in Postgres over every worker, so they hold however many workers run:
+
+| Setting                             | Default | Why this default                                                                                                                                                      |
+| ----------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs.max_agent_jobs`               | `8`     | Agents share provider accounts, and every push they make starts a CI run. This is four workers at their default. Raise it when the accounts and the CI can take more. |
+| `queue.max_working`, per repository | `4`     | The more pull requests of one repository are worked on at once, the more often one merge makes the others out of date.                                                |
+| `queue.max_sync`, per repository    | `1`     | Bringing a branch up to date starts a CI run and nobody waits for it.                                                                                                 |
+
+A pull request counts only while an agent job of it is running, not while it is open and waiting. A job kept back by a limit stays in the queue in its place, spends no attempt, and causes no notice; short jobs are never limited. A worker that died still counts until its lease is reaped.
+
+Every worker claims under the same limits. A worker stores the ones from its configuration in the database when it starts, and all workers read them from there before each claim. If the files of two workers differ, the worker started last decides, and it logs `worker.limits.replaced.warn`. Limits of repositories that only another instance lists are kept. After a change of these settings one restarted worker is enough.
+
+There is no separate limit per runner account. `jobs.max_agent_jobs` bounds them all together, and a runner that reports a usage or capacity limit is paused by its breaker (see [budgets](budgets.md)).
+
+### Order of merges
+
+Every merge can put the other open pull requests of the same base branch into conflict, and each conflict costs an agent run and another review. Pull requests of different repositories, or of different base branches, never affect each other and never wait for each other.
+
+Within one base branch, `queue.conflict_order` decides who takes turns:
+
+- `overlap` (default): pull requests that change the same files. The oldest ready one merges first and the others wait. A pull request that shares no file with another waits for nobody, which is why this is the default.
+- `serial`: all of them. For a repository where changes break each other without touching the same files.
+- `off`: none. For a repository whose pull requests rarely meet, or where another tool decides the order. A merge queue does that already, so merge mode `queue` never uses this.
+
+Advice:
+
+- List every lockfile under `sync.lockfiles`. A listed lockfile is regenerated, never merged as text, and does not count as a shared file. An unlisted one makes most dependency updates wait for each other.
+- Watch for files that every change touches: a registry, a translation file, a generated index, a changelog. They make unrelated pull requests take turns. When one path is the only reason for most of the pull requests ahead of another (at least three), Hail logs `merge-line.shared-path.warn` with the path. Split such a file, or list it in `queue.conflict_ignore` if its conflicts are rare or easy to resolve.
+- Prefer several small repositories or packages with their own files over raising `queue.max_working` on one busy repository.
+
+A pull request holds others back for at most `queue.conflict_wait` (default `1h`). Raise it when agent runs or checks often take longer than that; otherwise a pull request goes ahead while the one before it is still being worked on, and the two meet. In merge mode `queue` it has no effect, because the merge queue decides the order. The same limit applies when a file list could not be read; such a pull request counts as sharing files with every other one. While waiting, a pull request looks again every few minutes, spends no round and does not count towards `queue.max_working`.
 
 ## Topology 1: one VM
 
