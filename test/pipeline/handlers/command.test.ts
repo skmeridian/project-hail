@@ -307,7 +307,7 @@ describe("command handler", () => {
   it("does nothing for a repository the ownership seam denies", async () => {
     const s = await setup();
     const denied = createHarness({
-      overrides: { mayAct: () => Promise.resolve({ allowed: false, epoch: null }) },
+      overrides: { mayAct: () => Promise.resolve({ allowed: false as const }) },
     });
     const pr = denied.addOptedInPr();
     const comment = denied.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:fix");
