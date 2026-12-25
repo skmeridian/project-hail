@@ -181,10 +181,10 @@ describe("merge executor: the last look at the pull request", () => {
     }
   });
 
-  it("does not scan the same head a second time for the last look", async () => {
+  it("scans nothing itself", async () => {
     const s = await passing();
     await s.merge();
-    assert.equal(s.h.scanJobs.length, 1);
+    assert.deepEqual(s.h.scanJobs, []);
   });
 
   it("shadow mode takes the same last look", async () => {

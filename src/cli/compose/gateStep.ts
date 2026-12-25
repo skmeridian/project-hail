@@ -36,7 +36,7 @@ export interface GateStepInput {
   readonly db: Db;
   readonly clock: Clock;
   /** Both scans of a pull request's head (`composeScans`). */
-  readonly scans: GateFactSources["scans"];
+  readonly scans: Pick<GateFactSources, "scans" | "runScans">;
 }
 
 /**
@@ -135,7 +135,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
 
   const facts: GateFactSources = {
     checks: (pull, runs) => Promise.resolve(checksInputOf(listed(pull.ref.repo), pull, runs)),
-    scans: input.scans,
+    ...input.scans,
     budget: async (threadKey) => {
       const ref = prRefFromThreadKey(threadKey, forges.defaultForgeId);
       if (ref === null) throw new GatePartUnavailableError("budgets of an unreadable thread key");

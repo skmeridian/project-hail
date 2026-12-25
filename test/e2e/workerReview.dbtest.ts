@@ -318,10 +318,11 @@ describe("hail worker with an agent, in shadow mode", () => {
     { kind: "run.merge", state: "done", attempts: 1, reason: "kill-switch-unreadable" },
     { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
   ];
-  /** Queues the gate's own job again, as if nothing had followed from it. */
+  /** Queues the gate's first job again, as if nothing had followed from it. */
   const gateAgain = async (): Promise<void> => {
     await scratch.db.query(
-      "DELETE FROM job WHERE kind = 'run.notice' OR payload->>'execute' = 'true'",
+      `DELETE FROM job WHERE kind IN ('run.notice', 'run.scan') OR (kind = 'run.merge'
+         AND id <> (SELECT min(id) FROM job WHERE kind = 'run.merge'))`,
     );
     await scratch.db.query("TRUNCATE effect");
     await scratch.db.query(
@@ -334,13 +335,26 @@ describe("hail worker with an agent, in shadow mode", () => {
       .filter((line) => line["event"] === "gate.scan")
       .map((line) => line["outcome"]);
 
-  it("a review that passes reaches the gate, which scans the head once and passes", async () => {
+  const pending = {
+    kind: "run.merge",
+    state: "done",
+    attempts: 1,
+    reason: "secrets-clean-pending",
+  };
+  const overdue = { kind: "run.merge", state: "queued", attempts: 0, reason: null };
+
+  it("a review that passes reaches the gate, which waits for one scan and then passes", async () => {
     await withPassingReview(async () => {
       const first = await drainGoverned();
+      const scanned = { kind: "run.scan", state: "done", attempts: 1, reason: "scanned" };
       const passed = { kind: "run.merge", state: "done", attempts: 1, reason: "gate-pass" };
-      assert.deepEqual(await jobs(), [...reviewed, passed, ...stopped], first);
+      assert.deepEqual(
+        await jobs(),
+        [...reviewed, pending, overdue, scanned, passed, ...stopped],
+        first,
+      );
       // No audit command is configured: that is said, and is not called clean.
-      assert.deepEqual(scansIn(first), ["clean", "not-scanned"]);
+      assert.deepEqual(scansIn(first), ["pending", "not-scanned", "clean", "not-scanned"]);
       assert.equal(eventsOf(first).filter((line) => line["event"] === "scan.done").length, 1);
       const stored = await scratch.db.query("SELECT kind, head_sha, outcome FROM scan_result");
       assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
@@ -349,32 +363,26 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
       assertNothingWritten(first);
 
-      // A worker without a workspace judges the same head by the remembered result.
+      // A worker without a workspace judges the same head by the stored result.
       await gateAgain();
       const { text } = await hail("worker", "--mode", "drain");
-      assert.deepEqual(await jobs(), [...reviewed, passed, ...stopped], text);
       assert.deepEqual(scansIn(text), ["clean", "not-scanned"]);
-      assert.deepEqual(
-        eventsOf(text).filter((line) => line["event"] === "scan.done"),
-        [],
+      assert.equal(
+        (await jobs()).filter((job) => JSON.stringify(job).includes("run.scan")).length,
+        0,
       );
     });
   });
 
-  it("when no worker with a workspace ever scans, the wait ends in one notice", async () => {
+  it("a worker without a workspace leaves the scan to one that has it, or ends in one notice", async () => {
     await withPassingReview(async () => {
       await drainGoverned();
       await scratch.db.query("TRUNCATE scan_result");
       await gateAgain();
       const first = await hail("worker", "--mode", "drain");
-      const asked = { kind: "run.merge", state: "done", attempts: 1 };
-      const again = { kind: "run.merge", state: "queued", attempts: 0, reason: null };
-      assert.deepEqual(
-        await jobs(),
-        [...reviewed, { ...asked, reason: "secrets-clean-unreadable" }, again],
-        first.text,
-      );
-      assert.deepEqual(scansIn(first.text), ["unreadable", "not-scanned"]);
+      const waiting = { kind: "run.scan", state: "queued", attempts: 0, reason: null };
+      assert.deepEqual(await jobs(), [...reviewed, pending, overdue, waiting], first.text);
+      assert.deepEqual(scansIn(first.text), ["pending", "not-scanned"]);
       assertNothingWritten(first.text);
 
       // Move the start of the wait past any limit and look again.
@@ -386,9 +394,9 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(
         await jobs(),
         [
-          ...reviewed,
-          { ...asked, reason: "secrets-clean-unreadable" },
-          { ...asked, reason: "secrets-clean-unreadable-expired" },
+          ...[...reviewed, pending],
+          { ...pending, reason: "secrets-clean-pending-expired" },
+          waiting,
           { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
         ],
         text,
@@ -396,6 +404,10 @@ describe("hail worker with an agent, in shadow mode", () => {
       const would = eventsOf(text).filter((line) => line["event"] === "effect.would");
       assert.equal(would.length, 1, "exactly one notice, and only logged");
       assertNothingWritten(text);
+
+      // A worker with a workspace that starts late still scans, and the gate goes on.
+      const late = await drainGoverned();
+      assert.deepEqual(scansIn(late), ["clean", "not-scanned"]);
     });
   });
 });

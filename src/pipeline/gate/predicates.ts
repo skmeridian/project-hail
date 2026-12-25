@@ -476,6 +476,18 @@ export const checksGreen: Predicate = {
   recheckAtMerge: true,
 };
 
+/** Ends the reason of a wait for a scan that has no result yet. */
+const SCAN_PENDING = "-pending";
+
+/** Whether a gate stop waits for the result of a security scan. */
+export function awaitsScan(blocker: Blocker): boolean {
+  const { predicate, reason } = blocker;
+  return (
+    (predicate === secretsClean.id || predicate === vulnsWithinPolicy.id) &&
+    reason === `${predicate}${SCAN_PENDING}`
+  );
+}
+
 function scanPredicate(
   id: string,
   pick: (context: GateContext) => ScanInput,
@@ -490,6 +502,16 @@ function scanPredicate(
       if (scan.head !== need(snapshot.pr).headSha) {
         // The scan of another commit says nothing; the scan of this one is on its way.
         return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
+      }
+      if (scan.outcome === "pending") {
+        const why = scan.tried
+          ? "A security scan of the current commit did not complete and is tried again."
+          : "There is no result of the security scan of the current commit: no worker with a workspace has completed it. Check that one is running (`hail worker --capabilities agent`).";
+        return block(id, `${id}${SCAN_PENDING}`, why, "wait");
+      }
+      if (scan.outcome === "unreadable" && scan.tried === true) {
+        const why = "A security scan of the current commit failed every time it was tried.";
+        return block(id, `${id}-failed`, why, "refuse");
       }
       if (scan.outcome === "unreadable") {
         // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.

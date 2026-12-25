@@ -38,7 +38,8 @@ function step(config: HailConfig) {
     get: () => ({ capabilities: capabilities() }),
   } as unknown as ForgeRegistry;
   const outcome = { head: HEAD, outcome: "not-scanned" } as const;
-  const scans = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
+  const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
+  const scans = { scans: both, runScans: both };
   return composeGateStep({ config, forges, db: {} as Db, clock: new FakeClock(), scans });
 }
 
