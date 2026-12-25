@@ -2,7 +2,7 @@ import { SupersededError } from "../../core/types.js";
 import type { EffectLedger, HandlerContext } from "../../core/types.js";
 import { HostError, currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
-import { isShadowId } from "../../forge/writeGuard.js";
+import { isShadowId, writeModeOf } from "../../forge/writeGuard.js";
 import { evaluateChain } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
@@ -11,7 +11,8 @@ import type { SummonContext, SummonReceipt, SummonRecord } from "../../reviewers
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
 import { effect } from "./effect.js";
-import type { ExternalReviewSetup, StageDeps, StageTarget } from "./stageKit.js";
+import type { Scope } from "./common.js";
+import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
 /** Effect kind of one summon: key `<reviewer>:<head>:<attempt>`, detail `{ at }`. */
 export const SUMMON_EFFECT = "external-summon";
@@ -127,7 +128,7 @@ function summonRecord(
 /** What {@link readChain} needs to know about the job it runs in. */
 export interface ChainRun {
   readonly deps: StageDeps;
-  readonly target: StageTarget;
+  readonly target: Scope;
   readonly setup: ExternalReviewSetup;
   readonly threadKey: string;
   readonly activity: PrActivity;
@@ -145,6 +146,8 @@ export interface ChainReading {
   readonly members: readonly MemberState[];
   /** Reviewer ids asked in this run. */
   readonly summoned: readonly string[];
+  /** Reviewer ids that are due to be asked and were not, because this run only reads. */
+  readonly due: readonly string[];
   /** When the next reviewer falls silent, or null when none is being timed. */
   readonly nextSilenceAt: Date | null;
 }
@@ -169,6 +172,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const now = deps.clock.now();
   const members: MemberState[] = [];
   const summoned: string[] = [];
+  const due: string[] = [];
   let nextSilenceAt: Date | null = null;
 
   for (const id of setup.chain.reviewers) {
@@ -187,17 +191,16 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     };
 
     let state = judge();
-    if (ctx !== undefined) {
-      const due =
-        summons.unsettled !== null
-          ? { action: "summon" as const, attempt: summons.unsettled.attempt }
-          : decideSummon({ policy: reviewer.policy, head, receipts, ...state });
-      if (due.action === "summon") {
-        const receipt = await summon(run, reviewer, due.attempt, summons.unsettled, ctx);
-        summoned.push(id);
-        if (receipt !== null) receipts = [...receipts, receipt];
-        state = receipt === null ? { ...state, silent: false } : judge();
-      }
+    const next =
+      summons.unsettled !== null
+        ? { action: "summon" as const, attempt: summons.unsettled.attempt }
+        : decideSummon({ policy: reviewer.policy, head, receipts, ...state });
+    if (next.action === "summon" && ctx === undefined) due.push(id);
+    if (ctx !== undefined && next.action === "summon") {
+      const receipt = await summon(run, reviewer, next.attempt, summons.unsettled, ctx);
+      summoned.push(id);
+      if (receipt !== null) receipts = [...receipts, receipt];
+      state = receipt === null ? { ...state, silent: false } : judge();
     }
     members.push({ id, ...state, canSummonAgain: canSummonAgain(reviewer.policy, receipts, head) });
 
@@ -209,7 +212,13 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       if (nextSilenceAt === null || at < nextSilenceAt) nextSilenceAt = at;
     }
   }
-  return { verdict: evaluateChain(setup.chain, members, head), members, summoned, nextSilenceAt };
+  return {
+    verdict: evaluateChain(setup.chain, members, head),
+    members,
+    summoned,
+    due,
+    nextSilenceAt,
+  };
 }
 
 /** Sends one summon through the effect ledger. Returns its receipt, or null when shadow mode held it back. */
@@ -223,7 +232,7 @@ async function summon(
   const { deps, target, threadKey, setup } = run;
   const { host, pr: ref, settings } = target;
   const head = run.activity.head;
-  const live = target.mode === "live";
+  const live = writeModeOf(host, target.repo) === "live";
   const key = summonKey(reviewer.id, head, attempt);
   const prTarget: Target = { kind: "pr", ...ref };
   const self = deps.self(host.forgeId).accountIds;

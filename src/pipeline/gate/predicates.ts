@@ -280,13 +280,42 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
+const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const NAMES_TEST = /\btests?\s*:\s*\S/iu;
+const DECLINED = /^\s*declined\b[\s\S]*\bspec:\s*\S/iu;
+const DEFERRED = /^\s*deferred to\s+#\d+/iu;
+
+/**
+ * True when a reply written by the bot is one of the canonical answers:
+ * `Fixed in <sha>` naming a test (`Test: ...`), `Declined ... Spec: ...`, or
+ * `Deferred to #<n>`. Pure; accepts `\n` and `\r\n`.
+ *
+ * Invariant: "Fixed in" counts only when the commit it names is one of
+ * `verifiedFixes`, the commits whose fix claim the host verified. A reply
+ * that merely says so, or says anything else, answers nothing.
+ */
+export function isCanonicalReply(body: string, verifiedFixes: readonly string[]): boolean {
+  const fixed = FIXED_IN.exec(body);
+  if (fixed !== null) {
+    const named = (fixed[1] ?? "").toLowerCase();
+    return (
+      NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named))
+    );
+  }
+  return DECLINED.test(body) || DEFERRED.test(body);
+}
+
 /**
  * Every review thread is resolved, and every current thread was answered. A
  * thread is answered by a qualifying reply: published (visible to everyone,
  * not pending), with text, and written by the bot's own account or a
  * trusted account, matched by the code host's account id and never by
- * login. A reply from anyone else, the thread's opener included, answers
- * nothing; nor does a thread somebody clicked "resolve" on without a word. A thread the forge
+ * login. The bot's own reply must also be canonical ({@link isCanonicalReply}):
+ * an agent's "done" is a claim, and only a verified fix, a decline against a
+ * `Spec:` line or a deferral to an issue answers a thread. A trusted
+ * person's reply is that person's decision and needs no form. A reply from
+ * anyone else, the thread's opener included, answers nothing; nor does a
+ * thread somebody clicked "resolve" on without a word. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
  * resolved. An unreadable thread list counts as unresolved.
  */
@@ -295,11 +324,14 @@ export const threadsResolved: Predicate = {
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds } = context.inputs.replyAuthors;
-    const qualifies = (author: { readonly id?: string } | null): boolean =>
-      author?.id !== undefined &&
-      author.id !== "" &&
-      (author.id === botId || trustedIds.includes(author.id));
+    const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
+    const known = (id: string | undefined): id is string => id !== undefined && id !== "";
+    const answers = (reply: (typeof threads)[number]["replies"][number]): boolean => {
+      const id = reply.author?.id;
+      if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
+      if (trustedIds.includes(id)) return true;
+      return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? []);
+    };
     const open = threads.filter((thread) => !thread.resolved).length;
     if (open > 0) {
       return block(
@@ -310,18 +342,14 @@ export const threadsResolved: Predicate = {
       );
     }
     const silent = threads.filter(
-      (thread) =>
-        thread.outdated !== true &&
-        !thread.replies.some(
-          (reply) => reply.published && reply.body.trim() !== "" && qualifies(reply.author),
-        ),
+      (thread) => thread.outdated !== true && !thread.replies.some(answers),
     ).length;
     return silent === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published reply from Hail or a trusted account.`,
+          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account.`,
           "refuse",
         );
   },

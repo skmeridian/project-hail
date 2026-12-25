@@ -1,0 +1,261 @@
+import { RateLimitedError, TransientError } from "../../core/types.js";
+import type { Handler, HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
+import { decideStop } from "../gate/evaluate.js";
+import type { GateDecision } from "../gate/evaluate.js";
+import { buildNotice, gateBlockedNotice, roundBrakeNotice } from "../notices.js";
+import type { Blocker, Notice } from "../types.js";
+
+import { ignore, isOutcome } from "./common.js";
+import type { LoopState } from "./deps.js";
+import { readGateFacts } from "./gateFacts.js";
+import type { GateDeps } from "./gateFacts.js";
+import { UNHANDLED_REASON } from "./registry.js";
+import { stepJob } from "./stages.js";
+import { openStage, stopJob } from "./stageKit.js";
+import type { StageOutcome } from "./stageKit.js";
+
+/** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
+export const GATE_WAIT_EFFECT = "gate-wait";
+/** Log event of a gate job that ended without a decision. */
+const EVENT = "gate.skipped";
+/** How soon a `wait` is looked at again. */
+const WAIT_RETRY_MS = 5 * 60_000;
+
+/** The job that carries out the merge the gate passed for `head`. */
+export function executeJob(threadKey: string, head: string): NewJob {
+  return {
+    kind: "run.merge",
+    threadKey,
+    dedupeKey: `${threadKey}:run.merge:execute`,
+    payload: { headSha: head, execute: true },
+  };
+}
+
+/** True for the job built by {@link executeJob}. */
+export function isExecuteJob(payload: Readonly<Record<string, unknown>>): boolean {
+  return payload["execute"] === true;
+}
+
+const LOOP_STEP: Readonly<Partial<Record<JobKind, LoopState["step"]>>> = {
+  "run.internal-review": "internal-review",
+  "run.fixer": "fix",
+  "run.external-review": "external-review",
+};
+
+/** What wakes a wait, by what it waits for. A trusted command and a push always do. */
+function triggersFor(reason: string): WaitTrigger[] {
+  const always: WaitTrigger[] = ["command", "push"];
+  if (reason.startsWith("checks-")) return [...always, "checks"];
+  if (reason.startsWith("external-")) return [...always, "review", "comment", "checks"];
+  if (reason === "draft") return [...always, "label", "manual"];
+  return [...always, "base-moved", "timer"];
+}
+
+/**
+ * When the quiet stop `reason` began at this head, from the effect ledger;
+ * the first call records `now`.
+ *
+ * Invariant: the answer never moves, so evaluating the gate again cannot
+ * push a wait's expiry out. The record is bound to the head, so a trusted
+ * retry (`clearHead`) starts the wait afresh and a new head has its own.
+ */
+async function waitSince(
+  deps: GateDeps,
+  threadKey: string,
+  head: string,
+  reason: string,
+  now: Date,
+): Promise<Date> {
+  const key = `${head}:${reason}`;
+  const stored = async (): Promise<Date | null> => {
+    const since = (await deps.effects.get(threadKey, GATE_WAIT_EFFECT, key))?.detail?.["since"];
+    const ms = typeof since === "string" ? Date.parse(since) : Number.NaN;
+    return Number.isNaN(ms) ? null : new Date(ms);
+  };
+  const known = await stored();
+  if (known !== null) return known;
+  await deps.effects.reserve(threadKey, GATE_WAIT_EFFECT, key, head);
+  await deps.effects.confirm(threadKey, GATE_WAIT_EFFECT, key, { since: now.toISOString() });
+  return (await stored()) ?? now;
+}
+
+/**
+ * The handler of `run.merge`: the merge gate. It reads every fact fresh,
+ * evaluates the repository's one predicate list and acts on the stop
+ * taxonomy. A job that carries the gate's pass (`executeJob`) is handed to
+ * `execute`, the merge executor.
+ *
+ * Invariants:
+ * - Every stop kind is handled, and each leaves the thread in exactly one
+ *   state: a queued job (pass, route, wait, retry), a wait with an expiry
+ *   and a follow-up (park, wait), one notice job (refuse), or nothing because
+ *   nothing is due (skip).
+ * - A quiet stop's expiry is measured from the first time it was seen at
+ *   this head and is never extended; evaluated past it, the stop comes back
+ *   as a refusal and posts one notice.
+ * - The gate writes nothing to the code host. Follow-ups are stored with the
+ *   job's ending in one write, so a redelivered job repeats nothing.
+ * - A review or fix round is enqueued only when the stage is switched on and
+ *   the loop governor agrees.
+ */
+export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
+  return async (ctx): Promise<StageOutcome> => {
+    if (isExecuteJob(ctx.job.payload)) {
+      if (execute !== undefined) return execute(ctx);
+      ctx.log.event("handler.unhandled", { kind: ctx.job.kind, step: "execute" });
+      return {
+        kind: "failed",
+        reason: UNHANDLED_REASON,
+        summary: "no merge executor is registered",
+      };
+    }
+    const threadKey = ctx.job.threadKey;
+    const target = await openStage(deps, ctx, EVENT);
+    if (isOutcome(target)) return target;
+    const setup = deps.gateFor(target.repo);
+    if (setup === null) return ignore(ctx, EVENT, "gate-not-configured", "no gate is configured");
+
+    const facts = await readGateFacts(deps, target, threadKey);
+    const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
+    let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
+    if (
+      (decision.kind === "park" || decision.kind === "wait") &&
+      decision.blocker.retryAt === undefined
+    ) {
+      // Evaluate again with the time this stop began, so its expiry is the first one, not a new one.
+      const reason = decision.blocker.reason;
+      const since = await waitSince(deps, threadKey, head, reason, facts.snapshot.takenAt);
+      const inputs = { ...facts.inputs, waitingSince: { reason, since } };
+      decision = decideStop(setup.gate.evaluate(facts.snapshot, inputs));
+    }
+    return act(deps, ctx, decision, {
+      threadKey,
+      head,
+      retryTag: target.settings.tags.retry,
+      stages: deps.stages(target.repo),
+    });
+  };
+}
+
+interface ActOn {
+  readonly threadKey: string;
+  readonly head: string;
+  readonly retryTag: string;
+  readonly stages: { readonly internal: string; readonly external: string };
+}
+
+/** Carries out one gate decision. Exhaustive over the stop taxonomy. */
+async function act(
+  deps: GateDeps,
+  ctx: HandlerContext,
+  decision: GateDecision,
+  on: ActOn,
+): Promise<StageOutcome> {
+  const { threadKey, head } = on;
+  const gateJob = stepJob("run.merge", threadKey, head);
+  // Anything but a quiet stop moves the thread on: a wait left behind would be a second state.
+  const quiet = decision.kind === "park" || decision.kind === "wait" || decision.kind === "skip";
+  const limited = decision.kind !== "merge" && decision.blocker.retryAt !== undefined;
+  if (!quiet && decision.kind !== "retry" && !limited) await deps.waits.clear(threadKey);
+  if (decision.kind === "merge") {
+    ctx.log.event("gate.passed", { head: decision.head });
+    deps.metrics.inc("hail_gate_results_total", { result: "pass" });
+    return {
+      kind: "done",
+      reason: "gate-pass",
+      summary: "every gate condition holds",
+      followUps: [executeJob(threadKey, decision.head)],
+    };
+  }
+  const { blocker } = decision;
+  ctx.log.event("gate.blocked", { head, reason: blocker.reason, stop: decision.kind });
+  deps.metrics.inc("hail_gate_blocks_total", { stop: decision.kind });
+  const done = (summary: string, followUps: readonly NewJob[] = []): StageOutcome => ({
+    kind: "done",
+    reason: blocker.reason,
+    summary,
+    blockers: decision.blockers.map((b) => ({ id: b.predicate, detail: b.reason })),
+    followUps,
+  });
+  const refuse = (notice: Notice): StageOutcome =>
+    done(`stopped: ${notice.reason}`, [stopJob(notice)]);
+  const park = async (reason: string, expiresAt: Date): Promise<void> => {
+    // Never extend: the wait already on record for this head and reason keeps its earlier expiry.
+    const known = (await deps.waits.list(threadKey)).find(
+      (wait) => wait.head === head && wait.reason === reason,
+    )?.expiresAt;
+    const earliest = known != null && known < expiresAt ? known : expiresAt;
+    await deps.waits.wait(threadKey, head, reason, triggersFor(reason), earliest, {
+      onExpiry: "resume",
+      followUp: { kind: gateJob.kind, payload: gateJob.payload },
+    });
+  };
+
+  switch (decision.kind) {
+    case "skip":
+      return { kind: "ignored", reason: blocker.reason, summary: blocker.message };
+    case "retry":
+      throw new TransientError(`gate: ${blocker.reason}`);
+    case "refuse":
+      return refuse(gateBlockedNotice(on, decision.blockers));
+    case "park":
+    case "wait": {
+      if (blocker.retryAt !== undefined) {
+        throw new RateLimitedError(`gate: ${blocker.reason}`, blocker.retryAt);
+      }
+      // The gate bounds every quiet stop; one without an expiry is not trusted to end.
+      if (blocker.expiresAt === undefined)
+        return refuse(gateBlockedNotice(on, [unbounded(blocker)]));
+      await park(blocker.reason, blocker.expiresAt);
+      if (decision.kind === "park") return done(`parked: ${blocker.reason}`);
+      const now = deps.clock.now().getTime();
+      const again = new Date(Math.min(now + WAIT_RETRY_MS, blocker.expiresAt.getTime()));
+      return done(`waiting: ${blocker.reason}`, [{ ...gateJob, availableAt: again }]);
+    }
+    case "route": {
+      const to = decision.routeTo;
+      const step = LOOP_STEP[to];
+      const off =
+        (to === "run.internal-review" && on.stages.internal === "off") ||
+        (to === "run.external-review" && on.stages.external === "off");
+      if (off) {
+        // The gate requires a stage the repository switched off: routing there would loop for ever.
+        return refuse(
+          buildNotice({
+            kind: "config-invalid",
+            threadKey,
+            head,
+            reason: "required-stage-off",
+            what: "The pull request was not merged.",
+            why: `${blocker.message} The gate requires a review stage that is switched off for this repository.`,
+            actions: ["Ask the operator to switch the stage on or to stop requiring it."],
+          }),
+        );
+      }
+      if (step !== undefined) {
+        const cycle = (await deps.threads.get(threadKey))?.cycle ?? 0;
+        const loop = await deps.loopGovernor({ threadKey, head, step, cycle });
+        if (loop.action === "park" && loop.until > deps.clock.now()) {
+          await park(loop.reason, loop.until);
+          return done(`parked by the loop governor: ${loop.reason}`);
+        }
+        if (loop.action !== "continue") {
+          return refuse(roundBrakeNotice(on, loop.reason, loop.detail));
+        }
+      }
+      const next = stepJob(to, threadKey, head);
+      return done(`routed to ${to}: ${blocker.reason}`, [
+        { ...next, payload: { ...next.payload, reason: blocker.reason } },
+      ]);
+    }
+  }
+}
+
+function unbounded(blocker: Blocker): Blocker {
+  return {
+    predicate: blocker.predicate,
+    reason: `${blocker.reason}-expired`,
+    message: `${blocker.message} That has lasted longer than the configured limit.`,
+    stop: "refuse",
+  };
+}

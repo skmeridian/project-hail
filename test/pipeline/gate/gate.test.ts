@@ -777,7 +777,12 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
     gate({ threads: readable([thread(true, replies)]) }, inputs);
 
   it("accepts the bot's own reply and a trusted account's", () => {
-    assert.equal(answered([by({ login: "hail-bot[bot]", id: BOT_ID })]), "merge");
+    const bot = { login: "hail-bot[bot]", id: BOT_ID };
+    assert.equal(answered([by(bot, "Deferred to #12.")]), "merge");
+    assert.equal(
+      answered([by(bot, "Declined: out of scope.\r\nSpec: caching is opt-in")]),
+      "merge",
+    );
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })]), "merge");
   });
 
@@ -794,6 +799,37 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
     // With no ids configured, nothing answers a thread.
     const none = { replyAuthors: { botId: null, trustedIds: [] } };
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })], none), unanswered);
+  });
+});
+
+describe("the bot's own reply answers a thread only in a canonical form", () => {
+  const bot = { login: "hail-bot[bot]", id: BOT_ID };
+  const answered = (body: string, verifiedFixes?: readonly string[]): string =>
+    gate(
+      { threads: readable([thread(true, [{ author: bot, body, published: true }])]) },
+      {
+        replyAuthors: {
+          botId: BOT_ID,
+          trustedIds: [ALICE_ID],
+          ...(verifiedFixes ? { verifiedFixes } : {}),
+        },
+      },
+    );
+  const unanswered = "refuse:threads-unanswered";
+
+  it("does not accept free text, a decline without a Spec line or a deferral to nothing", () => {
+    assert.equal(answered("Done."), unanswered);
+    assert.equal(answered("Declined, not needed."), unanswered);
+    assert.equal(answered("Deferred to later."), unanswered);
+  });
+
+  it("counts Fixed in only for a verified commit and only with a test named", () => {
+    const body = `Fixed in ${HEAD.slice(0, 9)}.\r\nTest: test/widgets/list.test.ts`;
+    assert.equal(answered(body), unanswered, "no claim was verified");
+    assert.equal(answered(body, [OTHER]), unanswered, "another commit was verified");
+    assert.equal(answered(body, [HEAD]), "merge");
+    assert.equal(answered(`Fixed in ${HEAD.slice(0, 9)}.`, [HEAD]), unanswered, "names no test");
+    assert.equal(answered("Fixed in abc. Test: x", [HEAD]), unanswered, "names no commit");
   });
 });
 
