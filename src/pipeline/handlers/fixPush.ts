@@ -23,7 +23,14 @@ import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import type { StoredFinding } from "./reviewPrompt.js";
-import { nextStageKind, ownershipLost, stopNotice, stopWith, withoutConsent } from "./shared.js";
+import {
+  heldStop,
+  nextStageKind,
+  ownershipLost,
+  stopNotice,
+  stopWith,
+  withoutConsent,
+} from "./shared.js";
 import { stepJob } from "./stages.js";
 
 /** The step name under which unusable fix results are counted per head. */
@@ -127,6 +134,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   leaves the host.
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
+ * - The holds are read again before the push. A hold, or holds that cannot
+ *   be read, mean no push; the work is preserved.
  * - A pull request in a merge queue is taken out of it before the push. When
  *   that fails or cannot be confirmed, nothing is pushed.
  * - A push is sent only when the repository's write mode is `live`. In
@@ -214,6 +223,10 @@ export async function finishInCheckout(
     );
     return stopWith(notice, "the secret scan refused the push");
   }
+
+  // Last, because the scan takes time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
+  const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
+  if (held !== null) return held;
 
   // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
   const live = writeModeOf(host, pr.repo) === "live";

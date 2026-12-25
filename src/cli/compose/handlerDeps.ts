@@ -126,6 +126,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         retry: settings.commands.retry,
         approve: settings.commands.approve,
       },
+      holdMarker: settings.commands.hold,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
     };
