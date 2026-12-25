@@ -13,6 +13,7 @@ import type {
 } from "../types.js";
 import { BoundedText } from "./boundedText.js";
 import { buildChildEnv, jobDirsUnder } from "./envPolicy.js";
+import type { AgentGitHooks } from "./envPolicy.js";
 import type { ExecutorDeps, HostRunRequest, RunEnding } from "./executorTypes.js";
 import { RunObserver } from "./runObserver.js";
 import { insideScratch } from "./scratchFs.js";
@@ -214,6 +215,13 @@ export async function runCli(
       }
       deps.fs.writeFile(target, file.content, request.scratchDir);
     }
+    // After the plan's files, so a plan cannot put anything into the hooks directory: whatever
+    // is there is removed, and the directory and the configuration file are made anew, empty.
+    deps.fs.remove(path.dirname(dirs.gitHooks));
+    deps.fs.mkdir(dirs.gitHooks);
+    deps.fs.writeFile(dirs.gitConfig, "", request.scratchDir);
+    deps.fs.makeReadOnly(dirs.gitConfig);
+    deps.fs.makeReadOnly(dirs.gitHooks);
     deps.fs.remove(resultPath);
   } catch (error) {
     return {
@@ -222,6 +230,12 @@ export async function runCli(
     };
   }
 
+  // Repository hooks are programs a pull request controls: only a sandboxed profile may run them.
+  let agentGitHooks: AgentGitHooks = "off";
+  if (runner.agentGitHooks === "repo") {
+    if (runner.profiles[request.profile] === "sandboxed") agentGitHooks = "repo";
+    else deps.log.event("agent.git-hooks-refused", { run: request.runId, runner: runner.id });
+  }
   const childEnv = buildChildEnv({
     plan: plan.env,
     auth: request.auth,
@@ -229,6 +243,7 @@ export async function runCli(
     platform,
     dirs,
     hostSet: { [RESULT_FILE_ENV]: resultPath },
+    agentGitHooks,
   });
   if (childEnv.refused.length > 0) {
     // Names only: a refused variable's value is never logged.
