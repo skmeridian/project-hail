@@ -73,6 +73,10 @@ export function world(options: WorldOptions = {}) {
     host.pushHead(pr, head);
   };
 
+  agent.sync.onPushed = (head) => {
+    host.pushHead(pr, head);
+  };
+
   let jobs = 0;
   /** A handler context for a new claimed job of `kind` on the thread. */
   const context = (kind: JobKind, payload: Job["payload"] = {}): HandlerContext => {
@@ -128,6 +132,7 @@ export function world(options: WorldOptions = {}) {
     breakers: agent.breakers,
     checkouts: agent.checkouts,
     fixCheckouts: agent.fixCheckouts,
+    sync: agent.sync,
     runs: agent.runs,
     exhaustions: agent.exhaustions,
     pull: (): PullRequest => host.peekPr(pr),

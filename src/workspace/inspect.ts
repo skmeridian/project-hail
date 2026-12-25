@@ -21,6 +21,8 @@ export interface PushFactsInput {
   readonly branch: string | null;
   readonly startHead: string;
   readonly remoteHead: string;
+  /** What the new head is compared with when that is not the remote head: the tree of an automatic merge. */
+  readonly comparedWith?: string;
   /** The commit to push; its objects are already verified and in the host's git directory. */
   readonly newHead: string;
   readonly signal?: AbortSignal;
@@ -28,7 +30,7 @@ export interface PushFactsInput {
 
 /**
  * Reads from the host's git directory everything the push policy judges.
- * The comparison is between the remote head and the new head, without
+ * The comparison is between the remote head (or `comparedWith`) and the new head, without
  * rename detection, so a renamed test counts as a deletion plus an addition
  * and cannot slip past the test rules. Binary files are scanned as text.
  * Any git failure throws: facts are never guessed.
@@ -41,7 +43,7 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   };
   const newHead = input.newHead;
-  const range = [input.remoteHead, newHead];
+  const range = [input.comparedWith ?? input.remoteHead, newHead];
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
 
   const raw = splitOutput(

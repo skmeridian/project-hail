@@ -282,14 +282,27 @@ export class GitHost implements HostGit {
     assertFullSha(ours, "ours");
     assertFullSha(theirs, "theirs");
     await this.sync(workspace, signal);
+    const { tree, conflictedPaths } = await this.autoMerge(workspace, ours, theirs, signal);
+    return conflictedPaths === null ? { clean: true, tree } : { clean: false, conflictedPaths };
+  }
+
+  /**
+   * Git's own merge of two commits, in memory: the tree, in which a
+   * conflicted file holds both sides between conflict markers, and the
+   * conflicted paths, or null when the merge is clean.
+   */
+  private async autoMerge(
+    workspace: Workspace,
+    ours: string,
+    theirs: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly tree: string; readonly conflictedPaths: readonly string[] | null }> {
     const result = await this.options.git.run(
       ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs],
       { ...at(workspace, signal), okExitCodes: [0, 1] },
     );
     const [tree = "", ...conflicted] = splitOutput(result.stdout, "nul");
-    return result.exitCode === 0
-      ? { clean: true, tree }
-      : { clean: false, conflictedPaths: [...new Set(conflicted)] };
+    return { tree, conflictedPaths: result.exitCode === 0 ? null : [...new Set(conflicted)] };
   }
 
   async mergeBase(
@@ -500,6 +513,7 @@ export class GitHost implements HostGit {
     const ready = await this.inspectPush(workspace, {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
       expected: check.expectedRemoteHead ?? workspace.headSha,
+      ...(check.mergedBase === undefined ? {} : { mergedBase: check.mergedBase }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in ready) return ready;
@@ -513,6 +527,7 @@ export class GitHost implements HostGit {
       readonly host: CodeHost;
       readonly remoteUrl: string;
       readonly expected: string;
+      readonly mergedBase?: string;
       readonly signal?: AbortSignal;
     },
   ): Promise<PushFacts | PushOutcome> {
@@ -524,6 +539,7 @@ export class GitHost implements HostGit {
     assertWritable(host, repo, PUSH_OP);
     assertPlainRemote(request.remoteUrl, repo.slug);
     assertFullSha(expected, "the expected remote head");
+    if (request.mergedBase !== undefined) assertFullSha(request.mergedBase, "the merged base");
     const refuse = (violations: PushViolation[]): PushOutcome => {
       log.event("workspace.push.refused", {
         thread: workspace.threadKey,
@@ -563,6 +579,21 @@ export class GitHost implements HostGit {
         },
       ]);
     }
+    let comparedWith: string | undefined;
+    if (request.mergedBase !== undefined && agent.sha !== expected) {
+      const parents = await git.text(["rev-list", "--parents", "-n", "1", agent.sha], local);
+      if (parents !== [agent.sha, expected, request.mergedBase].join(" ")) {
+        return refuse([
+          {
+            rule: "history-rewritten",
+            action: "refuse",
+            detail: "the commit is not the one merge of the base branch that was asked for",
+          },
+        ]);
+      }
+      const merged = await this.autoMerge(workspace, expected, request.mergedBase, request.signal);
+      comparedWith = merged.tree;
+    }
     const facts = await readPushFacts(git, {
       ...local,
       expectedBranch: workspace.branch,
@@ -570,6 +601,7 @@ export class GitHost implements HostGit {
       startHead: workspace.headSha,
       remoteHead: expected,
       newHead: agent.sha,
+      ...(comparedWith === undefined ? {} : { comparedWith }),
     });
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
     const violations = evaluatePushPolicy(facts, pushPolicy);
@@ -599,6 +631,7 @@ export class GitHost implements HostGit {
     const expected = request.expectedRemoteHead ?? workspace.headSha;
     const facts = await this.inspectPush(workspace, {
       ...{ host, expected, remoteUrl: request.auth.url },
+      ...(request.mergedBase === undefined ? {} : { mergedBase: request.mergedBase }),
       ...(signal === undefined ? {} : { signal }),
     });
     if ("kind" in facts) return facts;

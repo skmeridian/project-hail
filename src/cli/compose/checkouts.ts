@@ -9,6 +9,7 @@ import type {
   FixPushOutcome,
 } from "../../pipeline/handlers/fixPorts.js";
 import type { CheckoutPort, CheckoutRequest } from "../../pipeline/handlers/ports.js";
+import type { SyncCheckout, SyncStepPorts } from "../../pipeline/handlers/syncPorts.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
@@ -20,7 +21,7 @@ import type { AdvisoryLock } from "../../workspace/lock.js";
 import { KeyedLock } from "../../workspace/lock.js";
 import { GitWorkspaceManager } from "../../workspace/manager.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
-import { PushOutcomeUnknownError } from "../../workspace/types.js";
+import { HeadMovedError, PushOutcomeUnknownError } from "../../workspace/types.js";
 import type {
   CachePolicy,
   CommitIdentity,
@@ -28,6 +29,7 @@ import type {
   LockfileRegeneration,
   PushOutcome,
   PushPolicy,
+  PushRequest,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
@@ -63,10 +65,12 @@ export interface CheckoutPortOptions {
   readonly runClaimedTest?: RunClaimedTest;
 }
 
-/** The two checkout members of the handlers' agent-step ports. */
+/** The checkout members of the handlers' agent-step ports. */
 export interface CheckoutPorts {
   readonly checkouts: CheckoutPort;
   readonly fixCheckouts: FixCheckoutPort;
+  /** Checkouts for a branch update: only host git works in them. */
+  readonly syncCheckouts: Pick<SyncStepPorts, "acquire">;
 }
 
 /** The host's answer to a push in the handler's words. A changed git directory is not an ordinary refusal. */
@@ -106,11 +110,13 @@ function isRepoPath(text: string): boolean {
  * - A claim is observed only against the head the host itself pushed (or
  *   would have pushed). What cannot be determined is null, never false.
  * - No credential is part of anything handed to an agent.
+ * - A base merge is pushed as the merge of the tip this checkout fetched, so
+ *   the push policy never judges what the base branch brought in.
  */
 export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts {
   const { forges, workspaces, git, artifacts, clock } = options;
 
-  const acquire = async (request: CheckoutRequest): Promise<WorkspaceLease> => {
+  const acquire = async (request: Omit<CheckoutRequest, "profile">): Promise<WorkspaceLease> => {
     const { pull } = request;
     const { repo } = pull.ref;
     const host = forges.get(repo.forgeId);
@@ -134,11 +140,65 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     release: () => lease.release(),
   });
 
+  /** One push of what the workspace holds; `dry-run` never sends. */
+  const pushFrom = async (
+    { workspace }: WorkspaceLease,
+    hostGit: HostGit,
+    mode: "send" | "dry-run",
+    options: Pick<PushRequest, "mergedBase" | "signal">,
+  ): Promise<PushOutcome | null> => {
+    const host = forges.get(workspace.repo.forgeId);
+    const { remoteUrl, repo } = workspace;
+    try {
+      if (mode === "dry-run") {
+        return await hostGit.checkPush(workspace, { host, remoteUrl, ...options });
+      }
+      const credentials = await host.identity.pushCredentials(repo);
+      return await hostGit.push(workspace, {
+        ...{ host, auth: { url: remoteUrl, credentials } },
+        ...options,
+      });
+    } catch (error) {
+      if (error instanceof PushOutcomeUnknownError) return null;
+      throw error;
+    }
+  };
+
+  const syncCheckout = (
+    request: Omit<CheckoutRequest, "profile">,
+    lease: WorkspaceLease,
+  ): SyncCheckout => {
+    const { workspace } = lease;
+    const { signal, pull } = request;
+    const { repo } = pull.ref;
+    const hostGit = options.hostGitFor(repo);
+    let mergedBase: string | null = null;
+    return {
+      release: () => lease.release(),
+      mergeBase: async () => {
+        const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
+        const auth = {
+          url: workspace.remoteUrl,
+          ...(credentials === null ? {} : { credentials }),
+        };
+        const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, { signal });
+        const { kind, theirs: baseSha } = merged;
+        if (kind !== "merged") return { kind, baseSha };
+        mergedBase = baseSha;
+        return { kind, baseSha, head: merged.head };
+      },
+      push: async (mode) => {
+        if (mergedBase === null) throw new Error("there is no base merge to push");
+        const outcome = await pushFrom(lease, hostGit, mode, { mergedBase, signal });
+        return outcome === null ? { kind: "unknown" } : toFixOutcome(outcome);
+      },
+    };
+  };
+
   const fixCheckout = (request: CheckoutRequest, lease: WorkspaceLease): FixCheckout => {
     const { workspace } = lease;
     const { signal } = request;
     const { repo } = request.pull.ref;
-    const host = forges.get(repo.forgeId);
     const hostGit = options.hostGitFor(repo);
     /** The head the host pushed or would have pushed; claims are measured against nothing else. */
     let landed: string | null = null;
@@ -147,20 +207,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       push: async (mode) => {
-        let outcome: PushOutcome;
-        try {
-          if (mode === "dry-run") {
-            const { remoteUrl } = workspace;
-            outcome = await hostGit.checkPush(workspace, { host, remoteUrl, signal });
-          } else {
-            const credentials = await host.identity.pushCredentials(repo);
-            const auth = { url: workspace.remoteUrl, credentials };
-            outcome = await hostGit.push(workspace, { host, auth, signal });
-          }
-        } catch (error) {
-          if (error instanceof PushOutcomeUnknownError) return { kind: "unknown" };
-          throw error;
-        }
+        const outcome = await pushFrom(lease, hostGit, mode, { signal });
+        if (outcome === null) return { kind: "unknown" };
         if (outcome.kind === "pushed" || outcome.kind === "shadowed") landed = outcome.head;
         return toFixOutcome(outcome);
       },
@@ -209,6 +257,23 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
 
   return {
     checkouts: { acquire: async (request) => directories(await acquire(request)) },
+    syncCheckouts: {
+      acquire: async (request) => {
+        let lease: WorkspaceLease;
+        try {
+          lease = await acquire(request);
+        } catch (error) {
+          if (error instanceof HeadMovedError) return { movedTo: error.actual };
+          throw error;
+        }
+        try {
+          return syncCheckout(request, lease);
+        } catch (error) {
+          await lease.release();
+          throw error;
+        }
+      },
+    },
     fixCheckouts: {
       acquire: async (request) => {
         const lease = await acquire(request);

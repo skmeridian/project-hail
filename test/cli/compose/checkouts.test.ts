@@ -10,6 +10,7 @@ import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
 import type { CheckoutPorts, RunClaimedTest } from "../../../src/cli/compose/checkouts.js";
 import type { FixCheckout } from "../../../src/pipeline/handlers/fixPorts.js";
+import type { SyncCheckout } from "../../../src/pipeline/handlers/syncPorts.js";
 import type { CheckoutRequest } from "../../../src/pipeline/handlers/ports.js";
 import { HeadMovedError } from "../../../src/workspace/types.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
@@ -241,6 +242,74 @@ describe("composeCheckouts", () => {
       await commitFiles(root.git, checkout.cwd, { "src/e.txt": "e\n" }, "commit");
       const moved = await origin.commit(request.branch, { "src/a.txt": "theirs\n" }, "theirs");
       assert.deepEqual(await checkout.push("send"), { kind: "head-moved", remoteHead: moved });
+    });
+  });
+
+  describe("a branch update", () => {
+    /** The base gets a commit that would break every rule of the push policy if it were a fix. */
+    const moveBase = (files: Record<string, string>): Promise<string> =>
+      origin.commit("main", files, "the base moves");
+    const updating = async (
+      request: CheckoutRequest,
+      use: (checkout: SyncCheckout) => Promise<void>,
+    ): Promise<void> => {
+      const checkout = await (await compose()).syncCheckouts.acquire(request);
+      assert.ok(!("movedTo" in checkout));
+      try {
+        await use(checkout);
+      } finally {
+        await checkout.release();
+      }
+      assert.deepEqual(tracker.active(), []);
+    };
+
+    it("pushes one merge of the fetched tip, and does not judge what the base brought in", async () => {
+      const request = await requestFor();
+      const baseSha = await moveBase({ ".github/base.yml": "on: push\n", "src/base.txt": "b\n" });
+      await updating(request, async (checkout) => {
+        const merged = await checkout.mergeBase();
+        assert.ok(merged.kind === "merged");
+        assert.equal(merged.baseSha, baseSha);
+        // A base that moves on now does not change what this commit is a merge of.
+        await moveBase({ "src/later.txt": "later\n" });
+        assert.deepEqual(await checkout.push("dry-run"), {
+          kind: "would-push",
+          head: merged.head,
+          files: 0,
+        });
+        assert.equal(await remoteHead(request.branch), request.headSha);
+        assert.equal(pushCredentialCalls(), 0);
+        assert.deepEqual(await checkout.push("send"), {
+          kind: "pushed",
+          head: merged.head,
+          files: 0,
+        });
+        assert.equal(await remoteHead(request.branch), merged.head);
+        const parents = ["rev-list", "--parents", "-n", "1", merged.head];
+        assert.deepEqual((await root.git.text(parents, { cwd: origin.url })).split(" ").slice(1), [
+          request.headSha,
+          baseSha,
+        ]);
+      });
+    });
+
+    it("pushes nothing after a conflict, without a merge, or when somebody pushed first", async () => {
+      const request = await requestFor();
+      const baseSha = await moveBase({ "src/a.txt": "the base's own line\n" });
+      await updating(request, async (checkout) => {
+        assert.deepEqual(await checkout.mergeBase(), { kind: "conflict", baseSha });
+        await assert.rejects(checkout.push("send"), /no base merge/u);
+      });
+      const other = await requestFor();
+      await moveBase({ "src/other.txt": "other\n" });
+      await updating(other, async (checkout) => {
+        assert.equal((await checkout.mergeBase()).kind, "merged");
+        const theirs = await origin.commit(other.branch, { "src/t.txt": "t\n" }, "theirs");
+        assert.deepEqual(await checkout.push("send"), { kind: "head-moved", remoteHead: theirs });
+      });
+      const moved = await (await compose()).syncCheckouts.acquire(other);
+      assert.deepEqual(moved, { movedTo: await remoteHead(other.branch) });
+      assert.deepEqual(tracker.active(), []);
     });
   });
 

@@ -6,6 +6,7 @@ import type { BudgetRule } from "../../pipeline/budget.js";
 import type { ChecksConfig } from "../../pipeline/checks/types.js";
 import { CONSENT_DEFAULTS, defaultConsentPolicy } from "../../pipeline/consent/policy.js";
 import type { ExhaustionConfig, ExhaustionStep, PolicyKey } from "../../pipeline/exhaustion.js";
+import type { SyncSettings } from "../../pipeline/handlers/syncPorts.js";
 import type { MergeConfig, MergeWindow } from "../../pipeline/merge/types.js";
 import { parseDuration } from "../../util/duration.js";
 
@@ -93,6 +94,19 @@ function template(text: string | undefined, fallback: string, repo: RepoConfig):
     );
   }
   return text.replaceAll("{head_sha}", "{head}").replaceAll("{repo}", repo.slug);
+}
+
+/**
+ * Maps `sync` onto what the branch update decides from. A fast-forward merge
+ * needs an up-to-date branch whatever `sync` says, as it does at the gate.
+ */
+export function toSyncSettings({ merge, sync }: Pick<RepoConfig, "merge" | "sync">): SyncSettings {
+  return {
+    policy: sync.policy,
+    requireUpToDate: sync.require_up_to_date || merge.strategy === "fast-forward",
+    maxAttempts: sync.max_attempts,
+    backoffMs: parseDuration(sync.backoff),
+  };
 }
 
 /**

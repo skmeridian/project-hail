@@ -282,6 +282,14 @@ export interface PushRequest {
    * was checked out at; set it after `mergeRemoteHead` brought in a newer one.
    */
   readonly expectedRemoteHead?: Sha;
+  /**
+   * The base commit the pushed commit merges in, as `mergeBase` returned it.
+   * The push must then be exactly one merge commit with the expected remote
+   * head and this commit as its parents, and the policy judges only what the
+   * merge commit changes beyond git's own merge of the two: what the base
+   * brings in was reviewed there and is nobody's change here.
+   */
+  readonly mergedBase?: Sha;
   readonly signal?: AbortSignal;
 }
 

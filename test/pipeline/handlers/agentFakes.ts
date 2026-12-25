@@ -29,6 +29,13 @@ import type {
   TrustedInstructions,
   StepLedger,
 } from "../../../src/pipeline/handlers/ports.js";
+import type {
+  BaseMergeOutcome,
+  HeadElsewhere,
+  SyncCheckout,
+  SyncSettings,
+  SyncStepPorts,
+} from "../../../src/pipeline/handlers/syncPorts.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
 import type { StepKey } from "../../../src/pipeline/stepBudget.js";
@@ -324,6 +331,55 @@ export class FakeFixCheckouts {
   }
 }
 
+/** Branch updates whose host git is a script. Every call is recorded in order. */
+export class FakeSync implements SyncStepPorts {
+  readonly calls: string[] = [];
+  released = 0;
+  settings: SyncSettings | null = {
+    policy: "merge-base",
+    requireUpToDate: true,
+    maxAttempts: 3,
+    backoffMs: 600_000,
+  };
+  /** The remote head is another commit than the one asked for. */
+  elsewhere: HeadElsewhere | null = null;
+  merged: BaseMergeOutcome = { kind: "merged", baseSha: "b".repeat(40), head: "e".repeat(40) };
+  /** What a sent push answers; by default it arrives as the merged head. A function runs at push time. */
+  pushOutcome: FixPushOutcome | (() => FixPushOutcome) | null = null;
+  /** Called after the merge, so a test can change the world before the push. */
+  onMerged: () => void = () => undefined;
+  onPushed: (head: string) => void = () => undefined;
+
+  settingsFor(): SyncSettings | null {
+    return this.settings;
+  }
+  acquire(request: { readonly headSha: string }): Promise<SyncCheckout | HeadElsewhere> {
+    this.calls.push(`acquire:${request.headSha}`);
+    if (this.elsewhere !== null) return Promise.resolve(this.elsewhere);
+    return Promise.resolve({
+      release: () => {
+        this.released += 1;
+        return Promise.resolve();
+      },
+      mergeBase: () => {
+        this.calls.push("mergeBase");
+        this.onMerged();
+        return Promise.resolve(this.merged);
+      },
+      push: (mode) => {
+        this.calls.push(`push:${mode}`);
+        const head = this.merged.kind === "merged" ? this.merged.head : "";
+        const scripted =
+          typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
+        if (scripted !== null) return Promise.resolve(scripted);
+        if (mode === "dry-run") return Promise.resolve({ kind: "would-push", head, files: 0 });
+        this.onPushed(head);
+        return Promise.resolve({ kind: "pushed", head, files: 0 });
+      },
+    });
+  }
+}
+
 /** Options for {@link createAgentFakes}. */
 export interface AgentFakeOptions {
   readonly runners?: readonly InProcessRunner[];
@@ -351,6 +407,7 @@ export interface AgentFakes {
   readonly breakers: FakeBreakerStore;
   readonly checkouts: FakeCheckouts;
   readonly fixCheckouts: FakeFixCheckouts;
+  readonly sync: FakeSync;
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
   readonly exhaustions: string[];
@@ -387,6 +444,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const breakers = new FakeBreakerStore(now);
   const checkouts = new FakeCheckouts();
   const fixCheckouts = new FakeFixCheckouts();
+  const sync = new FakeSync();
   const runs: AgentFakes["runs"] = { started: [], finished: new Map() };
   const exhaustions: string[] = [];
   let nonces = 0;
@@ -411,6 +469,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     breakers,
     checkouts,
     fixCheckouts,
+    sync,
     runs,
     exhaustions,
     ports: {
@@ -460,6 +519,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       agents,
       checkouts,
       fixCheckouts,
+      sync,
       hostName: "test-host",
       newNonce: () => {
         nonces += 1;

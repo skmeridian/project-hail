@@ -36,7 +36,7 @@ import { toTrustPolicy } from "./access.js";
 import { toAgentRepoSettings } from "./agentSettings.js";
 import { composeCheckouts } from "./checkouts.js";
 import { createOnExhaustion } from "./exhaustion.js";
-import { toBudgetRules, toExhaustionConfig } from "./loop.js";
+import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
 
 const HOUR_MS = 3_600_000;
@@ -241,7 +241,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     hostScratchRoot: path.join(layout.hostRoot, "runs"),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
-  const { checkouts } = await composeCheckouts({
+  const { checkouts, syncCheckouts } = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
     artifacts: createArtifactStore(db, { fence: input.fence }),
@@ -288,6 +288,13 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     checkouts,
     fixCheckouts: {
       acquire: () => Promise.reject(new AgentPortUnavailableError("the fix role's checkouts")),
+    },
+    sync: {
+      settingsFor: (repo) => {
+        const found = repoOf(repo);
+        return found === null ? null : toSyncSettings(found);
+      },
+      ...syncCheckouts,
     },
     hostName: hostname,
     newNonce: () => randomBytes(24).toString("base64url"),

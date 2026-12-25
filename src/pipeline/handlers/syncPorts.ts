@@ -1,0 +1,54 @@
+/**
+ * What bringing a branch up to date with its base needs from outside: the
+ * sync settings of a repository, and a checkout only the host works in.
+ */
+import type { RepoRef } from "../../forge/types.js";
+import type { SyncPolicy } from "../merge/types.js";
+import type { FixPushOutcome } from "./fixPorts.js";
+import type { CheckoutRequest } from "./ports.js";
+
+/** The sync settings of a repository (`sync` in the configuration). */
+export interface SyncSettings {
+  readonly policy: SyncPolicy;
+  /** The branch must contain the tip of its base before a merge. */
+  readonly requireUpToDate: boolean;
+  /** How often one head is looked at without an update before a person is told. */
+  readonly maxAttempts: number;
+  /** The delay between those looks. */
+  readonly backoffMs: number;
+}
+
+/**
+ * What merging the base did. `baseSha` is the tip of the base branch that was
+ * fetched. After `conflict` the checkout is back at the head it started from.
+ */
+export type BaseMergeOutcome =
+  | { readonly kind: "up-to-date"; readonly baseSha: string }
+  | { readonly kind: "merged"; readonly baseSha: string; readonly head: string }
+  | { readonly kind: "conflict"; readonly baseSha: string };
+
+/** A checkout for a branch update. No agent ever runs in it. */
+export interface SyncCheckout {
+  /** Fetches the base branch and merges it: one merge commit, never a rebase. */
+  mergeBase(): Promise<BaseMergeOutcome>;
+  /**
+   * Pushes the merge commit without force, guarded by the starting head. The
+   * push policy judges only what the commit changes beyond git's own merge.
+   * `dry-run` and `send` mean what they mean in `FixCheckout.push`.
+   */
+  push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
+  /** Idempotent; never throws. */
+  release(): Promise<void>;
+}
+
+/** A checkout could not be made because the head is another commit; null when the branch is gone. */
+export interface HeadElsewhere {
+  readonly movedTo: string | null;
+}
+
+/** The sync members of the agent-step ports. */
+export interface SyncStepPorts {
+  /** Null when the repository is not configured (nothing is done). */
+  settingsFor(repo: RepoRef): SyncSettings | null;
+  acquire(request: Omit<CheckoutRequest, "profile">): Promise<SyncCheckout | HeadElsewhere>;
+}

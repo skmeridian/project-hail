@@ -32,6 +32,7 @@ import type { Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { FixCheckoutPort, FixSettings } from "./fixPorts.js";
+import type { SyncStepPorts } from "./syncPorts.js";
 
 /** The stage policy of a repository, with what happens to the findings of an advisory internal review. */
 export interface ReviewStagePolicy extends StagePolicy {
@@ -179,6 +180,8 @@ export interface AgentStepPorts {
   readonly checkouts: CheckoutPort;
   /** Checkouts for write-profile runs, which the host commits in and pushes from. */
   readonly fixCheckouts: FixCheckoutPort;
+  /** What the host needs to bring a branch up to date with its base. No agent is involved. */
+  readonly sync: SyncStepPorts;
   /** This host's name, for the agent-run row. */
   readonly hostName: string;
   /** A fresh, unguessable result nonce: 16 to 64 letters, digits, `_` or `-`. */

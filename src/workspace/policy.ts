@@ -50,7 +50,7 @@ export interface PushFacts {
   /** The branch checked out now, or null for a detached head. */
   readonly branch: string | null;
   readonly expectedBranch: string;
-  /** Files that differ between `remoteHead` and `newHead`. */
+  /** Files that differ between `remoteHead` and `newHead`; for a pushed base merge, between git's own merge and `newHead`. */
   readonly files: readonly PushedFile[];
   readonly secrets: readonly SecretHit[];
   /** Added lines that look like a way to switch a test off (skip, only, an early return). */

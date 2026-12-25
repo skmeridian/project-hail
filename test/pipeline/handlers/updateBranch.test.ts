@@ -1,0 +1,302 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
+import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
+import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
+import { routeHandler } from "../../../src/pipeline/handlers/route.js";
+import {
+  createUpdateBranchHandler,
+  UPDATE_PUSH_EFFECT,
+} from "../../../src/pipeline/handlers/updateBranch.js";
+import { CLEAN_UPDATE_STEP, ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
+import { followUpKinds, notices, THREAD, world } from "./support.js";
+import type { World, WorldOptions } from "./support.js";
+
+const KIND = "run.update-branch";
+const BASE = "b".repeat(40);
+const MERGED = "e".repeat(40);
+
+/** A world whose pull request lacks a commit of its base. */
+function behind(options: WorldOptions = {}): World {
+  const w = world(options);
+  w.host.setMergeability(w.pr, { conflicts: "none", behindBase: true });
+  return w;
+}
+
+/** One job for the head the gate decided at; the current head unless stated. */
+function run(w: World, headSha = w.head()): Promise<OutcomeWithFollowUps> {
+  return createUpdateBranchHandler(w.deps)(w.context(KIND, { headSha }));
+}
+
+const pushes = (w: World): string[] => w.sync.calls.filter((call) => call.startsWith("push"));
+const cleanUpdates = (w: World) => w.steps.byHead(THREAD, CLEAN_UPDATE_STEP);
+
+test("merges the base, pushes, and sends the new head to the first stage, without a model", async () => {
+  const w = behind();
+  const from = w.head();
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "branch-updated");
+  assert.equal(w.head(), MERGED);
+  assert.deepEqual(w.sync.calls, [`acquire:${from}`, "mergeBase", "push:send"]);
+  assert.equal(w.sync.released, 1);
+  assert.deepEqual(
+    outcome.followUps?.map((job) => [job.kind, job.payload]),
+    [["run.internal-review", { headSha: MERGED }]],
+  );
+  // The governor is asked about the tip that was merged, and the update is no round by itself.
+  assert.deepEqual(w.governor.questions, [
+    { threadKey: THREAD, headSha: from, step: "update", baseSha: BASE },
+  ]);
+  assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1 });
+  assert.deepEqual(await w.steps.byHead(THREAD, ROUND_STEPS.update), {});
+  assert.equal(w.agents.calls.length, 0);
+  assert.deepEqual(w.runs.started, []);
+});
+
+test("goes to the gate when no review stage is on", async () => {
+  const w = behind({ stages: { internal: "off", external: "off" } });
+  assert.deepEqual(followUpKinds(await run(w)), ["run.merge"]);
+});
+
+test("updates nothing that need not or must not be updated, and the gate looks again later", async (t) => {
+  const cases: readonly (readonly [string, (w: World) => void])[] = [
+    [
+      "contains the base",
+      (w) => w.host.setMergeability(w.pr, { conflicts: "none", behindBase: false }),
+    ],
+    ["not known", (w) => w.host.setMergeability(w.pr, { conflicts: "none" })],
+    [
+      "not needed",
+      (w) => {
+        if (w.sync.settings) w.sync.settings = { ...w.sync.settings, requireUpToDate: false };
+      },
+    ],
+    [
+      "a person updates",
+      (w) => {
+        if (w.sync.settings) w.sync.settings = { ...w.sync.settings, policy: "require-human" };
+      },
+    ],
+    [
+      "git finds the base merged already",
+      (w) => {
+        w.sync.merged = { kind: "up-to-date", baseSha: BASE };
+      },
+    ],
+    [
+      "waits in the merge queue",
+      (w) => {
+        w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
+        w.host.setQueueState(w.pr, "queued");
+      },
+    ],
+  ];
+  for (const [name, arrange] of cases) {
+    await t.test(name, async () => {
+      const w = behind();
+      arrange(w);
+      const outcome = await run(w);
+      assert.deepEqual(followUpKinds(outcome), ["run.merge"]);
+      assert.equal(
+        outcome.followUps?.[0]?.availableAt?.getTime(),
+        w.clock.now().getTime() + 600_000,
+      );
+      assert.deepEqual(pushes(w), []);
+      assert.deepEqual(await cleanUpdates(w), {});
+    });
+  }
+});
+
+test("a gate that keeps asking for an update nobody can make ends in one notice", async () => {
+  const w = behind();
+  w.sync.merged = { kind: "up-to-date", baseSha: BASE };
+  for (let look = 0; look < 3; look += 1) {
+    assert.deepEqual(followUpKinds(await run(w)), ["run.merge"]);
+  }
+  const outcome = await run(w);
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(outcome.reason, "update-no-progress");
+});
+
+test("a conflict goes to the resolver and nothing is pushed or counted", async () => {
+  const w = behind();
+  w.sync.merged = { kind: "conflict", baseSha: BASE };
+  const outcome = await run(w);
+  assert.deepEqual(
+    outcome.followUps?.map((job) => [job.kind, job.payload]),
+    [["run.resolve-conflict", { headSha: w.head() }]],
+  );
+  assert.deepEqual(pushes(w), []);
+  assert.deepEqual(w.governor.questions, []);
+  assert.equal(w.sync.released, 1);
+});
+
+test("at a limit there is one notice and no push", async () => {
+  const w = behind();
+  w.governor.next = { action: "stop", reason: "update-limit", detail: "Too many updates." };
+  const outcome = await run(w);
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(notices(outcome)[0]?.["reason"], "update-limit");
+  assert.deepEqual(pushes(w), []);
+  assert.equal(w.sync.released, 1);
+});
+
+test("never pushes to a fork", async () => {
+  const w = behind({ headIsFork: true });
+  const outcome = await run(w);
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(outcome.reason, "fork-head");
+  assert.deepEqual(w.sync.calls, []);
+});
+
+test("reads consent, ownership and the head again before the push", async (t) => {
+  await t.test("consent withdrawn before the job", async () => {
+    const w = behind();
+    w.revokeConsent();
+    assert.equal((await run(w)).reason, "no-consent");
+    assert.deepEqual(w.sync.calls, []);
+  });
+  await t.test("consent withdrawn during the merge", async () => {
+    const w = behind();
+    w.sync.onMerged = () => w.revokeConsent();
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "no-consent");
+    assert.deepEqual(followUpKinds(outcome), []);
+    assert.deepEqual(pushes(w), []);
+  });
+  await t.test("another instance took the repository over", async () => {
+    const w = behind();
+    w.sync.onMerged = () => {
+      w.harness.epoch += 1;
+    };
+    await assert.rejects(run(w), RunnersPausedError);
+    assert.deepEqual(pushes(w), []);
+    assert.equal(w.sync.released, 1);
+  });
+  await t.test("somebody pushed during the merge", async () => {
+    const w = behind();
+    w.sync.onMerged = () => {
+      w.host.pushHead(w.pr, "9".repeat(40));
+    };
+    const outcome = await run(w);
+    assert.equal(outcome.kind, "superseded");
+    assert.deepEqual(outcome.followUps?.[0]?.payload, { headSha: "9".repeat(40) });
+    assert.deepEqual(pushes(w), []);
+  });
+});
+
+test("a job that died right after its push is finished by the next attempt, once", async (t) => {
+  for (const [name, settle] of [
+    ["the code host shows the new head", () => undefined],
+    [
+      "the code host still shows the old head, the remote does not",
+      (w: World, from: string) => {
+        w.host.pushHead(w.pr, from);
+        w.sync.elsewhere = { movedTo: MERGED };
+      },
+    ],
+  ] as const) {
+    await t.test(name, async () => {
+      const w = behind();
+      const from = w.head();
+      w.sync.pushOutcome = (): FixPushOutcome => {
+        w.host.pushHead(w.pr, MERGED);
+        return { kind: "unknown" };
+      };
+      await assert.rejects(run(w, from), TransientError);
+      assert.deepEqual(await cleanUpdates(w), {});
+      settle(w, from);
+
+      const outcome = await run(w, from);
+      assert.equal(outcome.reason, "branch-updated");
+      assert.deepEqual(outcome.followUps?.[0]?.payload, { headSha: MERGED });
+      assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1 });
+      assert.deepEqual(pushes(w), ["push:send"]);
+    });
+  }
+});
+
+test("a duplicate job pushes nothing twice and counts nothing twice", async () => {
+  const w = behind();
+  const from = w.head();
+  await run(w, from);
+  const again = await run(w, from);
+  assert.deepEqual(again.followUps?.[0]?.payload, { headSha: MERGED });
+  assert.deepEqual(pushes(w), ["push:send"]);
+  assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1 });
+});
+
+test("a base that moves on during the run is updated again from the new head, asked per tip", async () => {
+  const w = behind();
+  const next = "d".repeat(40);
+  const second = "f".repeat(40);
+  w.sync.onMerged = () => w.host.setBranch(w.pr.repo, w.pull().baseBranch, next);
+  // What was merged is a correct merge of the tip it names: it is pushed, and the gate finds the drift.
+  assert.equal((await run(w)).reason, "branch-updated");
+  w.sync.merged = { kind: "merged", baseSha: next, head: second };
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "branch-updated");
+  assert.equal(w.head(), second);
+  assert.deepEqual(
+    w.governor.questions.map(({ baseSha }) => baseSha),
+    [BASE, next],
+  );
+  assert.deepEqual(await cleanUpdates(w), { [MERGED]: 1, [second]: 1 });
+});
+
+test("every refused push is one notice, and a moved head is none", async (t) => {
+  const refused: FixPushOutcome = {
+    kind: "refused",
+    violations: [{ rule: "secret-literal", action: "refuse" }],
+  };
+  for (const outcome of [refused, { kind: "tampered" }] as const) {
+    await t.test(outcome.kind, async () => {
+      const w = behind();
+      w.sync.pushOutcome = outcome;
+      assert.deepEqual(followUpKinds(await run(w)), ["run.notice"]);
+      assert.deepEqual(await cleanUpdates(w), {});
+    });
+  }
+  await t.test("head-moved", async () => {
+    const w = behind();
+    w.sync.pushOutcome = { kind: "head-moved", remoteHead: "9".repeat(40) };
+    const outcome = await run(w);
+    assert.deepEqual(followUpKinds(outcome), ["run.internal-review"]);
+    assert.deepEqual(outcome.followUps?.[0]?.payload, { headSha: "9".repeat(40) });
+  });
+});
+
+test("shadow mode records the update, pushes nothing, and ends the thread at this head", async () => {
+  const w = behind();
+  const from = w.head();
+  w.harness.mode = "shadow";
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "update-shadowed");
+  assert.deepEqual(followUpKinds(outcome), []);
+  assert.deepEqual(pushes(w), ["push:dry-run"]);
+  assert.equal(w.head(), from);
+  assert.deepEqual(await cleanUpdates(w), {});
+  const record = w.effects.all().find((row) => row.kind === UPDATE_PUSH_EFFECT);
+  assert.deepEqual(record?.detail, { from, base: BASE, shadow: true });
+  assert.ok(w.log.events.some((event) => event.name === "effect.would"));
+
+  assert.equal((await run(w)).reason, "already-shadowed");
+  await w.harness.threads.ensure(THREAD, w.pr.repo.slug, w.pr.number);
+  await w.harness.threads.setHead(THREAD, from, null);
+  await w.harness.optIns.open(THREAD, w.clock.now().toISOString());
+  const routed = (await routeHandler(w.deps)(w.context("check_suite"))) as OutcomeWithFollowUps;
+  assert.deepEqual(followUpKinds(routed), []);
+
+  // What shadow mode recorded never stands for a real update.
+  w.harness.mode = "live";
+  assert.equal((await run(w)).reason, "branch-updated");
+  assert.equal(w.head(), MERGED);
+});
+
+test("a write mode that changes before the push is a retry, not a push", async () => {
+  const w = behind();
+  w.sync.pushOutcome = { kind: "would-push", head: MERGED, files: 0 };
+  await assert.rejects(run(w), TransientError);
+  assert.deepEqual(await cleanUpdates(w), {});
+});
