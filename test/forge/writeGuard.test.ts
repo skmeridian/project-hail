@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { LeaseLostError, TransientError } from "../../src/core/types.js";
+import { LeaseLostError, LeaseUnreadableError, TransientError } from "../../src/core/types.js";
 import type { EffectStore, OnceOptions, OnceResult } from "../../src/core/types.js";
 import {
   WOULD_TEXT_LIMIT,
@@ -447,6 +447,32 @@ describe("leaveQueueAfterStop", () => {
       );
       assert.deepEqual(log.names(), ["effect.after_stop"]);
     }
+  });
+
+  it("reads the lease before the request in both modes, and passes its error on", async () => {
+    for (const mode of ["live", "shadow"] as const) {
+      const { fake, host, log, pr, row } = scene(mode);
+      const lost = (): Promise<void> => Promise.reject(new LeaseUnreadableError());
+      await assert.rejects(
+        withSendCheck(lost, () => leaveQueueAfterStop(host, pr, row, "kill-switch")),
+        LeaseUnreadableError,
+      );
+      assert.deepEqual([fake.writes(), log.names()], [[], []]);
+    }
+  });
+
+  it("a repository that is off after the lease was read gets no request", async () => {
+    let mode: WriteMode = "shadow";
+    const { fake, host } = setup(() => mode);
+    const pr = fake.addPr().ref;
+    const row = { ...made, threadKey: `octo-org/widgets#${String(pr.number)}` };
+    const check = (): Promise<void> => {
+      mode = "off";
+      return Promise.resolve();
+    };
+    const leave = (): Promise<void> => leaveQueueAfterStop(host, pr, row, "shadow");
+    await assert.rejects(withSendCheck(check, leave), WriteRefusedError);
+    assert.deepEqual(fake.writes(), []);
   });
 
   it("refuses an unguarded host, writes that are off, and any row that is not Hail's live request", async () => {
