@@ -39,7 +39,7 @@ import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { assertRootIsolation } from "./startChecks.js";
-import { unavailableAgentStep } from "./unavailableAgentStep.js";
+import { composeSteps } from "./steps.js";
 import { unavailableGovernor } from "./unavailableGovernor.js";
 import { unavailableMergeStep } from "./unavailableMergeStep.js";
 
@@ -50,6 +50,8 @@ export interface ComposeWorkerOptions {
   readonly capabilities: ReadonlySet<JobNeed>;
   /** Replaces the loop governor. Default: `unavailableGovernor`, which starts no round. */
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
+  /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
+  readonly configDir?: string;
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
@@ -157,7 +159,7 @@ export async function composeWorker(
   }
   await assertRootIsolation(config, options);
 
-  const { log, forges, db } = await composeBase(config, runtime, options);
+  const { log, forges, db, protect } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -187,6 +189,13 @@ export async function composeWorker(
     log,
   );
   const state = createStateStores(db, forges, fence);
+  const agentStep = await composeSteps({
+    ...{ config, runtime, forges, db, log, protect, state, fence },
+    ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
+  }).catch(async (error: unknown) => {
+    await db.close().catch(() => undefined);
+    throw error;
+  });
   const threadStore = new PgThreadStore(db, { fence });
   const deps = composeHandlerDeps({
     config,
@@ -212,10 +221,7 @@ export async function composeWorker(
     clock,
     log,
     loopGovernor: options.loopGovernor ?? unavailableGovernor,
-    agentStep: unavailableAgentStep(runtime.hostname, {
-      verdicts: state.verdicts,
-      steps: state.steps,
-    }),
+    agentStep,
     mergeStep: unavailableMergeStep(),
     metrics: {
       inc: (name, labels, value) => {
