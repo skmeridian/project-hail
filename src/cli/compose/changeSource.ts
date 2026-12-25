@@ -54,20 +54,22 @@ export function changeSource(deps: ChangeSourceDeps): ChangeSource {
     checkout: async ({ threadKey, pull, headSha, lockfiles }: CheckoutQuestion) => {
       const { host, pr } = at(threadKey);
       const url = host.repo.cloneUrl(pr.repo);
-      const credentials = await host.identity.gitCredentials(pr.repo);
+      // Null: the forge gives none for this repository now, and the remote is read anonymously.
+      const given = await host.identity.gitCredentials(pr.repo);
+      const access = given === null ? {} : { credentials: given };
       const request = {
         repo: pr.repo,
         threadKey,
         owner: { kind: "thread" as const, id: threadKey },
         expiresAt: new Date(deps.clock.now().getTime() + MEASURE_CHECKOUT_TTL_MS),
         remoteUrl: url,
-        credentials,
+        ...access,
         branch: pull.headBranch,
         headSha,
         headRef: host.repo.prHeadRefspec(pr),
       };
       return deps.workspaces.withWorkspace(request, async (workspace) => {
-        const auth = { url, credentials };
+        const auth = { url, ...access };
         const baseSha = await deps.hostGit.fetchBranch(workspace, pull.baseBranch, auth);
         const { files, ...tree } = await readChangeFacts(deps.git, workspace, {
           baseSha,
