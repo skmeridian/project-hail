@@ -26,9 +26,11 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
-import { isDone, markDone } from "./effect.js";
+import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
+import { DEQUEUE_EFFECT } from "./mergeAfter.js";
+import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
@@ -142,10 +144,40 @@ async function refuse(act: Act, kind: string, key: string, sentence: string): Pr
   ctx.log.event("command.refusal", { effect: kind, result });
 }
 
-/** Another attempt at this head: void the notices that stand at it, start its waits afresh, let the external reviewers be asked again, wake what waits for a command, re-drive. */
+/** The effect kind of the answer that a retry does not repeat a merge: key = the comment's id. */
+export const MERGE_NOT_RETRIED_EFFECT = "command.merge-not-retried";
+
+/**
+ * What the merge record of the current head means for another attempt.
+ * `attempted`: the call went out and its outcome is unknown, so it is never
+ * sent again. `evicted`: the merge queue rejected the head, which is proof
+ * that nothing was merged, so a person may ask for another try.
+ */
+async function mergeRecord(act: Act): Promise<"attempted" | "evicted" | null> {
+  const { deps, threadKey, pr } = act;
+  const key = { threadKey, kind: MERGE_EFFECT, key: pr.headSha, head: pr.headSha };
+  // The live record in either mode, as the merge handler reads it: a held-back row was never a call.
+  const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
+  if (row?.state === "attempted") return "attempted";
+  return row?.state === "confirmed" && row.detail?.["state"] === "evicted" ? "evicted" : null;
+}
+
+/** Another attempt at this head, unless its merge was sent with an unknown outcome, which is answered and changes nothing. Otherwise: void the notices that stand at it, start its waits afresh, let the external reviewers be asked again, wake what waits for a command, re-drive. */
 async function tryAgain(act: Act): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr } = act;
   const head = pr.headSha;
+  const merge = await mergeRecord(act);
+  if (merge === "attempted") {
+    // The notice that stands is left in place: nothing changes, and the thread stays carried by it.
+    const sentence = `The merge is not tried again. Hail already asked the code host to merge commit ${head.slice(0, 12)} and has not established whether it did, and it never asks twice for one commit. If the pull request is still open, merge it by hand or push a new commit.`;
+    await refuse(act, MERGE_NOT_RETRIED_EFFECT, act.comment.id, sentence);
+    return [];
+  }
+  if (merge === "evicted") {
+    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT, DEQUEUE_EFFECT]) {
+      await deps.effects.clearHead(threadKey, kind, head);
+    }
+  }
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);

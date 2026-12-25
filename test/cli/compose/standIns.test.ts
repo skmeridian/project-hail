@@ -9,6 +9,11 @@ import {
   LoopGovernorUnavailableError,
   unavailableGovernor,
 } from "../../../src/cli/compose/unavailableGovernor.js";
+import {
+  MergeStepUnavailableError,
+  unavailableMergeStep,
+} from "../../../src/cli/compose/unavailableMergeStep.js";
+import { unreadable } from "../../../src/pipeline/types/snapshot.js";
 import { MemorySteps, MemoryVerdictLog } from "../../pipeline/handlers/agentFakes.js";
 
 const THREAD = "octo-org/widgets#7";
@@ -36,5 +41,16 @@ describe("unavailableAgentStep", () => {
     assert.deepEqual(ports.runners.ids(), []);
     await assert.rejects(ports.breakers.listOpen(new Date(0)), AgentStepUnavailableError);
     assert.throws(() => ports.newNonce(), AgentStepUnavailableError);
+  });
+});
+
+describe("unavailableMergeStep", () => {
+  it("offers no reviewer and no gate, so nothing can pass and no step ends quietly", () => {
+    const ports = unavailableMergeStep();
+    const repo = { forgeId: "main", slug: "octo-org/widgets" };
+    const unread = unreadable("unreadable", "not read");
+    const rules = { head: "a".repeat(40), files: unread, commits: unread, waivers: unread };
+    assert.throws(() => ports.externalReview(repo), MergeStepUnavailableError);
+    assert.throws(() => ports.gateFor(repo, rules), MergeStepUnavailableError);
   });
 });
