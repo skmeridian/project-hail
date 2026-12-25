@@ -1,5 +1,5 @@
 import { isValidForgeId } from "../../util/threadKey.js";
-import { HostError } from "../types.js";
+import { HostError, singleHeader } from "../types.js";
 import type { NormalisedEvent, WebhookHeaders, WebhookSource } from "../types.js";
 import { normaliseGitHubEvent } from "./events.js";
 import { canonicalLogin } from "./types.js";
@@ -27,6 +27,11 @@ export interface GitHubWebhookOptions {
    * `selfAuthored` so the bot's own writes never trigger work.
    */
   readonly selfLogins?: readonly string[];
+  /**
+   * Stable account ids of the same identities. Prefer these: a login can be
+   * renamed, an id cannot. An event is self-authored when either matches.
+   */
+  readonly selfAccountIds?: readonly string[];
 }
 
 // A delivery id is a GUID today; the pattern only keeps separators and
@@ -59,21 +64,24 @@ export function createGitHubWebhookSource(options: GitHubWebhookOptions): Webhoo
   const selfLogins = new Set(
     (options.selfLogins ?? []).map(canonicalLogin).filter((l) => l !== ""),
   );
+  const selfAccountIds = new Set(options.selfAccountIds ?? []);
   const prefix = options.forgeId === options.defaultForgeId ? "" : `${options.forgeId}:`;
 
   return {
     verify(rawBody: Uint8Array, headers: WebhookHeaders): boolean {
       try {
-        return verifyGitHubSignature(rawBody, headers[SIGNATURE_HEADER], secrets);
+        // A signature header sent twice leaves no safe choice of which to check.
+        const signature = singleHeader(headers, SIGNATURE_HEADER);
+        return signature !== null && verifyGitHubSignature(rawBody, signature, secrets);
       } catch {
         return false;
       }
     },
 
     parse(rawBody: Uint8Array, headers: WebhookHeaders): NormalisedEvent | null {
-      const event = headers[EVENT_HEADER];
-      const delivery = headers[DELIVERY_HEADER];
-      if (event === undefined || event === "" || delivery === undefined) {
+      const event = singleHeader(headers, EVENT_HEADER);
+      const delivery = singleHeader(headers, DELIVERY_HEADER);
+      if (event === null || delivery === null) {
         throw new HostError("validation", "github webhook: missing event or delivery header");
       }
       if (!DELIVERY_ID_RE.test(delivery)) {
@@ -96,6 +104,7 @@ export function createGitHubWebhookSource(options: GitHubWebhookOptions): Webhoo
         forgeId: options.forgeId,
         defaultForgeId: options.defaultForgeId,
         selfLogins,
+        selfAccountIds,
       });
     },
   };

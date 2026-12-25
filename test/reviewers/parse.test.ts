@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { parse as parseYaml } from "yaml";
+
+import { buildReviewer, parseReviewerChain, parseReviewerSpec } from "../../src/reviewers/parse.js";
+import { chainProblems, createReviewerRegistry } from "../../src/reviewers/registry.js";
+import { ReviewerSpecError } from "../../src/reviewers/shared.js";
+import { FakeAgentReviewLauncher } from "../fakes/agentReviewLauncher.js";
+
+const minimal = {
+  kind: "comment-summoned",
+  id: "helper",
+  actors: ["review-helper[bot]"],
+  summon: { comment: "/review-helper review" },
+  approved: { in: ["comment"], match: "all clear", commit: "commit ([0-9a-f]{7,40})" },
+};
+
+describe("parseReviewerSpec", () => {
+  it("applies conservative defaults", () => {
+    const spec = parseReviewerSpec(minimal);
+    assert.deepEqual(spec, {
+      kind: "comment-summoned",
+      id: "helper",
+      actors: ["review-helper[bot]"],
+      summon: { comment: "/review-helper review" },
+      approved: { in: ["comment"], match: "all clear", commit: "commit ([0-9a-f]{7,40})" },
+      changes: { unresolvedThreads: true, changesRequestedReviews: true },
+      declined: [],
+      policy: {
+        maxSummonsPerHead: 3,
+        silenceMinutes: 20,
+        summonIdentity: "bot",
+        autoReviewsOnPush: false,
+        allowTimeBoundApproval: false,
+      },
+    });
+  });
+
+  it("time-bound approval is off for every kind unless asked for", () => {
+    const specs = [
+      parseReviewerSpec(minimal),
+      parseReviewerSpec({ kind: "native-review", id: "humans", users: ["alice"] }),
+      parseReviewerSpec({ kind: "status-check", id: "check", check: "build" }),
+      parseReviewerSpec({ kind: "agent", id: "second" }),
+    ];
+    for (const spec of specs) assert.equal(spec.policy.allowTimeBoundApproval, false, spec.id);
+    const opted = parseReviewerSpec({ ...minimal, policy: { allow_time_bound_approval: true } });
+    assert.equal(opted.policy.allowTimeBoundApproval, true);
+  });
+
+  it("people are not chased and a check is never summoned", () => {
+    const humans = parseReviewerSpec({ kind: "native-review", id: "humans", users: ["alice"] });
+    assert.equal(humans.policy.silenceMinutes, 0);
+    const check = parseReviewerSpec({
+      kind: "status-check",
+      id: "check",
+      check: "build",
+      policy: { auto_reviews_on_push: false },
+    });
+    assert.equal(check.policy.autoReviewsOnPush, true);
+  });
+
+  const bad: [string, unknown][] = [
+    ["not an object", "comment-summoned"],
+    ["an unknown kind", { ...minimal, kind: "telepathy" }],
+    ["an unknown key", { ...minimal, aproved: {} }],
+    ["an unknown policy key", { ...minimal, policy: { allow_time_bound_aproval: true } }],
+    ["a missing approval rule", { kind: "comment-summoned", id: "x", actors: ["a"] }],
+    ["an empty actor list", { ...minimal, actors: [] }],
+    ["a negative budget", { ...minimal, policy: { max_summons_per_head: -1 } }],
+    [
+      "a failing conclusion as acceptable",
+      { kind: "status-check", id: "c", check: "build", accept: ["failure"] },
+    ],
+    ["a blank id", { ...minimal, id: "" }],
+  ];
+  for (const [name, input] of bad) {
+    it(`refuses ${name}`, () => {
+      assert.throws(() => parseReviewerSpec(input), ReviewerSpecError);
+    });
+  }
+
+  it("names the place of a problem without repeating configured values", () => {
+    assert.throws(
+      () =>
+        parseReviewerSpec({ ...minimal, summon: { comment: 42, secret_note: "hunter2-value" } }),
+      (err: unknown) =>
+        err instanceof ReviewerSpecError &&
+        err.message.includes('reviewer "helper"') &&
+        err.message.includes("summon") &&
+        !err.message.includes("hunter2-value"),
+    );
+  });
+});
+
+describe("buildReviewer", () => {
+  it("builds each kind and runs its definition checks", () => {
+    assert.equal(buildReviewer(parseReviewerSpec(minimal)).id, "helper");
+    assert.throws(
+      () =>
+        buildReviewer(parseReviewerSpec({ ...minimal, approved: { in: ["comment"], match: "(" } })),
+      ReviewerSpecError,
+    );
+    const team = parseReviewerSpec({ kind: "native-review", id: "humans", teams: ["maintainers"] });
+    assert.throws(() => buildReviewer(team), /not resolved/u);
+    assert.equal(buildReviewer(team, { teamMembers: { maintainers: ["alice"] } }).id, "humans");
+  });
+
+  it("refuses an agent reviewer when the host supplies no launcher", () => {
+    const spec = parseReviewerSpec({ kind: "agent", id: "second" });
+    assert.throws(() => buildReviewer(spec), /not available/u);
+    assert.equal(
+      buildReviewer(spec, { agentLauncher: new FakeAgentReviewLauncher() }).id,
+      "second",
+    );
+  });
+});
+
+describe("chains and the registry", () => {
+  const registry = createReviewerRegistry([
+    buildReviewer(parseReviewerSpec(minimal)),
+    buildReviewer(parseReviewerSpec({ kind: "status-check", id: "check", check: "build" })),
+  ]);
+
+  it("looks reviewers up by id and refuses a duplicate id", () => {
+    assert.deepEqual(registry.ids(), ["helper", "check"]);
+    assert.equal(registry.get("helper")?.id, "helper");
+    assert.equal(registry.get("nobody"), undefined);
+    const one = buildReviewer(parseReviewerSpec(minimal));
+    assert.throws(() => createReviewerRegistry([one, one]), /defined twice/u);
+  });
+
+  it("parses chains strictly", () => {
+    assert.deepEqual(parseReviewerChain({ mode: "all", reviewers: ["helper", "check"] }), {
+      mode: "all",
+      reviewers: ["helper", "check"],
+    });
+    assert.deepEqual(parseReviewerChain({ mode: "quorum", quorum: 1, reviewers: ["helper"] }), {
+      mode: "quorum",
+      quorum: 1,
+      reviewers: ["helper"],
+    });
+    for (const input of [
+      { mode: "most", reviewers: ["helper"] },
+      { mode: "all", reviewers: [] },
+      { mode: "quorum", reviewers: ["helper"] },
+      { mode: "any", quorum: 1, reviewers: ["helper"] },
+    ]) {
+      assert.throws(() => parseReviewerChain(input), ReviewerSpecError, JSON.stringify(input));
+    }
+  });
+
+  it("reports every problem of a chain against the registry", () => {
+    assert.deepEqual(chainProblems({ mode: "all", reviewers: ["helper", "check"] }, registry), []);
+    assert.deepEqual(
+      chainProblems(
+        { mode: "quorum", quorum: 3, reviewers: ["helper", "helper", "ghost"] },
+        registry,
+      ),
+      ["the chain lists a reviewer twice", 'reviewer "ghost" is not defined'],
+    );
+    assert.deepEqual(
+      chainProblems({ mode: "quorum", quorum: 2, reviewers: ["helper"] }, registry),
+      ["quorum must be between 1 and 1"],
+    );
+    assert.deepEqual(chainProblems({ mode: "any", reviewers: [] }, registry), [
+      "the chain has no reviewers",
+    ]);
+  });
+});
+
+describe("examples/reviewers", () => {
+  const dir = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "examples",
+    "reviewers",
+  );
+  const files = readdirSync(dir).filter((name) => name.endsWith(".yaml"));
+
+  it("has examples", () => {
+    assert.ok(files.length >= 4);
+  });
+
+  for (const file of files) {
+    it(`${file} parses, builds and carries the verification warning`, () => {
+      const source = readFileSync(path.join(dir, file), "utf8");
+      assert.match(source, /ILLUSTRATION ONLY/u);
+      assert.match(source, /Verify /u);
+      const spec = parseReviewerSpec(parseYaml(source));
+      assert.equal(`${spec.id}.yaml`, file);
+      assert.equal(buildReviewer(spec).id, spec.id);
+    });
+  }
+});

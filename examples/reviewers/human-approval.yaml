@@ -1,0 +1,15 @@
+# ILLUSTRATION ONLY. Invented accounts.
+# Verify how your code host records the commit of an approval before use:
+# an approval the host does not tie to a commit binds to nothing by default.
+#
+# Two of the listed people must approve the head commit.
+kind: native-review
+id: human-approval
+users: [alice, bob, carol]
+min_approvals: 2
+# Ask these accounts for a review once per head. Leave out to just wait.
+request_review: [alice, bob]
+policy:
+  max_summons_per_head: 1
+  # 0: people are not treated as silent and are not asked again.
+  silence_minutes: 0

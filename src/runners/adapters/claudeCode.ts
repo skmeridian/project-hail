@@ -1,4 +1,53 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
+import { afterStatus, atLineStart } from "./anchor.js";
+
+/**
+ * The only `git` subcommands a `workspace-write` run may start: enough to
+ * inspect the tree and to stage and commit. Nothing that talks to a remote,
+ * changes configuration or rewrites history.
+ */
+export const CLAUDE_CODE_GIT_SUBCOMMANDS = [
+  "status",
+  "diff",
+  "log",
+  "show",
+  "add",
+  "rm",
+  "mv",
+  "commit",
+] as const;
+
+/**
+ * Permission rules that allow each named subcommand, bare and with
+ * arguments. The rule names the subcommand as the FIRST word after `git`, so
+ * an option placed before it (`git -c …`, `git -C …`, `git --exec-path=…`),
+ * an alias and every other subcommand match no rule. With
+ * `--permission-prompts none`, what matches no allow rule is denied.
+ */
+export const CLAUDE_CODE_GIT_ALLOW: readonly string[] = CLAUDE_CODE_GIT_SUBCOMMANDS.flatMap(
+  (subcommand) => [`Bash(git ${subcommand})`, `Bash(git ${subcommand} *)`],
+);
+
+/**
+ * Deny rules for the known escapes. They repeat what the allow list already
+ * implies. The CLI's documentation gives a deny rule precedence over an
+ * allow rule, so they are meant to hold even if an allow rule from another
+ * settings source is wider than ours; that precedence was not observed here.
+ */
+export const CLAUDE_CODE_GIT_DENY: readonly string[] = [
+  "Bash(git -c *)",
+  "Bash(git -C *)",
+  "Bash(git --exec-path*)",
+  "Bash(git --git-dir*)",
+  "Bash(git --work-tree*)",
+  "Bash(git --config-env*)",
+  "Bash(git config)",
+  "Bash(git config *)",
+  "Bash(git push)",
+  "Bash(git push *)",
+  "Bash(git remote *)",
+  "Bash(git submodule *)",
+];
 
 /**
  * Claude Code (`claude`), non-interactive print mode with a JSON event stream.
@@ -10,7 +59,17 @@ import type { AdapterSpecInput } from "../spec/schema.js";
  * Confinement is by tool policy: `--tools` limits which built-in tools exist
  * for the run and `--permission-prompts none` denies anything that would ask,
  * so a read-only run has no edit or shell tool at all. User-level tool
- * servers are excluded by `--strict-mcp-config`.
+ * servers are excluded by `--strict-mcp-config`, and `--restricted` keeps the
+ * settings files of the repository (which a pull request controls) from
+ * adding permission rules.
+ *
+ * A `workspace-write` run may edit files and start only the `git`
+ * subcommands in {@link CLAUDE_CODE_GIT_SUBCOMMANDS}. That is a policy of
+ * the CLI's permission layer, not a sandbox, and it has limits that
+ * docs/runners.md states: an allowed subcommand still takes its own options,
+ * `git commit` runs the repository's hooks, and how the CLI matches a rule
+ * against a compound shell command was read in its documentation, not
+ * observed.
  */
 export const claudeCode: AdapterSpecInput = {
   command: "claude",
@@ -19,6 +78,7 @@ export const claudeCode: AdapterSpecInput = {
   args: [
     ["--print", "--output-format", "stream-json", "--verbose"],
     ["--no-session-persistence", "--strict-mcp-config", "--permission-prompts", "none"],
+    ["--restricted"],
     ["--model", "{model}"],
     ["--effort", "{effort}"],
     ["{auth}"],
@@ -33,10 +93,11 @@ export const claudeCode: AdapterSpecInput = {
         "acceptEdits",
         "--tools",
         "Read,Grep,Glob,Edit,Write,Bash",
+        // One rule per argument: both options take a list, and a rule contains spaces.
         "--allowedTools",
-        "Bash(git *)",
+        ...CLAUDE_CODE_GIT_ALLOW,
         "--disallowedTools",
-        "Bash(git push *)",
+        ...CLAUDE_CODE_GIT_DENY,
       ],
     },
   },
@@ -98,22 +159,40 @@ export const claudeCode: AdapterSpecInput = {
   failures: [
     {
       class: "usage-exhausted",
-      pattern:
-        "(?:hit|reached) your (?:[a-z0-9-]+ )?(?:usage )?limit|usage limit (?:reached|exceeded)|out of (?:extra )?usage|credit balance is too low",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "you(?:'ve| have) (?:hit|reached) your (?:[a-z0-9-]+ )?(?:usage )?limit",
+        "(?:claude )?usage limit (?:reached|exceeded)",
+        "you(?:'re| are) out of (?:extra )?usage",
+        "your credit balance is too low",
+      ),
     },
     {
       class: "auth",
-      pattern:
-        "invalid api key|not logged in|please run /login|authentication_error|oauth token (?:has )?expired",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "invalid api key",
+        "not logged in",
+        "please run /login",
+        "(?:your )?oauth token (?:has )?expired",
+        afterStatus("authentication_error"),
+      ),
     },
     {
       class: "outdated",
-      pattern:
-        "(?:needs|requires) an? (?:update|upgrade)|version (?:is )?no longer supported|please (?:update|upgrade) claude",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "(?:this|your) (?:client|version|cli)[^\\n]{0,40}(?:needs|requires) an? (?:update|upgrade)",
+        "(?:this|your) version (?:is )?no longer supported",
+        "please (?:update|upgrade) claude",
+      ),
     },
     {
       class: "capacity",
-      pattern: "overloaded|rate_limit_error|at capacity|temporarily unavailable",
+      pattern: atLineStart(
+        "(?:the )?(?:service|server|model|api) is (?:overloaded|at capacity|temporarily unavailable)",
+        afterStatus("overloaded_error|rate_limit_error"),
+      ),
     },
   ],
 };

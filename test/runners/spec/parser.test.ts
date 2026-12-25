@@ -148,4 +148,18 @@ describe("createParser (text)", () => {
     ]);
     assert.equal(parser.onStderr("session complete").length, 1);
   });
+
+  it("emits exactly one final event per answered run: from the output, or else at the exit", () => {
+    const silent = createParser(text);
+    silent.onStdout("the answer");
+    assert.deepEqual(silent.finish(exit()), {
+      finalMessage: "the answer",
+      events: [{ kind: "final", text: "the answer" }],
+    });
+    const signalled = createParser(text);
+    signalled.onStdout("the answer");
+    signalled.onStderr("session complete");
+    assert.deepEqual(signalled.finish(exit()), { finalMessage: "the answer" });
+    assert.deepEqual(createParser(text).finish(exit()), { finalMessage: "" });
+  });
 });

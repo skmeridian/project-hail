@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { ConsentPolicy } from "../../../src/forge/types.js";
+import type { ConsentGrant, ConsentPolicy } from "../../../src/forge/types.js";
 import { consentFactsFrom, evaluateConsent } from "../../../src/pipeline/consent/index.js";
 import { toConsentState, toReadableConsent } from "../../../src/pipeline/consent/index.js";
 import type { CommandConsentRecord } from "../../../src/pipeline/consent/index.js";
 import { compileBranchPattern } from "../../../src/pipeline/consent/index.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
-import { BOT, THREAD, ctx, pull } from "./support.js";
+import type { Readable } from "../../../src/pipeline/types.js";
+import { BOT, THREAD, ctx, grantBy, pull } from "./support.js";
 
 const label: ConsentPolicy = { mode: "label", label: "bot" };
 const reviewer: ConsentPolicy = { mode: "reviewer" };
@@ -24,17 +25,68 @@ const record = (patch: Partial<CommandConsentRecord> = {}): CommandConsentRecord
 });
 
 describe("evaluateConsent", () => {
+  const byAlice = readable<ConsentGrant | null>(grantBy("alice"));
+  const decideLabel = (labels: string[], grant?: Readable<ConsentGrant | null>) =>
+    evaluateConsent(label, consentFactsFrom(readable(pull({ labels })), undefined, grant), ctx);
+
   it("label: grants only when the exact label is present", () => {
-    const decide = (labels: string[]) =>
-      evaluateConsent(label, consentFactsFrom(readable(pull({ labels }))), ctx);
-    assert.deepEqual(decide(["bot"]), {
+    assert.deepEqual(decideLabel(["bot"], byAlice), {
       mode: "label",
       granted: true,
       authorTrusted: true,
       reason: "granted",
     });
-    assert.equal(decide([]).reason, "not-opted-in");
-    assert.equal(decide(["Bot", "bot:fix", "robot"]).granted, false);
+    assert.equal(decideLabel([], byAlice).reason, "not-opted-in");
+    assert.equal(decideLabel(["Bot", "bot:fix", "robot"], byAlice).granted, false);
+  });
+
+  it("label: is not consent unless an account that may opt in applied it", () => {
+    for (const grant of [
+      grantBy("mallory"),
+      grantBy(BOT),
+      // No stable account id: the actor cannot be identified, so it is not a grant.
+      grantBy("alice", ""),
+      null,
+    ]) {
+      const decision = decideLabel(["bot"], readable(grant));
+      assert.equal(decision.granted, false, JSON.stringify(grant));
+      assert.equal(decision.reason, "granter-untrusted");
+      assert.equal(decision.authorTrusted, true);
+    }
+    assert.equal(decideLabel(["bot"], readable(grantBy("bob"))).granted, true);
+  });
+
+  it("label: is not consent when who applied it was not read or could not be", () => {
+    const notRead = decideLabel(["bot"]);
+    assert.equal(notRead.granted, false);
+    assert.equal(notRead.reason, "unreadable");
+    assert.equal(decideLabel(["bot"], unreadable()).reason, "unreadable");
+    assert.equal(decideLabel(["bot"], unreadable("rate-limited")).reason, "rate-limited");
+    // Without the label nobody needs to be asked.
+    assert.equal(decideLabel([]).reason, "not-opted-in");
+  });
+
+  it("label: asks the installation's role check by stable account id when there is one", () => {
+    const asked: string[] = [];
+    const roles = {
+      ...ctx,
+      mayOptIn: (actor: { id: string }) => {
+        asked.push(actor.id);
+        return actor.id === "1002";
+      },
+    };
+    const decide = (grant: ConsentGrant) =>
+      evaluateConsent(
+        label,
+        consentFactsFrom(readable(pull({ labels: ["bot"] })), undefined, readable(grant)),
+        roles,
+      );
+    // alice is on the allowlist but does not hold the role; the renamed account 1002 does.
+    assert.equal(decide(grantBy("alice", "1001")).reason, "granter-untrusted");
+    assert.equal(decide(grantBy("renamed-maintainer", "1002")).granted, true);
+    // The bot never opts a pull request in, whatever the role check would say.
+    assert.equal(decide(grantBy(BOT, "1002")).granted, false);
+    assert.deepEqual(asked, ["1001", "1002"]);
   });
 
   it("reviewer: grants only when the bot account itself is requested", () => {
@@ -104,6 +156,7 @@ describe("evaluateConsent", () => {
     const partial = {
       author,
       labels: gone,
+      labelGrant: gone,
       requestedReviewers: gone,
       headBranch: gone,
       command: gone,

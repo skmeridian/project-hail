@@ -1,6 +1,6 @@
 # Source layout
 
-Project Hail is one package split into modules with a fixed dependency direction. Nothing here is implemented yet beyond `util/threadKey.ts` and the CLI stub; each directory's README states what will live there and what it may import.
+Project Hail is one package split into modules with a fixed dependency direction. Every module holds tested library code and none is wired into a running bot yet; each directory's README states its responsibility, what it may import, and how far it has got.
 
 ```
 cli, webhook        entry points: wire things together, hold no rules

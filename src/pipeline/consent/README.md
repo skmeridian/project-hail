@@ -18,6 +18,7 @@
 
 - Consent fails closed. An unreadable fact, a stale command entry, an unusable policy and an unknown mode all mean "no consent".
 - The author allowlist is applied before any opt-in signal is examined.
+- Under `label`, the label alone is never consent: the forge is asked who applied it (`EditHistory.labelAppliedBy`), and that account must be allowed to opt in now. No adapter implements that read yet, so `label` consent currently grants nothing outside tests.
 - Nothing here caches. A decision is valid for the one side effect performed right after it.
 
 The Postgres implementation of `CommandConsentStore` is not written yet; `test/fakes/commandConsentStore.ts` is the in-memory fake. See [docs/consent.md](../../../docs/consent.md).

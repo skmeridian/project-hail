@@ -10,18 +10,25 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 
 ## Components
 
-| Component     | Directory       | Responsibility                                                                                         | Contract                 | State                             |
-| ------------- | --------------- | ------------------------------------------------------------------------------------------------------ | ------------------------ | --------------------------------- |
-| Core          | `src/core`      | Job queue, threads, effects, waits, runtime configuration, resource ledger, usage and budgets, worker  | `src/core/types.ts`      | contracts only                    |
-| Forge         | `src/forge`     | One typed client per code host, plus webhook verification and event normalisation                      | `src/forge/types.ts`     | contracts only                    |
-| Runners       | `src/runners`   | Agent adapters (CLI and in-process), process supervision, role assignment                              | `src/runners/types.ts`   | contracts only                    |
-| Reviewers     | `src/reviewers` | External reviewers and how several combine                                                             | `src/reviewers/types.ts` | contracts only                    |
-| Pipeline      | `src/pipeline`  | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                        | `src/pipeline/types.ts`  | contracts only                    |
-| Webhook       | `src/webhook`   | Stateless ingest: verify, normalise, enqueue                                                           | `src/webhook/types.ts`   | contracts only                    |
-| Workspace     | `src/workspace` | Checkouts and host-side git (merge base, conflict detection, push)                                     | not yet defined          | planned                           |
-| Configuration | `src/config`    | Typed, strict configuration file with per-repository overrides; `checkConfig` reports effective values | `src/config/types.ts`    | implemented; nothing reads it yet |
-| CLI           | `src/cli`       | The `hail` command; composes everything                                                                | none                     | `--version` and `--help` only     |
-| Utilities     | `src/util`      | Thread keys, hidden markers, command tags, quoting, redaction, durations                               | the functions themselves | implemented, pure                 |
+| Component     | Directory           | Responsibility                                                                                        | Contract                     | State on `main`                                                               |
+| ------------- | ------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------- |
+| Core          | `src/core`          | Job queue, threads, effects, waits, runtime configuration, resource ledger, usage and budgets, worker | `src/core/types.ts`          | contracts; ledger, janitor, retry and usage libraries; no job store or worker |
+| Forge         | `src/forge`         | One typed client per code host, plus webhook verification and event normalisation                     | `src/forge/types.ts`         | contracts; four experimental adapters; GitHub partial                         |
+| Runners       | `src/runners`       | Agent adapters (CLI and in-process), process supervision, role assignment                             | `src/runners/types.ts`       | implemented as libraries; nothing starts a run                                |
+| Reviewers     | `src/reviewers`     | External reviewers and how several combine                                                            | `src/reviewers/types.ts`     | comment-summoned reviewer and chain; no handler                               |
+| Pipeline      | `src/pipeline`      | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                       | `src/pipeline/types.ts`      | decisions as pure libraries; no handlers                                      |
+| Webhook       | `src/webhook`       | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`       | handler and server; no job store behind them                                  |
+| Workspace     | `src/workspace`     | Checkouts and host-side git (merge base, conflict detection, push)                                    | `src/workspace/types.ts`     | workspaces, cache, git runner; no merges or pushes                            |
+| Configuration | `src/config`        | Typed configuration file with per-repository overrides                                                | `src/config/types.ts`        | schema, loader, `checkConfig`; nothing consumes it                            |
+| Secrets       | `src/secrets`       | One resolver for every secret, values that redact themselves                                          | `src/secrets/types.ts`       | implemented; not wired in                                                     |
+| Security      | `src/security`      | Secret and risky-change scanning of diffs                                                             | the functions themselves     | implemented, pure; not wired in                                               |
+| Authorization | `src/authz`         | Roles, the permission matrix, command rules, audit                                                    | `src/authz/types.ts`         | implemented; nothing calls it                                                 |
+| Policy        | `src/policy`        | Policy plugins                                                                                        | `src/policy/types.ts`        | implemented as a library                                                      |
+| Observability | `src/observability` | Metrics registry, catalogue, exporters                                                                | `src/observability/types.ts` | registry and exporters; nothing records yet                                   |
+| Supervisor    | `src/supervisor`    | Worker generations for reload on long-lived hosts                                                     | `src/supervisor/store.ts`    | state machine and stores; no supervisor process                               |
+| Deploy        | `src/deploy`        | Serverless ingest wrappers, container health check                                                    | `src/deploy/types.ts`        | implemented                                                                   |
+| CLI           | `src/cli`           | The `hail` command; composes everything                                                               | none                         | `--version` and `--help` only                                                 |
+| Utilities     | `src/util`          | Thread keys, hidden markers, command tags, quoting, redaction, durations                              | the functions themselves     | implemented, pure                                                             |
 
 Dependencies point one way: `cli` and `webhook` → `pipeline` → adapters (`forge`, `runners`, `reviewers`) → `core` → `util`. Core knows nothing about code hosts, agents or reviewers. An adapter's error tells the worker how to treat it through a structural field (`retryClass`), so core never imports an adapter.
 
@@ -58,12 +65,12 @@ Where a code host cannot send webhooks, a planned polling ingest run by `hail ti
 ## Keys
 
 - **Thread key** identifies one pull request: `<slug>#<n>` on the installation's default code host and `<slug>#<n>@<forgeId>` on any other. Slugs are the code host's own path and may have several segments (`group/sub/project`). A key is compared byte for byte, so the slug in it is in one canonical spelling: on a code host that compares repository paths without regard to case (every one supported today, `SLUG_CASE` in `src/forge/types.ts`) the adapter folds the slug to lower case with `foldRepoSlug` first. A repository rename changes the slug and so the key; where the code host has an immutable repository id the adapter carries it (`RepoRef.id`) and the thread store re-keys the existing thread instead of starting a second one. `src/util/threadKey.ts` formats and parses them; `threadKeyFor` in `src/forge/types.ts` is the only place the default-forge rule is applied.
-- **Dedupe key** is `<threadKey>:<kind>[:<discriminator>]`. State-shaped events (a new head, a push to a ref) have no discriminator, so the newest replaces the queued one. Discrete events (a comment, a review) include their id.
+- **Dedupe key** is `<threadKey>:<kind>[:<discriminator>]`. The discriminator says what a newer event may replace. A state-shaped event carries no event id, so the newest replaces the one still queued: a new head of a pull request has no discriminator at all (`octo-org/widgets#7:pr.synchronize`), and a push is keyed by the ref it moved (`octo-org/widgets:push:refs/heads/main`), so the newest push to one ref wins and pushes to different refs do not replace each other. A discrete event (a comment, a review) includes its id and is never replaced.
 - **The job's `threadKey` column** is the concurrency key. It is stored at insert and is never derived by splitting a dedupe key. Repository-level jobs use the repository key.
 
 ## Stores
 
-All state lives in Postgres. Local disk is cache and scratch only. Every store is an interface in `src/core/types.ts`; the Postgres implementations and in-memory fakes are planned.
+All state lives in Postgres. Local disk is cache and scratch only. Every store is an interface in `src/core/types.ts`. The resource, usage, breaker and artifact stores have Postgres implementations and in-memory fakes; the job, thread, effect, wait and verdict stores do not yet.
 
 | Store                | Holds                                                               | Key rule                                                                                                           |
 | -------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -118,7 +125,7 @@ A pull request that a human opted in goes through these job kinds:
 
 Supporting kinds update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), clean up (`run.cleanup-workspace`) and recover from lost events (`reconcile.repo`).
 
-Every stop is one of six kinds (`skip`, `wait`, `retry`, `park`, `refuse`, `route`), and a `refuse` posts exactly one notice saying what stopped, why, and what a human can do.
+Every stop is one of six kinds (`skip`, `wait`, `retry`, `park`, `refuse`, `route`). A stop that needs a person posts exactly one notice saying what stopped, why, and what a human can do: `refuse` always; `park` and `wait` only when they wait for a person or the calendar; `skip`, `retry` and `route` never. [`AGENTS.md`](../AGENTS.md) invariant 7 is the binding statement of that rule.
 
 ## Invariants
 
@@ -126,11 +133,11 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 
 1. **Humans opt in per pull request and can stop it at any time.** Consent is re-read immediately before every side effect. A withdrawal that races a call already in flight is detected by the read after the call and reported with a notice; it cannot be prevented.
 2. **Verdicts come only from posted, structured results.** Never from prose, silence, a timeout or an exit code.
-3. **A review binds to a commit.** A new head invalidates it unless the carry is provable.
+3. **A review binds to a commit.** When the head moves, approval is void, with one exception (carry): a clean merge of the base whose changed files do not overlap the pull request's, checked mechanically.
 4. **Every side effect is check-then-act and idempotent,** keyed in the effect store.
 5. **Untrusted text is data, never instructions.**
 6. **Agents hold no code-host credentials and never merge.** The host performs every privileged action.
-7. **Every stop posts exactly one notice.**
+7. **A stop that needs a person posts exactly one notice** (`refuse` always; `park` and `wait` only when they wait for a person or the calendar; `skip`, `retry` and `route` never).
 8. **Fail closed on consent, holds and review threads.** An unreadable answer is treated as "no consent", "held" and "unresolved".
 9. **All state lives in Postgres.**
 10. **Ingest is stateless** and only verifies, normalises and enqueues.
@@ -146,7 +153,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 20. **Trust follows provenance, not login.** Bot-authored text is never a command; a command needs a trusted author and a trusted last editor (`commandAuthors`).
 21. **Hail's own writes never trigger work by themselves.**
 22. **A branch another open pull request targets is never deleted.**
-23. **One merge-eligibility predicate** (`MergeEligibility`) serves the gate, reconcile, routing and re-drive.
+23. **One merge-eligibility predicate** (`mergeEligibility`, in `src/pipeline/merge` and re-exported from `src/pipeline/types.ts`) serves the gate, reconcile, routing and re-drive.
 
 [`AGENTS.md`](../AGENTS.md) holds the binding list with its own numbering; [design-notes/failure-modes.md](design-notes/failure-modes.md) explains the failure modes behind items 15 to 23.
 
