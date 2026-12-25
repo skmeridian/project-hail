@@ -1,7 +1,7 @@
 /** Rules over the pull request itself: its title, description, labels, branch, approvals and commits. */
 import { globToRegExp } from "../paths.js";
 import { RULE_PARAMS } from "./params.js";
-import { humanApprovalsAtHead, visibleText } from "./text.js";
+import { APPROVER_ROLE, approvalState, humanApprovalsAtHead, visibleText } from "./text.js";
 import { defineRule } from "./types.js";
 
 const TITLE = /^([a-z][a-z0-9-]*)(?:\(([^()\r\n]+)\))?!?: \S/u;
@@ -165,23 +165,28 @@ export const humanApprovals = defineRule({
   defaultMode: "off",
   params: RULE_PARAMS["human-approvals"],
   paramHelp: {
-    count: "Approvals needed. Bots, the author and approvals of an earlier commit do not count.",
+    count:
+      "Approvals needed. Only accounts that may `approve-merge` count, never the author or a bot, and only for the current commit.",
   },
-  needs: ["pr", "approval"],
+  needs: ["pr", "approval", "approverRoles"],
   fixable: false,
   waivableBy: "operator",
   notice: {
     what: "The current commit lacks human approvals.",
-    why: "This repository requires people to approve the exact commit that is merged.",
-    actions: ["Ask a reviewer to approve the current head commit."],
+    why: "This repository requires people who may approve merges to approve the exact commit that is merged.",
+    actions: [
+      "Ask somebody other than the author who may approve merges (a maintainer by default) to approve the current head commit.",
+    ],
   },
-  check({ pr, approval, botLogins }, params) {
-    const have = humanApprovalsAtHead(pr, approval, botLogins);
-    return have >= params.count
+  check({ pr, approval, approverRoles, botLogins }, params) {
+    const have = humanApprovalsAtHead(pr, approval, approverRoles, botLogins);
+    const state = approvalState(have, params.count);
+    if (state === "unread") return { unread: APPROVER_ROLE };
+    return state === "met"
       ? []
       : [
           {
-            message: `${String(have)} of ${String(params.count)} required human approval(s) of the current commit.`,
+            message: `${String(have.count)} of ${String(params.count)} required approval(s) of the current commit by people who may approve merges.`,
           },
         ];
   },
