@@ -45,7 +45,7 @@ import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { optInFacts, planStep, standDown } from "./route.js";
+import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 import { lookAfterComment } from "./wake.js";
@@ -192,7 +192,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
-  if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
+  if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   const stage = firstStage(deps.stages(scope.repo));
   return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));

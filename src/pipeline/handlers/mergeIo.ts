@@ -1,3 +1,4 @@
+import { isLeaseNotHeld } from "../../core/types.js";
 import type { EffectRecord } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
 import type { HostErrorKind, PullRequest } from "../../forge/types.js";
@@ -207,6 +208,8 @@ export async function sendMerge(
     if (isShadowed(merged)) return { kind: planned === "shadow" ? "held-back" : "mode-changed" };
     return answered(merged.mergeCommit);
   } catch (error) {
+    // Another worker may have the job: the attempt is settled by reading, and nothing is judged here.
+    if (isLeaseNotHeld(error)) throw error;
     return refusedBy(error);
   }
 }

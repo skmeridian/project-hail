@@ -368,6 +368,10 @@ How long finished rows are kept in the database. All are durations.
 | `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                                 |
 | `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                        |
 
+**A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read.
+
+**A worker that keeps renewing its claim while its work hangs** is not replaced by this. What a job waits for ends by itself: an agent by its `idle_timeout` and `timeout`, a configured command by its `timeout`, git after 5 minutes (20 for a fetch or push), a request to the code host when it gets no answer for 5 minutes. For a hang anywhere else, restart the worker; the job is then taken back after `lease`. Hail does not take back a job only because it is quiet: a long command that prints nothing would run twice.
+
 ## `reconcile`
 
 | Key        | Default | Meaning                                                                    |
