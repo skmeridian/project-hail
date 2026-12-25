@@ -711,7 +711,7 @@
     },
     "__schema16": { "type": "string", "enum": ["low", "medium", "high", "max"] },
     "__schema17": { "default": "2h", "$ref": "#/$defs/__schema3" },
-    "__schema18": { "default": "10m", "$ref": "#/$defs/__schema3" },
+    "__schema18": { "default": "20m", "$ref": "#/$defs/__schema3" },
     "__schema19": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema6" } },
     "__schema20": { "default": false, "type": "boolean" },
     "__schema21": { "$ref": "#/$defs/__schema9" },
