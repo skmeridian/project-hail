@@ -38,9 +38,14 @@
 | `hostGit.ts`     | `GitHost`: adopting agent commits, base merge, merge prediction, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
 | `policy.ts`      | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                                   |
 | `history.ts`     | `readHistory`: what each commit of a range adds, commit by commit, as text                                                                             |
+| `scanTrees.ts`   | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                                   |
 | `inspect.ts`     | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                                    |
 | `ownChange.ts`   | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                                                 |
-| `testChanges.ts` | Pure: tells new tests from changes to existing ones, and finds the files tests rely on                                                                 |
+| `testChanges.ts` | Pure: tells new tests from changes to existing ones, and finds the files test scripts name                                                             |
+| `imports.ts`     | Pure: reads what a JavaScript or TypeScript file imports                                                                                               |
+| `resolve.ts`     | Pure: finds the file an import means, from the paths, manifests and compiler settings of a tree                                                        |
+| `testSubject.ts` | Pure: whether a test is named after a file, which makes the file its subject and no helper                                                             |
+| `testHelpers.ts` | Finds changed files that only tests import, within limits on files, bytes and time                                                                     |
 | `cleanTree.ts`   | `withCleanTree`: the files of one commit in a directory no agent has seen, removed afterwards                                                          |
 | `capture.ts`     | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                                          |
 | `glob.ts`        | Path patterns for policy rules                                                                                                                         |

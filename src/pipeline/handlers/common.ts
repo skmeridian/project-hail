@@ -1,4 +1,5 @@
 import type { Account } from "../../authz/types.js";
+import { TransientError } from "../../core/types.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
@@ -105,6 +106,13 @@ function unconfigured(
 /** True when {@link scopeOf} returned an outcome instead of a scope. */
 export function isOutcome(value: Scope | Outcome): value is Outcome {
   return "kind" in value && "summary" in value;
+}
+
+/** The commit the base branch of a pull request points at now. A base branch that is gone throws. */
+export async function baseTipOf(scope: Scope, pr: PullRequest): Promise<string> {
+  const tip = await scope.host.repo.branchHead(scope.repo, pr.baseBranch);
+  if (tip === null) throw new TransientError("the base branch of the pull request does not exist");
+  return tip;
 }
 
 /** Reads the pull request fresh, or null when the forge says it does not exist. Other errors propagate. */

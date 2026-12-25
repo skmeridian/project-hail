@@ -64,6 +64,7 @@ export type SecuritySourceInput =
           }
         | undefined;
       readonly timeout: string;
+      readonly config_files?: readonly string[] | undefined;
     };
 
 /** The security gate's settings in the form its functions take. */
@@ -80,6 +81,8 @@ export interface SecuritySettings {
   readonly forgeSources: readonly ("forge-alerts" | "dependency-review")[];
   /** Id of every configured source, for `evaluateVulnPolicy`. */
   readonly sourceIds: readonly string[];
+  /** Globs of files that configure an audit command, besides those Hail knows. Never taken from a pull request. */
+  readonly scannerConfigFiles: readonly string[];
   readonly riskRules: readonly RiskRule[];
 }
 
@@ -193,6 +196,9 @@ export function securitySettingsFromConfig(section: SecuritySection): SecuritySe
     commands,
     forgeSources,
     sourceIds,
+    scannerConfigFiles: section.vulnerabilities.sources.flatMap((source) =>
+      source.type === "command" ? (source.config_files ?? []) : [],
+    ),
     riskRules,
   };
 }

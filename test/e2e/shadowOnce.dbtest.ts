@@ -4,6 +4,7 @@ import { after, before, describe, it } from "node:test";
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
 import type { ComposedWorker, ComposeWorkerOptions } from "../../src/cli/compose/root.js";
+import { composeLoopGovernor } from "../../src/cli/compose/governor.js";
 import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
 import type { HostRuntime } from "../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../src/config/parse.js";
@@ -11,6 +12,7 @@ import { connectDb } from "../../src/core/db.js";
 import { repoOwnershipId } from "../../src/core/ownership.js";
 import { OwnershipLostError, unfenced } from "../../src/core/ownershipFence.js";
 import { PgHoldStore } from "../../src/core/holds.js";
+import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { TransientError } from "../../src/core/types.js";
 import { readMigrations } from "../../src/core/migrate.js";
@@ -19,11 +21,12 @@ import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
 import type { Job } from "../../src/core/types.js";
 import { signGitHubBody } from "../../src/forge/github/signature.js";
 import type { HandlerDeps } from "../../src/pipeline/handlers/deps.js";
+import { createStateStores } from "../../src/pipeline/stores/index.js";
 import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { minimal } from "../config/fixtures.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
-import { HEAD, pullJson } from "../forge/github/restFixtures.js";
+import { BASE, HEAD, pullJson } from "../forge/github/restFixtures.js";
 import { pullRequestBody } from "../forge/github/webhookFixtures.js";
 import { memoryFetch, testRuntime } from "../cli/support.js";
 
@@ -83,6 +86,8 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     [`GET ${REPO_URL}/pulls/8`]: pullJson({ number: 8, user: ALICE }),
     [`GET ${REPO_URL}/pulls/9`]: pullJson({ number: 9, user: ALICE }),
     [`GET ${REPO_URL}/pulls/10`]: pullJson({ number: 10, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/12`]: pullJson({ number: 12, user: ALICE }),
+    [`GET ${REPO_URL}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: BASE } },
   });
   const lines: string[] = [];
   const warnings: string[] = [];
@@ -399,6 +404,44 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       assert.equal(spent.rows.length, 1);
     },
   );
+
+  it("plans a review on a worker with short capabilities, with the real loop governor", async () => {
+    await scratch.db.query("DELETE FROM job");
+    const threadKey = "octo-org/widgets#12";
+    // Its database and forges; it runs no job. The governor gets no roots, no tracker and no git.
+    const parts = await compose();
+    try {
+      const { db, forges, log } = parts;
+      const governor = await composeLoopGovernor({
+        ...{ config, db, forges, log, clock: systemClock },
+        stores: createStateStores(db, forges, fence),
+        effects: new PgEffectLedger(db, { fence }),
+      });
+      const questions: unknown[] = [];
+      const worker = await compose(scratch.schema, {
+        capabilities: new Set(),
+        loopGovernor: (question) => {
+          questions.push([question.step, question.planning]);
+          return governor(question);
+        },
+      });
+      await queueOf(worker).enqueue({
+        kind: "pr.opened",
+        threadKey,
+        dedupeKey: `${threadKey}:pr.opened`,
+        payload: {},
+      });
+      const { claimed, failed } = await worker.run();
+      assert.deepEqual({ claimed, failed }, { claimed: 1, failed: 0 });
+      assert.deepEqual(questions, [["review", true]]);
+    } finally {
+      await parts.close();
+    }
+    const all = await jobs();
+    assert.equal(only(all, "pr.opened").state, "done");
+    assert.equal(only(all, "run.internal-review").state, "queued", "left for a worker with agents");
+    assert.equal(all.length, 2);
+  });
 
   it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
     const worker = await compose();
