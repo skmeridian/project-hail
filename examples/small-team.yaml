@@ -1,0 +1,82 @@
+# Project Hail: a starting point for a small team with a few repositories.
+#
+# Two agents that can stand in for each other, an external reviewer on trial,
+# and people merging. All values are invented placeholders, and the figures
+# are starting points. Hail is pre-alpha: this file validates, but the loop is
+# not runnable yet. The reasons are in docs/recommendations.md.
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    webhook:
+      secret: ${secret:webhook_secret}
+
+agents:
+  alpha:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+  beta:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+
+reviewers:
+  second-opinion:
+    type: native-review
+    accounts:
+      - { id: "5150", login: review-service }
+    silence: 30m
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 12 }
+    - { scope: global, window: per_day, unit: agent_runs, limit: 100 }
+
+jobs:
+  concurrency: 3
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+      - { id: "1002", login: bob }
+    # May ask for a review or a fix. Only a maintainer opts a pull request in.
+    command_authors:
+      - { id: "1003", login: carol }
+  roles:
+    # When one subscription runs out, the other agent takes over where it may.
+    # The reviewer is never the agent that wrote the fix, so some reviews wait.
+    review: { agents: [beta], failover: [alpha] }
+    fix: { agents: [alpha], failover: [beta] }
+  review:
+    internal: required
+    # On trial: its verdict is posted and blocks nothing. Make it `required` once you trust it.
+    external: advisory
+  external_review:
+    reviewers: [second-opinion]
+  fix:
+    max_changed_lines: 300
+    test_paths: ["test/**"]
+  security:
+    risky_changes:
+      - { id: ci-config, paths: [".github/**"], action: require-approval }
+  merge:
+    mode: manual
+    ready_label: ready-to-merge
+
+repos:
+  # Start with one repository; take the next one out of `off` when this one runs well.
+  octo-org/widgets: { mode: shadow }
+  octo-org/gadgets: { mode: "off" }
