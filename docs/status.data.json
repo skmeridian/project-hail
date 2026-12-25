@@ -818,7 +818,7 @@
             "test/core/ownership.test.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "The worker takes and renews the lease, checks it before each job and each write, and puts a job back when another instance holds the repository. The lease epoch fences every store the worker composes. Only the GitHub adapter reads the immutable repository id a lease needs."
+          "limits": "The worker takes and renews the lease, checks it before each job and each write, and puts a job back when another instance holds the repository. The lease epoch fences every store the worker composes. Every adapter reads the immutable repository id a lease needs; outside GitHub that is tested against stubs only."
         },
         {
           "item": "Webhook ingest function and the `node:http` server",
@@ -1423,8 +1423,12 @@
           "level": "unit",
           "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/cli/run.test.ts", "test/config/check.test.ts"],
-          "limits": "Works: validates a configuration file and prints the effective settings. It does not contact a code host, resolve a secret or check that an account id exists.",
+          "evidence": [
+            "test/cli/run.test.ts",
+            "test/config/check.test.ts",
+            "test/config/stages.test.ts"
+          ],
+          "limits": "Works: validates a configuration file and prints the stages of each repository and the effective settings. It does not contact a code host, resolve a secret or check that an account id exists.",
           "covers": ["command:config check"]
         },
         {
