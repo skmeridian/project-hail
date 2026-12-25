@@ -437,6 +437,31 @@ test("a second conflict in a file is said with the next review, and stops nothin
   );
 });
 
+const MONA = { id: "u-mona", login: "mona" };
+const hold = (w: World) => w.harness.holds.place(THREAD, "comment:1", "held by command", MONA);
+
+test("a hold stops a resolution before the model starts, and before the push", async (t) => {
+  await t.test("held before", async () => {
+    const w = conflicting();
+    await hold(w);
+    const outcome = await run(w);
+    assert.equal(outcome.reason, "hold");
+    assert.match(noticeText(outcome), /gate-blocked.*bot:unhold/u);
+    assert.deepEqual(w.sync.calls, []);
+    assert.deepEqual(counted(w), []);
+  });
+  await t.test("written into the description while the agent works", async () => {
+    const w = conflicting();
+    w.agents.script((runner, request) => {
+      w.host.editPr(w.pr, { body: '<!-- bot:hold-merge reason="later" -->' });
+      return settled(runner, request);
+    });
+    assert.equal((await run(w)).reason, "hold");
+    assert.deepEqual(pushes(w), []);
+    assert.deepEqual(counted(w), ["started"]);
+  });
+});
+
 test("a stacked pull request is left to a person before anything is spent", async () => {
   const w = conflicting();
   w.host.addPr({ baseBranch: w.pull().headBranch });
