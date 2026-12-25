@@ -250,16 +250,19 @@ async function act(
   });
   const refuse = (notice: Notice): StageOutcome =>
     done(`stopped: ${notice.reason}`, [stopJob(on.notice(notice))]);
-  const park = async (reason: string, expiresAt: Date): Promise<void> => {
+  const park = async (reason: string, expiresAt: Date, atLimit = false): Promise<void> => {
     // Never extend: the wait already on record for this head and reason keeps its earlier expiry.
     const known = (await deps.waits.list(threadKey)).find(
       (wait) => wait.head === head && wait.reason === reason,
     )?.expiresAt;
     const earliest = known != null && known < expiresAt ? known : expiresAt;
-    await deps.waits.wait(threadKey, head, reason, triggersFor(reason), earliest, {
+    const resume = {
       onExpiry: "resume",
       followUp: { kind: gateJob.kind, payload: gateJob.payload },
-    });
+    } as const;
+    // At a limit only a person helps: looking again would only park it again.
+    const options = atLimit ? ({ onExpiry: "notice" } as const) : resume;
+    await deps.waits.wait(threadKey, head, reason, triggersFor(reason), earliest, options);
   };
 
   switch (decision.kind) {
@@ -319,7 +322,7 @@ async function act(
         const planned = { threadKey, headSha: head, step, planning: true } as const;
         const loop = await deps.loopGovernor({ ...planned, ...base });
         if (loop.action === "park" && loop.until > deps.clock.now()) {
-          await park(loop.reason, loop.until);
+          await park(loop.reason, loop.until, true);
           return done(`parked by the loop governor: ${loop.reason}`);
         }
         if (loop.action !== "continue") {

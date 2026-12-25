@@ -308,6 +308,37 @@ describe("hail worker with an agent, in shadow mode", () => {
     }
   });
 
+  it("a pull request parked at a limit is told once, also when a later worker finds that the wait ran out", async () => {
+    const good = await readFile(configFile, "utf8");
+    try {
+      const small = `"limits":{"pr":{"max_changed_lines":{"max":1,"action":"park"}}},"roles"`;
+      await writeFile(configFile, good.replace('"roles"', small));
+      await hail("poll", "--once");
+      const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      const parked = await jobs();
+      const reasons = parked.map((job) => (job as { reason: string }).reason);
+      assert.deepEqual(reasons, ["job", "limit-pr-max-changed-lines", "shadowed"], text);
+      const waits = () =>
+        scratch.db.query("SELECT reason FROM thread_wait").then(({ rows }) => rows);
+      assert.deepEqual(await waits(), [{ reason: "limit-pr-max-changed-lines" }]);
+
+      const early = await hail("worker", "--mode", "drain");
+      assert.deepEqual(await jobs(), parked, "a wait that still runs is left alone");
+      // The wait runs out while no worker is there. The next one runs a single job and ends.
+      await scratch.db.query("UPDATE thread_wait SET expires_at = now() - interval '1 day'");
+      const late = await hail("worker", "--mode", "once");
+      const ended = { kind: "run.notice", state: "done", attempts: 1, reason: "already" };
+      assert.deepEqual(await jobs(), [...parked, ended], late.text);
+      assert.deepEqual(await waits(), []);
+      const all = text + early.text + late.text;
+      const would = eventsOf(all).filter((line) => line["event"] === "effect.would");
+      assert.equal(would.length, 1, "one notice, and only logged");
+      assertNothingWritten(all);
+    } finally {
+      await writeFile(configFile, good);
+    }
+  });
+
   it("with the fixer on, a fix that edits the test script is refused, and nothing leaves", async () => {
     const good = await readFile(configFile, "utf8");
     try {

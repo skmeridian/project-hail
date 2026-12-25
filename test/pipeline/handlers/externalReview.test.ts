@@ -454,6 +454,55 @@ describe("run.external-review handler", () => {
     assert.equal(after.length, 1);
   });
 
+  const inTheMeantime: Record<string, (s: Scene) => void> = {
+    "the pull request was closed": (s) => {
+      s.h.host.editPr(s.pr.ref, { state: "closed" });
+    },
+    "the opt-in was withdrawn": (s) => {
+      s.h.host.editPr(s.pr.ref, { labels: [] });
+    },
+    "a new commit was pushed": (s) => {
+      s.h.host.pushHead(s.pr.ref);
+    },
+    "the answer arrived": (s) => {
+      s.h.host.addComment(s.target, HELPER, `looks good, commit ${s.pr.headSha}`);
+    },
+  };
+  for (const [what, happen] of Object.entries(inTheMeantime)) {
+    it(`a wait that runs out says nothing about a missing answer when ${what}`, async () => {
+      const s = scene();
+      await s.run();
+      s.h.clock.advance(121 * MINUTE);
+      happen(s);
+      assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+      const [woken] = await s.h.store.list({ states: ["queued"], kinds: ["run.external-review"] });
+      assert.ok(woken);
+      const { queued } = await s.h.run(woken);
+      assert.deepEqual(
+        queued.filter((job) => job.kind === "run.notice"),
+        [],
+      );
+    });
+  }
+
+  it("a park at a limit ends in one notice and is not parked again", async () => {
+    const s = scene();
+    s.h.governor = () => ({
+      ...{ action: "park", reason: "limit-pr-max-rounds", detail: "The limit was reached." },
+      until: new Date(s.h.clock.now().getTime() + 60 * MINUTE),
+    });
+    assert.equal((await s.run()).job.outcome?.reason, "external-parked");
+    s.h.clock.advance(61 * MINUTE);
+    assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+    const queued = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.ok(queued[0]);
+    await s.h.run(queued[0]);
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+    assert.deepEqual(s.summons(), []);
+    assert.equal(s.h.host.peekComments(s.target).length, 1, "one notice");
+  });
+
   it("a trusted retry after a stall starts the stage again at the same head", async () => {
     const s = scene();
     await s.run();

@@ -13,6 +13,7 @@ import { defaultFailureNotice } from "../../core/jobEndings.js";
 import { createMemoryGate } from "../../core/memoryGate.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import { holdOwnership, repoIdOfLease } from "../../core/ownership.js";
+import type { OwnershipDecision } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
@@ -21,7 +22,7 @@ import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/ty
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
-import type { ForgeRegistry } from "../../forge/types.js";
+import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
 import { noopExporter } from "../../observability/noop.js";
 import { MetricRegistry } from "../../observability/registry.js";
@@ -35,6 +36,7 @@ import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
+import { expiredWaitsSweep } from "./expiredWaits.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
@@ -187,11 +189,13 @@ export async function composeWorker(
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
-  const identities = repoIdentities(
-    forges,
-    served.map((slug) => ({ forgeId: config.repos[slug]?.forge ?? config.default_forge, slug })),
-    log,
-  );
+  const repos = served.map((slug) => ({
+    forgeId: config.repos[slug]?.forge ?? config.default_forge,
+    slug,
+  }));
+  const identities = repoIdentities(forges, repos, log);
+  const decide = (repo: RepoRef): Promise<OwnershipDecision> =>
+    ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
   const state = createStateStores(db, forges, fence);
   const effects = new PgEffectLedger(db, { fence });
   const closeAndThrow = async (error: unknown): Promise<never> => {
@@ -216,6 +220,7 @@ export async function composeWorker(
       : {}),
   }).catch(closeAndThrow);
   const threadStore = new PgThreadStore(db, { fence });
+  const waits = new PgWaitStore(db, { fence });
   const runtimeConfig = new PgRuntimeConfigStore(db);
   const deps = composeHandlerDeps({
     config,
@@ -229,7 +234,7 @@ export async function composeWorker(
       }),
       threads: threadStore,
       effects,
-      waits: new PgWaitStore(db, { fence }),
+      waits,
       holds: new PgHoldStore(db, { fence }),
       optIns: state.optIns,
       limitGrants: state.limitGrants,
@@ -307,8 +312,7 @@ export async function composeWorker(
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
-              decide: (repo) =>
-                ownershipOf({ config, forges, ownership, identities, instanceId }, repo),
+              decide,
               onOwned: async ({ job }, repo, epoch) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId === null) return;
@@ -320,6 +324,11 @@ export async function composeWorker(
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
+            }),
+            takeExpiredWaits: expiredWaitsSweep({
+              ...{ decisions, waits, repos, instanceId, decide, now },
+              defaultForgeId: forges.defaultForgeId,
+              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
             }),
             onJobError: (...failure) => {
               failed += 1;
