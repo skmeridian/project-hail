@@ -21,6 +21,7 @@ import {
   killSwitchStatusCommand,
 } from "./commands/killSwitch.js";
 import { migrateCommand } from "./commands/migrate.js";
+import { patchExportCommand, patchListCommand } from "./commands/patch.js";
 import { pollCommand } from "./commands/poll.js";
 import { workerCommand } from "./commands/worker.js";
 
@@ -37,6 +38,8 @@ export const COMMANDS: readonly Command[] = [
   killSwitchStatusCommand,
   killSwitchOnCommand,
   killSwitchOffCommand,
+  patchListCommand,
+  patchExportCommand,
   workerCommand,
 ];
 
