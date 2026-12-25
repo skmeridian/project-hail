@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compose/forges.js";
-import { exhaustedNotice } from "../../../src/cli/compose/exhaustedNotice.js";
+import { exhaustedNotice, failureNotice } from "../../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../../src/cli/compose/root.js";
 import {
   assertRootIsolation,
@@ -278,6 +278,37 @@ describe("workspace isolation preflight", () => {
 });
 
 describe("composeWorker refusals", () => {
+  it("refuses agent jobs without the two workspace directories, and closes the database", async () => {
+    // No role writes a workspace here, so the isolation check has nothing to say.
+    const noFixer = config("shadow", {
+      defaults: {
+        trust: { maintainers: [{ id: "101", login: "alice" }] },
+        roles: { review: { agents: ["helper"] } },
+        fix: { enabled: false },
+      },
+    });
+    let closed = 0;
+    const db: Db = {
+      query: () => Promise.resolve({ rows: [], rowCount: 0 }),
+      retry: (_safety, fn) => fn(1),
+      transaction: () => assert.fail("nothing may be written"),
+      close: () => {
+        closed += 1;
+        return Promise.resolve();
+      },
+    };
+    const { runtime } = testRuntime({ env: ENV, connectDb: () => db });
+    const message = await refusal(() =>
+      composeWorker(noFixer, runtime, {
+        mode: "once",
+        capabilities: new Set(["workspace", "agent"]),
+        warn: () => undefined,
+      }),
+    );
+    assert.match(message, /workspace\.root and workspace\.host_root/u);
+    assert.equal(closed, 1);
+  });
+
   const compose = (cfg: HailConfig, env: Record<string, string> = ENV) => {
     const warnings: string[] = [];
     const { runtime, lines } = testRuntime({ env });
@@ -335,6 +366,18 @@ describe("exhaustedNotice", () => {
       },
     });
     assert.deepEqual(exhaustedNotice(job("run.notice"), "claims-abandoned"), []);
+  });
+
+  it("leaves the notice of a scan to the gate, whether it failed or was used up", () => {
+    const scan = { ...job("run.scan"), payload: { headSha: "a".repeat(40) } };
+    const lease = { jobId: "7", workerId: "host-a:1:g1", attempt: 1, token: "t" };
+    const outcome = { kind: "failed", summary: "it broke" } as const;
+    const [used] = exhaustedNotice(scan, "attempts-exhausted");
+    assert.equal(used?.kind, "run.merge");
+    assert.deepEqual(used.payload, { headSha: "a".repeat(40), scanFailed: true });
+    assert.deepEqual(failureNotice({ job: scan, lease }, outcome), used);
+    const other = { ...job("run.fixer"), payload: {} };
+    assert.equal(failureNotice({ job: other, lease }, outcome)?.kind, "run.notice");
   });
 });
 

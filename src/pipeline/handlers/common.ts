@@ -1,6 +1,9 @@
+import type { Account } from "../../authz/types.js";
+import { TransientError } from "../../core/types.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
+import { RunnersPausedError } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
-import type { CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
+import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import { WriteModeChangedError, pinWriteMode } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import type { NoticeKind } from "../types.js";
@@ -47,10 +50,21 @@ export async function ownership(deps: HandlerDeps, repo: RepoRef): Promise<Owner
   try {
     const grant = await deps.mayAct(repo);
     const usable = grant.allowed === true && Number.isSafeInteger(grant.epoch) && grant.epoch > 0;
-    return usable ? grant : { allowed: false };
+    return usable ? grant : { allowed: false, notNow: !grant.allowed && grant.notNow === true };
   } catch {
-    return { allowed: false };
+    return { allowed: false, notNow: true };
   }
+}
+
+/**
+ * The error for a repository that this installation serves but does not hold
+ * now, or no longer: the job is queued again without spending an attempt and
+ * without a notice, because nothing failed. It is due again at once: whoever
+ * owns the repository continues, and a worker that does not is told to wait
+ * before its handler runs. `jobs.max_deferrals` bounds how often.
+ */
+export function ownershipLost(): RunnersPausedError {
+  return new RunnersPausedError("the repository's ownership changed during the job", new Date(0));
 }
 
 /** An `ignored` outcome with a stable reason code, logged as `<event>` with that reason. */
@@ -83,7 +97,10 @@ export function prOf(deps: HandlerDeps, job: Pick<Job, "threadKey">): PrRef | nu
  * this installation does not own (the ownership lease and the routing, asked
  * through `mayAct`) or that is not configured ends the job before any forge
  * call and before any write to Hail's own state. The seam fails closed: a
- * throw is "not owned". The write mode is read here, once, and pinned.
+ * throw is "not owned". When the repository is only not held right now, the
+ * job goes back to the queue ({@link ownershipLost}): ended here, its work
+ * would be lost without a word. The write mode
+ * is read here, once, and pinned.
  *
  * A repository that sends events but is not configured is told apart from
  * one another instance owns, and is never silent: each event is logged as
@@ -107,6 +124,7 @@ export async function scopeOf(
   }
   const grant = await ownership(deps, repo);
   if (!grant.allowed) {
+    if (grant.notNow === true) throw ownershipLost();
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
   const { host, mode, changed } = pinWriteMode(deps.forges.get(repo.forgeId), repo);
@@ -128,6 +146,13 @@ function unconfigured(
 /** True when {@link scopeOf} returned an outcome instead of a scope. */
 export function isOutcome(value: Scope | Outcome): value is Outcome {
   return "kind" in value && "summary" in value;
+}
+
+/** The commit the base branch of a pull request points at now. A base branch that is gone throws. */
+export async function baseTipOf(scope: Scope, pr: PullRequest): Promise<string> {
+  const tip = await scope.host.repo.branchHead(scope.repo, pr.baseBranch);
+  if (tip === null) throw new TransientError("the base branch of the pull request does not exist");
+  return tip;
 }
 
 /** Reads the pull request fresh, or null when the forge says it does not exist. Other errors propagate. */
@@ -181,4 +206,13 @@ export const TERMINAL_NOTICE_EFFECT = "notice.terminal";
 export async function otherLiveJobs(deps: HandlerDeps, self: Job): Promise<Job[]> {
   const jobs = await deps.jobs.list({ threadKey: self.threadKey, states: ["queued", "claimed"] });
   return jobs.filter((job) => job.id !== self.id);
+}
+
+/** A forge actor as the authorization module names it. An actor without an id gets the empty one, which matches nothing. */
+export function accountOf(actor: Actor): Account {
+  return {
+    id: actor.id ?? "",
+    login: actor.login,
+    ...(actor.isBot === undefined ? {} : { isBot: actor.isBot }),
+  };
 }

@@ -57,8 +57,8 @@ defaults:
   checks:
     # Name what must be green, and which app must have reported it.
     required:
-      - { name: build, source: example-ci }
-      - { name: test, source: example-ci }
+      - { name: build, source: "app:4242" }
+      - { name: test, source: "app:4242" }
   security:
     # The secret scan is on by default and needs no review stage.
     risky_changes:

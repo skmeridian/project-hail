@@ -3,6 +3,7 @@ import type { Db } from "../../core/db.js";
 import { createLogger } from "../../core/log.js";
 import type { Logger } from "../../core/types.js";
 import type { ForgeRegistry } from "../../forge/types.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { composeForges } from "./forges.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
@@ -19,6 +20,10 @@ export interface ProcessBase {
   readonly forges: ForgeRegistry;
   /** Checked: its schema is exactly the one this build ships. The caller closes it. */
   readonly db: Db;
+  /** Registers one more value for redaction. */
+  readonly protect: (value: string) => void;
+  /** Finds registered values in a text. */
+  readonly secrets: Pick<SecretValueRegistry, "spans">;
 }
 
 /** The slugs this instance serves. @throws {ComposeError} when there is none. */
@@ -74,5 +79,11 @@ export async function composeBase(
     },
   });
   await assertSchemaCurrent(db, runtime);
-  return { log, forges, db };
+  return {
+    ...{ log, forges, db },
+    secrets: secrets.registry,
+    protect: (value) => {
+      secrets.protect(value);
+    },
+  };
 }

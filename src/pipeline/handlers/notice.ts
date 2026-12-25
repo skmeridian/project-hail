@@ -1,18 +1,16 @@
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
-import type { Comment } from "../../forge/types.js";
-import { findMarker } from "../../util/markers.js";
-import { INFORMATIONAL_NOTICES, buildNotice, noticeKey, renderNotice } from "../notices.js";
+import { INFORMATIONAL_NOTICES, buildNotice } from "../notices.js";
 import { tagHint } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
-import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, knownOf, markDone, recordShadow } from "./effect.js";
-import { postOnce, readConsentOrRetry } from "./post.js";
-import type { EarlierPost } from "./post.js";
+import { readConsentOrRetry } from "./post.js";
+import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 
 /** What stopped, per notice kind. Host text; the reason and the detail say why. */
@@ -99,48 +97,6 @@ export async function noticeFor(
   }
 }
 
-/**
- * The notice as versions before the step was part of the key posted it: one
- * for every step that failed for this reason at this head.
- *
- * Invariant: it stands for `notice` when its text names the same failed step,
- * or names none. A ledger row whose comment is gone (somebody deleted it)
- * stands too: which step it was about can no longer be told, and a notice a
- * person removed is not posted again.
- */
-function withoutStep(notice: Notice, body: string, namespace: string | null): EarlierPost {
-  const heading = body.split("\n", 1)[0];
-  const old = { kind: notice.kind, reason: notice.reason, head: notice.head };
-  return {
-    effectKey: noticeKey(old),
-    stands: (own, confirmed) => {
-      const posted = own.filter((text) => {
-        if (namespace === null) return text.split(/\r?\n/u, 1)[0] === heading;
-        const fields = findMarker(text, namespace, "notice")?.fields;
-        return fields !== undefined && isAbout(fields, old);
-      });
-      if (posted.length === 0) return confirmed;
-      return posted.some((text) => {
-        const named = /The job ([a-z][a-z0-9.-]*) failed/u.exec(text)?.[1];
-        return named === undefined || named === notice.step;
-      });
-    },
-  };
-}
-
-/** Whether marker fields name exactly this notice. A marker with a step never names one without. */
-function isAbout(
-  fields: Readonly<Record<string, string>>,
-  notice: Pick<Notice, "kind" | "reason" | "head" | "step">,
-): boolean {
-  return (
-    fields["kind"] === notice.kind &&
-    fields["reason"] === notice.reason &&
-    fields["head"] === notice.head &&
-    fields["step"] === notice.step
-  );
-}
-
 function invalid(ctx: HandlerContext): Outcome {
   ctx.log.event("notice.invalid");
   return {
@@ -154,17 +110,10 @@ function invalid(ctx: HandlerContext): Outcome {
  * Posts the one notice of a stop (`run.notice`).
  *
  * Invariants:
- * - Exactly one notice per `(kind, reason, head)`, and per failed step for a
- *   failed job: the effect ledger holds the key, so a duplicated, retried or
- *   re-enqueued job posts nothing more.
- * - A post whose outcome is unknown is settled by reading the comments back
- *   for the notice's marker in a comment written by the bot's own account
- *   id; where the forge keeps no hidden markers, for the exact text.
- * - Consent is re-read immediately before posting: nothing is posted on a
- *   pull request that is not opted in.
- * - Everything posted passes the outbound guard (`renderNotice`): secrets
- *   are redacted, mentions, markers and command tags are defanged, size is
- *   capped.
+ * - How a notice is posted at most once, on fresh consent, through the
+ *   outbound guard, and whom it mentions: see `postNotice`.
+ * - A repository that is lost before the post goes out puts the job back in
+ *   the queue; its owner then posts the notice, still only once.
  * - A stop is about one head. When the pull request has moved on, the
  *   notice is void and is not posted.
  * - A stop that was posted is recorded as the thread's terminal notice at
@@ -211,27 +160,10 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     return { kind: "done", summary: "writes are off: the notice was logged", reason: "writes-off" };
   }
 
-  const namespace = scope.settings.markerNamespace;
-  const body = renderNotice(notice, {
-    commandTags: Object.values(scope.settings.tags),
-    markerNamespace: namespace,
-  });
-  const normal = (value: string): string => value.replace(/\r\n/gu, "\n").trim();
-  const isThisPost = (comment: Comment): boolean => {
-    if (namespace === null) return normal(comment.body) === normal(body);
-    const fields = findMarker(comment.body, namespace, "notice")?.fields;
-    return fields !== undefined && isAbout(fields, notice);
-  };
-  const result = await postOnce(deps, ctx, scope, {
-    threadKey,
-    effectKind: NOTICE_EFFECT,
-    effectKey: noticeKey(notice),
-    head,
-    body,
-    isThisPost,
-    ...(notice.step === undefined ? {} : { earlier: withoutStep(notice, body, namespace) }),
-  });
-  if (result === "no-consent" || result === "not-owned") {
+  const result = await postNotice(deps, ctx, scope, notice);
+  // Ended here, the stop would never be announced: whoever owns the repository now posts it.
+  if (result === "not-owned") throw ownershipLost();
+  if (result === "no-consent") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
   }
   if (!informational) {

@@ -1,5 +1,7 @@
 import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
+import { holdMarks } from "../util/holdTag.js";
+import type { HoldMark } from "../util/holdTag.js";
 import { INSTRUCTION_PREFIX, mentionsTag, scanProse } from "../util/tags.js";
 
 import type { BodyTrust, IgnoredSpecLines } from "./types.js";
@@ -96,7 +98,7 @@ export function isInstructionSource(
 
 /** The markers and prefix read from a pull request body. All configurable; these are the defaults. */
 export interface BodyMarkers {
-  /** Marker tag that holds a merge: `<!-- bot:hold-merge reason="..." -->`. */
+  /** Tag that holds a merge, at the start of a line or as a marker: `<!-- bot:hold-merge reason="..." -->`. */
   readonly hold: string;
   /** Marker tag that requires evidence: `<!-- bot:require-evidence "..." -->`. */
   readonly requireEvidence: string;
@@ -205,6 +207,16 @@ function specLinesOf(body: string, prefix: string): string[] {
 }
 
 /**
+ * The holds a pull request body asks for, whoever wrote them, with their
+ * lines. Pure. A bare tag counts and has the reason "". Untrusted text.
+ */
+export function bodyHolds(body: string, tag: string): HoldMark[] {
+  return holdMarks(body, tag)
+    .slice(0, MAX_BODY_ITEMS)
+    .map(({ reason, line }) => ({ reason: clip(reason), line }));
+}
+
+/**
  * Reads a pull request body: whether it may instruct, and what it holds or
  * requires.
  *
@@ -256,7 +268,7 @@ export function assessBody(
               ? "edited-by-hail"
               : "last-editor-not-trusted",
         };
-  const inBody = markerValues(lines, markers.hold);
+  const inBody = bodyHolds(input.body, markers.hold).map(({ reason }) => reason);
   const mayLift = trusted && !hostEdit;
   return {
     trusted,

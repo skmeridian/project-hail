@@ -3,24 +3,31 @@ import type { Handler } from "../../core/types.js";
 import { planMerge } from "../merge/plan.js";
 import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
+import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
-import { ignore, isOutcome, ownership, scopeOf } from "./common.js";
+import { ignore, isOutcome, ownership, ownershipLost, scopeOf } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
-import { handOver, markFinished } from "./finished.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
+import { holdsInForce } from "./holds.js";
 import { finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
-import { QUEUE_POLL_MS, RECHECK_MS, ended, later, replan } from "./mergeRun.js";
+import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
 import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
+import { postOnce } from "./post.js";
+import { entryIdentity } from "./queueEntry.js";
+import { leaveQueueWhenHeld } from "./queueHold.js";
+import { leaveQueueWhenStopped } from "./queueStop.js";
 import { stepJob } from "./stages.js";
 import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 const EVENT = "merge.skipped";
+/** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */
+export const READY_EFFECT = "merge-ready";
 /** Confirmation reads allowed before an unconfirmed merge is handed to a person. */
 const MAX_READS = 3;
 
@@ -47,10 +54,9 @@ const MAX_READS = 3;
  *   A mode that changed since the plan stops the job, which plans again.
  * - Shadow mode makes the same transitions with every record flagged and
  *   nothing sent, whatever the mode is by the time they are written; once the
- *   repository is live the merge is made for real under a key of its own. `dry-run`
- *   logs the plan and sends nothing.
- * - Every ending leaves one state: a queued job, one notice job, the merged
- *   pull request, or the record that this head is finished (`finished.ts`).
+ *   repository is live the merge is made for real under a key of its own. `dry-run` logs the plan and records nothing.
+ * - Every ending leaves one state: a queued job, one notice job, or the
+ *   merged (or handed over) pull request.
  */
 export function mergeHandler(deps: GateDeps): Handler {
   return async (ctx): Promise<StageOutcome> => {
@@ -62,7 +68,12 @@ export function mergeHandler(deps: GateDeps): Handler {
     if (typeof head !== "string" || head === "") {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");
     }
+    // Before anything else: an entry already in the merge queue would merge after the stop.
+    const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
+    if (stopped !== null) return stopped;
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
+    const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
+    if (outOfQueue !== null) return outOfQueue;
     // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
     const fresh = await readGateFacts(deps, scope, threadKey);
     const setup = deps.gateFor(scope.repo, fresh.rules);
@@ -98,7 +109,6 @@ export function mergeHandler(deps: GateDeps): Handler {
     if (plan.kind !== "plan") return plan;
     if (plan.mode === "dry-run") {
       ctx.log.event("effect.would", { effect: MERGE_EFFECT, head, strategy: plan.strategy });
-      await markFinished(deps, scope, { threadKey, head }, "dry-run");
       return ended("merge-dry-run", "dry run: the merge was planned and not sent");
     }
     if (plan.mode === "manual") {
@@ -141,7 +151,9 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
  * The last reads before the write. The pull request's facts are read again
  * and judged by the gate's own predicate list; then that this installation
  * still owns the repository under the epoch the job started with; then, last
- * of all, consent and the holds in force.
+ * of all, consent and the holds in force, by command and in a description
+ * read once more. This covers every mode: a merge, a place in the queue and
+ * the comment that hands the pull request to a person.
  *
  * Invariant: fails closed. What cannot be read is refused or waited for as
  * the gate would, or throws and the job is retried; nothing is sent. The
@@ -153,12 +165,15 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   if (plan.kind !== "plan") return plan;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
-    return ignore(ctx, EVENT, "not-owned", "the repository changed owner");
+    // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
+    throw ownershipLost();
   }
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
+  // The description is read again for this: a hold may have been written since the facts were read.
+  const holds = await holdsInForce(deps, scope, threadKey, await scope.host.prs.get(scope.pr));
   // The gate owns the notice of a hold, so the head goes back to it.
-  if ((await deps.holds.active(threadKey)).length > 0) return replan(run, head, "hold");
+  if (holds.byCommand.length + holds.inBody.length > 0) return replan(run, head, "hold");
   return plan;
 }
 
@@ -179,8 +194,22 @@ async function shadowMerged(run: MergeRun, plan: MergePlan): Promise<StageOutcom
 /** `manual` mode: one comment says the pull request is ready; a person merges. */
 async function markReady(run: MergeRun): Promise<StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const result = await handOver(deps, ctx, scope, { threadKey, head });
-  if (result === "not-owned" || result === "no-consent") {
+  const marker = `<!-- ${scope.settings.markerNamespace ?? "hail"}: merge-ready head=${head} -->`;
+  const text = `Every merge condition holds at \`${head.slice(0, 12)}\`. This pull request is ready for a person to merge.`;
+  const result = await postOnce(deps, ctx, scope, {
+    threadKey,
+    effectKind: READY_EFFECT,
+    effectKey: head,
+    head,
+    body: guardOutbound(`${text}\n\n${marker}`, {
+      origin: "host",
+      maxChars: DEFAULT_MAX_COMMENT_CHARS,
+      commandTags: Object.values(scope.settings.tags),
+    }).text,
+    isThisPost: (comment) => comment.body.includes(marker),
+  });
+  if (result === "not-owned") throw ownershipLost();
+  if (result === "no-consent") {
     return ignore(ctx, EVENT, result, "the pull request was not marked ready");
   }
   if (result === "posted") {
@@ -222,13 +251,12 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
       await storeMergeState(run, mode, "requested", {
         enqueuedAt: deps.clock.now().toISOString(),
         absent: 0,
+        ...(mode === "queue" ? await entryIdentity(deps, run.scope) : {}),
       });
-      // A queue entry is followed by a job; an armed auto-merge is the code host's from here on.
-      if (outcome.what !== "enqueued") await markFinished(deps, run.scope, run, "requested");
       return ended(
         `merge-${outcome.what}`,
         `the merge was requested (${outcome.what})`,
-        outcome.what === "enqueued" ? [later(run, QUEUE_POLL_MS)] : [],
+        outcome.what === "enqueued" ? [followQueue(deps, threadKey, head, QUEUE_POLL_MS)] : [],
       );
     case "unconfirmed":
       await deps.effects.reserve(threadKey, MERGE_READ_EFFECT, rowKey, head);
@@ -293,20 +321,10 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
  * merge knows (the operator's stop, windows, the queue) is handled here, and
  * every such refusal carries its notice.
  */
-async function refused(
-  run: MergeRun,
-  refusal: MergeRefusal,
-  byGate: boolean,
-): Promise<StageOutcome> {
+function refused(run: MergeRun, refusal: MergeRefusal, byGate: boolean): StageOutcome {
   const { reason, stop, notice, retryAt } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
-  if (stop === "skip") {
-    // Somebody armed or queued it already, so the code host carries this head.
-    if (refusal.predicate === "already-requested") {
-      await markFinished(run.deps, run.scope, run, "requested");
-    }
-    return { kind: "ignored", reason, summary: "nothing to merge" };
-  }
+  if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") throw new TransientError(`merge: ${reason}`);
   if (byGate) return replan(run, run.head, reason, RECHECK_MS);
   const said =

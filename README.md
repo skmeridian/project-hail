@@ -114,7 +114,7 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 
 The short version, as of 2026-12-24:
 
-- **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, but only the notice and internal-review handlers are real, and no agent is composed, so nothing is reviewed yet. The other commands that do anything are `hail config check`, `hail migrate` and `hail poll --once`, which queues jobs by polling.
+- **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, and on a worker that takes agent jobs a labelled pull request is measured, reviewed and brought to the merge gate. The gate passes nothing yet, the fixer is not composed, and nothing is posted. The other commands that do anything are `hail config check`, `hail migrate` and `hail poll --once`, which queues jobs by polling.
 - **No full loop has ever run end to end,** and nothing has been run against an agent CLI, model API or cloud service. No write has ever been sent to a real code host.
 - **What has the strongest evidence:** the Postgres job queue and stores (tested against a real Postgres in CI) and the process, workspace and supervisor code (tested with real child processes and real `git` on Linux and Windows).
 

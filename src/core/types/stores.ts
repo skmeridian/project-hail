@@ -22,7 +22,7 @@ export interface Thread {
    * Review/fix round counter. Starts at 0 and only grows. A round is counted
    * only when a verdict was recorded or a run handed back through the
    * compare-and-set in {@link ThreadStore.beginCycle}; a run that failed or
-   * hung produced nothing and is not a round (see {@link fixRounds}).
+   * hung produced nothing and is not a round.
    */
   readonly cycle: number;
   readonly phase: ThreadPhase;

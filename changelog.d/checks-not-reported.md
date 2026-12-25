@@ -1,0 +1,1 @@
+Changed: A check named in `checks.required` that has not reported yet counts as pending for the merge gate, also when the code host requires nothing and `checks.allow_no_checks` is on. The gate waits for it, and its message says that a required check has not reported yet.

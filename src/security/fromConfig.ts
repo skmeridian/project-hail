@@ -35,6 +35,7 @@ export interface SecuritySection {
     readonly block_severity: "low" | "moderate" | "high" | "critical";
     readonly block_preexisting: boolean;
     readonly required: boolean;
+    readonly max_age: string;
   };
   readonly risky_changes: readonly {
     readonly id: string;
@@ -63,6 +64,7 @@ export type SecuritySourceInput =
           }
         | undefined;
       readonly timeout: string;
+      readonly config_files?: readonly string[] | undefined;
     };
 
 /** The security gate's settings in the form its functions take. */
@@ -71,12 +73,16 @@ export interface SecuritySettings {
   /** Scan pull request heads as well as the bot's own pushes. Pushes are always scanned. */
   readonly scanPullRequests: boolean;
   readonly vulnPolicy: VulnPolicy;
+  /** An older vulnerability result is no proof: the advisories may have changed since. */
+  readonly vulnMaxAgeMs: number;
   /** Audit commands to run on the host. */
   readonly commands: readonly AuditCommandSpec[];
   /** Forge-backed sources the configuration asks for; the forge adapter must supply them. */
   readonly forgeSources: readonly ("forge-alerts" | "dependency-review")[];
   /** Id of every configured source, for `evaluateVulnPolicy`. */
   readonly sourceIds: readonly string[];
+  /** Globs of files that configure an audit command, besides those Hail knows. Never taken from a pull request. */
+  readonly scannerConfigFiles: readonly string[];
   readonly riskRules: readonly RiskRule[];
 }
 
@@ -150,6 +156,9 @@ export function securitySettingsFromConfig(section: SecuritySection): SecuritySe
     fail("vulnerabilities.sources", "two sources share a name");
   }
 
+  const vulnMaxAgeMs = tryParseDuration(section.vulnerabilities.max_age);
+  if (vulnMaxAgeMs === null) fail("vulnerabilities.max_age", "not a duration");
+
   const riskRules = section.risky_changes.map((rule): RiskRule => {
     const action = rule.action === "finding" ? "finding" : "require-human-approval";
     const base = { id: rule.id, action, severity: rule.severity } as const;
@@ -183,9 +192,13 @@ export function securitySettingsFromConfig(section: SecuritySection): SecuritySe
       blockPreexisting: section.vulnerabilities.block_preexisting,
       blockUnknownSeverity: true,
     },
+    vulnMaxAgeMs,
     commands,
     forgeSources,
     sourceIds,
+    scannerConfigFiles: section.vulnerabilities.sources.flatMap((source) =>
+      source.type === "command" ? (source.config_files ?? []) : [],
+    ),
     riskRules,
   };
 }

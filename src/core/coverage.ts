@@ -20,8 +20,6 @@ export interface CoverageInput {
   readonly jobs: readonly Pick<Job, "threadKey" | "state">[];
   readonly waits: readonly Pick<WaitRecord, "threadKey" | "head" | "reason" | "expiresAt">[];
   readonly notices: readonly NoticeFact[];
-  /** Heads at which the merge gate passed and nothing is left for the host to do. Absent: none is known. */
-  readonly finished?: readonly CoveredThreadInput[];
   readonly now: Date;
 }
 
@@ -31,11 +29,9 @@ export interface CoverageInput {
  * - `job`: a job is queued or claimed for it.
  * - `wait`: it is parked at its current head on a wait that has an expiry in the future.
  * - `notice`: a terminal notice stands at its current head; a human has the next move.
- * - `finished`: the merge gate passed at its current head and a person or the code host merges. Nothing
- *   is due; an event at that head asks the gate again.
  * - `uncovered`: none of these. Nothing will ever move the thread again by itself.
  */
-export type CoverageState = "job" | "wait" | "notice" | "finished" | "uncovered";
+export type CoverageState = "job" | "wait" | "notice" | "uncovered";
 
 /** A repair the reconciler should make. The caller turns it into store calls. */
 export type CoverageRepair =
@@ -74,21 +70,20 @@ export interface CoverageReport {
 
 /**
  * Asserts the liveness invariant of the whole system: every opted-in open
- * pull request is in exactly one of four states (a job queued or claimed, a
- * wait WITH an expiry, a terminal notice at its current head, or finished at
- * it), and says what to repair when it is not. Pure: the reconciler reads the
- * inputs and applies the repairs.
+ * pull request is in exactly one of three states (a job queued or claimed, a
+ * wait WITH an expiry, a terminal notice at its current head), and says what
+ * to repair when it is not. Pure: the reconciler reads the four inputs and
+ * applies the repairs.
  *
  * Rules:
- * - The state is the first that applies, in the order job, wait, notice,
- *   finished, so each thread has exactly one.
+ * - The state is the first that applies, in the order job, wait, notice, so
+ *   each thread has exactly one.
  * - A wait counts only at the thread's current head, with an expiry that has
  *   not passed. A wait with no expiry is never coverage: it could wait for an
  *   event that never comes.
  * - A notice counts only when terminal and at the current head; a head move
  *   voids it.
- * - A finish counts only at the current head, like a notice.
- * - Unknown threads in `jobs`, `waits`, `notices` and `finished` are ignored: this
+ * - Unknown threads in `jobs`, `waits` and `notices` are ignored: this
  *   function only vouches for the threads it was given.
  */
 export function assertCoverage(input: CoverageInput): CoverageReport {
@@ -119,19 +114,13 @@ export function assertCoverage(input: CoverageInput): CoverageReport {
       (notice) => notice.threadKey === threadKey && notice.head === head && notice.terminal,
     );
 
-    const isFinished = (input.finished ?? []).some(
-      (at) => at.threadKey === threadKey && at.head === head,
-    );
-
     const state: CoverageState = hasJob
       ? "job"
       : hasWait
         ? "wait"
         : hasNotice
           ? "notice"
-          : isFinished
-            ? "finished"
-            : "uncovered";
+          : "uncovered";
     // A wait that only lacks an expiry is repaired in place; anything else needs a job.
     const repairable = repairs.some((repair) => repair.action === "set-wait-expiry");
     if (state === "uncovered" && !repairable) repairs.push({ action: "enqueue", threadKey, head });

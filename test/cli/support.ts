@@ -68,6 +68,7 @@ export function testContext(overrides: Partial<CliContext> = {}): {
     clock: new FakeClock(),
     hostname: "host-a",
     pid: 1,
+    platform: process.platform,
     onStop: () => () => undefined,
     version: "0.0.0",
     ...overrides,
@@ -90,6 +91,7 @@ export function testRuntime(overrides: Partial<HostRuntime> = {}): {
     readMigrations: () => Promise.resolve([]),
     hostname: "host-a",
     pid: 1,
+    platform: process.platform,
     logLine: (line) => {
       lines.push(line);
     },

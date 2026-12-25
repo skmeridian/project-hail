@@ -10,6 +10,7 @@ import {
   guardWrites,
   isShadowId,
   isShadowed,
+  leaveQueueAfterStop,
   onceWhenLive,
   pinWriteMode,
   writeModeOf,
@@ -374,6 +375,59 @@ describe("onceWhenLive", () => {
     }
     assert.equal(ran, 0);
     assert.equal(effects.done.size, 0);
+  });
+});
+
+describe("leaveQueueAfterStop", () => {
+  const made = {
+    threadKey: "octo-org/widgets#1",
+    kind: "merge",
+    key: "c1",
+    state: "confirmed",
+    head: "c1",
+    detail: { mode: "queue", state: "requested" },
+    updatedAt: new Date(0),
+  } as const;
+  const scene = (mode: WriteMode) => {
+    const { fake, host, log } = setup(mode);
+    const pr = fake.addPr().ref;
+    const row = { ...made, threadKey: `octo-org/widgets#${String(pr.number)}` };
+    return { fake, host, log, pr, row };
+  };
+
+  it("sends the one removal in live and in shadow mode, and logs it", async () => {
+    for (const mode of ["live", "shadow"] as const) {
+      const { fake, host, log, pr, row } = scene(mode);
+      await leaveQueueAfterStop(host, pr, row, "no-consent");
+      assert.deepEqual(
+        fake.writes().map((call) => call.op),
+        ["mergeQueue.dequeue"],
+      );
+      assert.deepEqual(log.names(), ["effect.after_stop"]);
+    }
+  });
+
+  it("refuses an unguarded host, writes that are off, and any row that is not Hail's live request", async () => {
+    const off = scene("off");
+    await assert.rejects(
+      leaveQueueAfterStop(off.host, off.pr, off.row, "shadow"),
+      WriteRefusedError,
+    );
+    const { fake, host, pr, row } = scene("shadow");
+    await assert.rejects(leaveQueueAfterStop(fake, pr, row, "shadow"), WriteRefusedError);
+    for (const wrong of [
+      { state: "attempted" as const },
+      { detail: null },
+      { detail: { ...row.detail, shadow: true } },
+      { detail: { ...row.detail, state: "merged" } },
+      { detail: { ...row.detail, mode: "direct" } },
+      { threadKey: `octo-org/widgets#${String(pr.number + 1)}` },
+      { threadKey: `octo-org/gadgets#${String(pr.number)}` },
+    ]) {
+      const refused = leaveQueueAfterStop(host, pr, { ...row, ...wrong }, "shadow");
+      await assert.rejects(refused, WriteRefusedError, JSON.stringify(wrong));
+    }
+    assert.deepEqual([...fake.writes(), ...off.fake.writes()], []);
   });
 });
 

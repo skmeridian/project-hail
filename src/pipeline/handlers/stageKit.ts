@@ -9,6 +9,7 @@ import { ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
+import { finishLostRoundAtStage } from "./fixRecovery.js";
 import { readConsentOrRetry } from "./post.js";
 
 /** The external reviewer set-up of one repository, built by composition from the base branch's configuration. */
@@ -140,7 +141,9 @@ export interface StageTarget extends Scope {
  * Invariants: nothing is taken from the job payload but the thread key; a
  * repository that is not owned or not configured is left alone before any
  * forge call; a closed or vanished pull request ends the job quietly; writes
- * that are off stop an open one with one notice per head.
+ * that are off stop an open one with one notice per head. What a crashed fix
+ * round did not get to post at this head is posted before the stage starts,
+ * so it is there before a merge whichever stages are switched on.
  */
 export async function openStage(
   deps: HandlerDeps,
@@ -155,6 +158,7 @@ export async function openStage(
     return ignore(ctx, event, "not-open", `the pull request is ${pull?.state ?? "gone"}`);
   }
   if (mode === "off") return writesOff(ctx, event, ctx.job.threadKey, pull.headSha);
+  await finishLostRoundAtStage(deps, ctx, scope, pull);
   return { ...scope, pull, mode };
 }
 

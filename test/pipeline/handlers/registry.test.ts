@@ -95,7 +95,7 @@ describe("stage order", () => {
   it("picks the first stage configuration leaves on, and never one it turned off", () => {
     assert.equal(firstStage({ internal: "required", external: "required" }), "run.internal-review");
     assert.equal(firstStage({ internal: "advisory", external: "off" }), "run.internal-review");
-    assert.equal(firstStage({ internal: "off", external: "advisory" }), "run.external-review");
+    assert.equal(firstStage({ internal: "off", external: "advisory" }), "run.measure");
     assert.equal(firstStage({ internal: "off", external: "off" }), "run.merge");
   });
 
