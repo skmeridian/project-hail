@@ -20,7 +20,7 @@ import { JOB_KINDS } from "./types.js";
 import type { ClaimOptions, ClaimedJob, EnqueueResult, IngestResult } from "./types.js";
 import type { Job, JobFilter, JobKind, JobState, Lease, NewDelivery, NewJob } from "./types.js";
 import type { Outcome, PayloadMergers, QueueStats, ReapResult, RequeueOptions } from "./types.js";
-import type { FailOptions, SupersedeGuard } from "./types.js";
+import type { FailOptions, IngestAdmission, SupersedeGuard } from "./types.js";
 
 /** How often one claim call tries again after another claimer won the same thread. */
 const MAX_CLAIM_RACES = 12;
@@ -77,10 +77,23 @@ export class PgJobStore implements JobStoreExt {
   /**
    * Replaying is safe: the delivery identity (forge instance and delivery id)
    * makes the second run a recorded duplicate.
+   *
+   * `admit` runs first, on the transaction: what it writes (the processed
+   * object versions) commits with the delivery and the jobs or not at all,
+   * and a refusal enqueues nothing. A delivery id that is already recorded
+   * was enqueued by the transaction that recorded it, so keeping what
+   * `admit` wrote is then correct too.
    */
-  ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult> {
+  ingest(
+    delivery: NewDelivery,
+    jobs: readonly NewJob[],
+    admit?: IngestAdmission,
+  ): Promise<IngestResult> {
     return this.db.retry("replay-safe", () =>
       this.db.transaction(async (tx) => {
+        if (admit !== undefined && !(await admit(tx))) {
+          return { duplicate: true, deliveryId: delivery.deliveryId, jobs: [] };
+        }
         const recorded = await tx.query(
           `INSERT INTO delivery (forge_id, delivery_guid, event, action, repo, payload)
            VALUES ($1, $2, $3, $4, $5, $6::jsonb)

@@ -21,3 +21,5 @@ A fake implements the same interface as the real adapter and stays deliberately 
 `fakeCodeHost.ts` is the fake `CodeHost` (its services live in `codeHost/`). Seed it with the `add…` and `set…` methods, run the code under test against the `CodeHost` members, then assert on `calls`, `writes()` or the `peek…` methods. `fail` and `rateLimit` make any operation, every read or every write fail. It passes the shared conformance suite in [`test/forge`](../forge/README.md), so what a test learns from it holds for a real adapter.
 
 Fakes for the stores and the process host are added by the modules that implement those interfaces.
+
+The Postgres state stores have fakes that run the same suites (`test/core/suites/`): `memoryThreadStore.ts` (`ThreadStore`), `memoryEffectLedger.ts` (`EffectLedger`), `memoryWaitStore.ts` (`WaitStore`) and `memoryRuntimeConfigStore.ts` (`RuntimeConfigStore`).
