@@ -29,6 +29,7 @@ export type DataKind =
   | "prior-findings"
   | "threads"
   | "check-output"
+  | "failed-host-check"
   | "conflicts"
   | "preserved-patch";
 
@@ -43,6 +44,7 @@ const HEADINGS: Readonly<Record<DataKind, string>> = {
   "prior-findings": "Prior findings",
   threads: "Review threads",
   "check-output": "Failing check output",
+  "failed-host-check": "Failed check of your commits",
   conflicts: "Conflicted files",
   "preserved-patch": "Preserved patch",
 };
