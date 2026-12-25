@@ -12,7 +12,7 @@ import {
 import type { ReviewContext } from "../../../src/pipeline/verdict.js";
 
 /** The nonce of the run under test. */
-const N = "n1";
+const N = "n1-0123456789abcdef";
 
 const head = "a".repeat(40);
 const other = "b".repeat(40);

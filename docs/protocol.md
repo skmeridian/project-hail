@@ -29,12 +29,12 @@ Line endings may be `\n`, `\r\n` or `\r`.
 Every prompt gives the agent a per-run token to put on both marker lines:
 
 ```text
-HAIL-RESULT-BEGIN r7Qx-21
+HAIL-RESULT-BEGIN r7Qx-21fTz0aLm4W
 { ... }
-HAIL-RESULT-END r7Qx-21
+HAIL-RESULT-END r7Qx-21fTz0aLm4W
 ```
 
-The nonce is mandatory: only marker lines that carry exactly the run's token count, and the host has no way to read a block without one. Reviewed material is untrusted and may itself contain a block (this page does); an echoed or planted block is plain text rather than a result or a `multiple` failure. A nonce is 1 to 64 characters from `A-Z a-z 0-9 _ -`.
+The nonce is mandatory: only marker lines that carry exactly the run's token count, and the host has no way to read a block without one. Reviewed material is untrusted and may itself contain a block (this page does); an echoed or planted block is plain text rather than a result or a `multiple` failure. A nonce is 16 to 64 characters from `A-Z a-z 0-9 _ -`; a shorter one is refused, because planted text could guess it.
 
 ## Common rules for all schemas
 
