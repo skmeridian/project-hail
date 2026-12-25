@@ -1,0 +1,73 @@
+/**
+ * The context a fixer is handed. Pure: text in, prompt out.
+ */
+import type { ChangedFile, PullRequest, ReviewThread } from "../../forge/types.js";
+import { renderPrompt } from "../prompts.js";
+import type { DataBlock, RenderedPrompt } from "../prompts.js";
+import { identifySpecLines } from "../protocol/claims.js";
+import type { Finding } from "../types.js";
+import type { RoleSettings, TrustedInstructions } from "./ports.js";
+import { fitDiff, splitDiff } from "./reviewPrompt.js";
+
+/** What a fix prompt is built from. */
+export interface FixPromptInput {
+  readonly pull: PullRequest;
+  readonly headSha: string;
+  readonly files: readonly ChangedFile[];
+  readonly diff: string;
+  /** The findings to answer: blocking, and never a size finding. */
+  readonly findings: readonly Finding[];
+  /** The unresolved review threads the fixer may ask the host to answer. */
+  readonly threads: readonly ReviewThread[];
+  readonly instructions: TrustedInstructions;
+  readonly settings: Pick<RoleSettings, "template" | "maxDataChars">;
+  readonly nonce: string;
+}
+
+const MAX_THREADS = 30;
+
+function findingText(finding: Finding): string {
+  const where = finding.file === undefined ? "" : ` ${finding.file}:${String(finding.line ?? 0)}`;
+  return `${finding.id} [${finding.severity}]${where} ${finding.title}\n${finding.body}`;
+}
+
+function threadText(thread: ReviewThread): string {
+  const where = thread.path === null ? "" : ` ${thread.path}:${String(thread.line ?? 0)}`;
+  return `thread ${thread.id}${where}\n${thread.body}`;
+}
+
+/**
+ * Renders the fixer's prompt.
+ *
+ * Invariants: the findings, threads, diff and title are untrusted (findings
+ * are model output, threads are anyone's comments) and appear only as data
+ * blocks; the findings come first so a tight budget cuts the diff, which the
+ * fixer can read in its checkout, before it cuts what must be answered; the
+ * starting commit is a host value; and the result nonce is always present.
+ */
+export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
+  const { pull, settings } = input;
+  const changed = input.files.map((file) => file.path);
+  const fitted = fitDiff(changed, splitDiff(input.diff), Math.floor(settings.maxDataChars / 2));
+  const data: DataBlock[] = [
+    { kind: "findings", text: input.findings.map(findingText).join("\n\n") },
+    { kind: "pr-title", text: pull.title, maxChars: 300 },
+  ];
+  if (input.threads.length > 0) {
+    data.push({
+      kind: "threads",
+      text: input.threads.slice(0, MAX_THREADS).map(threadText).join("\n\n"),
+      maxChars: 6_000,
+    });
+  }
+  data.push({ kind: "diff", text: fitted.text, files: fitted.shown, omittedFiles: fitted.omitted });
+  return renderPrompt({
+    template: settings.template,
+    specLines: identifySpecLines(input.instructions.specLines),
+    data,
+    maxDataChars: settings.maxDataChars,
+    run: { head: input.headSha, startHead: input.headSha },
+    nonce: input.nonce,
+    ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
+  });
+}
