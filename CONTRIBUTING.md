@@ -61,7 +61,7 @@ Never commit real names, logins, e-mail addresses, tokens, private repository na
 2. Keep the change small: under about 500 changed lines. Split larger work into a series.
 3. Use a [Conventional Commits](https://www.conventionalcommits.org/) title, for example `feat(core): add lease heartbeat`. Common types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `ci`.
 4. Run `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test` and `pnpm build`.
-5. Update the documentation the change makes untrue, and add a line to [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
+5. Update the documentation the change makes untrue, and for a user-visible change add a fragment in [`changelog.d/`](changelog.d/README.md): one small file named `<short-slug>.md` whose first line starts with the category, for example `Added: ...`. Do not edit [CHANGELOG.md](CHANGELOG.md) directly; CI refuses it, and fragments are folded in with `pnpm changelog:collect`.
 6. Fill in the pull request checklist, including the CLA checkbox.
 
 `main` accepts changes only through pull requests with a green `ci` check.
