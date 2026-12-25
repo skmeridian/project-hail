@@ -12,7 +12,7 @@ import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
 import { DEFAULT_GATE_CONFIG } from "../../pipeline/gate/inputs.js";
 import type { ChecksInput } from "../../pipeline/gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
-import type { GateDeps, GateFactSources } from "../../pipeline/handlers/gateFacts.js";
+import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
@@ -133,9 +133,7 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  * - A budget stops a merge only when it is exhausted and its policy ends in
  *   `stop`; one that pauses agents holds back agents only.
  */
-export function composeGateStep(
-  input: GateStepInput,
-): Pick<GateDeps, "externalReview" | "gateFor" | "facts"> {
+export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const { config, forges, db, clock } = input;
   const listed = (repo: RepoRef): RepoConfig => {
     const found = configFor(config, repo.slug);

@@ -111,8 +111,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     });
     return composeWorker(config, runtime, {
       mode: "once",
-      // No role here writes a workspace, so this needs no directories.
-      capabilities: new Set(["workspace"]),
+      capabilities: new Set(),
       schema,
       warn: (text) => warnings.push(text),
       // The build composes no governor of its own yet; this one bounds nothing, over one event.
@@ -121,8 +120,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     });
   };
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
-  const once = async (): Promise<{ claimed: number; failed: number }> => {
-    const { claimed, failed } = await (await compose()).run();
+  const once = async (
+    capabilities: ComposeWorkerOptions["capabilities"] = new Set(),
+  ): Promise<{ claimed: number; failed: number }> => {
+    const { claimed, failed } = await (await compose(scratch.schema, { capabilities })).run();
     return { claimed, failed };
   };
   const jobs = async (): Promise<Job[]> => {
@@ -227,7 +228,8 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     } finally {
       await worker.close();
     }
-    assert.deepEqual(await once(), { claimed: 1, failed: 1 }, "the run reports its failed job");
+    const offered = new Set(["workspace"] as const);
+    assert.deepEqual(await once(offered), { claimed: 1, failed: 1 }, "it reports its failed job");
     const all = await jobs();
     const failed = only(all, "run.cleanup-workspace");
     assert.equal(failed.state, "failed");
@@ -376,9 +378,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       assert.equal(await ownership.owner(key), null, "a finished run releases its leases");
       assert.ok((await ownership.claim(key, "hail-other", 3_600_000)).held);
       const queued = await queueOf(worker).enqueue({
-        kind: "run.cleanup-workspace",
+        kind: "run.merge",
         threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.cleanup-workspace:second`,
+        dedupeKey: `${THREAD}:run.merge:second`,
         payload: { headSha: HEAD },
       });
       jobId = queued.jobId;

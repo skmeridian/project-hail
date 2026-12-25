@@ -27,7 +27,6 @@ import type { MetricsExporter } from "../../observability/types.js";
 import type { RootProbe } from "../../workspace/preflight.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
-import { stageFactories } from "../../pipeline/handlers/stageRegistry.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
@@ -221,18 +220,14 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? unavailableGovernor,
     agentStep,
+    mergeStep: composeGateStep({ config, forges, db, clock }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
       },
     },
   });
-  const gate = composeGateStep({ config, forges, db, clock });
-  const registry = registerHandlers(
-    deps,
-    stageFactories({ ...deps, ...gate, verdicts: state.verdicts }),
-    flushingRegistry(flush),
-  );
+  const registry = registerHandlers(deps, {}, flushingRegistry(flush));
 
   const ttlMs = parseDuration(config.routing.lease_ttl);
   const lease = { instanceId, ttlMs };

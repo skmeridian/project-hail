@@ -926,28 +926,26 @@
         },
         {
           "item": "External review handler",
-          "level": "not-built",
+          "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts",
-            "test/pipeline/handlers/externalReview.test.ts"
-          ],
-          "limits": "The default registry still holds the placeholder. The handler is unit-tested against in-memory fakes, and `hail worker` registers it, but composes no reviewer: a repository with a configured chain ends in a failure notice. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+          "evidence": ["test/pipeline/handlers/externalReview.test.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` composes no reviewer: a repository with a configured chain ends in a failure notice. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
           "covers": ["job:run.external-review"]
         },
         {
           "item": "Merge gate and merge handler",
-          "level": "not-built",
+          "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts",
-            "test/pipeline/handlers/gate.test.ts"
+            "test/pipeline/handlers/gate.test.ts",
+            "test/pipeline/handlers/merge.test.ts",
+            "test/pipeline/handlers/mergeRecheck.test.ts",
+            "test/cli/compose/gateStep.test.ts",
+            "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "The default registry still holds the placeholder. The gate half is unit-tested against in-memory fakes, the optional rules catalogue included. `hail worker` registers it, and an end-to-end test takes a passing review to it with a stand-in loop governor. **It passes no pull request yet:** no secret or vulnerability scan is composed, so it waits for both and then ends in one notice. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub's branch protection requires are not read; only the configured ones count. The merge half is not written: a pass is recorded and logged, and no merge job is queued.",
+          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it with a stand-in loop governor. **It passes no pull request yet:** no secret or vulnerability scan is composed, so it waits for both and then ends in one notice. The merge step would refuse as well, because the global stop for merges has no source. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub's branch protection requires are not read; only the configured ones count. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
           "covers": ["job:run.merge"]
         },
         {
