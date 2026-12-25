@@ -104,8 +104,9 @@ export function decideCliEnding(input: CliEndingInput): RunEnding {
   }
 
   const hasAnswer = finalMessage.trim() !== "" && !finalIsError;
-  const silencedAfterFinal =
-    exit.postFinalKilled || (finalSeen && (exit.idleKilled || exit.timedOut));
+  // Silence after the answer is a finished run whose process lingered. The wall clock is not
+  // silence: a run that reaches it was still going, and is a timeout whatever it had printed.
+  const silencedAfterFinal = exit.postFinalKilled || (finalSeen && exit.idleKilled);
   if (
     hasAnswer &&
     (silencedAfterFinal || (exit.exitCode === 0 && !exit.timedOut && !exit.idleKilled))

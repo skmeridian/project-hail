@@ -51,7 +51,9 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
   if (halt.limit === "max_elapsed") {
     return {
       what: "The loop has run longer than its time limit.",
-      why: `${Math.floor(halt.actual / 60_000)} minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed).`,
+      why: Number.isFinite(halt.actual)
+        ? `${Math.floor(halt.actual / 60_000)} minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed).`
+        : "The time the loop started could not be read, which counts as the limit reached (limits.max_elapsed).",
       first: ["Check what it is waiting for: checks, a reviewer, or repeated rounds."],
     };
   }
