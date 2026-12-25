@@ -36,6 +36,7 @@ function stateFor(runner: string): ExhaustionState {
   });
   return {
     now: NOW,
+    threadKey: "octo-org/widgets#7",
     runner,
     roleFailover: INPUT.assignment.failover,
     runners: [available("hosted"), available("local")],
