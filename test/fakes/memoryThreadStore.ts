@@ -85,6 +85,15 @@ export class MemoryThreadStore implements ThreadStoreExt {
     return Promise.resolve(true);
   }
 
+  /** Threads recorded as closed. */
+  readonly closed = new Set<string>();
+
+  setClosed(threadKey: string, closed: boolean): Promise<void> {
+    if (closed && this.threads.has(threadKey)) this.closed.add(threadKey);
+    if (!closed) this.closed.delete(threadKey);
+    return Promise.resolve();
+  }
+
   setHead(threadKey: string, headSha: string, expectedPrevious: string | null): Promise<boolean> {
     const thread = this.threads.get(threadKey);
     if (thread === undefined || thread.headSha !== expectedPrevious) return Promise.resolve(false);
