@@ -91,6 +91,15 @@ const consent = (state: "on" | "off", at = T1): CommandConsentRecord => ({
   at,
 });
 
+/** One whole consent refresh. */
+async function refresh(
+  store: PgCommandConsentStore,
+  record: CommandConsentRecord | null,
+  key = KEY,
+): Promise<void> {
+  assert.equal(await store.set(key, record, await store.markStale(key)), true);
+}
+
 const verdict = (
   extra: Partial<Omit<VerdictRecord, "recordedAt" | "seq">> = {},
 ): Omit<VerdictRecord, "recordedAt" | "seq"> => ({
@@ -116,6 +125,14 @@ describe("PgOptInStore", () => {
     assert.equal(await optIns.get(KEY), null);
     assert.deepEqual(await optIns.open(KEY, T2), { at: T2 });
     assert.deepEqual(await optIns.get(KEY), { at: T2 });
+  });
+
+  it("records who opted in, and keeps the first", async () => {
+    const { optIns } = live();
+    await optIns.open(KEY, T1, "1001");
+    await optIns.open(KEY, T2, "1002");
+    const rows = await testDb.db.query<{ by: string }>(`SELECT opted_in_by AS by FROM opt_in`);
+    assert.deepEqual(rows.rows, [{ by: "1001" }]);
   });
 
   it("gives concurrent openers one time", async () => {
@@ -196,26 +213,60 @@ describe("PgCommandConsentStore", () => {
     assert.deepEqual(await commandConsent.get(KEY), { record: null, stale: false });
     await commandConsent.markStale(KEY);
     assert.deepEqual(await commandConsent.get(KEY), { record: null, stale: true });
-    await commandConsent.set(KEY, consent("on"));
+    await refresh(commandConsent, consent("on"));
     assert.deepEqual(await commandConsent.get(KEY), { record: consent("on"), stale: false });
     await commandConsent.markStale(KEY);
     await commandConsent.markStale(KEY);
     assert.deepEqual(await commandConsent.get(KEY), { record: consent("on"), stale: true });
-    await commandConsent.set(KEY, null);
+    await refresh(commandConsent, null);
     assert.deepEqual(await commandConsent.get(KEY), { record: null, stale: false });
+  });
+
+  it("never lets a slow refresh restore an older on over a newer off", async () => {
+    const { commandConsent } = live();
+    const slow = await commandConsent.markStale(KEY);
+    const newer = await commandConsent.markStale(KEY);
+    // Both orders: while the newer refresh still runs, and after it stored its answer.
+    assert.equal(await commandConsent.set(KEY, consent("on"), slow), false);
+    assert.equal((await commandConsent.get(KEY)).stale, true);
+    assert.equal(await commandConsent.set(KEY, consent("off", T2), newer), true);
+    assert.equal(await commandConsent.set(KEY, consent("on"), slow), false);
+    const kept = { record: consent("off", T2), stale: false };
+    assert.deepEqual(await commandConsent.get(KEY), kept);
+  });
+
+  it("keeps the off of the newest of many concurrent refreshes", async () => {
+    const { commandConsent } = live();
+    for (let round = 0; round < 5; round += 1) {
+      const older = await times(6, () => commandConsent.markStale(KEY));
+      assert.equal(new Set(older).size, 6, "every refresh has its own generation");
+      const newest = await commandConsent.markStale(KEY);
+      const stored = await Promise.all([
+        ...older.map((generation) => commandConsent.set(KEY, consent("on"), generation)),
+        commandConsent.set(KEY, consent("off", T2), newest),
+      ]);
+      assert.deepEqual(stored, [false, false, false, false, false, false, true]);
+      assert.equal((await commandConsent.get(KEY)).record?.state, "off");
+    }
+  });
+
+  it("stores nothing for a refresh that began in the other mode", async () => {
+    const generation = await shadow().commandConsent.markStale(KEY);
+    assert.equal(await live().commandConsent.set(KEY, consent("on"), generation), false);
+    assert.equal((await live().commandConsent.get(KEY)).record, null);
   });
 
   it("does not take shadow consent for live consent", async () => {
     await shadow().commandConsent.markStale(KEY);
-    await shadow().commandConsent.set(KEY, consent("on"));
+    await refresh(shadow().commandConsent, consent("on"));
     assert.deepEqual(await live().commandConsent.get(KEY), { record: null, stale: false });
   });
 
   it("does not resume on the live consent from before a time in shadow mode", async () => {
-    await live().commandConsent.set(KEY, consent("on"));
-    await shadow().commandConsent.set(KEY, consent("off", T2));
+    await refresh(live().commandConsent, consent("on"));
+    await refresh(shadow().commandConsent, consent("off", T2));
     assert.equal((await live().commandConsent.get(KEY)).stale, true);
-    await live().commandConsent.set(KEY, consent("off", T2));
+    await refresh(live().commandConsent, consent("off", T2));
     assert.deepEqual(await live().commandConsent.get(KEY), {
       record: consent("off", T2),
       stale: false,
@@ -346,7 +397,7 @@ describe("state stores: the fence", () => {
       () => stale.limitGrants.grant(grant("1")),
       () => stale.limitGrants.use(KEY, "1", USE),
       () => stale.commandConsent.markStale(KEY),
-      () => stale.commandConsent.set(KEY, consent("on")),
+      () => stale.commandConsent.set(KEY, consent("on"), 1),
       () => stale.verdicts.record(verdict()),
       () => stale.steps.spend(step("aaa")),
     ];
@@ -368,7 +419,7 @@ describe("state stores: a renamed repository", () => {
     await optIns.open(OLD, T1);
     await limitGrants.grant({ ...grant("1"), threadKey: OLD });
     await limitGrants.use(OLD, "1", USE);
-    await commandConsent.set(OLD, { ...consent("on"), threadKey: OLD });
+    await refresh(commandConsent, { ...consent("on"), threadKey: OLD }, OLD);
     await verdicts.record(verdict({ threadKey: OLD, cycle: 1 }));
     await verdicts.record(verdict({ threadKey: OLD, cycle: 2 }));
     await steps.spend({ ...step("aaa"), threadKey: OLD });
@@ -396,7 +447,7 @@ describe("state stores: a renamed repository", () => {
     const now = live();
     await now.optIns.open(KEY, T2);
     await now.limitGrants.grant(grant("1"));
-    await now.commandConsent.set(KEY, consent("off", T2));
+    await refresh(now.commandConsent, consent("off", T2));
     await now.verdicts.record(verdict({ cycle: 3 }));
     await now.verdicts.record(verdict({ cycle: 4 }));
     await now.verdicts.record(verdict({ cycle: 5 }));

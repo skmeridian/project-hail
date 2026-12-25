@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS opt_in (
   thread_key  text        NOT NULL CHECK (thread_key <> ''),
   shadow      boolean     NOT NULL,
   opted_in_at timestamptz NOT NULL,
+  -- Stable account id of who opted the pull request in; null when the forge named nobody.
+  opted_in_by text,
   created_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (thread_key, shadow)
 );

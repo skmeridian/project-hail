@@ -30,13 +30,14 @@ export class PgOptInStore implements OptInStore {
     return row === undefined ? null : { at: row.opted_in_at.toISOString() };
   }
 
-  open(threadKey: string, at: IsoTime): Promise<{ readonly at: IsoTime }> {
+  open(threadKey: string, at: IsoTime, byId?: string): Promise<{ readonly at: IsoTime }> {
     return writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
       const result = await tx.query<{ opted_in_at: Date }>(
-        `INSERT INTO opt_in (thread_key, shadow, opted_in_at) VALUES ($1, $2, $3::timestamptz)
+        `INSERT INTO opt_in (thread_key, shadow, opted_in_at, opted_in_by)
+         VALUES ($1, $2, $3::timestamptz, $4)
          ON CONFLICT (thread_key, shadow) DO UPDATE SET opted_in_at = opt_in.opted_in_at
          RETURNING opted_in_at`,
-        [threadKey, shadow, at],
+        [threadKey, shadow, at, byId ?? null],
       );
       const row = result.rows[0];
       if (row === undefined) throw new Error("opt-in: the row was not returned");

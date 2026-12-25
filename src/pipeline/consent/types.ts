@@ -77,14 +77,24 @@ export interface CommandConsentEntry {
  * Invariant: between `markStale` and the next `set`, `get` reports
  * `stale: true`, and a stale entry is read as "consent unreadable". A refresh
  * that fails half-way therefore leaves consent closed, never left over.
+ *
+ * Invariant: only the newest refresh may write. `markStale` opens a new
+ * generation and `set` applies only under the current one, so a slow refresh
+ * cannot put back an older `on` after a newer one found `off`. The comment's
+ * time could not decide this: editing the newest command out of a comment
+ * legitimately brings an older one back.
  */
 export interface CommandConsentStore {
   /** The entry for a thread; `{ record: null, stale: false }` when nothing is stored. */
   get(threadKey: string): Promise<CommandConsentEntry>;
-  /** Marks the entry as being refreshed. Idempotent. */
-  markStale(threadKey: string): Promise<void>;
-  /** Stores the result of a completed refresh (null: no command in force) and clears `stale`. */
-  set(threadKey: string, record: CommandConsentRecord | null): Promise<void>;
+  /** Begins a refresh: marks the entry stale and returns the refresh's generation, which outdates every earlier one. */
+  markStale(threadKey: string): Promise<number>;
+  /**
+   * Stores the result of a completed refresh (null: no command in force) and
+   * clears `stale`. @returns false, with nothing changed, when `generation`
+   * is not the newest: a later refresh began and its answer is the one that counts.
+   */
+  set(threadKey: string, record: CommandConsentRecord | null, generation: number): Promise<boolean>;
 }
 
 /**

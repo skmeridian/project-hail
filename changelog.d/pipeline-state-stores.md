@@ -1,1 +1,1 @@
-Added: Postgres stores and migrations for opt-in times, limit grants, command consent, the review verdict log and step budgets; rows written in shadow mode are kept apart, so a repository that goes live starts clean.
+Added: Postgres stores and migrations for opt-in times, limit grants, command consent, the review verdict log and step budgets; rows written in shadow mode are kept apart, so a repository that goes live starts clean, and a slow refresh of command consent can never restore a consent that a newer one found withdrawn.
