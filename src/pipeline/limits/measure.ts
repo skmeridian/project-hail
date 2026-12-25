@@ -1,5 +1,11 @@
 import { matchesAnyPath } from "./pathGlob.js";
-import type { ChangeMeasure, DiffStatFile, MeasuredFile, SizeExclusions } from "./sizeTypes.js";
+import type {
+  ChangeMeasure,
+  DiffStatFile,
+  MeasuredFile,
+  SizeExclusions,
+  SizeTreeFacts,
+} from "./sizeTypes.js";
 
 function lines(value: number | null | undefined): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
@@ -20,30 +26,29 @@ const normalise = (path: string): string => path.replaceAll("\\", "/").replace(/
  * Measures a diff for the size limits: changed lines, files and the largest
  * file, with lockfiles and generated files left out.
  *
- * `baseGeneratedPaths` are the changed paths that the BASE branch marks
- * generated (its `.gitattributes`, attribute `linguist-generated`), read by
- * the host and passed in as data. Compared exactly. Attributes from the pull
- * request's own head must never be passed: the author writes those.
- *
- * Invariants: a file is excluded only by an exact lockfile name, an
- * operator-configured pattern or the base branch's own marking, so an author
- * cannot hide size by choosing a file name or directory. An excluded file
- * adds nothing to any counted figure (regenerating a lockfile never trips a
- * line limit), and what was left out is reported, not hidden. A binary file
- * counts as a file with no lines. The result does not depend on the order
- * of `files`.
+ * Invariants: a file is excluded only when it is a known lockfile with one
+ * of its manifests in the same directory, when an operator-configured
+ * pattern matches it, or when the base branch itself marks it generated. An
+ * author cannot hide size by choosing a file name or directory. An excluded
+ * file adds nothing to any counted figure (regenerating a lockfile never
+ * trips a line limit), and what was left out is reported, not hidden. A
+ * binary file counts as a file with no lines. The result does not depend on
+ * the order of `files`.
  */
 export function measureChange(
   files: readonly DiffStatFile[],
   exclusions: SizeExclusions,
-  baseGeneratedPaths: readonly string[],
+  tree: SizeTreeFacts,
 ): ChangeMeasure {
-  const lockfiles = new Set(exclusions.lockfiles);
-  const generated = new Set(baseGeneratedPaths.map(normalise));
+  const manifestsOf = new Map(exclusions.lockfiles.map((r) => [r.lockfile, r.manifests]));
+  const manifests = new Set(tree.manifestPaths.map(normalise));
+  const generated = new Set(tree.baseGeneratedPaths.map(normalise));
   const excluded = (path: string): boolean => {
     const clean = normalise(path);
+    const slash = clean.lastIndexOf("/");
+    const beside = manifestsOf.get(clean.slice(slash + 1)) ?? [];
     return (
-      lockfiles.has(clean.slice(clean.lastIndexOf("/") + 1)) ||
+      beside.some((manifest) => manifests.has(clean.slice(0, slash + 1) + manifest)) ||
       generated.has(clean) ||
       matchesAnyPath(exclusions.excludedPaths, clean)
     );

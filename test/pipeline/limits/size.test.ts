@@ -11,8 +11,9 @@ import type {
   SizeLimitsConfig,
 } from "../../../src/pipeline/limits/sizeTypes.js";
 
+const TREE = { baseGeneratedPaths: [], manifestPaths: [] };
 const CONFIG: SizeLimitsConfig = {
-  lockfiles: ["yarn.lock"],
+  lockfiles: [],
   excludedPaths: ["*.lock"],
   pr: { maxChangedLines: { max: 100, action: "stop" }, maxFiles: { max: 3, action: "park" } },
   file: { maxLines: { max: 50, action: "stop" } },
@@ -31,7 +32,7 @@ const file = (path: string, added: number, before?: number, after?: number): Dif
 });
 
 const pr = (...files: DiffStatFile[]): SizeFacts => ({
-  pr: measureChange(files, CONFIG, []),
+  pr: measureChange(files, CONFIG, TREE),
 });
 
 describe("evaluateSizeLimits", () => {
@@ -95,7 +96,7 @@ describe("evaluateSizeLimits", () => {
   it("limits what one fixer round may change", () => {
     const facts: SizeFacts = {
       ...pr(file("a.ts", 30)),
-      fixRound: measureChange([file("a.ts", 21), file("x.lock", 500)], CONFIG, []),
+      fixRound: measureChange([file("a.ts", 21), file("x.lock", 500)], CONFIG, TREE),
     };
     assert.deepEqual(evaluateSizeLimits(facts, CONFIG).findings, [
       {
@@ -136,9 +137,9 @@ describe("evaluateSizeLimits", () => {
       pr: measureChange(
         [file("a.ts", 500, 0, 500), file("b.ts", 1), file("c.ts", 1), file("d.ts", 1)],
         CONFIG,
-        [],
+        TREE,
       ),
-      fixRound: measureChange([file("a.ts", 500)], CONFIG, []),
+      fixRound: measureChange([file("a.ts", 500)], CONFIG, TREE),
       fixes: { changedLinesAtOptIn: 1, changedLinesByFixes: 500 },
     };
     const result = evaluateSizeLimits(facts, CONFIG);
@@ -184,34 +185,34 @@ describe("evaluateSizeLimits", () => {
       [
         "pr.max_changed_lines",
         (c) => ({
-          pr: measureChange([file("a.ts", SIZE_CEILING["pr.max_changed_lines"] + 1)], c, []),
+          pr: measureChange([file("a.ts", SIZE_CEILING["pr.max_changed_lines"] + 1)], c, TREE),
         }),
       ],
       [
         "pr.max_files",
-        (c) => ({ pr: measureChange(many(SIZE_CEILING["pr.max_files"] + 1), c, []) }),
+        (c) => ({ pr: measureChange(many(SIZE_CEILING["pr.max_files"] + 1), c, TREE) }),
       ],
       [
         "file.max_lines",
         (c) => ({
-          pr: measureChange([file("a.ts", 1, 10, SIZE_CEILING["file.max_lines"] + 1)], c, []),
+          pr: measureChange([file("a.ts", 1, 10, SIZE_CEILING["file.max_lines"] + 1)], c, TREE),
         }),
       ],
       [
         "fix.max_changed_lines_per_round",
         (c) => ({
-          pr: measureChange([file("a.ts", 1)], c, []),
+          pr: measureChange([file("a.ts", 1)], c, TREE),
           fixRound: measureChange(
             [file("a.ts", SIZE_CEILING["fix.max_changed_lines_per_round"] + 1)],
             c,
-            [],
+            TREE,
           ),
         }),
       ],
       [
         "fix.max_growth",
         (c) => ({
-          pr: measureChange([file("a.ts", 1)], c, []),
+          pr: measureChange([file("a.ts", 1)], c, TREE),
           fixes: {
             changedLinesAtOptIn: 10 ** 6,
             changedLinesByFixes: SIZE_CEILING["fix.max_growth"] + 1,
@@ -237,7 +238,7 @@ describe("evaluateSizeLimits", () => {
         ...config,
         pr: { ...config.pr, maxFiles: { max: 2, action: "warn" } },
       };
-      const result = evaluateSizeLimits({ pr: measureChange(many(3), low, []) }, low);
+      const result = evaluateSizeLimits({ pr: measureChange(many(3), low, TREE) }, low);
       assert.deepEqual(
         result.findings.map((entry) => entry.action),
         ["warn"],
@@ -248,7 +249,7 @@ describe("evaluateSizeLimits", () => {
       const config = soft("park");
       const big = SIZE_CEILING["file.max_lines"] + 50;
       const result = evaluateSizeLimits(
-        { pr: measureChange([file("a.ts", 1, big, big)], config, []) },
+        { pr: measureChange([file("a.ts", 1, big, big)], config, TREE) },
         config,
       );
       assert.deepEqual(

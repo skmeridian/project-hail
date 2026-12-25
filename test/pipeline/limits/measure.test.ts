@@ -4,7 +4,11 @@ import { describe, it } from "node:test";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import { matchesPath } from "../../../src/pipeline/limits/pathGlob.js";
 import { DEFAULT_LOCKFILES } from "../../../src/pipeline/limits/sizeTypes.js";
-import type { DiffStatFile, SizeExclusions } from "../../../src/pipeline/limits/sizeTypes.js";
+import type {
+  DiffStatFile,
+  SizeExclusions,
+  SizeTreeFacts,
+} from "../../../src/pipeline/limits/sizeTypes.js";
 import { clampToBound, LIMIT_BOUNDS } from "../../../src/util/limitBounds.js";
 
 const file = (path: string, added: number | null, deleted: number | null = 0): DiffStatFile => ({
@@ -13,6 +17,7 @@ const file = (path: string, added: number | null, deleted: number | null = 0): D
   deletedLines: deleted,
 });
 
+const TREE: SizeTreeFacts = { baseGeneratedPaths: [], manifestPaths: [] };
 const NONE: SizeExclusions = { lockfiles: [], excludedPaths: [] };
 const DEFAULTS: SizeExclusions = { lockfiles: DEFAULT_LOCKFILES, excludedPaths: [] };
 
@@ -46,7 +51,7 @@ describe("matchesPath", () => {
 
 describe("measureChange", () => {
   it("counts added plus removed lines and files, and names the largest file", () => {
-    const measure = measureChange([file("src/b.ts", 10, 5), file("src/a.ts", 40, 2)], NONE, []);
+    const measure = measureChange([file("src/b.ts", 10, 5), file("src/a.ts", 40, 2)], NONE, TREE);
     assert.equal(measure.changedLines, 57);
     assert.equal(measure.files, 2);
     assert.deepEqual(measure.largestFile, { path: "src/a.ts", changedLines: 42 });
@@ -60,13 +65,31 @@ describe("measureChange", () => {
     const measure = measureChange(
       [file("src/a.ts", 3, 1), file("pnpm-lock.yaml", 9000, 8000), file("svc/api/go.sum", 500)],
       DEFAULTS,
-      [],
+      { baseGeneratedPaths: [], manifestPaths: ["package.json", "svc/api/go.mod"] },
     );
     assert.equal(measure.changedLines, 4);
     assert.equal(measure.files, 1);
     assert.equal(measure.excludedLines, 17500);
     assert.equal(measure.excludedFiles, 2);
     assert.deepEqual(measure.largestFile, { path: "src/a.ts", changedLines: 4 });
+  });
+
+  it("counts a lockfile name that has no manifest beside it", () => {
+    const tree = { baseGeneratedPaths: [], manifestPaths: ["package.json", "svc/go.mod"] };
+    const files = [
+      file("hidden/yarn.lock", 4000),
+      file("svc/api/go.sum", 3000),
+      file("svc/yarn.lock", 2000),
+      file("yarn.lock", 100),
+      file("svc/go.sum", 50),
+    ];
+    const measure = measureChange(files, DEFAULTS, tree);
+    assert.equal(measure.changedLines, 9000);
+    assert.equal(measure.excludedLines, 150);
+    assert.deepEqual(
+      measure.counted.map((entry) => entry.path),
+      ["hidden/yarn.lock", "svc/api/go.sum", "svc/yarn.lock"],
+    );
   });
 
   it("by default an author cannot hide size behind a file name or a directory", () => {
@@ -79,7 +102,10 @@ describe("measureChange", () => {
       file("src/yarn.lock.ts", 400),
       file("YARN.LOCK", 300),
     ];
-    const measure = measureChange(hidden, DEFAULTS, []);
+    const measure = measureChange(hidden, DEFAULTS, {
+      baseGeneratedPaths: [],
+      manifestPaths: ["package.json", "src/package.json"],
+    });
     assert.equal(measure.changedLines, 11200);
     assert.equal(measure.files, 7);
     assert.equal(measure.excludedFiles, 0);
@@ -92,9 +118,12 @@ describe("measureChange", () => {
       file("src/other.gen.ts", 20),
       file("src/a.ts", 5),
     ];
-    const operator = measureChange(files, { lockfiles: [], excludedPaths: ["vendor/**"] }, []);
+    const operator = measureChange(files, { lockfiles: [], excludedPaths: ["vendor/**"] }, TREE);
     assert.equal(operator.changedLines, 3025);
-    const base = measureChange(files, NONE, ["./src/schema.gen.ts"]);
+    const base = measureChange(files, NONE, {
+      baseGeneratedPaths: ["./src/schema.gen.ts"],
+      manifestPaths: [],
+    });
     assert.equal(base.changedLines, 4025);
     assert.equal(base.excludedLines, 3000);
     assert.deepEqual(
@@ -104,20 +133,20 @@ describe("measureChange", () => {
   });
 
   it("counts a binary file as a file with no lines", () => {
-    const measure = measureChange([file("logo.png", null, null)], NONE, []);
+    const measure = measureChange([file("logo.png", null, null)], NONE, TREE);
     assert.equal(measure.files, 1);
     assert.equal(measure.changedLines, 0);
   });
 
   it("does not depend on input order and breaks ties by path", () => {
     const files = [file("b.ts", 5), file("a.ts", 5), file("c.ts", 1)];
-    const forward = measureChange(files, NONE, []);
-    assert.deepEqual(measureChange([...files].reverse(), NONE, []), forward);
+    const forward = measureChange(files, NONE, TREE);
+    assert.deepEqual(measureChange([...files].reverse(), NONE, TREE), forward);
     assert.equal(forward.largestFile?.path, "a.ts");
   });
 
   it("is empty for an empty diff and ignores nonsense counts", () => {
-    assert.deepEqual(measureChange([], NONE, []), {
+    assert.deepEqual(measureChange([], NONE, TREE), {
       changedLines: 0,
       files: 0,
       excludedLines: 0,
@@ -125,7 +154,7 @@ describe("measureChange", () => {
       largestFile: null,
       counted: [],
     });
-    const odd = measureChange([file("a.ts", Number.NaN, -4)], NONE, []);
+    const odd = measureChange([file("a.ts", Number.NaN, -4)], NONE, TREE);
     assert.equal(odd.changedLines, 0);
   });
 
@@ -133,7 +162,7 @@ describe("measureChange", () => {
     const measure = measureChange(
       [{ ...file("a.ts", 1), linesBefore: 10, linesAfter: 11 }, file("b.ts", 1)],
       NONE,
-      [],
+      TREE,
     );
     assert.deepEqual(
       measure.counted.map((entry) => [entry.linesBefore, entry.linesAfter]),
