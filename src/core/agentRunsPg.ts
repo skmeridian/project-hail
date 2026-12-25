@@ -15,7 +15,8 @@ import type {
 } from "./types.js";
 
 const COLUMNS = `id, job_id, thread_key, role, runner, model, host, pid, state, started_at,
-  heartbeat_at, last_activity_at, finished_at, result_path, transcript_path, exit_code, failure`;
+  heartbeat_at, last_activity_at, finished_at, result_path, transcript_path, exit_code, failure,
+  tool, tool_since, idle_limit_ms, ended`;
 
 interface AgentRunRow {
   readonly id: string;
@@ -36,6 +37,10 @@ interface AgentRunRow {
   readonly transcript_path: string | null;
   readonly exit_code: string | null;
   readonly failure: string | null;
+  readonly tool: string | null;
+  readonly tool_since: Date | null;
+  readonly idle_limit_ms: string | null;
+  readonly ended: string | null;
 }
 
 function toRecord(row: AgentRunRow): AgentRunRecord {
@@ -57,6 +62,12 @@ function toRecord(row: AgentRunRow): AgentRunRecord {
     transcriptPath: row.transcript_path,
     exitCode: row.exit_code === null ? null : Number(row.exit_code),
     failure: row.failure,
+    tool:
+      row.tool === null || row.tool_since === null
+        ? null
+        : { name: row.tool, since: row.tool_since },
+    idleLimitMs: row.idle_limit_ms === null ? null : Number(row.idle_limit_ms),
+    ended: row.ended,
   };
 }
 
@@ -177,9 +188,16 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
          SET heartbeat_at = now(),
              pid = COALESCE($2::bigint, pid),
              state = COALESCE($3::text, state),
-             last_activity_at = GREATEST(last_activity_at, $4::timestamptz)
+             last_activity_at = GREATEST(last_activity_at, $4::timestamptz),
+             tool = CASE WHEN $5::boolean THEN $6::text ELSE tool END,
+             tool_since = CASE WHEN $5::boolean THEN $7::timestamptz ELSE tool_since END,
+             idle_limit_ms = COALESCE($8::bigint, idle_limit_ms)
          WHERE id = $1 AND finished_at IS NULL`,
-        [runId, progress.pid ?? null, progress.state ?? null, progress.lastActivityAt ?? null],
+        [
+          ...[runId, progress.pid ?? null, progress.state ?? null, progress.lastActivityAt ?? null],
+          ...[progress.tool !== undefined, progress.tool?.name ?? null],
+          ...[progress.tool?.since ?? null, progress.idleLimitMs ?? null],
+        ],
       );
       return result.rowCount > 0;
     });
@@ -188,9 +206,9 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
   async finish(runId: string, end: AgentRunEnd): Promise<void> {
     await this.db.retry("replay-safe", () =>
       this.db.query(
-        `UPDATE agent_run SET state = $2, exit_code = $3, failure = $4, finished_at = now()
+        `UPDATE agent_run SET state = $2, exit_code = $3, failure = $4, ended = $5, finished_at = now()
          WHERE id = $1 AND finished_at IS NULL`,
-        [runId, end.state, end.exitCode, end.failure],
+        [runId, end.state, end.exitCode, end.failure, end.ended ?? null],
       ),
     );
   }
