@@ -84,6 +84,13 @@ export interface RunnerInfo {
  */
 export interface AgentRunner extends RunnerInfo {
   readonly family: "cli";
+  /**
+   * Whether `git` commands the agent starts may run the repository's hooks:
+   * `off` (the default when absent) or `repo`. Hooks are programs the pull
+   * request can write, so the host honours `repo` only for a profile this
+   * runner enforces as `sandboxed`, and treats it as `off` otherwise.
+   */
+  readonly agentGitHooks?: "off" | "repo";
   /** Pure. Throws when the profile or the auth mode is not offered. */
   plan(request: RunRequest): LaunchPlan;
   /** A fresh parser for one run. */

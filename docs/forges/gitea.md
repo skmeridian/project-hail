@@ -218,6 +218,17 @@ Mapping to Hail's permission levels: `owner` and `admin` are `admin`, `write` is
 
 The permission lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet).
 
+### Webhook events: author id and edit version
+
+Checked against the webhooks page of the Gitea documentation on **2026-12-24**.
+
+- **`authorId`** is the `id` of the user object the login is taken from (`comment.user`, else `sender`).
+- **`editVersion`** of a comment event is `comment.updated_at`, or `created_at` when there is no update time: the fields of the API's `Comment` object, which is what polling uses.
+- **Verified:** the page lists the `issue_comment` and `pull_request_comment` events with a `comment` and a `sender` member. **Assumed:** that `comment` is the API's `Comment` object with `updated_at`, `created_at` and `user.id`. The page has field tables only, no example payload, so the inner field names are taken from the API reference, not from the webhook page.
+- Review events carry `type` and `content` only: no time, so no version.
+- **Bot accounts.** `isBotAccount` compares account ids once the bot's id is known (`whoami` for the bot teaches it); before that, and for an account without an id, it compares the login. `isSelf(login)` remains a login comparison because the contract defines it on a login.
+  An event that lacks the field carries no version and is ingested without the once-only check, as before; a version that differs between the two paths costs one repeated job, never a lost one.
+
 ## Unsupported
 
 - Merge queues, who last edited a body or a comment, CI log reading and re-runs, and commit-graph queries are not implemented; Hail uses its portable fallbacks.

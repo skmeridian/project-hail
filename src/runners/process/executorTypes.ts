@@ -13,6 +13,7 @@ import type {
   RunResult,
   Runner,
 } from "../types.js";
+import type { AgentGitIdentity } from "./gitSafety.js";
 import type { LoopLimits } from "./loopGuard.js";
 import type { ScratchFs } from "./scratchFs.js";
 
@@ -32,6 +33,12 @@ export interface RunRequestExtras {
    * the type only because the shared `RunRequest` does not carry it yet.
    */
   readonly resultNonce?: string;
+  /**
+   * Directories the agent can write to besides `scratchDir` and `cwd`: the
+   * workspace's agent directory, above the checkout. The host-only directory
+   * of the git safety files must be outside all of them.
+   */
+  readonly agentWritableDirs?: readonly string[];
 }
 
 /** A run request as the executor reads it. */
@@ -101,6 +108,22 @@ export interface ExecutorDeps {
   /** The host's environment. Injected; only allowlisted names ever reach a child. */
   readonly hostEnv: Readonly<Record<string, string | undefined>>;
   readonly fs: ScratchFs;
+  /**
+   * A directory only the host writes to. REQUIRED for CLI runs: each run's
+   * empty git hooks directory and empty git configuration file are made in
+   * a directory of its own under it (registered in the ledger, removed when
+   * the run ends). A run is refused when this is missing, or lies inside the
+   * agent's scratch directory, checkout or workspace directory.
+   */
+  readonly hostScratchRoot?: string;
+  /**
+   * The output of `git --version` on this host, probed by the caller.
+   * REQUIRED for CLI runs: a run is refused when it is missing, unreadable
+   * or older than the git safety block needs. The executor starts no probe.
+   */
+  readonly gitVersion?: string;
+  /** The bot identity agent commits are made as. REQUIRED for CLI runs. */
+  readonly agentGitIdentity?: AgentGitIdentity;
   /**
    * The directory transcripts are kept under. When set, a request's
    * `transcriptPath` must be inside it and no directory from it down to the

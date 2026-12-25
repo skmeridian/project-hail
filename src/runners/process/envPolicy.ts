@@ -3,6 +3,11 @@ import path from "node:path";
 import { looksLikeSecret } from "../../util/redact.js";
 import type { ChildEnvPlan, RunnerAuth } from "../types.js";
 import { isFullDirectory } from "./command.js";
+import { gitSafetyEnv, isGitSafetyName } from "./gitSafety.js";
+import type { AgentGitHooks, GitSafetyFiles } from "./gitSafety.js";
+
+export { gitSafetyEnv };
+export type { AgentGitHooks, GitSafetyFiles };
 
 /** The per-job directories every child's home, temporary and cache variables point at. */
 export interface JobDirs {
@@ -36,6 +41,13 @@ export interface ChildEnvInput {
   readonly dirs: JobDirs;
   /** Values the host itself sets for the child, such as where to write the result. */
   readonly hostSet?: Readonly<Record<string, string>>;
+  /**
+   * The host-made files and the bot identity of the git safety block.
+   * Required: there is no child without the block.
+   */
+  readonly gitSafety: GitSafetyFiles;
+  /** Whether the repository's git hooks may run. Default `off`. See {@link AgentGitHooks}. */
+  readonly agentGitHooks?: AgentGitHooks;
 }
 
 /** The environment to start a child with, and the names that were refused (names only, never values). */
@@ -143,6 +155,15 @@ const FORBIDDEN_NAMES = new Set(
     "GIT_EXTERNAL_DIFF",
     "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG_COUNT",
+    // Where git reads configuration from. Only the built-in safety block sets these.
+    "GIT_CONFIG",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    // Each outranks a key of the safety block. Only the block sets these.
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
     // Hooks that load code into every program of a kind before it starts.
     "NODE_OPTIONS",
     "LD_PRELOAD",
@@ -192,6 +213,9 @@ const CREDENTIAL_NAME =
  *   the few host-made names in `HOST_SET_NAMES`.
  * - An inherited proxy variable loses its user and password; `PATH` keeps
  *   only absolute directories.
+ * - Every child gets the git safety block ({@link gitSafetyEnv}), applied
+ *   last and from that one function only: no plan, host variable, caller
+ *   addition or strip rule can change, extend or remove it.
  */
 export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   const { plan, auth, hostEnv, platform, dirs } = input;
@@ -288,6 +312,15 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   for (const [name, value] of Object.entries(input.hostSet ?? {})) {
     if (forbidden(name) && !HOST_SET_NAMES.has(name)) refused.add(name);
     else put(name, value);
+  }
+
+  // Last, and from one place: the git safety block. Its names are forbidden to everyone above,
+  // so nothing of the kind can be in `out`; the sweep makes that hold even if a rule above changes.
+  for (const [key, { name }] of [...out]) {
+    if (isGitSafetyName(name)) out.delete(key);
+  }
+  for (const [name, value] of Object.entries(gitSafetyEnv(input.gitSafety, input.agentGitHooks))) {
+    put(name, value);
   }
 
   const env: Record<string, string> = {};

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { normaliseEditVersion } from "../../src/core/processedEvents.js";
 import { classifyError } from "../../src/core/types.js";
-import { HostError, RateLimited } from "../../src/forge/types.js";
-import type { CodeHost, ForgeCapabilities, HostErrorKind } from "../../src/forge/types.js";
-import type { PrRef, RepoRef, Target } from "../../src/forge/types.js";
+import { HostError, RateLimited, commandAuthors, currentChecks } from "../../src/forge/types.js";
+import type { Actor, CodeHost, ForgeCapabilities, HostErrorKind } from "../../src/forge/types.js";
+import type { Comment, PrRef, RepoRef, Target } from "../../src/forge/types.js";
+import type { WebhookHeaders } from "../../src/forge/types.js";
 
 /**
  * The shared conformance suite for `CodeHost` implementations.
@@ -17,10 +19,23 @@ import type { PrRef, RepoRef, Target } from "../../src/forge/types.js";
  * whose stub serves the fixed world in {@link CONFORMANCE}, in the forge's own
  * wire format. Call {@link describeCodeHostConformance} from a `*.test.ts`
  * file; this file registers nothing by itself.
+ *
+ * The "trust fields" group holds an implementation to the fields the trust
+ * decisions fail closed on: a stable account id on every account, a known
+ * edit state on every comment, and the commit and producer of every check
+ * result. An implementation that leaves one out still type-checks and reads
+ * plausibly, but nobody holds a role and no check is current; these tests
+ * are what makes that omission fail.
  */
 
-/** The world every conformance subject starts from. All values are invented. */
+/**
+ * The world every conformance subject starts from. All values are invented.
+ *
+ * Nothing in it was ever edited: no comment, no description. The `bot` label
+ * was applied once, by `alice`, and is still on the pull request.
+ */
 export const CONFORMANCE = {
+  /** The default repository slug; a forge whose slugs have another shape passes its own in the options. */
   slug: "octo-org/widgets",
   defaultBranch: "main",
   /** Head of the default branch. */
@@ -41,6 +56,10 @@ export const CONFORMANCE = {
     headSha: "a".repeat(40),
     /** Present only where the forge has pull request labels. */
     labels: ["bot"],
+    /** Who applied the label, where the forge can say. */
+    labelAppliedBy: "alice",
+    /** A label that is not on the pull request. */
+    missingLabel: "no-such-label",
     files: [
       {
         path: "src/widget.ts",
@@ -78,9 +97,22 @@ export const CONFORMANCE = {
 /** A forge-side failure a subject can arrange for its next request. */
 export type ConformanceFailure = "rate_limited" | "transient" | "forbidden" | "truncated";
 
+/** One webhook request as the forge would send it. */
+export interface ConformanceDelivery {
+  readonly rawBody: Uint8Array;
+  readonly headers: WebhookHeaders;
+}
+
 /** One freshly built implementation under test, serving the {@link CONFORMANCE} world. */
 export interface ConformanceSubject {
   readonly host: CodeHost;
+  /**
+   * The authentic webhook request the forge would send for this comment on
+   * this pull request, in the forge's own wire format and signed the way the
+   * subject's webhook source expects. The comment is one the suite read from
+   * the host, so the request must state the same author, id and times.
+   */
+  commentDelivery(comment: Comment, pr: PrRef): ConformanceDelivery;
   /**
    * Makes the next forge request fail the way the forge itself would: a rate
    * limit answer, a server error, a permission error, or (for `truncated`) a
@@ -103,6 +135,40 @@ export interface ConformanceOptions {
    * read back after a write are then skipped, the refusal tests still run.
    */
   readonly statefulWrites?: boolean;
+  /**
+   * The slug of the conformance repository in the forge's own form. Defaults
+   * to {@link CONFORMANCE.slug}. A forge whose slugs have more segments
+   * (a group path, or organization/project/repository) passes its own, so
+   * the suite never assumes `owner/name`.
+   */
+  readonly slug?: string;
+  /**
+   * True (the default) when the forge serves a pull request as diff text.
+   * False when it cannot: `prs.diff` must then throw `unsupported`, never
+   * return an empty or made-up diff.
+   */
+  readonly serverDiff?: boolean;
+  /**
+   * True (the default) when the forge names who produced a check result, so
+   * every result must carry a `sourceId`. False when the forge's API names
+   * no producer: every result must then carry none, never an invented one.
+   */
+  readonly checkProducers?: boolean;
+  /**
+   * True when the forge can say who applied a label and when, so
+   * `editHistory.labelAppliedBy` must exist and answer. False (the default)
+   * when it cannot: the member must be absent, which is what makes startup
+   * refuse `label` consent on that forge.
+   */
+  readonly labelProvenance?: boolean;
+}
+
+/** Asserts that an account carries a usable stable id and returns it. */
+function idOf(actor: Actor, what: string): string {
+  const id = actor.id;
+  assert.equal(typeof id, "string", `${what} carries no account id`);
+  assert.ok(id !== undefined && id.trim() !== "", `${what} carries an empty account id`);
+  return id;
 }
 
 async function rejectsWith(promise: Promise<unknown>, kind: HostErrorKind): Promise<HostError> {
@@ -126,6 +192,10 @@ async function rejectsWith(promise: Promise<unknown>, kind: HostErrorKind): Prom
 export function describeCodeHostConformance(options: ConformanceOptions): void {
   const caps = options.capabilities;
   const stateless = options.statefulWrites === false ? "the subject does not keep writes" : false;
+  const slug = options.slug ?? CONFORMANCE.slug;
+  const serverDiff = options.serverDiff !== false;
+  const checkProducers = options.checkProducers !== false;
+  const labelProvenance = options.labelProvenance === true;
   const setup = async (): Promise<{
     host: CodeHost;
     repo: RepoRef;
@@ -134,7 +204,7 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
     subject: ConformanceSubject;
   }> => {
     const subject = await options.create();
-    const repo: RepoRef = { forgeId: subject.host.forgeId, slug: CONFORMANCE.slug };
+    const repo: RepoRef = { forgeId: subject.host.forgeId, slug };
     const open: PrRef = { repo, number: CONFORMANCE.open.number };
     return { host: subject.host, repo, open, target: { kind: "pr", ...open }, subject };
   };
@@ -155,6 +225,7 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         assert.equal(host.mergeQueue !== undefined, caps.mergeQueue, "mergeQueue");
         // `editHistory` may also be present for label provenance alone, without the capability.
         const provenance = host.editHistory?.labelAppliedBy !== undefined;
+        assert.equal(provenance, labelProvenance, "editHistory.labelAppliedBy");
         assert.equal(host.editHistory !== undefined, caps.editHistory || provenance, "editHistory");
         assert.equal(host.threads.setResolved !== undefined, caps.threadResolve, "threadResolve");
         assert.equal(host.reviews.requestReview !== undefined, caps.reviewerRequest, "reviewer");
@@ -223,6 +294,14 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         );
         const size = await host.prs.size(open);
         assert.equal(size.changedFiles, files.length);
+      });
+
+      it("serves the diff, or says unsupported where the forge has none", async () => {
+        const { host, open } = await setup();
+        if (!serverDiff) {
+          await rejectsWith(host.prs.diff(open), "unsupported");
+          return;
+        }
         const diff = await host.prs.diff(open);
         for (const file of CONFORMANCE.open.files) assert.ok(diff.includes(file.path), file.path);
       });
@@ -277,11 +356,13 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         assert.deepEqual(summary.approvers, []);
       });
 
-      it("reports one current result per check name at a commit", async () => {
+      it("reports one current result per producer and check name at a commit", async () => {
         const { host, repo } = await setup();
         const runs = await host.checks.atCommit(repo, CONFORMANCE.open.headSha);
+        // Two producers may report under one name; one producer reports a name once.
+        const keys = new Set(runs.map((run) => JSON.stringify([run.sourceId ?? null, run.name])));
+        assert.equal(keys.size, runs.length, "one result per producer and name");
         const byName = new Map(runs.map((run) => [run.name, run]));
-        assert.equal(byName.size, runs.length, "one result per name");
         for (const run of runs) {
           const stated = run.headSha ?? CONFORMANCE.open.headSha;
           assert.equal(stated, CONFORMANCE.open.headSha, "a result is for the commit asked about");
@@ -291,6 +372,136 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         assert.equal(byName.get("ci")?.conclusion, "success");
         assert.notEqual(byName.get("lint")?.status, "completed");
         assert.notEqual(byName.get("lint")?.conclusion, "success");
+      });
+    });
+
+    describe("trust fields", () => {
+      it("carries a stable account id on every account, the same one wherever the account appears", async () => {
+        const { host, repo, open, target } = await setup();
+        const ids = new Map<string, Set<string>>();
+        const see = (actor: Actor, what: string): void => {
+          const known = ids.get(actor.login) ?? new Set<string>();
+          ids.set(actor.login, known.add(idOf(actor, what)));
+        };
+        see((await host.prs.get(open)).author, "the pull request author");
+        for (const pr of await host.prs.list(repo, { state: "all" })) {
+          see(pr.author, `the author of listed pull request ${String(pr.ref.number)}`);
+        }
+        const comments = await host.comments.list(target);
+        for (const comment of comments) see(comment.author, `the author of comment ${comment.id}`);
+        const [first] = comments;
+        assert.ok(first !== undefined);
+        const one = await host.comments.get(repo, first.id, target);
+        assert.ok(one !== null);
+        see(one.author, "the author of a comment read by id");
+        for (const thread of await host.threads.list(open)) {
+          assert.ok(thread.author !== null, `thread ${thread.id} has no author`);
+          see(thread.author, `the author of thread ${thread.id}`);
+        }
+        idOf(await host.identity.whoami(), "the bot account");
+
+        for (const [login, seen] of ids) {
+          assert.equal(seen.size, 1, `${login} has one account id, got ${[...seen].join(", ")}`);
+        }
+        const alice = [...(ids.get(CONFORMANCE.open.author) ?? [])][0];
+        const bob = [...(ids.get(CONFORMANCE.closed.author) ?? [])][0];
+        assert.ok(alice !== undefined && bob !== undefined);
+        assert.notEqual(alice, bob, "two accounts never share an id");
+      });
+
+      it("reports a comment nobody edited as unedited, so its author can give a command", async () => {
+        const { host, repo, target } = await setup();
+        const comments = await host.comments.list(target);
+        assert.equal(comments.length, CONFORMANCE.open.comments.length);
+        const check = (comment: (typeof comments)[number]): void => {
+          // Null means the edit state is unknown or the comment was edited: neither is true here.
+          const authors = commandAuthors(comment);
+          assert.ok(authors !== null, `comment ${comment.id} does not read as unedited`);
+          assert.deepEqual(
+            authors.map((author) => author.login),
+            [comment.author.login],
+          );
+          for (const author of authors) idOf(author, `the command author of ${comment.id}`);
+        };
+        for (const comment of comments) check(comment);
+        const [first] = comments;
+        assert.ok(first !== undefined);
+        const one = await host.comments.get(repo, first.id, target);
+        assert.ok(one !== null);
+        check(one);
+      });
+
+      it("binds every check result to the commit, so results at the head are current", async (t) => {
+        const { host, repo } = await setup();
+        if (!caps.checks) return t.skip("no checks capability");
+        const head = CONFORMANCE.open.headSha;
+        const runs = await host.checks.atCommit(repo, head);
+        for (const run of runs) {
+          assert.equal(run.headSha, head, `check ${run.name} does not name its commit`);
+        }
+        // `currentChecks` is what the gate uses: a result without its commit never gets through.
+        assert.deepEqual(
+          currentChecks(runs, head)
+            .map((run) => run.name)
+            .sort(),
+          CONFORMANCE.open.checks.map((check) => check.name).sort(),
+        );
+        assert.deepEqual(currentChecks(runs, CONFORMANCE.staleSha), []);
+      });
+
+      it("names the producer of every check result, or of none where the forge names none", async (t) => {
+        const { host, repo } = await setup();
+        if (!caps.checks) return t.skip("no checks capability");
+        const runs = await host.checks.atCommit(repo, CONFORMANCE.open.headSha);
+        assert.ok(runs.length > 0);
+        for (const run of runs) {
+          if (checkProducers) {
+            assert.ok(
+              run.sourceId !== undefined && run.sourceId.trim() !== "",
+              `check ${run.name} does not name its producer`,
+            );
+          } else {
+            assert.equal(run.sourceId, undefined, `check ${run.name} names a producer`);
+          }
+        }
+      });
+
+      it("normalises a comment webhook with the author's account id and the version polling would see", async () => {
+        const { host, repo, open, target, subject } = await setup();
+        const [first] = await host.comments.list(target);
+        assert.ok(first !== undefined);
+        const delivery = subject.commentDelivery(first, open);
+        assert.equal(host.webhooks.verify(delivery.rawBody, delivery.headers), true);
+        const event = host.webhooks.parse(delivery.rawBody, delivery.headers);
+        assert.ok(event !== null, "a comment on a pull request is an event");
+        assert.equal(event.kind, "comment");
+        assert.deepEqual(event.repo, repo);
+        assert.equal(event.payload.pr, open.number);
+        assert.equal(event.payload.commentId, first.id, "the id a read of the comment has");
+        // Without the id the event is ignored as `author-unidentified`.
+        assert.equal(event.payload.authorId, idOf(first.author, "the comment author"));
+        // Polling versions a comment by its update time, else its creation time. The
+        // webhook must state the same instant, or one comment is taken in twice.
+        const version = event.payload.editVersion;
+        assert.ok(version !== undefined && version !== "", "the event carries no editVersion");
+        assert.equal(
+          normaliseEditVersion(version),
+          normaliseEditVersion(first.updatedAt ?? first.createdAt),
+        );
+      });
+
+      it("says who applied a label, and nothing for a label that is not there", async (t) => {
+        const { host, target, open } = await setup();
+        const history = host.editHistory;
+        if (history?.labelAppliedBy === undefined) return t.skip("no label provenance");
+        const [label] = CONFORMANCE.open.labels;
+        const grant = await history.labelAppliedBy(target, label);
+        assert.ok(grant !== null, "the label is on the pull request");
+        assert.equal(grant.actor.login, CONFORMANCE.open.labelAppliedBy);
+        const id = idOf(grant.actor, "the account that applied the label");
+        assert.equal(id, (await host.prs.get(open)).author.id, "the same id as elsewhere");
+        assert.ok(!Number.isNaN(Date.parse(grant.at)), "the time of the grant is a real time");
+        assert.equal(await history.labelAppliedBy(target, CONFORMANCE.open.missingLabel), null);
       });
     });
 

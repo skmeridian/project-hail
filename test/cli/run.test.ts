@@ -165,9 +165,11 @@ describe("hail config check", () => {
   });
 
   it("with --strict exits 1 on a warning and 0 without one", async () => {
-    const warned = MINIMAL.replace(/^secrets:$/mu, "secrets:\n  unused_one: env:UNUSED_NAME");
-    assert.notEqual(warned, MINIMAL);
-    const files = { "warned.yaml": warned, "clean.yaml": MINIMAL };
+    // The recommended starting configuration must pass `--strict` as it is.
+    const clean = MINIMAL;
+    const warned = clean.replace(/^secrets:$/mu, "secrets:\n  unused_one: env:UNUSED_NAME");
+    assert.notEqual(warned, clean);
+    const files = { "warned.yaml": warned, "clean.yaml": clean };
     const lax = await capture(["config", "check", "warned.yaml"], { files });
     assert.equal(lax.code, EXIT_OK, lax.out);
     assert.match(lax.out, /warnings \(1\)/);

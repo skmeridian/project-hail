@@ -23,6 +23,10 @@ const GIT_USERNAME = "hail";
  * Identity for one Azure DevOps instance. `isSelf` accepts the account's id
  * and its sign-in name in any letter case, so the bot recognises its own
  * comments and votes whichever login form is configured.
+ *
+ * `isBotAccount` compares account ids: an account that carries an id is the
+ * bot exactly when that id is the bot's, whatever its sign-in name says. Only
+ * an account without an id is compared by login.
  */
 export class AdoIdentity implements Identity {
   constructor(
@@ -49,7 +53,9 @@ export class AdoIdentity implements Identity {
   }
 
   isBotAccount(actor: Actor): boolean {
-    return actor.isBot === true || this.isSelf(actor.login);
+    if (actor.isBot === true) return true;
+    const id = (actor.id ?? "").trim().toLowerCase();
+    return id === "" ? this.isSelf(actor.login) : id === this.accounts.bot.id.trim().toLowerCase();
   }
 
   async gitCredentials(repo: RepoRef, as: ForgeIdentity = "bot"): Promise<GitCredentials> {

@@ -216,6 +216,34 @@ describe("GitHub webhook source: comments and reviews", () => {
     assert.equal(parse("pull_request_review", reviewBody("edited", "commented")), null);
     assert.ok(parse("pull_request_review", reviewBody("dismissed", "dismissed")) !== null);
   });
+
+  it("gives a dismissed review a new version although its submission time is unchanged", () => {
+    const submitted_at = "2026-03-01T10:42:00Z";
+    const approved = parsed(
+      "pull_request_review",
+      reviewBody("submitted", "approved", { submitted_at }),
+    );
+    const dismissed = parsed(
+      "pull_request_review",
+      reviewBody("dismissed", "dismissed", { submitted_at }),
+    );
+    assert.equal(approved.payload.editVersion, "approved:2026-03-01T10:42:00.000Z");
+    assert.equal(dismissed.payload.editVersion, "dismissed:2026-03-01T10:42:00.000Z");
+    assert.equal(dismissed.payload.reviewState, "dismissed");
+    // Same review, so the same job key; only the version tells the two apart.
+    assert.equal(dismissed.dedupeKey, approved.dedupeKey);
+    // The state's letter case and the time's spelling do not make a version.
+    const shouted = parsed(
+      "pull_request_review",
+      reviewBody("submitted", "APPROVED", { submitted_at: "2026-03-01T10:42:00.000+00:00" }),
+    );
+    assert.equal(shouted.payload.editVersion, approved.payload.editVersion);
+    // No time, no version: ingest then makes no version check.
+    assert.equal(
+      parsed("pull_request_review", reviewBody("submitted", "approved")).payload.editVersion,
+      undefined,
+    );
+  });
 });
 
 describe("GitHub webhook source: repository-level events", () => {

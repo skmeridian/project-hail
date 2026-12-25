@@ -242,6 +242,16 @@ Access levels map to Hail's permission levels as: Owner (50) `admin`, Maintainer
 
 The permission lookup is exported as `gitlabPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet). It answers for the account id only and never reads a username.
 
+### Webhook events: author id and edit version
+
+Checked against the webhook events page of the GitLab documentation on **2026-12-24**.
+
+- **`authorId`** is the top-level `user.id` of a merge request or note event (`user_id` of a push). Verified: the comment-on-merge-request example carries a numeric `user.id`.
+- **`editVersion`** of a comment event is `object_attributes.updated_at`, or `created_at` when there is no update time: the same field the notes API reports as `updated_at`, which is what polling uses. Verified: both fields are in the example. **Version caveat:** the page states that payload timestamps changed in GitLab 19.0 from `2016-08-12 15:23:28 UTC` (seconds) to ISO 8601 with milliseconds. Before 19.0 a webhook copy and a polled copy of one note can therefore differ in precision and be taken in twice.
+- Approval events carry no review id and no time, so they have no version.
+- **Bot accounts.** `isBotAccount` does not compare logins with the bot's: it uses the forge's own `bot` flag and the reserved token-user name patterns. `isSelf(login)` remains a login comparison because the contract defines it on a login; nothing in this adapter decides trust with it.
+  An event that lacks the field carries no version and is ingested without the once-only check, as before; a version that differs between the two paths costs one repeated job, never a lost one.
+
 ## Rate limits
 
 GitLab reports `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (a Unix time) and `RateLimit-Name` on responses; the adapter keeps the latest values as the request budget. A throttled request gets `429`, with `Retry-After` in seconds. The adapter's helper turns that into "not now" with a reset time: `Retry-After` first, then `RateLimit-Reset`, then one minute. The headers describe only the most restrictive request-level limit, so a `429` can arrive while the headers still show budget left (for example a limit on creating notes); that case is reported as a secondary limit.
