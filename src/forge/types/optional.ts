@@ -80,6 +80,11 @@ export interface CiReruns {
 /** A pull request's place in a merge queue. */
 export interface MergeQueueEntry {
   readonly pr: PrRef;
+  /**
+   * The head commit of the pull request that is queued. Never the commit a
+   * queue builds to test the change on top of its base: that one always
+   * differs, and a caller takes a different head for a changed pull request.
+   */
   readonly headSha: Sha;
   readonly state: "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked" | "unknown";
   readonly enqueuedAt?: string;
