@@ -174,6 +174,7 @@ A failed or cut-off merge call is settled by reading, never by sending the merge
 - **Drafts.** A draft is a title starting with `WIP:` or `[WIP]` (Gitea's documented defaults; an instance can configure others). The adapter reads the `draft` flag when present and writes the `WIP: ` prefix. A draft marked by a prefix the adapter does not know cannot be cleared and is reported as unsupported. Forgejo's prefix list is _unverified_.
 - **Merge head guard.** See [Merge](#merge).
 - **Branch update guard.** The update route takes no expected head; the head is re-read immediately before the call.
+- **Text of a review.** The API does not say whether or by whom the text of a review was changed, so Hail does not pass that text to the fixer. When an external reviewer asks for changes in the text of a review, Hail posts a notice and a person has to act; findings in review comments that were not changed still reach the fixer.
 - **Approval verdict.** Computed from reviews: each reviewer's newest approving, rejecting or dismissed review counts. Whether an approval is required is branch-protection policy the summary does not report, so the verdict is never `review_required`.
 - **Mergeability.** `conflicts: none` is reported only on a positive answer. Gitea's `mergeable_state` is used when present. On Forgejo only the boolean exists; `false` on a non-draft is reported as conflicting, which is _unverified_ for the moment the instance is still computing.
 

@@ -117,6 +117,7 @@ async function readLive(
   const { host, pr } = scope;
   const wanted = (source: ExternalRef["source"]): boolean =>
     refs.some((ref) => ref.source === source && ref.body === undefined);
+  const texts = wanted("review") ? ((await host.reviews.texts?.(pr)) ?? []) : [];
   const [comments, reviews, checks] = await Promise.all([
     wanted("comment") ? host.comments.list({ kind: "pr", ...pr }) : [],
     wanted("review") ? host.reviews.list(pr) : [],
@@ -143,7 +144,9 @@ async function readLive(
       }
       case "review": {
         const review = reviews.find((item) => item.id === ref.id);
-        return review === undefined || review.state === "dismissed" ? gone : open(review.body);
+        if (review === undefined || review.state === "dismissed") return gone;
+        const text = texts.find(({ reviewId }) => reviewId === ref.id);
+        return text === undefined ? open("") : written(text);
       }
       case "check": {
         const failing = currentChecks(checks, pull.headSha).find(

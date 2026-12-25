@@ -20,6 +20,7 @@ import type {
   RateBudget,
   RepoRef,
   Review,
+  ReviewText,
   ReviewThread,
   Sha,
   Target,
@@ -107,6 +108,12 @@ export interface Labels {
 /** Reviews and approvals. */
 export interface Reviews {
   list(pr: PrRef): Promise<Review[]>;
+  /**
+   * The text of every review with who changed it, or `truncated`. Optional:
+   * where it is absent nobody can tell whether a review's text is still its
+   * author's.
+   */
+  texts?(pr: PrRef): Promise<ReviewText[]>;
   /**
    * Approves as the bot, at one commit. `expectedHead` is mandatory, like the
    * merge guard: an approval is a verdict, a verdict binds to a commit, and an

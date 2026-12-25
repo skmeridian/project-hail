@@ -105,7 +105,7 @@ export class FakeCodeHost implements CodeHost {
     this.world = world;
     this.prs = fakePullRequests(world);
     this.comments = fakeComments(world);
-    this.reviews = fakeReviews(world);
+    this.reviews = fakeReviews(world, options.services?.reviewTexts);
     this.threads = fakeReviewThreads(world);
     this.checks = fakeChecks(world);
     this.repo = fakeRepoMeta(world, options.cloneUrl);
@@ -253,6 +253,16 @@ export class FakeCodeHost implements CodeHost {
     };
     record.reviews.push(review);
     return copy(review);
+  }
+
+  /** Changes the text of a review as `lastEditor` would on the forge; null is an account that is gone. */
+  editReview(pr: PrRef, id: string, body: string, lastEditor: Actor | null): void {
+    const { reviews, reviewEdits } = this.world.pr(pr);
+    const index = reviews.findIndex((review) => review.id === id);
+    const review = reviews[index];
+    if (review === undefined) throw new Error(`no review ${id}`);
+    reviews[index] = { ...review, body };
+    reviewEdits.set(id, { edited: true, lastEditor });
   }
 
   /** Adds a review thread, unresolved and never edited unless stated. */

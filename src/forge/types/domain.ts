@@ -277,6 +277,14 @@ export function commandAuthors(comment: Comment): readonly Actor[] | null {
   return wasEdited(comment) === false ? [comment.author] : null;
 }
 
+/** The text of a submitted review as it is now, with who changed it, from one read. */
+export interface ReviewText extends EditState {
+  readonly reviewId: string;
+  readonly author: Actor | null;
+  /** Untrusted. */
+  readonly body: string;
+}
+
 /** A submitted review. */
 export interface Review {
   readonly id: string;
