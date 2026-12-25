@@ -148,7 +148,7 @@ test("the text of an external review counts only while it is the reviewer's own"
   const editedBy =
     (editor: Actor | null) =>
     (w: World, id: string): void =>
-      w.host.editReview(w.pr, id, changed, editor);
+      w.host.editReview(w.pr, id, { body: changed, edited: true, lastEditor: editor });
   const cases: readonly [string, (w: World, id: string) => void, boolean, WorldOptions?][] = [
     ["nobody changed it", () => undefined, true],
     // Many reviewer bots edit their own review, and the code host may write their login in two ways.
@@ -156,6 +156,7 @@ test("the text of an external review counts only while it is the reviewer's own"
     ["an account with the bot's login did", editedBy({ ...bot, id: "u-other" }), false],
     ["a stranger changed it", editedBy(BOB), false],
     ["the editor is gone", editedBy(null), false],
+    ["it is hidden", (w, id) => w.host.editReview(w.pr, id, { minimized: true }), false],
     ["the code host cannot say", () => undefined, false, { reviewTexts: false }],
   ];
   for (const [name, change, read, options] of cases) {

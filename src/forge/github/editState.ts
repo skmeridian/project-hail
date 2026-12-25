@@ -4,16 +4,17 @@ import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 
 const WHAT = "GitHub response";
 
-/** The GraphQL fields of a text and of who wrote and changed it; {@link editState} reads the last two. */
-export const EDITED_TEXT = `author { ${ACTOR_FIELDS} } body lastEditedAt editor { ${ACTOR_FIELDS} }`;
+/** The GraphQL fields of a text, who wrote it, who changed it and whether it is hidden. */
+export const EDITED_TEXT = `author { ${ACTOR_FIELDS} } body isMinimized lastEditedAt editor { ${ACTOR_FIELDS} }`;
 
-/** Who changed a text last. A deleted editor is an edit without a name. */
+/** Who changed a text last, and whether it is hidden. A deleted editor is an edit without a name. */
 export function editState(node: unknown): EditState {
   const editedAt = at(node, "lastEditedAt");
-  if (editedAt === undefined) return {};
+  const hidden = at(node, "isMinimized") === true ? { minimized: true } : {};
+  if (editedAt === undefined) return hidden;
   return editedAt === null
-    ? { edited: false }
-    : { edited: true, lastEditor: graphqlActor(at(node, "editor")) };
+    ? { edited: false, ...hidden }
+    : { edited: true, lastEditor: graphqlActor(at(node, "editor")), ...hidden };
 }
 
 /** The id of a review node, the same as the REST API's. Undefined when the node carries none. */

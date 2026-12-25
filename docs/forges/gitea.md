@@ -174,7 +174,6 @@ A failed or cut-off merge call is settled by reading, never by sending the merge
 - **Drafts.** A draft is a title starting with `WIP:` or `[WIP]` (Gitea's documented defaults; an instance can configure others). The adapter reads the `draft` flag when present and writes the `WIP: ` prefix. A draft marked by a prefix the adapter does not know cannot be cleared and is reported as unsupported. Forgejo's prefix list is _unverified_.
 - **Merge head guard.** See [Merge](#merge).
 - **Branch update guard.** The update route takes no expected head; the head is re-read immediately before the call.
-- **Text of a review.** The API does not say whether or by whom the text of a review was changed, so Hail does not pass that text to the fixer. When an external reviewer asks for changes in the text of a review, Hail posts a notice and a person has to act; findings in review comments that were not changed still reach the fixer.
 - **Approval verdict.** Computed from reviews: each reviewer's newest approving, rejecting or dismissed review counts. Whether an approval is required is branch-protection policy the summary does not report, so the verdict is never `review_required`.
 - **Mergeability.** `conflicts: none` is reported only on a positive answer. Gitea's `mergeable_state` is used when present. On Forgejo only the boolean exists; `false` on a non-draft is reported as conflicting, which is _unverified_ for the moment the instance is still computing.
 
@@ -220,6 +219,14 @@ Mapping to Hail's permission levels: `owner` and `admin` are `admin`, `write` is
 **Label consent.** The whole timeline is read (or the read fails with `truncated`), then the labels, so a label removed in between reads as absent. If the newest entry for the label is not an addition while the label is present, the read fails as `transient` and is repeated, not interpreted.
 
 The permission lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet).
+
+### Text that the fixer may read
+
+Hail passes a review comment to the fixer only when nobody but trusted accounts changed it ([rules](../authorization.md#whose-review-comments-the-fixer-reads)). On Gitea and Forgejo:
+
+- **Who changed a comment:** cannot be told. A comment with a newer `updated_at` is withheld, even when its author changed it. In Gitea's source code (read on 2026-12-25), neither resolving a conversation nor a push moves that time. This was not checked for Forgejo.
+- **The text of a review:** the API does not say whether it was changed. Hail never passes it to the fixer: when an external reviewer asks for changes there, Hail posts a notice and a person has to act.
+- **Hidden comments:** the API has no such state.
 
 ### Webhook events: author id and edit version
 

@@ -203,12 +203,14 @@ export interface ChangedFile {
   readonly patch?: string;
 }
 
-/** What a forge says about later changes to a text. */
+/** What a forge says about later changes to a text, and whether somebody hid it. */
 export interface EditState {
   /** Whether the text was changed after it was posted. Undefined: the forge does not tell. */
   readonly edited?: boolean;
   /** The account that changed it last, when the forge names one. Its absence never means "not edited". */
   readonly lastEditor?: Actor | null;
+  /** Hidden or collapsed on the forge (spam, outdated, resolved). Undefined: the forge does not tell. */
+  readonly minimized?: boolean;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { RateLimited } from "../../src/forge/types.js";
-import type { Actor, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
+import type { Actor, EditState, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
 import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
@@ -260,14 +260,15 @@ export class FakeCodeHost implements CodeHost {
     return copy(review);
   }
 
-  /** Changes the text of a review as `lastEditor` would on the forge; null is an account that is gone. */
-  editReview(pr: PrRef, id: string, body: string, lastEditor: Actor | null): void {
+  /** Changes the text of a review, or hides it, as an account would on the forge. */
+  editReview(pr: PrRef, id: string, change: EditState & { readonly body?: string }): void {
     const { reviews, reviewEdits } = this.world.pr(pr);
     const index = reviews.findIndex((review) => review.id === id);
     const review = reviews[index];
     if (review === undefined) throw new Error(`no review ${id}`);
+    const { body = review.body, ...state } = change;
     reviews[index] = { ...review, body };
-    reviewEdits.set(id, { edited: true, lastEditor });
+    reviewEdits.set(id, state);
   }
 
   /** Adds a review thread, unresolved and never edited unless stated. */
@@ -286,6 +287,7 @@ export class FakeCodeHost implements CodeHost {
       replies: (seed.replies ?? []).map((reply) => ({ edited: false, ...reply })),
       edited: seed.edited ?? false,
       ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
+      ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),
