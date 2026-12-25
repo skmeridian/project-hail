@@ -29,7 +29,7 @@ after(async () => {
   await testDb.close();
 });
 beforeEach(async () => {
-  await testDb.db.query("TRUNCATE thread, agent_run");
+  await testDb.db.query("TRUNCATE thread, agent_run, job");
 });
 
 const store = (options: Partial<StateStoreOptions> = {}, db: Db = testDb.db): PgAgentRunStore =>
@@ -81,7 +81,7 @@ async function count(): Promise<number> {
 
 describe("PgAgentRunStore", () => {
   const place = (extra: Partial<AccountPlace> = {}): AccountPlace => ({
-    ...{ account: "name:team", maxRuns: 1, everyHost: true },
+    ...{ account: "name:team", maxRuns: 1, everyHost: true, leaseMs: 300_000 },
     ...extra,
   });
 
@@ -120,13 +120,27 @@ describe("PgAgentRunStore", () => {
     assert.equal(await count(), 1);
   });
 
-  it("frees the place of a run whose host is gone once it is marked lost", async () => {
+  it("frees the place of a crashed worker's run as soon as the lease of its job has run out", async () => {
     const runs = store();
-    await runs.startWithin(run(), place());
-    await testDb.db.query("UPDATE agent_run SET heartbeat_at = now() - interval '1 hour'");
-    assert.equal(await runs.startWithin(run(), place()), null);
-    assert.equal((await runs.markLost(600)).length, 1);
-    assert.notEqual(await runs.startWithin(run(), place()), null);
+    const claimed = await testDb.db.query<{ id: string }>(
+      `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_at, heartbeat_at)
+       VALUES ('run.fix', 'crash', $1, 'claimed', now(), now()) RETURNING id::text`,
+      [KEY],
+    );
+    const jobId = claimed.rows[0]?.id ?? assert.fail();
+    const silentFor = (table: string, minutes: number) =>
+      testDb.db.query(
+        `UPDATE ${table} SET heartbeat_at = now() - make_interval(mins => ${String(minutes)})`,
+      );
+    const crashed = await runs.startWithin(run({ jobId }), place());
+    assert.notEqual(crashed, null);
+
+    await silentFor("agent_run", 60);
+    await silentFor("job", 4);
+    assert.equal(await runs.startWithin(run(), place()), null, "a quiet agent, its worker alive");
+    await silentFor("job", 6);
+    assert.notEqual(await runs.startWithin(run(), place()), null, "no cleaning pass has run");
+    assert.equal((await runs.get(crashed?.id ?? ""))?.finishedAt, null);
   });
 
   it("records a run before it is spawned and returns the stored row", async () => {
