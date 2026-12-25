@@ -91,14 +91,19 @@ export class GitHost implements HostGit {
     const agent = await readAgentHead(workspace.path);
     const hostHead = await this.verifiedHostHead(workspace, agent, signal);
     if (agent.sha === null || agent.sha === hostHead) return agent;
-    const refused = await importAgentCommit(git, {
+    const commit = {
       agentDir: path.dirname(workspace.path),
       repoName: path.basename(workspace.path),
       tempDir: path.join(workspace.hostDir, "tmp"),
       host: local,
       sha: agent.sha,
-      vouched: [hostHead, workspace.headSha],
-    });
+      vouched: [hostHead, workspace.headSha] as const,
+    };
+    let refused = await importAgentCommit(git, commit);
+    // A file may have changed while it was copied. Work is not given up for that: once more.
+    if (refused === "not-plain" || refused === "unreadable") {
+      refused = await importAgentCommit(git, commit);
+    }
     if (refused !== null) {
       log.event("workspace.commit.refused", { thread: workspace.threadKey, reason: refused });
       return { branch: agent.branch, sha: null };

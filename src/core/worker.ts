@@ -96,6 +96,19 @@ export function workerIdPrefix(host: string): string {
   return `${host}:`;
 }
 
+/**
+ * The process id in a worker id of `host`. Null for a worker of another host,
+ * an id of another form, and process 1: in a container every worker has that
+ * id, so it says nothing about which process is meant.
+ */
+export function pidOfWorkerId(workerId: string, host: string): number | null {
+  const prefix = workerIdPrefix(host);
+  if (!workerId.startsWith(prefix)) return null;
+  const found = /^([1-9]\d{0,9}):[^:]+$/u.exec(workerId.slice(prefix.length));
+  const pid = Number(found?.[1]);
+  return pid > 1 ? pid : null;
+}
+
 /** Dependencies of {@link startWorker}. Every IO boundary is passed in. */
 export interface WorkerDeps {
   /** Must declare `transactionalFollowUps`; {@link startWorker} refuses any other store. */
