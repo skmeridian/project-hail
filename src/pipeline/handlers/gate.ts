@@ -2,6 +2,7 @@ import { RateLimitedError, TransientError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
+import { awaitsScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { buildNotice, gateBlockedNotice, roundBrakeNotice } from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
@@ -12,12 +13,13 @@ import type { StagePolicy } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
+import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
-/** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
+/** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>[:<scan request>]`, detail `{ since }`, bound to the head. */
 export const GATE_WAIT_EFFECT = "gate-wait";
 /** Effect kind of one advisory comment: key `<reason>:<head>`, bound to the head. */
 export const ADVISORY_EFFECT = "gate-advisory";
@@ -57,7 +59,9 @@ function triggersFor(reason: string): WaitTrigger[] {
  * Invariant: the answer never moves, so evaluating the gate again cannot
  * push a wait's expiry out. The record is bound to the head, so a trusted
  * retry (`clearHead`) starts the wait afresh and a new head has its own. A
- * wait seen in shadow mode is flagged and does not count once live.
+ * wait seen in shadow mode is flagged and does not count once live. With
+ * `scan`, the wait is for that scan alone: a base that moved, or a result
+ * that grew too old, asks for another one, which has its own time.
  */
 async function waitSince(
   deps: GateDeps,
@@ -66,8 +70,10 @@ async function waitSince(
   head: string,
   reason: string,
   now: Date,
+  scan?: string,
 ): Promise<Date> {
-  const key = { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${reason}`, head };
+  const about = scan === undefined ? reason : `${reason}:${scan}`;
+  const key = { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${about}`, head };
   const stored = async (): Promise<Date | null> => {
     const since = (await standingRow(deps, target, key))?.detail?.["since"];
     const ms = typeof since === "string" ? Date.parse(since) : Number.NaN;
@@ -135,9 +141,16 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       // Evaluate again with the time this stop began, so its expiry is the first one, not a new one.
       const bound = decision.blocker;
       const { reason } = bound;
-      const since = await waitSince(deps, target, threadKey, head, reason, facts.snapshot.takenAt);
+      const scan = awaitsScan(bound) ? facts.scans.request : undefined;
+      const { takenAt } = facts.snapshot;
+      const since = await waitSince(deps, target, threadKey, head, reason, takenAt, scan);
       const inputs = { ...facts.inputs, waitingSince: { reason, since } };
       decision = withEarliestExpiry(decideStop(setup.gate.evaluate(facts.snapshot, inputs)), bound);
+    }
+    // The record of what the decision rests on: a scan that is off reads "not-scanned", never "clean".
+    // One event per scan: a field named after secrets would be redacted.
+    for (const scan of ["secrets", "vulnerabilities"] as const) {
+      ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
     }
     if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
     return act(deps, ctx, decision, {
@@ -147,6 +160,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       stages: deps.stages(target.repo),
       baseTip: () => baseTipOf(target, target.pull),
       canMerge: execute !== undefined,
+      scans: facts.scans,
       notice: (notice) => setup.notice?.(notice) ?? notice,
     });
   };
@@ -196,6 +210,7 @@ interface ActOn {
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
   readonly canMerge: boolean;
   readonly retryTag: string;
+  readonly scans: ScanFacts;
   readonly stages: StagePolicy;
   /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
@@ -263,10 +278,20 @@ async function act(
       if (blocker.expiresAt === undefined)
         return refuse(gateBlockedNotice(on, [unbounded(blocker)]));
       await park(blocker.reason, blocker.expiresAt);
-      if (decision.kind === "park") return done(`parked: ${blocker.reason}`);
+      // Asked for during any quiet stop: the result is then there when the other condition holds.
+      const { ask } = on.scans;
+      const scan = ask === null ? [] : [ask];
+      if (scan.length > 0) ctx.log.event("gate.scan-asked", { head });
+      if (decision.kind === "park") return done(`parked: ${blocker.reason}`, scan);
+      if (awaitsScan(blocker)) {
+        // The scan wakes the gate. A key of its own keeps this look from holding that job back.
+        const look = { ...gateJob, dedupeKey: `${gateJob.dedupeKey}:scan-overdue` };
+        const overdue = { ...look, availableAt: blocker.expiresAt };
+        return done(`waiting: ${blocker.reason}`, [...scan, overdue]);
+      }
       const now = deps.clock.now().getTime();
       const again = new Date(Math.min(now + WAIT_RETRY_MS, blocker.expiresAt.getTime()));
-      return done(`waiting: ${blocker.reason}`, [{ ...gateJob, availableAt: again }]);
+      return done(`waiting: ${blocker.reason}`, [...scan, { ...gateJob, availableAt: again }]);
     }
     case "route": {
       const to = decision.routeTo;
