@@ -16,7 +16,7 @@ How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people wh
 2. Keep each pull request under about 500 changed lines, about one thing.
 3. Bound every loop. When a loop does not converge, a person looks; do not raise the limit first.
 4. Keep about half a dozen pull requests per repository being worked on at once.
-5. Require at least one review stage.
+5. Require at least one review stage wherever Hail merges.
 6. Give paused work somewhere to go, or let it wait. Never let it carry on unreviewed.
 
 ## What a working loop looks like
@@ -72,7 +72,20 @@ An **internal review** is done by an agent Hail runs. An **external review** is 
 - **Use `advisory` to try a reviewer out.** You see its verdicts, and it blocks nothing.
 - **Run the expensive review last,** when the branch is final. A review counts for one commit, so a later push throws it away.
 
-**Keep at least one stage `required`** (`review.internal`, `review.external`). With none, nothing checks the agent's work except your tests, and Hail refuses to merge by itself unless you set `merge.allow_unreviewed`.
+**Keep at least one stage `required` wherever Hail merges** (`review.internal`, `review.external`). With none, nothing checks the agent's work except your tests, and Hail refuses to merge by itself unless you set `merge.allow_unreviewed`.
+
+### Which stages for which repository
+
+Each repository can run a different mix ([stages.md](stages.md)):
+
+| Choose                                                                 | When                                                                                                                                     | Avoid it when                                                                                  |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [Every stage](../examples/process-full.yaml)                           | Hail merges, or a mistake is expensive.                                                                                                  | The external reviewer is slow or often out of quota. Every pull request then waits for it.     |
+| [No external review](../examples/process-no-external-review.yaml)      | You have no outside reviewer, the code may not leave your systems, or a person merges anyway.                                            | All your agents use one model and Hail merges. They then share the same blind spots.           |
+| [Only the fixer](../examples/process-fixer-only.yaml), a person merges | People review every pull request already and want help with the repairs. It is also the cheapest mix: no agent run is spent on a review. | Your tests are weak, or nobody has time to read. Then nothing catches a wrong fix.             |
+| Reviews, but no fixer (`fix.enabled: false`)                           | You want a second pair of eyes and people write all the code.                                                                            | Nobody answers findings. A `required` review then holds every pull request until someone does. |
+
+Start a repository with more review than you think it needs. Switching a stage off later is one line.
 
 **Silence is not approval.** A reviewer that is out of quota, times out or declines has not reviewed anything. Hail never reads that as a pass. Do not work around it by asking again without limit (`max_summons_per_head`, `silence`). See [reviewers.md](reviewers.md).
 

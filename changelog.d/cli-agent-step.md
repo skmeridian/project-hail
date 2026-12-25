@@ -1,0 +1,1 @@
+Added: `composeAgentStep` (`src/cli/compose/agentStep.ts`) builds what the review handler needs from the configuration: agents, budgets, breakers, checkouts and the process executor. Agents that would receive a code host credential or a `HAIL_` variable are refused at start. No command calls it yet, and the fix role is not composed.
