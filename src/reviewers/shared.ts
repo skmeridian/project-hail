@@ -1,4 +1,5 @@
-import type { Actor, Sha } from "../forge/types.js";
+import { wasEdited } from "../forge/types.js";
+import type { Actor, EditState, Sha } from "../forge/types.js";
 
 /**
  * A reviewer definition that cannot be honoured. Thrown when a reviewer is
@@ -206,6 +207,49 @@ export function ownLines(body: string): string[] {
     if (tag >= 0) break;
   }
   return own;
+}
+
+/** Why an answer's words may not approve. Host-written: they reach the notice. */
+export const HIDDEN_ANSWER = "the reviewer's approval is hidden on the code host";
+export const CHANGED_ANSWER = "somebody else changed the reviewer's approval after it was posted";
+export const UNKNOWN_EDITOR =
+  "the reviewer's approval may have been changed after it was posted, and the code host does not say by whom";
+
+/** A text the code host shows under an account's name, with what is known about later changes. */
+export type EditableText = EditState & {
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+};
+
+/**
+ * Whether the code host says that somebody other than the writer changed the
+ * text last. An editor whose account is gone counts as somebody else.
+ */
+export function changedByAnother(text: EditableText, isWriter: (actor: Actor) => boolean): boolean {
+  const editor = text.lastEditor;
+  if (editor === undefined) return false;
+  return editor === null ? text.edited === true : !isWriter(editor);
+}
+
+/**
+ * Why a text cannot approve in its writer's name, or null when it can. An
+ * account with write access can change or hide a comment of anybody, and the
+ * text then still stands under the writer's name.
+ *
+ * Invariant: read narrowly, as everything that grants ({@link ownLines}). Only
+ * a text that is shown, and that nobody changed or only the writer did, by
+ * account id, passes. One of which the code host does not say who changed it,
+ * or whether it was changed, does not.
+ */
+export function withheldApproval(
+  text: EditableText,
+  isWriter: (actor: Actor) => boolean,
+): string | null {
+  if (text.minimized === true) return HIDDEN_ANSWER;
+  if (changedByAnother(text, isWriter)) return CHANGED_ANSWER;
+  // A named editor that is not somebody else is the writer.
+  if (text.lastEditor !== undefined && text.lastEditor !== null) return null;
+  return wasEdited(text) === false ? null : UNKNOWN_EDITOR;
 }
 
 /** Milliseconds of an ISO time, or null when it does not parse. A time that cannot be read orders nothing. */
