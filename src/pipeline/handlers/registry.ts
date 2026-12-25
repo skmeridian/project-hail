@@ -5,6 +5,7 @@ import type { HandlerDeps } from "./deps.js";
 import { createFixHandler } from "./fix.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
+import { routeHandler } from "./route.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
 export type HandlerFactory = (deps: HandlerDeps) => Handler;
@@ -41,17 +42,17 @@ export function notImplemented(kind: JobKind): HandlerFactory {
  */
 export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   comment: notImplemented("comment"),
-  review: notImplemented("review"),
-  "pr.opened": notImplemented("pr.opened"),
-  "pr.synchronize": notImplemented("pr.synchronize"),
-  "pr.closed": notImplemented("pr.closed"),
-  "pr.reopened": notImplemented("pr.reopened"),
-  "pr.edited": notImplemented("pr.edited"),
-  "pr.labeled": notImplemented("pr.labeled"),
-  "pr.unlabeled": notImplemented("pr.unlabeled"),
+  review: routeHandler,
+  "pr.opened": routeHandler,
+  "pr.synchronize": routeHandler,
+  "pr.closed": routeHandler,
+  "pr.reopened": routeHandler,
+  "pr.edited": routeHandler,
+  "pr.labeled": routeHandler,
+  "pr.unlabeled": routeHandler,
   push: notImplemented("push"),
-  check_suite: notImplemented("check_suite"),
-  workflow_run: notImplemented("workflow_run"),
+  check_suite: routeHandler,
+  workflow_run: routeHandler,
 
   "run.fixer": createFixHandler,
 
