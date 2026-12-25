@@ -4,11 +4,17 @@ import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import { awaitsScan, lacksScan, unfinishedScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice, gateBlockedNotice, noticeKey, roundBrakeNotice } from "../notices.js";
+import {
+  buildNotice,
+  gateBlockedNotice,
+  noticeKey,
+  retryAction,
+  roundBrakeNotice,
+} from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
-import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome } from "./common.js";
+import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
 import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
@@ -26,7 +32,7 @@ import {
 import type { DecisionTarget } from "./shadowDecision.js";
 import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
-import { gateMissing, openStage, stopJob } from "./stageKit.js";
+import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
@@ -196,7 +202,7 @@ async function evaluate(
   // Built for this decision from the facts just read: the optional rules judge this head.
   const setup = deps.gateFor(target.repo, facts.rules);
   const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
-  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
+  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, target.settings.tags.retry);
   await endScanWait(deps, target, threadKey, head, facts.scans);
   let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
   if (
@@ -401,7 +407,10 @@ async function act(
             reason: "required-stage-off",
             what: "The pull request was not merged.",
             why: `${blocker.message} The gate requires a review stage that is switched off for this repository.`,
-            actions: ["Ask the operator to switch the stage on or to stop requiring it."],
+            actions: [
+              "Ask the operator to switch the stage on or to stop requiring it.",
+              retryAction(on),
+            ],
           }),
         );
       }

@@ -177,7 +177,7 @@ function kept(notice: Notice, commandTags: readonly string[]): Notice {
     notice.kind === "job-failed"
       ? `The job ${notice.step ?? "of a step"} failed: ${notice.reason}.`
       : guard(notice.why);
-  return { ...notice, why, actions: notice.actions.map(guard) };
+  return { ...notice, what: guard(notice.what), why, actions: notice.actions.map(guard) };
 }
 
 /**

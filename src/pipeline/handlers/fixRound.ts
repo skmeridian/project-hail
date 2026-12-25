@@ -86,7 +86,7 @@ export async function runFixRound(
 ): Promise<OutcomeWithFollowUps | FinishedRound> {
   const { ctx, scope, threadKey, pull, startSha: headSha } = scene;
   const { log } = ctx;
-  const at = { threadKey, head: pull.headSha };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   let checkout: FixCheckout;
   try {
     checkout = await acquire();

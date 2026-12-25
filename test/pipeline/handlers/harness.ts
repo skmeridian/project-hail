@@ -33,6 +33,7 @@ import { MemoryJobStore } from "../../fakes/memoryJobStore.js";
 import { FakePermissionLookup } from "../../fakes/permissionLookup.js";
 import { createAgentFakes } from "./agentFakes.js";
 import type { AgentFakeOptions, AgentFakes } from "./agentFakes.js";
+import { assertTold } from "./told.js";
 
 /** The invented people of every handler test. Ids are what trust is decided on. */
 export const ALICE: Actor = { login: "alice", id: "u-alice" };
@@ -207,11 +208,18 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       const { jobId } = await store.enqueue(job);
       const claimed = await store.claim({ workerId: "host-a:1:g1", includeKinds: [job.kind] });
       if (claimed?.job.id !== jobId) throw new Error("the harness could not claim the job");
+      const before = new Set((await store.list({ states: ["queued"] })).map(({ id }) => id));
       const registry = registerHandlers(harness.deps, options.factories);
       const result = await runJob({ store, registry, clock, log }, claimed);
       const stored = await store.get(jobId);
       if (stored === null) throw new Error("the job vanished from the store");
-      return { result, job: stored, queued: await store.list({ states: ["queued"] }) };
+      const queued = await store.list({ states: ["queued"] });
+      // An event goes to the router, which passes on the governor's verdict and builds no notice.
+      if (job.kind.startsWith("run.") && job.kind !== "run.notice") {
+        const added = queued.filter(({ id, kind }) => kind === "run.notice" && !before.has(id));
+        for (const { payload } of added) assertTold(payload);
+      }
+      return { result, job: stored, queued };
     },
     deps: {
       forges: {

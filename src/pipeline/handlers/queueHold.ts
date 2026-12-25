@@ -4,6 +4,7 @@ import type { NewJob } from "../../core/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
+import { stopJob } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { SHADOW_FLAG, liveKeyOf, standingRow } from "./effect.js";
 import { executeJob } from "./gate.js";
@@ -14,7 +15,6 @@ import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRu
 import type { MergeJob } from "./mergeRun.js";
 import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
 import { isFollowed, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
-import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Reason of the notice that a held pull request is in the merge queue by somebody else's hand. */
