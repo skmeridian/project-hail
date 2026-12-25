@@ -6,13 +6,16 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { NewJob, VerdictRecord } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
-import { describeEffect, isDone, markDone, standingRow } from "./effect.js";
+import { isDone, markDone, SHADOW_FLAG, standingRow } from "./effect.js";
+import type { Pushed } from "./fixPush.js";
+import { gateDepsOf } from "./gateFacts.js";
 import type { AgentStepDeps } from "./ports.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
 import { afterVerdict, sizeStop } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
 import { storedFindings } from "./reviewPrompt.js";
-import { nextStageKind } from "./shared.js";
+import { recordDecision } from "./shadowDecision.js";
+import { nextStageKind, stopNotice, stopWith } from "./shared.js";
 
 /**
  * The record that shadow mode finished the fix round of a head, keyed by that
@@ -60,8 +63,11 @@ export function newestUnpushedAt(
 }
 
 /**
- * Records that the fix round of `head` ended in `commit`, so that a repeated
- * job can go on from there without another run.
+ * Records that the fix round of `head` ended in `commit` (null: too large to
+ * store), so that a repeated job can go on from there without another run.
+ *
+ * Invariant: the mark and the commit are one write. A worker that dies here
+ * leaves both or neither, never a finished round that names no commit.
  */
 export async function recordShadowedFix(
   deps: AgentStepDeps,
@@ -69,14 +75,20 @@ export async function recordShadowedFix(
   head: string,
   commit: string | null,
 ): Promise<void> {
-  const key = { threadKey: scene.threadKey, kind: FIX_SHADOWED_EFFECT, key: head, head };
-  await markDone(deps.kit, scene.scope, key);
-  await describeEffect(deps.kit, scene.scope, key, { commit });
+  const { effects } = deps.kit;
+  const row = [scene.threadKey, FIX_SHADOWED_EFFECT, head] as const;
+  // Reserved first only to bind the row to the head; a retried round replaces what an earlier one stored.
+  await effects.reserve(...row, head);
+  await effects.confirm(...row, { commit, [SHADOW_FLAG]: true });
 }
 
 /**
  * What a repeated fix job of `head` does: nothing when no round of shadow mode
- * finished there (null), else it goes on from the commit that round stored.
+ * finished there (null), else it goes on from the commit that round stored,
+ * or ends in the notice that round ended in.
+ *
+ * Invariant: a finished round never ends in silence. One whose commit is not
+ * on record is recorded as undecided, with one notice.
  */
 export async function resumeShadowedFix(
   deps: AgentStepDeps,
@@ -87,14 +99,51 @@ export async function resumeShadowedFix(
   const key = { threadKey: scene.threadKey, kind: FIX_SHADOWED_EFFECT, key: head, head };
   if (!(await isDone(deps.kit, scene.scope, key))) return null;
   const commit = (await standingRow(deps.kit, scene.scope, key))?.detail?.["commit"];
+  const { ctx, scope, threadKey } = scene;
+  if (commit === null) return shadowStop(scene, pull, TOO_LARGE);
+  if (typeof commit !== "string") {
+    const at = { deps: gateDepsOf(deps.kit), ctx, scope, threadKey, head: pull.headSha };
+    const missing = { condition: "shadow-commit", reason: "commit-not-recorded" };
+    await recordDecision(at, { outcome: "undecided", because: [missing] });
+    return shadowStop(scene, pull, COMMIT_GONE);
+  }
   return {
     kind: "ignored",
     reason: "already-shadowed",
     summary: "shadow mode already ran the fix of this head",
-    ...(typeof commit === "string"
-      ? { followUps: (await afterShadowFix(deps, scene, pull, commit)).followUps ?? [] }
-      : {}),
+    followUps: (await afterShadowFix(deps, scene, pull, commit)).followUps ?? [],
   };
+}
+
+const TOO_LARGE = {
+  reason: "shadow-commit-too-large",
+  what: "The fix of this shadow run is too large to keep.",
+  why: "In shadow mode a fix is stored in place of a push. This one exceeds the size limit, so nothing was stored and no later step can look at it.",
+};
+const COMMIT_GONE = {
+  reason: "shadow-commit-gone",
+  what: "The loop of this shadow run could not go on.",
+  why: "In shadow mode a fix is stored in place of a push. The stored commit is gone or damaged, so no later step can look at it.",
+};
+
+/** Ends the loop of shadow mode in one notice about the head a person can see. */
+function shadowStop(scene: Scene, pull: PullRequest, why: typeof TOO_LARGE): OutcomeWithFollowUps {
+  const at = { threadKey: scene.threadKey, head: pull.headSha };
+  return stopWith(stopNotice("fix-failed", at, why), `shadow mode: ${why.reason}`);
+}
+
+/** Records the round that started from `head` and says what follows: a review, the end, or one notice. */
+export async function endShadowRound(
+  deps: AgentStepDeps,
+  scene: Scene,
+  pull: PullRequest,
+  head: string,
+  round: Pick<Pushed, "newHead" | "kept">,
+): Promise<OutcomeWithFollowUps> {
+  const commit = round.kept === "too-large" ? null : round.newHead;
+  await recordShadowedFix(deps, scene, head, commit);
+  if (commit === null) return shadowStop(scene, pull, TOO_LARGE);
+  return afterShadowFix(deps, scene, pull, commit);
 }
 
 /** What follows a stored fix: its review, or the end when no internal review is enabled. */
