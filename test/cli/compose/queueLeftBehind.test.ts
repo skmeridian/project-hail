@@ -62,7 +62,10 @@ describe("entries left behind in a merge queue", () => {
     const [warning] = log.events;
     assert.equal(warning?.fields?.["repo"], "octo-org/off");
     assert.equal(warning.fields["prs"], "5");
-    assert.match(JSON.stringify(warning.fields["todo"]), /A person must take them out.*shadow first/u);
+    assert.match(
+      JSON.stringify(warning.fields["todo"]),
+      /A person must take them out.*shadow first/u,
+    );
     await warnLeftBehind(db, config, "one", log);
     assert.deepEqual(log.names(), [
       "merge.queue_left_behind.warn",
