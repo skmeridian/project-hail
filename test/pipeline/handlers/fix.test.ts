@@ -460,7 +460,8 @@ test("after a fix the next job is the first enabled stage", async (t) => {
   ] as const;
   for (const item of cases) {
     await t.test(`${item.internal}/${item.external}`, async () => {
-      const w = await ready({ stages: { internal: item.internal, external: item.external } });
+      const stages = { internal: item.internal, external: item.external };
+      const w = await ready({ stages, advisoryFindings: "fix" });
       w.agents.script(fixed());
       assert.deepEqual(followUpKinds(await run(w)), [item.next]);
     });
@@ -727,25 +728,63 @@ test("without markers, an earlier round's reply is not taken for this round's", 
   assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 2, "this round's reply was missing");
 });
 
-test("a run that pushed nothing is not a fix round; a push is", async () => {
-  const refused = await ready();
-  refused.fixCheckouts.pushOutcome = {
+test("every run with a final answer is one round, whatever became of the answer", async (t) => {
+  const refusedPush: FixPushOutcome = {
     kind: "refused",
     violations: [{ rule: "protected-path", action: "needs-human" }],
   };
-  refused.agents.script(fixed());
-  const head = refused.head();
-  await run(refused);
-  assert.equal(await refused.steps.read({ threadKey: THREAD, headSha: head, step: "fix-run" }), 0);
+  const cases: readonly {
+    readonly name: string;
+    readonly steps: readonly ScriptedStep[];
+    readonly push?: FixPushOutcome;
+    readonly rounds: number;
+    readonly brake: number;
+  }[] = [
+    { name: "pushed", steps: [fixed()], rounds: 1, brake: 0 },
+    { name: "push refused", steps: [fixed()], push: refusedPush, rounds: 1, brake: 0 },
+    {
+      name: "no change",
+      steps: [fixed()],
+      push: { kind: "nothing-to-push", head: COMMIT },
+      rounds: 1,
+      brake: 0,
+    },
+    { name: "wrong start", steps: [fixed({ startHead: COMMIT })], rounds: 1, brake: 1 },
+    { name: "malformed, repair turn included", steps: [noBlock, noBlock], rounds: 1, brake: 1 },
+    { name: "crashed", steps: [fails("failed")], rounds: 0, brake: 1 },
+  ];
+  for (const item of cases) {
+    await t.test(item.name, async () => {
+      const w = await ready();
+      const headSha = w.head();
+      await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
+      if (item.push !== undefined) w.fixCheckouts.pushOutcome = item.push;
+      w.agents.script(...item.steps);
+      await run(w);
+      const spent = (step: string) => w.steps.read({ threadKey: THREAD, headSha, step });
+      assert.deepEqual([await spent("fix-run"), await spent("fix")], [item.rounds, item.brake]);
+      // One counter: the step ledger the governor reads. The thread's own is not touched.
+      assert.equal((await w.harness.threads.get(THREAD))?.cycle, 0);
+    });
+  }
+});
 
-  const pushed = await ready();
-  const start = pushed.head();
-  await pushed.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
-  pushed.agents.script(fixed());
-  await run(pushed);
-  assert.equal(await pushed.steps.read({ threadKey: THREAD, headSha: start, step: "fix-run" }), 1);
-  // One counter: the step ledger the governor reads. The thread's own is not touched.
-  assert.equal((await pushed.harness.threads.get(THREAD))?.cycle, 0);
+test("a crash right after the push arrived leaves the round counted, once", async () => {
+  const w = await ready();
+  const headSha = w.head();
+  w.fixCheckouts.onPushed = (head) => {
+    w.host.pushHead(w.pr, head);
+    throw new Error("the worker was killed");
+  };
+  w.agents.script(fixed());
+  await assert.rejects(run(w), /killed/u);
+  const spent = () => w.steps.read({ threadKey: THREAD, headSha, step: "fix-run" });
+  assert.equal(await spent(), 1);
+
+  // The job comes back, finds the pushed head and has nothing to repeat.
+  assert.equal((await run(w)).reason, "no-verdict-at-head");
+  assert.equal(await spent(), 1);
+  assert.equal(w.agents.calls.length, 1);
 });
 
 const decline = (specRef: string): unknown => ({
@@ -789,7 +828,7 @@ test("accepted declines are that head's pass, and the head is not handed to a mo
   assert.equal(w.agents.calls.length, 1);
 });
 
-test("a rejected decline is not an answer: one notice, no pass, no round", async () => {
+test("a rejected decline is not an answer: one notice, no pass", async () => {
   const w = await answering(decline("S-00000000"));
   const outcome = await run(w);
   assert.equal(outcome.reason, "decline-rejected");
@@ -799,7 +838,7 @@ test("a rejected decline is not an answer: one notice, no pass, no round", async
     rows.map((row) => row.source),
     ["internal"],
   );
-  assert.equal(await w.steps.read({ threadKey: THREAD, headSha: w.head(), step: "fix-run" }), 0);
+  assert.equal(await w.steps.read({ threadKey: THREAD, headSha: w.head(), step: "fix-run" }), 1);
 });
 
 test("a finding that stays open gives no pass: a person is told once", async (t) => {

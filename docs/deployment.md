@@ -68,6 +68,17 @@ Two notes on the agent worker:
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. The janitor (`hail gc`) runs at worker start and from the tick.
 
+### Memory
+
+On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
+
+- `jobs.concurrency` is the most agent jobs one worker runs at a time.
+- `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well.
+
+Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no agent always takes one, so a small host is slow but never stuck. Several workers on one host each keep that one, so on a small host run one agent worker.
+
+What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 2; file cache does not count as used). With version 1 control groups the figure comes from the Node.js runtime and counts file cache as used, so the worker is more careful than it needs to be. On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container; macOS is tested against sample output only. The gate and the setting exist; no released command runs them yet.
+
 ## Topology 1: one VM
 
 Everything on one machine (or a few), supervised by systemd. Files: [`deploy/systemd/`](../deploy/systemd/).

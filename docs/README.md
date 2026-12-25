@@ -17,6 +17,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 
 These pages describe behaviour as designed. Each says which parts are on `main` and which are not.
 
+- [recommendations.md](recommendations.md): how to set Hail up well, for people who have never run an agent loop, with starting configurations. Advice from experience.
 - [deployment.md](deployment.md): topologies (a VM, containers, serverless ingest with container workers), the container image and the example manifests under [`../deploy/`](../deploy/README.md).
 - [configuration.md](configuration.md): the configuration file, key by key.
 - [coexistence.md](coexistence.md): sharing a forge with another bot, the ownership lease that keeps two Hail instances off one repository, and shadow mode for migration.
@@ -26,6 +27,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [reviewers.md](reviewers.md): external reviewers and how a chain combines them.
 - [runners.md](runners.md) and [open-models.md](open-models.md): agent runners, and running roles on self-hosted or open-weight models.
 - [protocol.md](protocol.md): the structured result every agent role returns.
+- [limits.md](limits.md): size limits and loop bounds: every limit, its default, its hard ceiling, what it does when reached and what a person can do.
 - [budgets.md](budgets.md) and [token-economy.md](token-economy.md): limits, what happens when one runs out, and how token use is kept down.
 - [cleanup.md](cleanup.md): the resource ledger and the janitor.
 - [secrets.md](secrets.md): where secrets come from and the least privilege each needs.
