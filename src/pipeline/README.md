@@ -38,6 +38,7 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 | `handlers/stageRegistry.ts`  | `stageFactories(deps)`, the stage handlers for `registerHandlers`                                                                                                                                                                                                               |
 | `handlers/gateFacts.ts`      | `readGateFacts`: every fact of a gate decision read fresh from the code host and the stores; `GateDeps`, the seams composition fills (the composed gate, checks, scans, budget, body trust)                                                                                     |
 | `handlers/gate.ts`           | The gate handler of `run.merge`: evaluates the one predicate list and acts on every stop kind: enqueue the merge, route to a stage, wait or park with an expiry that never moves, retry, or one notice                                                                          |
+| `handlers/reviewAtHead.ts`   | The one rule for which record speaks for the internal review at a head (newest review or accepted declines), shared by the gate and the fixer                                                                                                                                   |
 
 Handlers return their follow-up jobs with the outcome, so the next step is stored in the same write as the ending. `test/pipeline/handlers/harness.ts` builds the bundle from the in-memory fakes and runs one job through the real job runner.
 

@@ -16,11 +16,11 @@ import type { Scope } from "./common.js";
 import type { LoopState } from "./deps.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
+import { INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { firstStage, stageAfter } from "./stages.js";
 import type { StageKind } from "./stages.js";
 
-/** The verdict source name of the internal reviewer in the verdict log. */
-export const INTERNAL_SOURCE = "internal";
+export { INTERNAL_SOURCE };
 
 /**
  * The category of a finding about the size of the change. The host computes
