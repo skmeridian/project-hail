@@ -33,7 +33,7 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
-import { claimRoots } from "./cleanup.js";
+import { claimRoots, diskGateOf } from "./cleanup.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
@@ -297,6 +297,9 @@ export async function composeWorker(
           }, retryAfterMs);
         };
         renew();
+        const excludeKinds = options.capabilities.has("workspace")
+          ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
+          : undefined;
         const worker = await startWorker(
           {
             store: jobs,
@@ -309,6 +312,7 @@ export async function composeWorker(
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
+            ...(excludeKinds === undefined ? {} : { excludeKinds }),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide: (repo) =>

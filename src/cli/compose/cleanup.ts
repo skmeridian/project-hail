@@ -4,9 +4,10 @@ import type { HailConfig } from "../../config/types.js";
 import { createTryAdvisoryLock } from "../../core/advisoryLock.js";
 import { PgAgentRunStore } from "../../core/agentRunsPg.js";
 import type { Db, SqlParam } from "../../core/db.js";
+import { createDiskGate } from "../../core/diskGate.js";
 import { readInstallationId } from "../../core/installation.js";
 import { formatJanitorReport, reportTitle, retentionLines } from "../../core/janitorReport.js";
-import { runJanitor } from "../../core/janitorRun.js";
+import { checkDiskForAgentJobs, runJanitor } from "../../core/janitorRun.js";
 import type { JanitorReport } from "../../core/janitorRun.js";
 import { RootConfigError, ensureManagedRoot, rootState } from "../../core/janitorScan.js";
 import type { ManagedRoot, RootState } from "../../core/janitorScan.js";
@@ -17,9 +18,11 @@ import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { retentionRules, runRetention } from "../../core/retention.js";
 import type { RetentionResult } from "../../core/retention.js";
-import type { Clock, Logger } from "../../core/types.js";
+import type { Clock, JobKind, Logger } from "../../core/types.js";
 import { createProcessControl } from "../../runners/process/processControl.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
+import { readDiskSpace } from "../../util/diskSpace.js";
+import type { DiskSpace } from "../../util/diskSpace.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { WorkRootLayout } from "../../workspace/paths.js";
 import { composeStore } from "./base.js";
@@ -102,6 +105,40 @@ export async function claimRoots(config: HailConfig, db: Db, log: Logger): Promi
     });
     if (state !== "ours") log.event("cleanup.root-unmanaged", { path: root.path });
   }
+}
+
+/**
+ * What a worker asks before every claim: the kinds it must leave in the queue
+ * because this host's disk is too full for a checkout (`workspace.max_disk`,
+ * `workspace.min_free_disk`). Undefined when it has no roots.
+ *
+ * Free space is read now, on both roots, and the smaller one counts. The use
+ * of the disk is what the last cleaning pass measured.
+ */
+export function diskGateOf(input: {
+  readonly config: HailConfig;
+  readonly db: Db;
+  readonly log: Logger;
+  readonly clock: Clock;
+  readonly host: string;
+}): (() => Promise<readonly JobKind[]>) | undefined {
+  const { config, db, log, clock, host } = input;
+  const { root, host_root: hostRoot } = config.workspace;
+  if (root === undefined || hostRoot === undefined) return undefined;
+  const store = new PgResourceStore(
+    { query: (text, values = []) => db.query(text, values as readonly SqlParam[]) },
+    () => clock.now(),
+  );
+  const readDisk = async (diskPath: string): Promise<DiskSpace | null> => {
+    const [work, own] = await Promise.all([readDiskSpace(diskPath), readDiskSpace(hostRoot)]);
+    if (work === null || own === null) return work ?? own;
+    return own.freeBytes < work.freeBytes ? own : work;
+  };
+  const policy = toJanitorPolicy(config);
+  return createDiskGate(
+    () => checkDiskForAgentJobs({ store, host, log, policy, readDisk, diskPath: root }),
+    clock,
+  );
 }
 
 /** How a cleaning pass is asked to run. */

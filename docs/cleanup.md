@@ -81,7 +81,7 @@ Deletion itself (`src/util/fsRemove.ts`, with the confinement checks in `src/uti
 
 ## Disk budget
 
-Two limits: a budget for everything under the managed directories together, and a floor for free space on the file system. When either is broken the janitor evicts what is safe to evict. If that is not enough, the machine refuses agent jobs (reviews and fixes, which need a checkout) while short jobs keep flowing. The refusal is stored per host and logged exactly once as `disk.blocked`, and once as `disk.recovered` when it clears, however many workers notice.
+Two limits: a budget for everything under the managed directories together, and a floor for free space on the file system. When either is broken the janitor evicts what is safe to evict. If that is not enough, the machine leaves every job that needs a checkout (reviews, fixes, measuring, scans) in the queue, where another machine can take it, while short jobs keep flowing. A worker reads the free space itself before it claims, at most every ten seconds. How much the directories use is measured only by a cleaning pass, so a machine that is over `workspace.max_disk` takes such jobs again after the next `hail gc` that finds it below the limit. The refusal is stored per host and logged exactly once as `disk.blocked`, and once as `disk.recovered` when it clears, however many workers notice.
 
 ## Database retention
 
