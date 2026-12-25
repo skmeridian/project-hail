@@ -4,7 +4,7 @@ import { defangTags } from "../util/tags.js";
 import type { Blocker, Notice, NoticeKind } from "./types.js";
 
 /** Notice kinds that only inform. Every other kind is a stop and must say what a human can do. */
-export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = ["budget-warning", "merged"];
+export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = ["budget-warning", "merged", "resumed"];
 
 /**
  * Notice kinds that are kept once per step. Each failed job is a stop of its
@@ -123,6 +123,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
   merged: "Merged",
+  resumed: "Work resumed",
 };
 
 /**
