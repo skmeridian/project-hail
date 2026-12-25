@@ -77,10 +77,14 @@ export function createPullReads(context: GiteaContext): PullReads {
       const raw = await listAll(context, repoPath(repo, "/pulls"), {
         repo,
         query: { state, sort: "recentupdate" },
-        // Newest first: once a page ends before the cut-off, later pages cannot match.
+        // Newest first, but one row out of order must not hide the rest: only a page with
+        // nothing recent on it ends the read.
         ...(sinceMs === undefined
           ? {}
-          : { stopAfter: (page) => page.length > 0 && olderThan(page.at(-1), sinceMs) }),
+          : {
+              stopAfter: (page) =>
+                page.length > 0 && page.every((item) => olderThan(item, sinceMs)),
+            }),
       });
       // Forgejo documents a null entry for a pull request it failed to load.
       if (raw.some((item) => item === null)) {
