@@ -9,7 +9,7 @@ import { RootConfigError, ensureManagedRoot } from "../../src/core/janitorScan.j
 import { ROOT_MARKER } from "../../src/core/janitorTypes.js";
 import type { OwnerRef, ResourceFilter, ResourceRecord } from "../../src/core/resources.js";
 import { age, exists, linkDir, useTempRoot, writeFile } from "../util/fsRemove.support.js";
-import { DAY, HOST, HOUR, MINUTE, makeWorld, outcome } from "./janitorRun.support.js";
+import { DAY, HOST, HOUR, INSTALLATION, MINUTE, makeWorld, outcome } from "./janitorRun.support.js";
 
 const job = (id: string): OwnerRef => ({ kind: "job", id, lease: "1" });
 const THREAD: OwnerRef = { kind: "thread", id: "octo-org/widgets#7" };
@@ -280,15 +280,89 @@ describe("runJanitor: safety", () => {
     };
     world.leases.set(job("42"));
     const store = Object.create(world.store) as typeof world.store;
-    // The full read (the plan) misses the row; the re-check before deleting sees it.
-    store.list = (filter?: ResourceFilter) =>
-      filter?.host === undefined ? Promise.resolve([]) : Promise.resolve([late]);
+    // The first read (the plan) misses the row; the re-check before deleting sees it.
+    let reads = 0;
+    store.list = () => Promise.resolve((reads += 1) === 1 ? [] : [late]);
 
     const report = await runJanitor(world.deps({ store }));
 
     assert.deepEqual(outcome(report), ["skipped orphan reused-name"]);
     assert.equal(report.items[0]?.detail, "registered since the scan");
     assert.equal(await exists(path.join(target, "x")), true);
+    await world.destroy();
+  });
+
+  it("keeps the workspace another host registered on a shared volume, live or not", async () => {
+    const world = await makeWorld(temp);
+    for (const [name, owner] of [
+      ["ws-live", job("50")],
+      ["ws-ended", job("51")],
+    ] as const) {
+      const locator = path.join(world.work, name);
+      await world.store.register({ kind: "workspace", locator, host: "worker-b", owner });
+      await writeFile(path.join(locator, "file.txt"), 10);
+      await age(path.join(locator, "file.txt"), DAY);
+      await age(locator, DAY);
+    }
+    world.leases.set(job("50"));
+
+    // An agent that only reads for hours writes nothing, so age alone says nothing.
+    assert.deepEqual((await runJanitor(world.deps())).items, []);
+    assert.equal(await exists(path.join(world.work, "ws-live", "file.txt")), true);
+    assert.equal(await exists(path.join(world.work, "ws-ended", "file.txt")), true);
+    await world.destroy();
+  });
+
+  it("touches nothing in another installation's directory, not even what a row names", async () => {
+    const world = await makeWorld(temp);
+    const stray = path.join(world.work, "their-checkout", "doc");
+    await writeFile(stray, 10);
+    await age(stray, 30 * DAY);
+    await age(path.dirname(stray), 30 * DAY);
+    await world.workspace("ws-crashed", job("41"));
+    world.advance(HOUR);
+
+    const report = await runJanitor(world.deps({ installation: "installation-b" }));
+
+    assert.deepEqual(outcome(report), ["failed owner-gone ws-crashed"]);
+    assert.equal(await exists(stray), true);
+    assert.equal(await exists(path.join(world.work, "ws-crashed", "file.txt")), true);
+    assert.deepEqual(
+      report.warnings.map((warning) => warning.code),
+      ["root-foreign", "root-foreign", "root-foreign"],
+    );
+    await world.destroy();
+  });
+
+  it("neither lists nor deletes through a managed root that is a link", async () => {
+    const world = await makeWorld(temp);
+    const elsewhere = path.join(world.base, "elsewhere");
+    await ensureManagedRoot({ role: "work", path: elsewhere }, INSTALLATION);
+    const stray = path.join(elsewhere, "precious", "doc");
+    await writeFile(stray, 10);
+    await age(stray, 30 * DAY);
+    await age(path.dirname(stray), 30 * DAY);
+    await fs.rm(world.work, { recursive: true });
+    await linkDir(elsewhere, world.work);
+    // Registered under the root as written; it exists only behind the link.
+    await world.workspace("ws-crashed", job("41"));
+    world.advance(HOUR);
+
+    const report = await runJanitor(world.deps());
+
+    assert.deepEqual(outcome(report), ["failed owner-gone ws-crashed"]);
+    assert.equal(await exists(stray), true);
+    assert.equal(await exists(path.join(elsewhere, "ws-crashed", "file.txt")), true);
+    assert.ok(report.warnings.some((warning) => warning.code === "root-unreadable"));
+    await fs.unlink(world.work);
+    await world.destroy();
+  });
+
+  it("says nothing about a missing marker in a root that is empty or not made yet", async () => {
+    const world = await makeWorld(temp);
+    await fs.rm(path.join(world.work, ROOT_MARKER));
+    await fs.rm(world.cache, { recursive: true });
+    assert.deepEqual((await runJanitor(world.deps())).warnings, []);
     await world.destroy();
   });
 
@@ -345,24 +419,44 @@ describe("ensureManagedRoot", () => {
   it("creates and marks a new root, and is idempotent", async () => {
     const base = await temp.dir("base");
     const root = { role: "work" as const, path: path.join(base, "deep", "work") };
-    await ensureManagedRoot(root);
-    await ensureManagedRoot(root);
+    await ensureManagedRoot(root, INSTALLATION);
+    await ensureManagedRoot(root, INSTALLATION);
     assert.deepEqual(await fs.readdir(root.path), [ROOT_MARKER]);
     await fs.rm(base, { recursive: true });
   });
 
-  it("refuses to adopt a directory that already holds other files", async () => {
+  it("does not adopt a directory that already holds other files", async () => {
     const base = await temp.dir("base");
     await writeFile(path.join(base, "thesis.txt"), 10);
-    await assert.rejects(ensureManagedRoot({ role: "work", path: base }), RootConfigError);
+    assert.equal(await ensureManagedRoot({ role: "work", path: base }, INSTALLATION), "unmarked");
     assert.deepEqual(await fs.readdir(base), ["thesis.txt"]);
     await fs.rm(base, { recursive: true });
   });
 
+  it("knows its own marker, another installation's, and one that names nobody", async () => {
+    const base = await temp.dir("base");
+    const root = { role: "work" as const, path: path.join(base, "work") };
+    assert.equal(await ensureManagedRoot(root, INSTALLATION), "ours");
+    assert.equal(await ensureManagedRoot(root, INSTALLATION), "ours");
+    assert.equal(await ensureManagedRoot(root, "installation-b"), "foreign");
+    const marker = path.join(root.path, ROOT_MARKER);
+    await fs.writeFile(marker, `managed by Hail\r\ninstallation: ${INSTALLATION}\r\n`);
+    assert.equal(await ensureManagedRoot(root, INSTALLATION), "ours", "CRLF is accepted");
+    await fs.writeFile(marker, "managed by Hail\n");
+    assert.equal(await ensureManagedRoot(root, INSTALLATION), "unmarked");
+    await linkDir(root.path, path.join(base, "link"));
+    const link = { role: "work" as const, path: path.join(base, "link") };
+    assert.equal(await ensureManagedRoot(link, INSTALLATION), "linked");
+    await fs.rm(base, { recursive: true });
+  });
+
   it("refuses a shallow or relative root", async () => {
-    await assert.rejects(ensureManagedRoot({ role: "work", path: "work" }), RootConfigError);
     await assert.rejects(
-      ensureManagedRoot({ role: "work", path: path.resolve("/hail") }),
+      ensureManagedRoot({ role: "work", path: "work" }, INSTALLATION),
+      RootConfigError,
+    );
+    await assert.rejects(
+      ensureManagedRoot({ role: "work", path: path.resolve("/hail") }, INSTALLATION),
       RootConfigError,
     );
   });

@@ -86,7 +86,7 @@ describe("compilePattern", () => {
 
 describe("scannable", () => {
   it("normalises CR and CRLF line ends and bounds the length", () => {
-    assert.equal(scannable("a\r\nb\rc\n"), "a\nb\nc\n");
+    assert.equal(scannable("a\r\nb\rc\u2028d\u2029e\n"), "a\nb\nc\nd\ne\n");
     assert.equal(scannable("x".repeat(70_000)).length, 65_536);
   });
 });

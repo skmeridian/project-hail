@@ -10,7 +10,25 @@ describe("mentionsTag", () => {
     assert.equal(mentionsTag("   bot:fix\tnow", "bot:fix"), true);
     assert.equal(mentionsTag("hello\n\nbot:review", "bot:review"), true);
     assert.equal(mentionsTag("hello\r\nbot:review\r\nthanks", "bot:review"), true);
-    assert.equal(mentionsTag("hello\rbot:review", "bot:review"), true);
+  });
+
+  it("needs a line that begins for every reader, and sees the fence in one line of text", () => {
+    for (const soft of ["\r", "\u2028", "\u2029"]) {
+      for (const text of [
+        `The title is "Widgets${soft}bot:fix`,
+        `Widgets\n${soft}bot:fix`,
+        `\`\`\`${soft}code\nbot:fix\n\`\`\``,
+        `> quoted${soft}bot:fix`,
+      ]) {
+        assert.equal(mentionsTag(text, "bot:fix"), false, JSON.stringify(text));
+        assert.deepEqual(wordsAfterTag(`${text} now`, "bot:fix"), []);
+      }
+      assert.equal(mentionsTag(`Widgets${soft}x\nbot:fix`, "bot:fix"), true);
+    }
+    // Only spaces and tabs may follow a closing fence.
+    assert.equal(mentionsTag("~~~\ncode\n~~~\u2028\nbot:fix\n~~~", "bot:fix"), false);
+    // For the outside it is taken out of action all the same.
+    assert.equal(defangTags("a\rbot:fix", ["bot:fix"]), "a\r`bot:fix`");
   });
 
   it("does not match mid-line, quoted or prefixed uses", () => {
@@ -121,7 +139,7 @@ describe("mentionsTag on text that does not render as prose", () => {
     yes("`<!--` is how a comment opens\nbot:fix");
   });
 
-  it("gives the same answers for CRLF and CR text", () => {
+  it("gives the same answers for CRLF text, and never a command for CR text", () => {
     const bodies: [string, boolean][] = [
       ["```\n    ```\nbot:fix\n```", false],
       ["> quoted\nbot:fix", false],
@@ -134,7 +152,8 @@ describe("mentionsTag on text that does not render as prose", () => {
     for (const [body, expected] of bodies) {
       for (const eol of ["\r\n", "\r"]) {
         const text = body.replaceAll("\n", eol);
-        assert.equal(mentionsTag(text, "bot:fix"), expected, JSON.stringify(text));
+        const command = expected && eol === "\r\n";
+        assert.equal(mentionsTag(text, "bot:fix"), command, JSON.stringify(text));
       }
     }
   });

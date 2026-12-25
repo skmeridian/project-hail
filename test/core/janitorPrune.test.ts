@@ -321,10 +321,11 @@ describe("planJanitor: disk pressure", () => {
     assert.equal(plan.disk.acceptAgentJobs, true);
   });
 
-  it("warns, and does not block, when free space cannot be read", () => {
+  it("warns, and refuses agent jobs, when free space cannot be read", () => {
     const plan = planJanitor(input({ disk: null, policy: budget(null, 10 * MB) }));
     assert.deepEqual(warningCodes(plan), ["disk-unreadable"]);
-    assert.equal(plan.disk.acceptAgentJobs, true);
+    assert.deepEqual(plan.actions, [], "nothing is evicted on a guess");
+    assert.equal(plan.disk.reason, "disk-unreadable");
   });
 
   it("counts orphans about to be swept toward relief", () => {
