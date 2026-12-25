@@ -1,6 +1,6 @@
 import type { JobKind, NewJob } from "../../core/types.js";
 
-import type { StagePolicy } from "./deps.js";
+import type { LoopStep, StagePolicy } from "./deps.js";
 
 /** The job kinds a thread moves through after a change, in order. The gate is always last and always on. */
 export const STAGE_KINDS = ["run.internal-review", "run.external-review", "run.merge"] as const;
@@ -41,4 +41,19 @@ export function stageAfter(stage: StageKind, policy: StagePolicy): StageKind | n
  */
 export function stepJob(kind: JobKind, threadKey: string, headSha: string): NewJob {
   return { kind, threadKey, dedupeKey: `${threadKey}:${kind}`, payload: { headSha } };
+}
+
+const LOOP_STEPS: Partial<Record<JobKind, LoopStep>> = {
+  "run.internal-review": "review",
+  "run.external-review": "external",
+  "run.fixer": "fix",
+};
+
+/**
+ * The one adapter between job kinds and the loop governor's step names.
+ * Null: the kind is not a round (the gate, a merge, a notice) and the
+ * governor is not asked about it.
+ */
+export function loopStepOf(kind: JobKind): LoopStep | null {
+  return LOOP_STEPS[kind] ?? null;
 }
