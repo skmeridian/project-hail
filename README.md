@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Only a [trial in shadow mode](docs/try-shadow-mode.md) is possible.**
-> The repository holds the contracts and a growing set of tested building blocks, and `hail worker` runs them in shadow mode only: it logs what it would write to the code host and sends nothing (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). `hail --help` lists the commands. The loop from review to merge decision has run in tests, with a simulated code host and simulated agents. Nothing has run against a real code host or with a real model. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Where a section below goes further than shadow mode, it describes the design being implemented, not something you can run today.
+> The repository holds the contracts and a growing set of tested building blocks, and `hail worker` runs them in shadow mode only: it logs what it would write to the code host and sends nothing (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). `hail --help` lists the commands. The loop from review to merge decision has run in tests, and with real sessions of Claude Code and Codex on an invented repository, both against a simulated code host. Nothing has run against a real code host. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Where a section below goes further than shadow mode, it describes the design being implemented, not something you can run today.
 
 ## Contents
 
@@ -202,7 +202,7 @@ pnpm build            # compile to dist/
 pnpm db:up            # start Postgres 17 on localhost:54329 (dev-only credentials)
 pnpm test:db          # integration tests; skipped unless HAIL_TEST_DATABASE_URL is set
 pnpm cli --help       # run the CLI from source
-pnpm cli config check examples/minimal.yaml   # validate a configuration and print its effective settings
+pnpm cli config check examples/single-developer.yaml   # validate a configuration and print its effective settings
 HAIL_DATABASE_URL=postgres://... pnpm cli migrate   # apply pending database migrations
 HAIL_DATABASE_URL=postgres://... pnpm cli worker --mode once --config hail.config.yaml   # claim and run one job, shadow mode only
 ```

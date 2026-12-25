@@ -12,7 +12,7 @@ This page takes you from nothing to the first result, on one machine. Allow abou
 - **It costs real tokens.** The agents really run. [What it costs](#what-it-costs-and-what-limits-it) says what limits that.
 - **Your code goes to the companies behind your agents,** as when you use those agents yourself.
 - **Hail runs your project's install and test commands on this machine,** on the code of the pull request. Give it only pull requests from people you trust.
-- **Agents and test commands can read what your user can read.** They run as the same user as Hail. That includes your other files, and the key file from step 4, with which Hail signs in to GitHub. In this trial that key can only read, and only the one repository, and only pull requests of the people you list are taken. So never give the app more rights or more repositories than step 4 says, and delete it after the trial. Safer: run Hail in a virtual machine, or as a user of its own that owns nothing else. The key is still readable there, but your other files are not.
+- **Agents and test commands can read other files of your user.** They run as the same user as Hail. Codex has read any such file when that was tried, and your test commands can always. That includes the key file from step 4, with which Hail signs in to GitHub. In this trial that does little harm: the key can only read, and only the one repository, and Hail takes only pull requests of the people you list. So never give the app more rights or more repositories than step 4 says, and delete it after the trial. Safer: run Hail as a user of its own, or in a virtual machine, without your files, SSH keys or `gh` sign-in. The key is still readable there, but nothing else of yours is.
 
 ## 1. What you need
 
