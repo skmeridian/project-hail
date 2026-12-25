@@ -43,7 +43,7 @@ export interface LoopQuestion {
   readonly step: LoopStep;
   /**
    * For `update`, and required there: the tip of the base branch that would
-   * be merged in, under which `update-run` is spent. The router reads it
+   * be merged in, under which `update-run` is spent. The router and the gate read it
    * from the code host. The base branch can move while the job waits, so the
    * handler that runs the update asks again with the tip it fetched.
    */
