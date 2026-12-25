@@ -28,7 +28,7 @@ Status: the interfaces are in `types.ts` (see [docs/architecture.md](../../docs/
 
 The worker refuses to start on a job store that does not declare `transactionalFollowUps`. The worker is tested against the in-memory fake; the fake and the Postgres job store (see the end of this page) pass the same conformance suite in `test/core/jobStoreConformance.ts`.
 
-Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. Not in the tree yet: a Postgres agent-run store and its migration. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
+Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. The agent-run store (`agentRunsPg.ts`) records a run before its process exists; a run is found in either write mode, and ending one is not fenced, so no run is stranded as running. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
 
 ## Postgres job store
 
@@ -58,6 +58,7 @@ Queue rules worth knowing before changing the SQL:
 
 | File                  | What it provides                                                                                                                                                                                              |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ownershipFence.ts`   | `WriteFence`, the one seam every store of repository state is built with; `ownershipWriteFence` for a running instance, `unfenced(reason)` for tests and tools                                                |
 | `threads.ts`          | `PgThreadStore`: per-pull-request state; a renamed repository keeps its thread; cycle and head move only by compare-and-set                                                                                   |
 | `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                                                                                            |
 | `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly                                                                     |
@@ -66,3 +67,16 @@ Queue rules worth knowing before changing the SQL:
 | `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                                                                                      |
 | `verdictsPg.ts`       | `PgVerdictLog`: the append-only verdict log; a verdict recorded in shadow mode is never returned once the repository is live                                                                                  |
 | `stateRows.ts`        | What the verdict log and the stores in `src/pipeline/stores` share: rows kept apart by mode, one writer per thread at a time, the place an ownership fence plugs in, and the move to a new key after a rename |
+
+### The ownership fence
+
+One Hail instance acts on a repository at a time, but an instance that lost its lease may not know it yet: a stalled worker wakes up and goes on writing. So a store of repository state is built with a required `fence`, and each write runs in a transaction whose first statement is the fence. It reads the ownership row with a share lock held until the commit. A takeover therefore happens before the fence, which then refuses the write with `OwnershipLostError`, or after the commit.
+
+- **The epoch is the one the work was decided under**, not one read again at the write. An instance that lost a repository and took it back holds a newer epoch, and its older jobs are stale.
+- **The ownership row is locked first**, before any row or advisory lock of the store, so fenced writes cannot deadlock with each other.
+- **There is no default.** Leaving the fence out does not compile. A test or a tool that writes without an owner says `unfenced("why")`; a test keeps that out of `src/`.
+- **A job that hits the fence is handed back** without spending an attempt (retry class `paused`), so the new owner can claim it at once.
+- `ensure` moves a renamed thread's rows in the other stores with it and is fenced for the new key, which names the same repository.
+- `takeExpired` sweeps thread by thread and leaves the waits of repositories another instance holds to that instance.
+
+`test/core/storeFence.dbtest.ts` has one case for each write method. A new write method belongs in that list.
