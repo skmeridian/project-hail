@@ -13,16 +13,17 @@
 
 ## Events and keys
 
-| Observed change                       | Job kind                      | Dedupe key                                  | Delivery id pin         |
-| ------------------------------------- | ----------------------------- | ------------------------------------------- | ----------------------- |
-| Open pull request seen for first time | `pr.opened`                   | `<threadKey>:pr.opened`                     | its update time         |
-| Open before, closed or merged now     | `pr.closed`                   | `<threadKey>:pr.closed`                     | its update time         |
-| Closed before, open now               | `pr.reopened`                 | `<threadKey>:pr.reopened`                   | its update time         |
-| Head commit changed                   | `pr.synchronize`              | `<threadKey>:pr.synchronize`                | head and update time    |
-| Title, body, base or draft changed    | `pr.edited`                   | `<threadKey>:pr.edited`                     | its update time         |
-| Label added / removed                 | `pr.labeled` / `pr.unlabeled` | `<threadKey>:pr.labeled` / `…:pr.unlabeled` | label and update time   |
-| Comment created or edited             | `comment`                     | `<threadKey>:comment:<commentId>`           | the comment's edit time |
-| Review submitted, edited or dismissed | `review`                      | `<threadKey>:review:<reviewId>`             | the review's version    |
+| Observed change                          | Job kind                      | Dedupe key                                                          | Delivery id pin         |
+| ---------------------------------------- | ----------------------------- | ------------------------------------------------------------------- | ----------------------- |
+| Open pull request seen for first time    | `pr.opened`                   | `<threadKey>:pr.opened`                                             | its update time         |
+| Open before, closed or merged now        | `pr.closed`                   | `<threadKey>:pr.closed`                                             | its update time         |
+| Closed before, open now                  | `pr.reopened`                 | `<threadKey>:pr.reopened`                                           | its update time         |
+| Head commit changed                      | `pr.synchronize`              | `<threadKey>:pr.synchronize`                                        | head and update time    |
+| Title, body, base or draft changed       | `pr.edited`                   | `<threadKey>:pr.edited`                                             | its update time         |
+| Label added / removed                    | `pr.labeled` / `pr.unlabeled` | `<threadKey>:pr.labeled[:<digest of the label>]` / `…:pr.unlabeled` | label and update time   |
+| Comment created or edited                | `comment`                     | `<threadKey>:comment:<commentId>`                                   | the comment's edit time |
+| Entry added or edited in a review thread | `review` (action `thread`)    | `<threadKey>:review:threads-<digest>`                               | digest of the threads   |
+| Review submitted, edited or dismissed    | `review`                      | `<threadKey>:review:<reviewId>`                                     | the review's version    |
 
 The delivery id is `poll:<dedupeKey>:<pin>`, prefixed with `<forgeId>:` on a non-default forge. The same change observed twice has the same delivery id and is recorded once. When a pull request changed although its update time did not, a count kept in the cursor is added to that time, so two such changes have two ids.
 
@@ -49,7 +50,10 @@ The cost is one listing of the open pull requests per poll (one request per page
 - Polling decides nothing: it only records deliveries and enqueues jobs, exactly like webhook ingest.
 - The cursor is stored after every event of a poll was ingested, with compare-and-set. A crash in between, or two hosts polling at once, replays duplicates and loses nothing.
 - A pull request whose comments and reviews could not be read produces no event and is not marked as seen; `since` does not move past it.
-- The first pass over a repository announces its open pull requests (configurable) and does not replay their existing comments and reviews.
+- The first pass over a repository announces its open pull requests (configurable) and does not replay their existing comments and reviews, except those from the last `clockSkewMs` (5 minutes) before it: they are too recent to be sure of, and are reported when the pull request next changes.
+- A comment that becomes visible late is found when its time is no more than `clockSkewMs` before the newest one read. Comments in that window are remembered by id and time, so none is reported twice.
+- Existing review threads have no reply times, so the first read of a pull request reports them once, as one event.
+- A rate limit is kept in the cursor (`notBefore`) with the time it ends, at most an hour ahead. Until then no tick on any host reads that forge.
 - The cursor keeps the version of every review it read, because a dismissed or edited review keeps its submission time. A review older than the first read has no recorded version; if it is dismissed by then it is reported once.
 - The cursor holds no pull request text and no credential.
 
@@ -64,7 +68,9 @@ The cost is one listing of the open pull requests per poll (one request per page
 
 A comment, a review and the opening of a pull request carry the login and, when the forge reports one, the stable account id of their author (`author`, `authorId`), exactly as a webhook event does. The self-event guard in `src/core` compares stable account ids only, never logins, so the bot's own polled comments and reviews are dropped like its webhook ones. An event that names a login without an account id cannot be judged and starts no work.
 
-A listing does not say who moved a head, changed a label or edited the description. Polled `pr.synchronize`, `pr.labeled`, `pr.unlabeled`, `pr.edited`, `pr.closed` and `pr.reopened` events therefore carry no author and the self-event guard cannot drop them. Their handlers must be safe to run after the bot's own write: they re-read the pull request and find nothing to do.
+An added label carries the account that applied it where the adapter has `labelAppliedBy` (GitHub, GitLab, Gitea). Its job then has a key of its own per label, so the bot's own label, which the guard drops, cannot replace a queued one that a human added. A review-thread event carries an account only when every change is an added entry and one account with a stable id wrote them all.
+
+Nothing says who moved a head, removed a label or edited the description, and Bitbucket and Azure DevOps do not say who added a label. The account is then left out, never guessed. Polled `pr.synchronize`, `pr.unlabeled`, `pr.edited`, `pr.closed` and `pr.reopened` events therefore carry no author and the self-event guard cannot drop them. Their handlers must be safe to run after the bot's own write: they re-read the pull request and find nothing to do.
 
 ## A comment or review is taken in once
 
