@@ -1,11 +1,12 @@
 /**
  * The context a fixer is handed. Pure: text in, prompt out.
  */
-import type { ChangedFile, PullRequest, ReviewThread } from "../../forge/types.js";
+import type { ChangedFile, PullRequest } from "../../forge/types.js";
 import { renderPrompt } from "../prompts.js";
 import type { DataBlock, RenderedPrompt } from "../prompts.js";
 import { identifySpecLines } from "../protocol/claims.js";
 import type { Finding } from "../types.js";
+import type { FixThread } from "./fixThreads.js";
 import type { RoleSettings, TrustedInstructions } from "./ports.js";
 import { fitDiff, splitDiff } from "./reviewPrompt.js";
 
@@ -17,13 +18,15 @@ export interface FixPromptInput {
   readonly diff: string;
   /** The findings to answer: blocking, and never a size finding. */
   readonly findings: readonly Finding[];
-  /** The unresolved review threads the fixer may ask the host to answer. */
-  readonly threads: readonly ReviewThread[];
+  /** The unresolved review threads, without the text of accounts that are not trusted. */
+  readonly threads: readonly FixThread[];
   /** The redacted output of the failing checks (`readCheckLogs`); empty when no check is handed on. */
   readonly checkOutput: string;
   readonly instructions: TrustedInstructions;
   readonly settings: Pick<RoleSettings, "template" | "maxDataChars">;
   readonly nonce: string;
+  /** The lines the fix may change, added plus removed; null when the host has no number. */
+  readonly lineAllowance: number | null;
 }
 
 const MAX_THREADS = 30;
@@ -38,22 +41,33 @@ function findingText(finding: Finding): string {
   return `${finding.id} [${finding.severity}]${where} ${finding.title}\n${finding.body}`;
 }
 
-function threadText(thread: ReviewThread, findings: readonly Finding[]): string {
+function threadText(thread: FixThread, findings: readonly Finding[]): string {
   const where = thread.path === null ? "" : ` ${thread.path}:${String(thread.line ?? 0)}`;
   // A thread an external reviewer raised is a finding already: its text is not paid for twice.
   const listed = findings.some((finding) => finding.id === thread.id);
-  return `thread ${thread.id}${where}\n${listed ? "(the finding with this id)" : thread.body}`;
+  const withheld = thread.withheldReplies;
+  return [
+    `thread ${thread.id}${where}`,
+    thread.body === null
+      ? "(withheld: the author is not trusted; do not answer this thread)"
+      : listed
+        ? "(the finding with this id)"
+        : thread.body,
+    ...thread.replies.map((reply) => `reply: ${reply}`),
+    ...(withheld === 0 ? [] : [`(${String(withheld)} withheld replies)`]),
+  ].join("\n");
 }
 
 /**
  * Renders the fixer's prompt.
  *
  * Invariants: the findings, check output, threads, diff and title are
- * untrusted (findings are model output, threads are anyone's comments, and
+ * untrusted (findings are model output, threads are people's comments, and
  * whatever runs in a check can print anything) and appear only as data
- * blocks; the findings come first so a tight budget cuts the diff, which the
+ * blocks; of a comment by an account that is not trusted there is no text at
+ * all (`readableThreads`); the findings come first so a tight budget cuts the diff, which the
  * fixer can read in its checkout, before it cuts what must be answered; the
- * starting commit is a host value; and the result nonce is always present.
+ * starting commit and the line allowance are host values; and the result nonce is always present.
  */
 export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
   const { pull, settings } = input;
@@ -80,7 +94,11 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     specLines: identifySpecLines(input.instructions.specLines),
     data,
     maxDataChars: settings.maxDataChars,
-    run: { head: input.headSha, startHead: input.headSha },
+    run: {
+      head: input.headSha,
+      startHead: input.headSha,
+      ...(input.lineAllowance === null ? {} : { maxChangedLines: String(input.lineAllowance) }),
+    },
     nonce: input.nonce,
     ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
   });

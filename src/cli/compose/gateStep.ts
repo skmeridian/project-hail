@@ -1,0 +1,185 @@
+import { configFor } from "../../config/resolve.js";
+import { reviewStagesOf } from "../../config/reviewStages.js";
+import type { HailConfig, RepoConfig } from "../../config/types.js";
+import type { Db } from "../../core/db.js";
+import type { Clock } from "../../core/types.js";
+import { createUsageLedger } from "../../core/usageStore.js";
+import { prRefFromThreadKey } from "../../forge/types.js";
+import type { CheckRun, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
+import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
+import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
+import { DEFAULT_GATE_CONFIG } from "../../pipeline/gate/inputs.js";
+import type { ChecksInput } from "../../pipeline/gate/inputs.js";
+import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
+import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
+import { gateForMerge } from "../../pipeline/merge/eligibility.js";
+import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
+import type { BodyTrust, Readable } from "../../pipeline/types.js";
+import { toTrustPolicy } from "./access.js";
+import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
+import { requiredChecksOf } from "./requiredChecks.js";
+import { toGateReviewConfig } from "./review.js";
+
+/** Thrown when the gate stage needs something this build does not compose. */
+export class GatePartUnavailableError extends Error {
+  constructor(part: string) {
+    super(`this build does not compose ${part}`);
+    this.name = "GatePartUnavailableError";
+  }
+}
+
+/** What the composition root hands to {@link composeGateStep}. */
+export interface GateStepInput {
+  readonly config: HailConfig;
+  /** The guarded hosts, the same objects the handlers get. */
+  readonly forges: ForgeRegistry;
+  readonly db: Db;
+  readonly clock: Clock;
+}
+
+/**
+ * The settings of a repository that add a merge condition this build does
+ * not evaluate yet, by configuration key. Pure.
+ */
+export function uncomposedConditions(config: HailConfig, repo: RepoConfig): string[] {
+  const required = Object.entries(repo.rules)
+    .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === "required")
+    .map(([id]) => `rules.${id}`);
+  return [
+    ...(config.policy.plugins.length > 0 ? ["policy.plugins"] : []),
+    ...required.sort(),
+    ...(repo.security.risky_changes.some((rule) => rule.action === "require-approval")
+      ? ["security.risky_changes"]
+      : []),
+  ];
+}
+
+/** Blocks while the configuration asks for a condition nobody evaluates. */
+function allConditionsComposed(missing: readonly string[]): AnyPredicate {
+  return {
+    id: "conditions-composed",
+    inputs: [],
+    check: () =>
+      missing.length === 0
+        ? "pass"
+        : {
+            predicate: "conditions-composed",
+            reason: "condition-not-composed",
+            message: `The configuration requires conditions this build does not check yet: ${missing.join(", ")}.`,
+            stop: "refuse",
+          },
+    onUnreadable: "refuse",
+    onFail: "refuse",
+    recheckAtMerge: true,
+  };
+}
+
+/** The checks module's verdict for the head of `pull`, from the results read just now. Pure. */
+export function checksInputOf(
+  repo: RepoConfig,
+  pull: PullRequest,
+  runs: Readable<readonly CheckRun[]>,
+): ChecksInput {
+  const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs);
+  return { head, verdict, reason, ...(transient === true ? { transient } : {}) };
+}
+
+/**
+ * Trust of a pull request body by its last editor, with the holds written in
+ * it. Pure. Nothing is on record about earlier versions of the body, so a
+ * hold marker that somebody deleted is not remembered.
+ */
+export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequest): BodyTrust {
+  const { body, author, bodyLastEditor } = pull;
+  return assessBody(
+    {
+      ...{ body, author, stored: null },
+      lastEditor: bodyLastEditor ?? null,
+      editHistoryKnown: bodyLastEditor !== undefined,
+    },
+    toTrustPolicy(config, repo),
+    {
+      ...DEFAULT_BODY_MARKERS,
+      hold: repo.commands.hold,
+      requireEvidence: repo.commands.require_evidence,
+    },
+  );
+}
+
+/**
+ * What the external review stage and the merge gate decide from, built from
+ * the validated configuration.
+ *
+ * Invariants:
+ * - A fact is read now or reported as unreadable. A configured condition
+ *   that is not composed (a policy plugin, a required rule, a risky-change
+ *   approval) blocks with a notice that names the setting.
+ * - No scanner is composed yet, so both scans are unreadable, never clean.
+ * - A configured reviewer chain throws: null would mean "none is configured".
+ * - A budget stops a merge only when it is exhausted and its policy ends in
+ *   `stop`; one that pauses agents holds back agents only.
+ */
+export function composeGateStep(input: GateStepInput): MergeStepPorts {
+  const { config, forges, db, clock } = input;
+  const listed = (repo: RepoRef): RepoConfig => {
+    const found = configFor(config, repo.slug);
+    if (found?.forge !== repo.forgeId) throw new GatePartUnavailableError("an unlisted repository");
+    return found;
+  };
+  const usage = createUsageLedger(db);
+  const budgets = createBudgetPolicy(toBudgetRules(config), usage);
+  const { policies } = toExhaustionConfig(config);
+  const stops = (scope: string): boolean =>
+    policies?.[`budget.${scope}` as keyof typeof policies]?.at(-1)?.do === "stop";
+
+  const facts: GateFactSources = {
+    checks: (pull, runs) => Promise.resolve(checksInputOf(listed(pull.ref.repo), pull, runs)),
+    scans: (pull) => {
+      const unread = { head: pull.headSha, outcome: "unreadable" } as const;
+      return Promise.resolve({ secrets: unread, vulnerabilities: unread });
+    },
+    budget: async (threadKey) => {
+      const ref = prRefFromThreadKey(threadKey, forges.defaultForgeId);
+      if (ref === null) throw new GatePartUnavailableError("budgets of an unreadable thread key");
+      const names = await usage.currentNames(threadKey, ref.repo.slug);
+      const decision = await budgets.check(names, NO_ESTIMATE, clock.now());
+      const exhausted = decision.kind === "stop" ? decision.exhausted : [];
+      const statuses = [...exhausted, ...decision.warnings, ...decision.clear];
+      const stopped = exhausted.some(({ limit }) => stops(limit.scope));
+      return { stopped, statuses };
+    },
+    body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
+    trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
+    killSwitch: () => Promise.reject(new GatePartUnavailableError("the global stop for merges")),
+  };
+
+  return {
+    facts,
+    externalReview: (ref) => {
+      const repo = listed(ref);
+      if (reviewStagesOf(repo).external === "off") return null;
+      if (repo.external_review.reviewers.length === 0) return null;
+      throw new GatePartUnavailableError("external reviewers");
+    },
+    gateFor: (ref) => {
+      const repo = listed(ref);
+      const merge = toMergeConfig(config, repo, clock.now());
+      const { capabilities } = forges.get(ref.forgeId);
+      const base = { ...DEFAULT_GATE_CONFIG, ...toGateReviewConfig(config, repo.slug) };
+      return {
+        merge,
+        // The strategy is the configured one; the forge refuses it at the merge if it does not accept it.
+        capabilities: {
+          strategies: [merge.strategy],
+          autoMerge: false,
+          mergeQueue: capabilities.mergeQueue,
+          headGuard: capabilities.mergeHeadGuard,
+        },
+        gate: gateForMerge(merge, { ...base, fixOnRedChecks: repo.fix.enabled }, [
+          ...UNIVERSAL_PREDICATES,
+          allConditionsComposed(uncomposedConditions(config, repo)),
+        ]),
+      };
+    },
+  };
+}

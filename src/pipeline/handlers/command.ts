@@ -23,7 +23,15 @@ import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import {
+  accountOf,
+  baseTipOf,
+  ignore,
+  isOutcome,
+  otherLiveJobs,
+  readPr,
+  scopeOf,
+} from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
@@ -96,14 +104,6 @@ function editOf(comment: Comment): EditState {
     return { kind: "never-edited" };
   }
   return editStateOf(comment);
-}
-
-function accountOf(actor: Comment["author"]): Account {
-  return {
-    id: actor.id ?? "",
-    login: actor.login,
-    ...(actor.isBot === undefined ? {} : { isBot: actor.isBot }),
-  };
 }
 
 /** Everything one command acts with. All of it was read from the forge or the store in this job. */
@@ -187,7 +187,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   const stage = firstStage(deps.stages(scope.repo));
-  return planStep(deps, ctx, threadKey, head, stage, act.allowed);
+  return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
 }
 
 /** Runs one authorised command. Returns the jobs that continue the thread. */
@@ -206,11 +206,13 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         return [];
       }
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
-      return planStep(deps, ctx, threadKey, head, stage, a.allowed);
+      return planStep(deps, ctx, threadKey, head, stage, a.allowed, () => baseTipOf(scope, pr));
     }
     case "fix": {
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
-      const planned = await planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed);
+      const planned = await planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed, () =>
+        baseTipOf(scope, pr),
+      );
       // Only the fixer knows whether anything is open; it answers the comment when nothing is.
       return planned.map((job) => (job.kind === "run.fixer" ? askedFor(job, comment.id) : job));
     }
