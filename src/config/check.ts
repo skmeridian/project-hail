@@ -1,5 +1,6 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { noPassWarnings } from "./checks/noPass.js";
 import { secretDeclarations } from "./checks/secrets.js";
 import { ConfigError, formatPath } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
@@ -321,6 +322,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ...stageFindings.warnings,
     ...selfReviewWarnings(config),
     ...agentReviewerWarnings(config),
+    ...noPassWarnings(config),
   ];
   for (const repo of Object.values(repos)) {
     if (!repo.owned) {
