@@ -1,0 +1,9 @@
+{
+  "item": "`hail gc --dry-run`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/gc.dbtest.ts", "test/core/janitorRun.test.ts"],
+  "limits": "Reports only: `hail gc` without `--dry-run` refuses, so nothing is removed. Tested on a real Postgres and temporary directories.",
+  "covers": ["command:gc"]
+}

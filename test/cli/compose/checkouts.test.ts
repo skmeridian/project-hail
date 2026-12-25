@@ -140,7 +140,7 @@ describe("composeCheckouts", () => {
       await writeFile(path.join(checkout.cwd, "src", "a.txt"), "fixed\n");
       await checkout.commitLeftovers();
       await assert.rejects(checkout.keepCommit(), /no dry run/u);
-      const outcome = await checkout.push("dry-run");
+      const outcome = await checkout.push("dry-run", await checkout.head());
       assert.equal(outcome.kind, "would-push");
       assert.equal(await checkout.keepCommit(), "kept");
       const [only] = kept;
@@ -152,7 +152,7 @@ describe("composeCheckouts", () => {
     await withFix(ports, request, async (checkout) => {
       await writeFile(path.join(checkout.cwd, "hail.config.yaml"), "a: 1\n");
       await checkout.commitLeftovers();
-      assert.equal((await checkout.push("dry-run")).kind, "refused");
+      assert.equal((await checkout.push("dry-run", await checkout.head())).kind, "refused");
       await assert.rejects(checkout.keepCommit(), /no dry run/u);
     });
     assert.equal(kept.length, 1);
@@ -167,7 +167,7 @@ describe("composeCheckouts", () => {
     await withFix(ports, request, async (checkout) => {
       await writeFile(path.join(checkout.cwd, "src", "fix.txt"), "fixed\n");
       await checkout.commitLeftovers();
-      assert.equal((await checkout.push("dry-run")).kind, "would-push");
+      assert.equal((await checkout.push("dry-run", await checkout.head())).kind, "would-push");
       fixed = await checkout.head();
       await checkout.keepCommit();
     });
@@ -246,7 +246,7 @@ describe("composeCheckouts", () => {
       assert.match(diff, /diff --git a\/test\/a\.test\.ts b\/test\/a\.test\.ts/u);
 
       const head = await checkout.head();
-      const outcome = await checkout.push("send");
+      const outcome = await checkout.push("send", await checkout.head());
       assert.equal(outcome.kind, "pushed");
       assert.equal(outcome.head, head, "the head is known before the push");
       assert.equal(await remoteHead(request.branch), outcome.head);
@@ -276,9 +276,9 @@ describe("composeCheckouts", () => {
       await checkout.commitLeftovers();
       await checkout.pendingDiff();
       assert.equal(pushCredentialCalls(), 0);
-      await checkout.push("send");
+      await checkout.push("send", await checkout.head());
       assert.equal(pushCredentialCalls(), 1);
-      await checkout.push("send");
+      await checkout.push("send", await checkout.head());
       assert.equal(pushCredentialCalls(), 2);
     });
   });
@@ -290,7 +290,7 @@ describe("composeCheckouts", () => {
       const request = await requestFor();
       await withFix(ports, request, async (checkout) => {
         const sha = await commitFiles(root.git, checkout.cwd, { "src/c.txt": "c\n" }, "commit");
-        assert.deepEqual(await checkout.push("dry-run"), {
+        assert.deepEqual(await checkout.push("dry-run", await checkout.head()), {
           kind: "would-push",
           head: sha,
           files: 1,
@@ -309,7 +309,7 @@ describe("composeCheckouts", () => {
     await withFix(ports, request, async (checkout) => {
       await commitFiles(root.git, checkout.cwd, { "src/d.txt": "d\n" }, "commit");
       mode = "shadow";
-      assert.equal((await checkout.push("send")).kind, "would-push");
+      assert.equal((await checkout.push("send", await checkout.head())).kind, "would-push");
     });
     assert.equal(await remoteHead(request.branch), request.headSha);
   });
@@ -317,9 +317,9 @@ describe("composeCheckouts", () => {
   it("says why nothing was pushed: no commit, a refused path, a moved head", async () => {
     const ports = await compose();
     await withFix(ports, await requestFor(), async (checkout) => {
-      assert.equal((await checkout.push("send")).kind, "nothing-to-push");
+      assert.equal((await checkout.push("send", await checkout.head())).kind, "nothing-to-push");
       await commitFiles(root.git, checkout.cwd, { ".github/x.yml": "x\n" }, "commit");
-      const refused = await checkout.push("dry-run");
+      const refused = await checkout.push("dry-run", await checkout.head());
       assert.deepEqual(refused, {
         kind: "refused",
         violations: [{ rule: "protected-path", action: "needs-human" }],
@@ -329,8 +329,27 @@ describe("composeCheckouts", () => {
     await withFix(ports, request, async (checkout) => {
       await commitFiles(root.git, checkout.cwd, { "src/e.txt": "e\n" }, "commit");
       const moved = await origin.commit(request.branch, { "src/a.txt": "theirs\n" }, "theirs");
-      assert.deepEqual(await checkout.push("send"), { kind: "head-moved", remoteHead: moved });
+      assert.deepEqual(await checkout.push("send", await checkout.head()), {
+        kind: "head-moved",
+        remoteHead: moved,
+      });
     });
+  });
+
+  it("refuses a head that is not the commit that was checked", async () => {
+    const ports = await compose();
+    const request = await requestFor();
+    await withFix(ports, request, async (checkout) => {
+      const checked = await commitFiles(root.git, checkout.cwd, { "src/f.txt": "f\n" }, "commit");
+      await commitFiles(root.git, checkout.cwd, { "src/f.txt": "late\n" }, "a late commit");
+      for (const how of ["send", "dry-run"] as const) {
+        assert.deepEqual(await checkout.push(how, checked), {
+          kind: "refused",
+          violations: [{ rule: "commit-changed", action: "refuse" }],
+        });
+      }
+    });
+    assert.equal(await remoteHead(request.branch), request.headSha);
   });
 
   it("names a refused test helper and the test that imports it", async () => {
@@ -339,7 +358,7 @@ describe("composeCheckouts", () => {
     await withFix(ports, await requestFor(seed), async (checkout) => {
       await commitFiles(root.git, checkout.cwd, { "src/stub.js": "1;\n" }, "commit");
       const helper = { path: "src/stub.js", basis: "only-tests", importedBy: "test/stub.test.js" };
-      assert.deepEqual(await checkout.push("dry-run"), {
+      assert.deepEqual(await checkout.push("dry-run", await checkout.head()), {
         kind: "refused",
         violations: [{ rule: "test-helper-changed", action: "needs-human", helper }],
       });
@@ -349,11 +368,12 @@ describe("composeCheckouts", () => {
   it("reports a changed host git directory as tampered", async () => {
     const ports = await compose();
     await withFix(ports, await requestFor(), async (checkout) => {
+      const head = await checkout.head();
       const [job = ""] = await readdir(path.join(roots.hostRoot, "jobs"));
       const config = path.join(roots.hostRoot, "jobs", job, "git", "config");
       await rm(config);
       await writeFile(config, "[core]\n\tbare = false\n");
-      assert.deepEqual(await checkout.push("send"), { kind: "tampered" });
+      assert.deepEqual(await checkout.push("send", head), { kind: "tampered" });
     });
   });
 
@@ -377,7 +397,7 @@ describe("composeCheckouts", () => {
     const ports = await compose();
     await withFix(ports, await requestFor(), async (checkout) => {
       const sha = await commitFiles(root.git, checkout.cwd, { "src/f.txt": "f\n" }, "commit");
-      await checkout.push("send");
+      await checkout.push("send", await checkout.head());
       assert.deepEqual((await checkout.observeClaim({ sha })).run, { kind: "not-run" });
     });
   });
