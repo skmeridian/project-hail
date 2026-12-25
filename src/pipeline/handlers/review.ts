@@ -1,0 +1,327 @@
+/**
+ * The internal review handler (`run.internal-review`): a thin shell around
+ * the pure review decisions. It reads fresh, lets rules decide before a
+ * model is called, runs one accounted agent turn in a checkout, and turns
+ * the posted result into a verdict bound to the commit the run started on.
+ */
+import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import type { PullRequest } from "../../forge/types.js";
+import type { RunResult } from "../../runners/types.js";
+import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
+import { reviewUnusableNotice } from "../notices.js";
+import { parseReviewResult } from "../protocol/parse.js";
+import { decideRetry } from "../stepBudget.js";
+import type { ParsedResult, ReviewResult } from "../types.js";
+import { coverageSummary, decideVerdict } from "../verdict.js";
+import type { VerdictDecision } from "../verdict.js";
+import { openTicket, runTurn } from "./agentTurn.js";
+import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
+import { readPr } from "./common.js";
+import type { HandlerDeps } from "./deps.js";
+import { agentStepDeps } from "./ports.js";
+import type { AgentStepDeps, StepHandler } from "./ports.js";
+import { publish } from "./reviewPost.js";
+import type { Scene } from "./reviewPost.js";
+import {
+  renderReviewPrompt,
+  repairPrompt,
+  storedFindings,
+  storedSummary,
+  verdictDetail,
+} from "./reviewPrompt.js";
+import {
+  enterStep,
+  governRound,
+  INTERNAL_SOURCE,
+  internalAt,
+  nextStageKind,
+  refusalStop,
+  stopWith,
+} from "./shared.js";
+import { stepJob } from "./stages.js";
+
+/** The step name under which unusable review results are counted per head. */
+export const REVIEW_STEP = "review";
+/** The step name under which fixer runs that handed back a result are counted per head. */
+export const FIX_RUN_STEP = "fix-run";
+
+const REVIEW_KIND = "run.internal-review";
+
+/** Runs the review turn in a checkout and parses its result, with at most one repair turn. */
+async function runReview(
+  deps: AgentStepDeps,
+  scene: Scene,
+  turn: TurnInput,
+  ticket: Ticket,
+  pull: PullRequest,
+  prompt: string,
+  nonce: string,
+): Promise<
+  | {
+      readonly parsed: ParsedResult<ReviewResult>;
+      readonly result: RunResult;
+      readonly ticket: Ticket;
+    }
+  | TicketRefusal
+> {
+  const { ctx } = scene;
+  let checkout;
+  try {
+    checkout = await deps.checkouts.acquire({
+      pull,
+      headSha: pull.headSha,
+      threadKey: scene.threadKey,
+      jobId: ctx.job.id,
+      profile: "read-only",
+      signal: ctx.signal,
+    });
+  } catch (error) {
+    // Nothing ran: the reservation must not stand and the run's row must not stay open.
+    await deps.budget.release(ticket.reservationId);
+    await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
+    throw error;
+  }
+  try {
+    await ctx.heartbeat();
+    const run = {
+      prompt,
+      nonce,
+      cwd: checkout.cwd,
+      scratchDir: checkout.scratchDir,
+      headSha: pull.headSha,
+      signal: ctx.signal,
+      onActivity: () => ctx.activity(),
+    };
+    const first = await runTurn(deps, turn, run, ticket);
+    if (first.kind !== "ran") return first;
+    const unfinished: ParsedResult<ReviewResult> = {
+      ok: false,
+      why: "missing",
+      detail: "the run did not reach a final answer",
+    };
+    let { result } = first;
+    let used = first.ticket;
+    let parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
+    if (!parsed.ok && result.ok) {
+      // One bounded repair turn: the validation error goes back, the reviewed material does not.
+      ctx.log.event("review.repair", { why: parsed.why });
+      const repair = await runTurn(deps, turn, {
+        ...run,
+        prompt: repairPrompt(parsed, nonce, result.finalMessage),
+      });
+      if (repair.kind === "ran") {
+        result = repair.result;
+        used = repair.ticket;
+        parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
+      }
+    }
+    return { parsed, result, ticket: used };
+  } finally {
+    await checkout.release();
+  }
+}
+
+/**
+ * Builds the handler for `run.internal-review`.
+ *
+ * Invariants (each has a test):
+ * - Consent is read fresh first and again before the post; absent or
+ *   unreadable consent ends the job with nothing posted and nothing queued.
+ * - The pull request and its head are read fresh; the payload is not trusted
+ *   for either.
+ * - Nothing happens on a repository this installation does not own, has
+ *   not configured, or whose writes are off.
+ * - No model is called when a rule decides: the stage is off, the diff is
+ *   empty, this head already has a verdict, the loop governor says stop, the
+ *   retry brake is spent, no runner may run, or a budget would be exceeded.
+ * - The verdict comes only from one valid result block carrying this run's
+ *   nonce, and binds to the head the run started on. When the head moved
+ *   during the run the result is discarded and the thread planned again.
+ * - The checkout is released in `finally`; the budget is settled for every
+ *   run that started.
+ * - Every stop returns exactly one notice job.
+ */
+export function createReviewHandler(kit: HandlerDeps): StepHandler {
+  const deps = agentStepDeps(kit);
+  return async (ctx): Promise<OutcomeWithFollowUps> => {
+    const { job, log, clock } = ctx;
+    const entry = await enterStep(deps, ctx, "review.skipped");
+    if (!("scope" in entry)) return entry;
+    const { scope, threadKey, settings, consent } = entry;
+    const { host, pr } = scope;
+    const scene: Scene = { ctx, scope, threadKey, settings };
+    const pull = await readPr(scope);
+    if (pull?.state !== "open") {
+      return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
+    }
+    const headSha = pull.headSha;
+    const at = { threadKey, head: headSha };
+    const skipped = (reason: string): void => {
+      const event = aiSkippedEvent(REVIEW_STEP, threadKey, { run: false, reason });
+      if (event !== null) log.event(event.name, event.fields);
+    };
+
+    if (settings.stages.internal === "off") {
+      skipped("stage-off");
+      return {
+        kind: "ignored",
+        reason: "stage-off",
+        summary: "internal review is off for this repository",
+        followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, headSha)],
+      };
+    }
+
+    const history = await deps.verdicts.history(threadKey);
+    const recorded = internalAt(history, headSha).at(-1);
+    const files = await host.prs.files(pr);
+    const changed = files.map((file) => file.path);
+    const needed = shouldReview({
+      headSha,
+      reviewedHeads: recorded === undefined ? [] : [headSha],
+      headTree: undefined,
+      settledTrees: undefined,
+      securityPaths: [],
+      carry: undefined,
+      changedFiles: changed,
+      pathClasses: [],
+      explicitRequest: false,
+    });
+    if (!needed.run) {
+      skipped(needed.reason);
+      if (recorded !== undefined) {
+        // The verdict exists; finish what an earlier job may not have: the post and the routing.
+        return publish(
+          deps,
+          scene,
+          headSha,
+          recorded.verdict,
+          storedSummary(recorded),
+          storedFindings(recorded),
+        );
+      }
+      return { kind: "ignored", reason: needed.reason, summary: "there is nothing to review" };
+    }
+
+    const diff = await host.prs.diff(pr);
+    const retryKey = { threadKey, headSha, step: REVIEW_STEP };
+    const unusable = await deps.steps.read(retryKey);
+    const internal = history.filter((record) => record.source === INTERNAL_SOURCE);
+    const governed = await governRound(
+      deps,
+      { threadKey, head: headSha, step: "internal-review" },
+      log,
+    );
+    if (governed !== null) {
+      skipped("loop-governor");
+      return governed;
+    }
+    const advisory = settings.stages.internal === "advisory";
+    const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>
+      stopWith(
+        reviewUnusableNotice({ ...at, retryTag: settings.retryTag }, reason, detail),
+        "the review produced no usable result within its retries",
+      );
+    if (unusable > settings.maxAutoRetries) {
+      skipped("retry-brake");
+      return unusableStop("no-result", "Earlier reviews of this commit produced no usable result.");
+    }
+
+    const nonce = deps.newNonce();
+    const instructions = await deps.instructionsFor(pull);
+    const prior = [...internal].reverse().find((record) => record.verdict === "changes");
+    const rendered = renderReviewPrompt({
+      pull,
+      headSha,
+      files,
+      diff,
+      priorFindings: prior === undefined ? [] : storedFindings(prior),
+      instructions,
+      settings: settings.review,
+      nonce,
+    });
+    const turn: TurnInput = {
+      jobId: job.id,
+      threadKey,
+      repo: pr.repo.slug,
+      role: settings.review.assignment.role,
+      profile: "read-only",
+      settings: settings.review,
+      round: internal.length + 1,
+      repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
+      now: clock.now(),
+      log,
+    };
+    const ticket = await openTicket(deps, turn);
+    if ("kind" in ticket) {
+      skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
+      return refusalStop(ticket, at);
+    }
+    const ran = await runReview(deps, scene, turn, ticket, pull, rendered.text, nonce);
+    if ("kind" in ran) return refusalStop(ran, at);
+
+    // A review binds to a commit: the head is read again before the result may count.
+    const fresh = await host.prs.get(pr);
+    if (fresh.state !== "open" || fresh.headSha !== headSha) {
+      log.event("review.discarded", { reason: "head-moved", head: headSha });
+      return {
+        kind: "superseded",
+        reason: "head-moved",
+        summary: "the head moved during the review; its result was discarded",
+        followUps: fresh.state === "open" ? [stepJob(REVIEW_KIND, threadKey, fresh.headSha)] : [],
+      };
+    }
+
+    const context = {
+      changedFiles: changed,
+      suppliedInFull: rendered.coverage.suppliedInFull,
+      filesRead: null,
+    };
+    const decision: VerdictDecision = decideVerdict(ran.parsed, headSha, context);
+    if (decision.verdict === "unparseable") {
+      log.event("review.unusable", { reason: decision.reason, head: headSha });
+      if (advisory) {
+        return {
+          kind: "done",
+          reason: "review-advisory-unusable",
+          summary: "the advisory review produced no usable result; the thread moves on",
+          followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, headSha)],
+        };
+      }
+      const spent = await deps.steps.spend(retryKey);
+      if (decideRetry(retryKey, spent, settings.maxAutoRetries).kind === "retry") {
+        return {
+          kind: "done",
+          reason: "review-unusable-retry",
+          summary: "the review produced no usable result; it runs once more",
+          followUps: [stepJob(REVIEW_KIND, threadKey, headSha)],
+        };
+      }
+      return unusableStop(decision.reason, decision.detail);
+    }
+
+    const summary = ran.parsed.ok ? ran.parsed.value.summary : "";
+    const findings = [...decision.blocking, ...decision.minor];
+    await deps.verdicts.record({
+      threadKey,
+      headSha,
+      source: INTERNAL_SOURCE,
+      verdict: decision.verdict,
+      cycle: internal.length + 1,
+      detail: verdictDetail(summary, findings, advisory),
+      runner: ran.ticket.runner.id,
+      promptVersion: rendered.version,
+      specLines: [...instructions.specLines],
+      coverage: coverageSummary(context),
+      ...(ran.result.model === null ? {} : { model: ran.result.model }),
+      ...(ran.ticket.effort === undefined ? {} : { effort: ran.ticket.effort }),
+    });
+    log.event("review.verdict", {
+      verdict: decision.verdict,
+      reason: decision.reason,
+      head: headSha,
+      blocking: decision.blocking.length,
+      advisory,
+    });
+    return publish(deps, scene, headSha, decision.verdict, summary, findings);
+  };
+}

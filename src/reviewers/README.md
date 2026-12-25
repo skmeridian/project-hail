@@ -9,7 +9,7 @@
 - A verdict is read only from an explicit posted hand-off bound to a commit SHA; silence, a timeout or an unrecognised answer is never a pass.
 - `verdictAt` and `isSilent` are pure: they judge the `PrActivity` snapshot they are given and never call the code host.
 - Accounts are matched by the code host's stable account id and account kind (bot or person), never by login. A person never matches a bot reviewer.
-- A summon comment carries a hidden marker (reviewer, head, attempt) and is read back before posting, so an unknown outcome is not answered by posting again. With `summon.marker: none` the comment carries nothing extra and the host's stored comment id identifies the summon instead.
+- A summon comment carries a hidden marker (reviewer, head, attempt) and is read back before posting, so an unknown outcome is not answered by posting again. With `summon.marker: none` the comment carries nothing extra and the host's stored comment id identifies the summon instead. A marker-free summon whose post had an unknown outcome is posted again only after two read-backs, at least 30 seconds apart by the injected clock, both failed to find it (`summonReadback.ts`); until then it stops with a transient error and posts nothing, because a forge's comment list can lag behind a post it accepted.
 - A status-check reviewer names its producer (`source`, required); the newest run of that producer under that name decides.
 - An agent reviewer is independent of the runner that wrote the change unless configuration says `independence: allow`; a review that is not independent, or whose author of the head commit the host could not establish, is `unavailable`, never a pass.
 - An approval must name the commit it covers. Binding by time is weaker and applies only when `allowTimeBoundApproval` is set.
@@ -21,6 +21,7 @@
 | `types.ts`           | The contracts: `ExternalReviewer`, `PrActivity`, `ExternalVerdict`, chain types          |
 | `shared.ts`          | Account matching, commit-prefix comparison, pattern compilation, time helpers            |
 | `commentSummoned.ts` | A reviewer described by data: asked by comment or review request, read by patterns       |
+| `summonReadback.ts`  | When a marker-free summon with an unknown outcome may be posted again                    |
 | `nativeReview.ts`    | Approval by listed accounts or teams through the code host's own reviews                 |
 | `statusCheck.ts`     | A named check at the head commit acting as a reviewer                                    |
 | `agent.ts`           | Placeholder for a second local agent as a reviewer (interface only; nothing launches it) |
