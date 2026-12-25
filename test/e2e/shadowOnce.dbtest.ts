@@ -14,7 +14,7 @@ import { OwnershipLostError, unfenced } from "../../src/core/ownershipFence.js";
 import { PgHoldStore } from "../../src/core/holds.js";
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgJobStore } from "../../src/core/queue.js";
-import { TransientError } from "../../src/core/types.js";
+import { RunnersPausedError, TransientError } from "../../src/core/types.js";
 import { readMigrations } from "../../src/core/migrate.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
@@ -87,6 +87,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     [`GET ${REPO_URL}/pulls/9`]: pullJson({ number: 9, user: ALICE }),
     [`GET ${REPO_URL}/pulls/10`]: pullJson({ number: 10, user: ALICE }),
     [`GET ${REPO_URL}/pulls/12`]: pullJson({ number: 12, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/13`]: pullJson({ number: 13, user: ALICE }),
     [`GET ${REPO_URL}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: BASE } },
   });
   const lines: string[] = [];
@@ -479,6 +480,65 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.equal(only(all, "pr.opened").state, "done");
     assert.equal(only(all, "run.internal-review").state, "queued", "left for a worker with agents");
     assert.equal(all.length, 2);
+  });
+
+  it("hands a check event about a commit to the pull request whose loop is under way there", async () => {
+    const worker = await compose();
+    try {
+      await queueOf(worker).enqueue({
+        kind: "check_suite",
+        threadKey: "octo-org/widgets",
+        dedupeKey: `octo-org/widgets:check_suite:${HEAD}`,
+        payload: { headSha: HEAD },
+      });
+    } finally {
+      await worker.close();
+    }
+    // The event about the repository, then the one about the pull request, each under the lease.
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    const handed = (await jobs()).filter((job) => job.kind === "check_suite");
+    assert.deepEqual(handed.map((job) => [job.threadKey, job.state, job.outcome?.reason]).sort(), [
+      ["octo-org/widgets#12", "done", "job"],
+      ["octo-org/widgets", "done", "checks-reported"],
+    ]);
+  });
+
+  it("defers a job as often as jobs.max_deferrals says, then stops it with one notice", async () => {
+    assert.equal(config.jobs.max_deferrals, 200);
+    const threadKey = "octo-org/widgets#13";
+    /** One run that finds the agents paused, for a job that was deferred `requeues` times before. */
+    const pausedAfter = async (requeues: number): Promise<{ failed: number; all: Job[] }> => {
+      await scratch.db.query("DELETE FROM job");
+      const worker = await compose(scratch.schema, {
+        loopGovernor: () => Promise.reject(new RunnersPausedError("invented pause")),
+      });
+      await queueOf(worker).enqueue({
+        kind: "pr.opened",
+        threadKey,
+        dedupeKey: `${threadKey}:pr.opened`,
+        payload: {},
+      });
+      await scratch.db.query("UPDATE job SET requeues = $1", [requeues]);
+      const { failed } = await worker.run();
+      return { failed, all: await jobs() };
+    };
+
+    const before = await pausedAfter(199);
+    assert.equal(before.failed, 0);
+    assert.deepEqual(
+      before.all.map(({ kind, state }) => [kind, state]),
+      [["pr.opened", "queued"]],
+    );
+
+    const at = await pausedAfter(200);
+    assert.equal(at.failed, 1, "the run says that a job failed");
+    const stopped = only(at.all, "pr.opened");
+    assert.equal(stopped.state, "failed");
+    assert.equal(stopped.outcome?.reason, "requeue-limit");
+    const notice = only(at.all, "run.notice");
+    assert.equal(notice.state, "queued");
+    assert.equal(notice.payload["failedJobId"], stopped.id);
   });
 
   it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
