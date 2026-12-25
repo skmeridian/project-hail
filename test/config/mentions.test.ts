@@ -11,7 +11,9 @@ function check(mentions: Raw, kind = "github", webhook: Raw = {}) {
   const [id = ""] = Object.keys(config.forges);
   config.forges[id] = { ...config.forges[id], ...webhook, kind };
   config.defaults = { ...config.defaults, mentions };
-  return checkConfig(config);
+  const { problems, warnings } = checkConfig(config);
+  // Other sections may have something to say about the minimal configuration too.
+  return { problems, warnings: warnings.filter((issue) => issue.path.includes(".mentions")) };
 }
 
 describe("the mentions section", () => {
