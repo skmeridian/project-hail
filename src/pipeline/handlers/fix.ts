@@ -32,6 +32,7 @@ import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
+import { baseDetailOf } from "./reviewedBase.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -423,6 +424,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
               .filter((claim) => work.internalIds.includes(claim.finding))
               .map((claim) => ({ finding: claim.finding, answer: claim.answer ?? "" })),
             ...(shadow ? { [SHADOW_FLAG]: true } : {}),
+            // The pass stands on what that review read, whenever the answers came.
+            ...baseDetailOf(recorded),
           },
           specLines: [...instructions.specLines],
         });
