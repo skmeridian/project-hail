@@ -87,6 +87,13 @@ export interface ExecutorDeps {
    * live, records the pid and activity on it, and ends it.
    */
   readonly runs: Pick<AgentRunStore, "touch" | "finish">;
+  /**
+   * Reads a live process's generation, for the ledger row: pass the
+   * `inspect` of the same `createProcessControl` the janitor's process
+   * remover uses, so both compare the same value. Without it the host's
+   * clock is used, which that remover cannot match.
+   */
+  readonly inspectProcess?: (pid: number) => Promise<{ readonly generation: string } | null>;
   /** This host's name, as the ledger records it. */
   readonly hostName: string;
   readonly clock: Pick<Clock, "now" | "setTimer">;

@@ -283,7 +283,13 @@ export async function runCli(
 
   try {
     const exit = await withTrackedProcess(
-      { host: announcing, ledger: deps.ledger, hostName: deps.hostName, log: deps.log },
+      {
+        host: announcing,
+        ledger: deps.ledger,
+        hostName: deps.hostName,
+        log: deps.log,
+        ...(deps.inspectProcess === undefined ? {} : { inspect: deps.inspectProcess }),
+      },
       spec,
       { owner: { kind: "run", id: request.runId }, expiresAt },
       (child) => {

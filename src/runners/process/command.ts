@@ -58,7 +58,7 @@ function envValue(env: Readonly<Record<string, string>>, name: string): string |
 /**
  * True for a path that means the same place whatever the working directory
  * and the current drive are. On Windows that needs a drive letter or a UNC
- * root: `\\dir` counts as absolute for the path library but is still relative
+ * root: `\dir` counts as absolute for the path library but is still relative
  * to the current drive, which a child can choose.
  */
 export function isFullDirectory(dir: string, windows: boolean): boolean {
