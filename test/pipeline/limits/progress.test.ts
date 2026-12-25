@@ -2,19 +2,24 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { DEFAULT_NO_PROGRESS, detectNoProgress } from "../../../src/pipeline/limits/progress.js";
-import type { ReviewRound, RoundFinding } from "../../../src/pipeline/limits/progress.js";
+import type { ReviewRound } from "../../../src/pipeline/limits/progress.js";
+import type { FindingFingerprint, FindingSource } from "../../../src/pipeline/types.js";
 
-const f = (name: string, line?: number, source = "internal"): RoundFinding => ({
+const f = (
+  name: string,
+  line?: number,
+  source: FindingSource = "internal",
+): FindingFingerprint => ({
   source,
-  fingerprint: `fp1:${name}`,
-  file: "src/a.ts",
-  ...(line === undefined ? {} : { line }),
+  path: "src/a.ts",
+  line: line ?? null,
+  titleHash: `hash-${name}`,
 });
 
 /** A round at head `h<n>`; `claimed` lists finding names the fixer then claimed fixed. */
 function round(
   n: number,
-  findings: readonly RoundFinding[],
+  findings: readonly FindingFingerprint[],
   claimed: readonly string[] = [],
   extra: Partial<ReviewRound> = {},
 ): ReviewRound {
@@ -22,7 +27,7 @@ function round(
     headSha: `h${n}`,
     source: "internal",
     findings,
-    claimedFixed: claimed.map((name) => `fp1:${name}`),
+    claimedFixed: claimed.map((name) => f(name)),
     ...extra,
   };
 }
@@ -44,8 +49,8 @@ describe("detectNoProgress", () => {
 
   it("stops when a finding comes back twice after a claimed fix", () => {
     const history = [
-      round(1, [f("a", 10), f("b")], ["a", "b"]),
-      round(2, [f("a", 12)], ["a"]),
+      { ...round(1, [f("a", 10), f("b")]), claimedFixed: [f("a", 10), f("b")] },
+      { ...round(2, [f("a", 12)]), claimedFixed: [f("a", 12)] },
       round(3, [f("a", 14)]),
     ];
     assert.deepEqual(detect(history.slice(0, 2)), { kind: "progress" });
@@ -53,7 +58,7 @@ describe("detectNoProgress", () => {
       kind: "no-progress",
       reason: "repeated-finding",
       source: "internal",
-      fingerprint: "fp1:a",
+      finding: f("a", 14),
       times: 2,
     });
   });
@@ -91,7 +96,7 @@ describe("detectNoProgress", () => {
       reason: "oscillation",
       cause: "finding-returned",
       source: "internal",
-      fingerprint: "fp1:a",
+      finding: f("a"),
     });
   });
 
@@ -118,7 +123,7 @@ describe("detectNoProgress", () => {
       kind: "no-progress",
       reason: "reviewer-flip-flop",
       source: "internal",
-      file: "src/a.ts",
+      path: "src/a.ts",
       rounds: 3,
     });
     const elsewhere = [history[0], history[1], round(3, [f("c", 300)])].filter(
@@ -134,7 +139,7 @@ describe("detectNoProgress", () => {
 
   it("judges each source on its own history", () => {
     const ext = (n: number, name: string) =>
-      round(n, [f(name, undefined, "second-opinion")], [], { source: "second-opinion" });
+      round(n, [f(name, undefined, "external")], [], { source: "second-opinion" });
     const history = [
       round(1, [f("a")], ["a"]),
       ext(1, "p"),
