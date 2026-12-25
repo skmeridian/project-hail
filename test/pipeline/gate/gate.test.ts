@@ -892,6 +892,18 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
   });
 });
 
+it("takes no reply for a person's when its trusted account is also a listed bot", () => {
+  const alice = { login: "Alice", id: ALICE_ID };
+  const answered = (ids: string[], logins: string[]): string =>
+    gate(
+      { threads: readable([thread(true, [{ author: alice, body: "Done.", published: true }])]) },
+      { replyAuthors: { botId: BOT_ID, trustedIds: [ALICE_ID], bots: { ids, logins } } },
+    );
+  assert.equal(answered([BOT_ID], ["hail-bot[bot]"]), "merge");
+  assert.equal(answered([ALICE_ID], []), "refuse:threads-unanswered");
+  assert.equal(answered([], ["alice"]), "refuse:threads-unanswered");
+});
+
 describe("the bot's own reply answers a thread only in a canonical form", () => {
   const bot = { login: "hail-bot[bot]", id: BOT_ID };
   const answered = (body: string, verifiedFixes?: readonly string[]): string =>
