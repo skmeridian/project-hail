@@ -26,7 +26,7 @@ export function findings(
   facts: Partial<RuleFactValues>,
 ): readonly RuleFinding[] {
   const outcome = evaluateRule(id, params, {
-    bots: { ids: ["u-hail-bot[bot]"], logins: ["hail-bot[bot]"] },
+    bots: { ids: [], logins: ["hail-bot[bot]"] },
     ...facts,
   });
   if (outcome.kind !== "evaluated") throw new Error(`unreadable: ${outcome.missing.join(", ")}`);

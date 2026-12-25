@@ -1,4 +1,4 @@
-import type { ChangedFile } from "../../forge/types.js";
+import type { BotAccounts, ChangedFile } from "../../forge/types.js";
 import type {
   AdvisoryPredicate,
   Blocker,
@@ -12,7 +12,7 @@ import { evaluateRule, RULE_CATALOGUE } from "./catalogue.js";
 import type { RuleFactValues } from "./catalogue.js";
 import { isRuleId, RULE_IDS, RULE_MODES } from "./params.js";
 import type { RuleId, RuleMode } from "./params.js";
-import type { BotAccounts, RuleCommit, RuleDefinition, RuleFinding, RuleNeed } from "./types.js";
+import type { RuleCommit, RuleDefinition, RuleFinding, RuleNeed } from "./types.js";
 import { waiverApplies } from "./waiver.js";
 import type { RuleWaiver } from "./waiver.js";
 
@@ -35,7 +35,7 @@ export interface RuleFacts {
   readonly commits: Readable<readonly RuleCommit[]>;
   /** Waivers in force for this pull request. Unreadable: no rule counts as waived. */
   readonly waivers: Readable<readonly RuleWaiver[]>;
-  /** Hail's own accounts and other bots, whose approvals never count. */
+  /** Hail's own accounts and the other listed bots, for bots the forge does not flag. */
   readonly bots: BotAccounts;
 }
 

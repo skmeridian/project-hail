@@ -3,7 +3,7 @@
  * facts the host has already read: no model call, no IO, no clock.
  */
 import type { z } from "zod";
-import type { ApprovalSummary, ChangedFile, PullRequest } from "../../forge/types.js";
+import type { ApprovalSummary, BotAccounts, ChangedFile, PullRequest } from "../../forge/types.js";
 import type { ApproverRole } from "../../pipeline/types.js";
 import type { RuleId, RuleParams } from "./params.js";
 
@@ -19,17 +19,6 @@ export interface RuleCommit {
 }
 
 /**
- * Hail's own accounts and the other bots the operator listed: none of them is
- * a person, so none of their approvals counts.
- */
-export interface BotAccounts {
-  /** Stable account ids, which decide. Without any, Hail cannot tell its own approval from a person's. */
-  readonly ids: readonly string[];
-  /** Logins, as a further reason to leave an account out. Never a reason to count one. */
-  readonly logins: readonly string[];
-}
-
-/**
  * What a rule is evaluated over. Only the facts the rule declares in `needs`
  * are present; reading any other throws, so a rule cannot quietly judge data
  * that was never read. Every text field is untrusted data.
@@ -42,7 +31,7 @@ export interface RuleContext {
   readonly approverRoles: readonly ApproverRole[];
   readonly files: readonly ChangedFile[];
   readonly commits: readonly RuleCommit[];
-  /** Accounts that are not people. Always present. */
+  /** Hail's own accounts and the other listed bots, for bots the forge does not flag. Always present. */
   readonly bots: BotAccounts;
 }
 

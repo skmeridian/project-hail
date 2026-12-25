@@ -1,4 +1,4 @@
-import type { ChangedFile } from "../forge/types.js";
+import type { BotAccounts, ChangedFile } from "../forge/types.js";
 import type {
   AiDecision,
   Blocker,
@@ -9,7 +9,6 @@ import type {
 } from "../pipeline/types.js";
 import { callRule, qualifiedId } from "./guard.js";
 import { APPROVER_ROLE, approvalState, humanApprovalsAtHead } from "./rules/text.js";
-import type { BotAccounts } from "./rules/types.js";
 import type {
   LoadedPolicy,
   PolicyFault,
@@ -156,7 +155,8 @@ export const RISKY_CHANGE_PREDICATE_ID = "risky-change-approved";
  * approval counts is decided by {@link humanApprovalsAtHead}, as for the
  * catalogue's rules. An unreadable approval state refuses; a role that could
  * not be read waits, and the gate looks again.
- * `bots` are Hail's own accounts and other bots, whose approvals never count.
+ * `bots` names Hail's own accounts and the other listed bots, for bots the forge
+ * does not flag.
  * Re-checked at the merge point, because a push after the approval voids it.
  */
 export function riskyChangePredicate(

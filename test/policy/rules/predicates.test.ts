@@ -24,7 +24,7 @@ function facts(over: Partial<RuleFacts> = {}): RuleFacts {
     files: readable(files("src/widget.ts")),
     commits: readable([]),
     waivers: readable([]),
-    bots: { ids: ["u-hail-bot[bot]"], logins: ["hail-bot[bot]"] },
+    bots: { ids: [], logins: ["hail-bot[bot]"] },
     ...over,
   };
 }
