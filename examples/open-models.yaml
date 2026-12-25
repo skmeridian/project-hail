@@ -86,6 +86,19 @@ agents:
       mode: api-key
       api_key_env: [EXAMPLE_API_KEY]
 
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
 defaults:
   trust:
     # Required, and there is no default: whose pull requests Hail may act on.
@@ -115,4 +128,4 @@ defaults:
       - { name: test, run: [pnpm, test] }
 
 repos:
-  octo-org/widgets: {}
+  octo-org/widgets: { mode: shadow }

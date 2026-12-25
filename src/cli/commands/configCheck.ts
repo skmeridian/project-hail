@@ -53,8 +53,10 @@ async function readSource(
  * and prints the effective settings of the installation and of every
  * repository.
  *
- * Exit codes: 0 when the configuration loads (and, with `--strict`, has no
- * warnings), 1 when it does not load or cannot be read.
+ * Exit codes: 0 when the configuration loads and nothing in it keeps
+ * `hail worker` from starting (and, with `--strict`, it has no warnings),
+ * 1 otherwise and when it cannot be read. What depends on the machine it will
+ * run on (variables, directories, programs) is not looked at.
  *
  * Invariant: prints no secret-like value. The report comes from
  * `checkConfig`, which hides them; this command adds only the name of the
@@ -82,7 +84,7 @@ export const configCheckCommand: Command = {
     }
     const check = checkConfig(source.text);
     context.stdout(`checked ${describeOrigin(source.origin)}\n${formatConfigCheck(check)}`);
-    if (!check.ok) return EXIT_FAILURE;
+    if (!check.ok || check.startProblems.length > 0) return EXIT_FAILURE;
     return args.flags["strict"] === true && check.warnings.length > 0 ? EXIT_FAILURE : EXIT_OK;
   },
 };
