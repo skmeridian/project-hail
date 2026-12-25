@@ -741,7 +741,7 @@
             "test/pipeline/stores/stateStores.dbtest.ts",
             "test/pipeline/stores/mode.test.ts"
           ],
-          "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. No job handler in the tree uses them yet, and the ownership fence is only a place to plug one in."
+          "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. No job handler in the tree uses them yet, and no worker supplies the ownership fence they require yet."
         },
         {
           "item": "Agent-run store",
