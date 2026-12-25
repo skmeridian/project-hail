@@ -12,6 +12,8 @@ import type { Workspace } from "./types.js";
 export interface ChangedFileFacts {
   /** Repository path after the change; untrusted text. */
   readonly path: string;
+  /** Set for a renamed file: its path at the merge base. */
+  readonly oldPath?: string;
   /** Null for a file git takes for binary. */
   readonly addedLines: number | null;
   readonly deletedLines: number | null;
@@ -165,6 +167,7 @@ export async function readChangeFacts(
     return {
       files: changed.map((entry) => ({
         path: entry.path,
+        ...(entry.oldPath === entry.path ? {} : { oldPath: entry.oldPath }),
         addedLines: entry.added,
         deletedLines: entry.deleted,
         linesBefore: before.get(entry.oldPath) ?? null,

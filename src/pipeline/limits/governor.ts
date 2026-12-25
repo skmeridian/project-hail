@@ -115,8 +115,8 @@ function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAct
  * would only delay the stop, and no extension could cover either:
  *
  * - the totals, as the forge states them, are past a hard ceiling;
- * - the forge lists only part of the files. That is its answer for this
- *   commit, not a failure that passes.
+ * - the forge lists only part of the files, or files that the checkout does
+ *   not have. Those are facts about this commit, not failures that pass.
  */
 function unmeasurable(size: UnmeasuredSize): Halt[] {
   const totals = [
@@ -129,9 +129,11 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
     const finding = { limit, action: "stop", fixable: false, actual, max } as const;
     return [{ limit, action: "stop", actual, max, atCeiling: true, finding, unmeasured: "total" }];
   });
-  if (past.length > 0 || size.unmeasured !== "file-list-truncated") return past;
+  const { unmeasured } = size;
+  const lasting = unmeasured === "file-list-truncated" || unmeasured === "sources-disagree";
+  if (past.length > 0 || !lasting) return past;
   const [limit, max] = ["pr.max_files", SIZE_CEILING["pr.max_files"]] as const;
-  return [{ limit, action: "stop", actual: 0, max, atCeiling: true, unmeasured: "truncated" }];
+  return [{ limit, action: "stop", actual: 0, max, atCeiling: true, unmeasured }];
 }
 
 /**

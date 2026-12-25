@@ -86,6 +86,7 @@ describe("readChangeFacts", () => {
     const facts = await read("rename", { "src/c.txt": "c\n" }, ["src/old.txt", "src/moved.txt"]);
     assert.deepEqual(facts.files[1], {
       path: "src/moved.txt",
+      oldPath: "src/old.txt",
       addedLines: 0,
       deletedLines: 0,
       linesBefore: 40,

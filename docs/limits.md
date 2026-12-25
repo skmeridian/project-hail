@@ -69,7 +69,7 @@ What was left out is reported beside the counted figures.
 The code host may refuse to list every file of a very large pull request, or a checkout may fail. Such a change is **unmeasured**, and an unmeasured change is never taken for a small one:
 
 - When the code host's own totals are past a hard ceiling (20000 changed lines or 1000 files), the loop stops with one notice, whatever limits and actions are configured. Nothing is left out of these totals, lockfiles and generated files included, because there is no file list to judge them by.
-- When the code host lists only part of the files, the loop stops with one notice at once. Trying again would get the same list, so only a smaller change helps.
+- When the code host lists only part of the files, the loop stops with one notice at once. Trying again would get the same list, so only a smaller change helps. The same holds when the code host lists changed files that the branch itself does not show as changed: then the notice asks for a merge of the base branch.
 - Otherwise (the code host or the checkout failed) no round starts. The job is retried, and if the change still cannot be measured it ends with one failure notice.
 
 A file that git takes for binary counts as one file with no lines, here as on the code hosts.

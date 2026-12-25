@@ -188,6 +188,13 @@ describe("decideLoop", () => {
       }
     });
 
+    it("stops at once when the code host and the checkout name different files", () => {
+      const decision = decideLoop(state({ size: unread(null, null, "sources-disagree") }), lenient);
+      assert.equal(decision.kind, "stop");
+      assert.equal(decision.notice.reason, "size-unmeasurable");
+      assert.match(decision.notice.actions.join(" "), /Merge the base branch/u);
+    });
+
     it("another limit that is reached still stops the loop", () => {
       const at = { size: unread(null, null), roundsForPr: CONFIG.rounds.fix.perPr.max };
       assert.equal(decideLoop(state(at), CONFIG).kind, "stop");
