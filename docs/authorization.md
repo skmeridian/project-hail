@@ -20,7 +20,7 @@ Authorization is separate from consent. Consent answers "has a human opted this 
 | ------------- | --------------------------------------- | ------------------------------------------------------- |
 | `none`        | Everyone else, and every bot            | Nothing                                                 |
 | `contributor` | Known authors                           | Their pull requests can get the full loop once opted in |
-| `maintainer`  | People who decide what the bot works on | Opt in, command, hold, retry, approve, override         |
+| `maintainer`  | People who decide what the bot works on | Opt in, command, hold, retry, approve, override, waive  |
 | `operator`    | People who run the installation         | Budgets and breakers                                    |
 
 A higher role includes the lower ones.
@@ -58,6 +58,7 @@ An account the forge marks as a bot, app or service account never holds a role, 
 | `retry`            | Ask for another attempt after a stop            | maintainer      | yes                           |
 | `approve-merge`    | Approve for merge                               | maintainer      | no                            |
 | `override-finding` | Overrule a review finding                       | maintainer      | no                            |
+| `waive`            | Waive an optional rule for one pull request     | maintainer      | no                            |
 | `change-budget`    | Change a budget                                 | operator        | no                            |
 | `resume-breaker`   | Resume a paused runner or scope                 | operator        | no                            |
 
