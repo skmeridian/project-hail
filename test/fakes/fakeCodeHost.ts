@@ -10,6 +10,7 @@ import type { PullRequest, PullRequests, RateBudget, RepoGraph } from "../../src
 import type {
   RepoMeta,
   RepoRef,
+  RequiredChecks,
   Review,
   ReviewThread,
   ReviewThreads,
@@ -275,6 +276,11 @@ export class FakeCodeHost implements CodeHost {
     const checks = this.world.repo(repo).checks;
     const others = (checks.get(sha) ?? []).filter((entry) => entry.name !== run.name);
     checks.set(sha, [...others, { headSha: sha, ...run }]);
+  }
+
+  /** Sets what the forge answers when asked which checks a branch requires. */
+  setRequiredChecks(repo: RepoRef, branch: string, required: RequiredChecks): void {
+    this.world.repo(repo).requiredChecks.set(branch, required);
   }
 
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */

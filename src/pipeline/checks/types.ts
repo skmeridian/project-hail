@@ -68,6 +68,13 @@ export interface RequiredSpec {
    * known name, so "whoever reports" is not an acceptable producer.
    */
   readonly sourceId?: string;
+  /**
+   * Set on an entry the code host itself requires. The host's own matching
+   * then applies: without a `sourceId` any producer that has an id counts,
+   * and a `sourceId` also covers the more specific ids below it (`app:1`
+   * covers `app:1:workflow:ci.yml`). Never set from configuration.
+   */
+  readonly byHost?: true;
 }
 
 /**
