@@ -1,4 +1,6 @@
 import type { Db } from "./db.js";
+import { fencedWrite } from "./ownershipFence.js";
+import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import type { RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
 
 /** {@link RetryBudgetStore} plus resetting, for a trusted retry command. */
@@ -18,13 +20,25 @@ export interface RetryBudgetStoreExt extends RetryBudgetStore {
  * `spend` is one atomic statement, so two concurrent callers never receive
  * the same value. It is not replayed after a connection loss of unknown
  * outcome (that could spend twice); the caller's job is retried instead.
+ *
+ * Both writes run behind the ownership fence. The worker spends after the
+ * handler has ended, so the fence must span the whole job (`DecisionFence`);
+ * one that only passes inside a running handler would refuse every spend, and
+ * the budget would never fill.
  */
 export class PgRetryBudgetStore implements RetryBudgetStoreExt {
-  constructor(private readonly db: Db) {}
+  private readonly fence: WriteFence;
+
+  constructor(
+    private readonly db: Db,
+    options: FencedStoreOptions,
+  ) {
+    this.fence = options.fence;
+  }
 
   async spend(scope: RetryScope, counter: RetryCounter): Promise<number> {
-    const result = await this.db.retry("no-replay", () =>
-      this.db.query<{ used: number }>(
+    const result = await fencedWrite(this.db, this.fence, scope.threadKey, "no-replay", (tx) =>
+      tx.query<{ used: number }>(
         `INSERT INTO retry_budget (thread_key, head, step, counter, used)
          VALUES ($1, $2, $3, $4, 1)
          ON CONFLICT (thread_key, head, step, counter)
@@ -50,11 +64,8 @@ export class PgRetryBudgetStore implements RetryBudgetStoreExt {
   }
 
   async reset(threadKey: string, head: string): Promise<number> {
-    const result = await this.db.retry("replay-safe", () =>
-      this.db.query(`DELETE FROM retry_budget WHERE thread_key = $1 AND head = $2`, [
-        threadKey,
-        head,
-      ]),
+    const result = await fencedWrite(this.db, this.fence, threadKey, "replay-safe", (tx) =>
+      tx.query(`DELETE FROM retry_budget WHERE thread_key = $1 AND head = $2`, [threadKey, head]),
     );
     return result.rowCount;
   }

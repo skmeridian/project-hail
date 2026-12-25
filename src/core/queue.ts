@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 
-import type { Db } from "./db.js";
+import type { Db, Queryable } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, clipError, fenceParams, isJobId, requeueLimitOutcome } from "./jobRow.js";
 import { REASON_ATTEMPTS_EXHAUSTED, REASON_CLAIMS_ABANDONED, exhaustedOutcome } from "./jobRow.js";
 import { REASON_QUEUED_TWIN, parseOutcome } from "./jobRow.js";
 import { rowToClaimed, rowToJob, supersededOutcome, terminalState, twinOutcome } from "./jobRow.js";
 import type { JobRow } from "./jobRow.js";
+import { fencedWrite } from "./ownershipFence.js";
+import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import { deadHolder, recoverAbandoned, silentWork, staleOrIdle } from "./queueReap.js";
 import type { Abandoned } from "./queueReap.js";
 import { CLAIM_BY_TOKEN_SQL, CLAIM_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
-import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued, insertJob } from "./queueSql.js";
+import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued } from "./queueSql.js";
 import { isEnqueueReplay, kindArray, releasing, upsertJob, upsertJobs } from "./queueSql.js";
 import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes.js";
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
@@ -32,7 +34,15 @@ const DEFAULT_LIST_LIMIT = 100;
 const MAX_LIST_LIMIT = 1_000;
 
 /** Options for {@link PgJobStore}. */
-export interface PgJobStoreOptions extends JobStoreOptions {
+export interface PgJobStoreOptions extends JobStoreOptions, FencedStoreOptions {
+  /**
+   * The ownership fence for every write that plans or cancels work: `enqueue`,
+   * `enqueueAt`, `supersede`, `supersedeQueued`, and a `finish` or `fail` with
+   * follow-up jobs. Ingest, claims, reaping and endings without follow-ups
+   * never ask it (`src/core/README.md` says why). A process that only ingests
+   * passes a fence that refuses.
+   */
+  readonly fence: WriteFence;
   /**
    * Builds the notice job(s) for a job that a claim stops for good. Required:
    * a job stopped at the claim cap never reached a handler, so nothing else
@@ -52,6 +62,7 @@ export interface PgJobStoreOptions extends JobStoreOptions {
 export class PgJobStore implements JobStoreExt {
   readonly transactionalFollowUps = true as const;
 
+  private readonly fence: WriteFence;
   private readonly merges: PayloadMergers;
   private readonly maxRequeues: number;
   private readonly maxAttempts: number;
@@ -63,6 +74,7 @@ export class PgJobStore implements JobStoreExt {
     private readonly db: Db,
     options: PgJobStoreOptions,
   ) {
+    this.fence = options.fence;
     this.merges = options.payloadMerge ?? {};
     this.maxRequeues = Math.max(0, Math.floor(options.maxRequeues ?? DEFAULT_MAX_REQUEUES));
     this.maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS));
@@ -135,23 +147,21 @@ export class PgJobStore implements JobStoreExt {
    * the enqueue again blindly would be wrong: the first row may already have
    * been claimed, and a second insert would then run the work twice.
    *
-   * The common case (no queued twin) is one plain insert; only a merge needs
-   * a transaction, to hold the queued row while the payloads are combined.
+   * The transaction holds the ownership fence, and the queued twin while the
+   * payloads are combined.
    */
   private upsert(job: NewJob, availableAt: Date | undefined): Promise<EnqueueResult> {
     const enqueueId = this.newToken();
     return this.db.retry("replay-safe", async (attempt) => {
       try {
-        if (attempt === 1) {
-          const created = await insertJob(this.db, job, availableAt, enqueueId);
-          if (created !== null) return created;
-        } else {
+        if (attempt > 1) {
           const earlier = await findEnqueued(this.db, job.dedupeKey, enqueueId);
           if (earlier !== null) return earlier;
         }
-        return await this.db.transaction((tx) =>
-          upsertJob(tx, job, availableAt, this.merges, enqueueId),
-        );
+        return await this.db.transaction(async (tx) => {
+          await this.fence(tx, job.threadKey);
+          return upsertJob(tx, job, availableAt, this.merges, enqueueId);
+        });
       } catch (err) {
         // An earlier attempt landed while this one was on its way.
         if (!isEnqueueReplay(err)) throw err;
@@ -289,6 +299,7 @@ export class PgJobStore implements JobStoreExt {
     }
     return this.settle(lease, () =>
       this.db.transaction(async (tx) => {
+        if (!(await this.mayPlan(tx, fence))) return false;
         if ((await countReleased(tx, END_SQL, params)) === 0) return false;
         await upsertJobs(tx, followUps, this.merges, this.newToken);
         return true;
@@ -319,6 +330,7 @@ export class PgJobStore implements JobStoreExt {
       const params = [...fence, state, JSON.stringify(outcome), state === "failed" ? error : null];
       return this.settle(lease, () =>
         this.db.transaction(async (tx) => {
+          if (!(await this.mayPlan(tx, fence))) return false;
           if ((await countReleased(tx, END_SQL, params)) === 0) return false;
           await upsertJobs(tx, followUps, this.merges, this.newToken);
           return true;
@@ -390,32 +402,41 @@ export class PgJobStore implements JobStoreExt {
   supersede(jobId: string, reason: string, expected: SupersedeGuard = {}): Promise<boolean> {
     if (!isJobId(jobId)) return Promise.resolve(false);
     const outcome = supersededOutcome(reason);
-    return this.db.retry("replay-safe", async () => {
-      const ended = await countReleased(
-        this.db,
-        releasing(`UPDATE job
+    return this.db.retry("replay-safe", () =>
+      this.db.transaction(async (tx) => {
+        const found = await tx.query<{ thread_key: string }>(
+          `SELECT thread_key FROM job WHERE id = $1::bigint AND state = 'claimed'`,
+          [jobId],
+        );
+        const row = found.rows[0];
+        if (row === undefined) return false;
+        await this.fence(tx, row.thread_key);
+        const ended = await countReleased(
+          tx,
+          releasing(`UPDATE job
          SET state = 'done', outcome = $2::jsonb, lease_token = NULL, finished_at = now(),
              updated_at = now()
          WHERE id = $1::bigint AND state = 'claimed'
            AND ($3::int IS NULL OR attempts = $3::int)
            AND ($4::text IS NULL OR lease_token = $4::text)
            AND ($5::text IS NULL OR claimed_by = $5::text)`),
-        [
-          jobId,
-          JSON.stringify(outcome),
-          expected.attempt ?? null,
-          expected.token ?? null,
-          expected.workerId ?? null,
-        ],
-      );
-      return ended > 0;
-    });
+          [
+            jobId,
+            JSON.stringify(outcome),
+            expected.attempt ?? null,
+            expected.token ?? null,
+            expected.workerId ?? null,
+          ],
+        );
+        return ended > 0;
+      }),
+    );
   }
 
   supersedeQueued(threadKey: string, reason: string, kinds?: readonly JobKind[]): Promise<number> {
     const outcome = supersededOutcome(reason);
-    return this.db.retry("replay-safe", async () => {
-      const result = await this.db.query(
+    return fencedWrite(this.db, this.fence, threadKey, "replay-safe", async (tx) => {
+      const result = await tx.query(
         `UPDATE job
          SET state = 'done', outcome = $2::jsonb, finished_at = now(), updated_at = now()
          WHERE thread_key = $1 AND state = 'queued'
@@ -554,6 +575,22 @@ export class PgJobStore implements JobStoreExt {
       if (attempt === 1) return false;
       return (await this.releasedBy(fence)) !== null;
     });
+  }
+
+  /**
+   * Whether the claim may still plan the thread's next step: the job lease
+   * holds, and the ownership fence passes (it throws when it does not). Runs
+   * before the ending takes the job row, so the ownership row is locked first.
+   */
+  private async mayPlan(tx: Queryable, fence: readonly [string, string, string]): Promise<boolean> {
+    const held = await tx.query<{ thread_key: string }>(
+      `SELECT thread_key FROM job WHERE ${FENCE}`,
+      fence,
+    );
+    const row = held.rows[0];
+    if (row === undefined) return false;
+    await this.fence(tx, row.thread_key);
+    return true;
   }
 
   /** The row as it is now, if it was released by exactly this lease (see {@link settle}). */

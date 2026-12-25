@@ -1,0 +1,1 @@
+Changed: When a repository is taken over while a job runs, the old instance can no longer store the next step that job planned. The job goes back to the queue and the new owner runs it again. Writes made after a handler has ended, such as counting a retry, are checked against the lease the job was started under.

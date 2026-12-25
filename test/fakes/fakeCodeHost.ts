@@ -101,7 +101,7 @@ export class FakeCodeHost implements CodeHost {
     this.reviews = fakeReviews(world);
     this.threads = fakeReviewThreads(world);
     this.checks = fakeChecks(world);
-    this.repo = fakeRepoMeta(world);
+    this.repo = fakeRepoMeta(world, options.cloneUrl);
     this.identity = fakeIdentity(world);
     this.webhooks = fakeWebhookSource(world);
     if (this.capabilities.labels) this.labels = fakeLabels(world);

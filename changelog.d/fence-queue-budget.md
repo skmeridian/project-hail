@@ -1,0 +1,1 @@
+Changed: Enqueueing or superseding jobs outside a job's own lease, spending or resetting a retry budget, and saving or taking preserved work now require the instance to hold the repository under the lease epoch the work was decided under. Webhook ingest, claims, job endings and reaping are unchanged.
