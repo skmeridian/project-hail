@@ -35,6 +35,13 @@ export const DEFAULT_WORKER_CAPS: WorkerCaps = { total: 4, long: 2 };
 /** Runtime-configuration key: jobs one worker runs at once (a non-negative integer; 0 pauses claiming). */
 export const RUNTIME_KEY_MAX_JOBS = "worker.max_jobs";
 
+/**
+ * Runtime-configuration key: threads to serve first within their repository,
+ * a JSON array of thread keys. Only an operator can write runtime
+ * configuration, so nothing in a pull request can raise its own priority.
+ */
+export const RUNTIME_KEY_PRIORITY_THREADS = "queue.priority_threads";
+
 /** Runtime-configuration key: long (agent) jobs one worker runs at once. */
 export const RUNTIME_KEY_MAX_LONG_JOBS = "worker.max_long_jobs";
 
@@ -57,6 +64,15 @@ export async function readWorkerCaps(
     config.get(RUNTIME_KEY_MAX_LONG_JOBS),
   ]);
   return { total: capFrom(total, defaults.total), long: capFrom(long, defaults.long) };
+}
+
+/** Reads {@link RUNTIME_KEY_PRIORITY_THREADS}. Unset, or anything but an array, means none. */
+export async function readPriorityThreads(
+  config: Pick<RuntimeConfigStore, "get">,
+): Promise<readonly string[]> {
+  const value = await config.get(RUNTIME_KEY_PRIORITY_THREADS);
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry !== "");
 }
 
 /**
@@ -90,8 +106,11 @@ export interface WorkerDeps {
   readonly holdClaims?: (inFlight: number) => ClaimHold;
   /** Kinds to leave queued right now, decided outside core (for example while every runner is paused). */
   readonly excludeKinds?: () => readonly JobKind[] | Promise<readonly JobKind[]>;
-  /** Threads to serve first, read before every claim. */
-  readonly priorityThreads?: () => readonly string[];
+  /**
+   * Threads to serve first within their repository, read before every claim.
+   * Default: {@link readPriorityThreads} from `runtimeConfig`, when given.
+   */
+  readonly priorityThreads?: () => readonly string[] | Promise<readonly string[]>;
   /** Polled before every claim; true stops claiming. See `ClaimLoopDeps.drainRequested`. */
   readonly drainRequested?: () => boolean | Promise<boolean>;
   /** Counts retries per `(thread, head, step)`; see `RetryBudgetStore`. */
@@ -230,17 +249,25 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
 
   const shutdown = new AbortController();
   const runtimeConfig = deps.runtimeConfig;
+  const priorityThreads = async (): Promise<readonly string[]> => {
+    try {
+      if (deps.priorityThreads !== undefined) return await deps.priorityThreads();
+      return runtimeConfig === undefined ? [] : await readPriorityThreads(runtimeConfig);
+    } catch (err) {
+      // Priority only changes the order, so a failed read must not stop claiming.
+      log.event("worker.priority.error", { error: errorText(err) });
+      return [];
+    }
+  };
   const loop = startClaimLoop(
     {
-      claim: (excludeKinds) => {
-        const priorityThreads = deps.priorityThreads?.();
-        return store.claim({
+      claim: async (excludeKinds) =>
+        store.claim({
           workerId: options.workerId,
           includeKinds,
           excludeKinds,
-          ...(priorityThreads === undefined ? {} : { priorityThreads }),
-        });
-      },
+          priorityThreads: await priorityThreads(),
+        }),
       runJob: (claimed) =>
         runJob(
           {

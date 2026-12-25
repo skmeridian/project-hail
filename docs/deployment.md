@@ -49,6 +49,12 @@ Two notes on the agent worker:
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. The janitor (`hail gc`) runs at worker start and from the tick.
 
+### Several repositories
+
+Repositories take turns. A free worker slot goes to the repository that was served longest ago, however many jobs another one has queued, and agent jobs and short jobs take separate turns. This holds across all workers, because the last turn is stored in Postgres. Within one repository jobs run first in, first out, at most one per pull request.
+
+An operator can put pull requests at the front of their own repository's queue with the runtime setting `queue.priority_threads`, a list of thread keys such as `octo-org/widgets#7`. It never takes another repository's turn. There is no command to set it yet.
+
 ## Topology 1: one VM
 
 Everything on one machine (or a few), supervised by systemd. Files: [`deploy/systemd/`](../deploy/systemd/).

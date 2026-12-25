@@ -759,10 +759,10 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       const harness = await make();
       const { store } = harness;
       await store.enqueue(job(T1, "run.fixer"));
-      await store.enqueue(job(T2, "run.internal-review"));
-      await store.enqueue(job(T3, "run.merge"));
       const hung = await mustClaim(store);
+      await store.enqueue(job(T2, "run.internal-review"));
       const busy = await mustClaim(store);
+      await store.enqueue(job(T3, "run.merge"));
       const short = await mustClaim(store);
       await harness.age(1_000);
       assert.equal(await store.heartbeat(hung.lease), true);

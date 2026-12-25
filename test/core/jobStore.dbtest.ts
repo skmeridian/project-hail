@@ -30,7 +30,7 @@ after(async () => {
 });
 
 async function reset(): Promise<void> {
-  await testDb.db.query("TRUNCATE job, delivery, retry_budget RESTART IDENTITY");
+  await testDb.db.query("TRUNCATE job, delivery, retry_budget, claim_turn RESTART IDENTITY");
 }
 
 /** Shifts every stored time into the past, which is how these tests wait. */

@@ -18,7 +18,11 @@ export interface ClaimOptions {
   readonly includeKinds?: readonly JobKind[];
   /** Never claim these kinds (applied after `includeKinds`). */
   readonly excludeKinds?: readonly JobKind[];
-  /** Threads to serve first; among equals the order is first in, first out. */
+  /**
+   * Threads to serve first within their repository; among equals the order is
+   * first in, first out. Never across repositories: a priority thread does
+   * not take another repository's turn.
+   */
   readonly priorityThreads?: readonly string[];
 }
 

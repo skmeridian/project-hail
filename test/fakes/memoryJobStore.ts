@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { mergePayloadKeepingMissing } from "../../src/core/types.js";
+import { claimLane, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import { inMemoryTransaction } from "./memoryTx.js";
 import type {
   ClaimedJob,
@@ -30,6 +30,9 @@ type Row = { -readonly [K in keyof Job]: Job[K] } & {
   token: string | null;
 };
 
+/** The thread key without its number, like the generated `job.repo_key` column. */
+const repoKey = (threadKey: string): string => threadKey.replace(/#[0-9]+/u, "");
+
 function strip(row: Row): Job {
   const job: Job & { token?: string | null } = { ...row };
   delete job.token;
@@ -50,6 +53,9 @@ export class MemoryJobStore implements JobStore {
   private rows: Row[] = [];
   private readonly deliveries = new Set<string>();
   private nextId = 1;
+  /** When each repository and lane was last given a claim. */
+  private readonly turns = new Map<string, number>();
+  private lastTurn = 0;
 
   constructor(
     private readonly clock: { now(): Date },
@@ -122,12 +128,20 @@ export class MemoryJobStore implements JobStore {
         (options.includeKinds === undefined || options.includeKinds.includes(row.kind)) &&
         !(options.excludeKinds ?? []).includes(row.kind),
     );
-    // Insertion order is first in, first out; a stable sort keeps it within each group.
-    candidates.sort(
-      (a, b) => Number(priority.has(b.threadKey)) - Number(priority.has(a.threadKey)),
-    );
+    // The repository and lane served longest ago, then priority, then first in, first out
+    // (insertion order, which the stable sort keeps).
+    const turnOf = (row: Row): string => `${claimLane(row.kind)} ${repoKey(row.threadKey)}`;
+    const served = (row: Row): number => this.turns.get(turnOf(row)) ?? 0;
+    const urgent = (row: Row): number => Number(priority.has(row.threadKey));
+    candidates.sort((a, b) => {
+      const [first, second] = [turnOf(a), turnOf(b)];
+      if (first === second) return urgent(b) - urgent(a);
+      return served(a) - served(b) || (first < second ? -1 : 1);
+    });
     const row = candidates[0];
     if (row === undefined) return Promise.resolve(null);
+    this.lastTurn += 1;
+    this.turns.set(turnOf(row), this.lastTurn);
     row.state = "claimed";
     row.attempts += 1;
     row.claimedBy = options.workerId;
