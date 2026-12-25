@@ -95,7 +95,7 @@ In shadow mode a fix is not pushed. The commit it would have pushed is kept in P
 
 - Only a commit that passed the secret scan and the push policy is stored, and only while the repository is in shadow mode. Once the repository is live, no stored commit is read.
 - A row holds a git bundle of what the code host does not have, at most 5 MiB. A larger fix is not stored, and the round ends in one notice.
-- Nothing reads the stored commit yet; the review of it is planned.
+- The internal review and the next fix read the stored commit, see [coexistence.md](coexistence.md#the-loop-after-a-fix-in-shadow-mode). When the commit is gone or damaged, the review ends in one notice and the fix is not repeated.
 - Rows are removed after `retention.shadow_commits` (7 days unless you set it), and earlier when a newer fix builds on another head of the pull request. Removal by age is part of database retention, which no command runs yet.
 - When a commit is read, its checksum, its id, its parent and all its objects are checked. A damaged one is not used.
 

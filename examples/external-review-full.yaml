@@ -1,8 +1,8 @@
 # Project Hail: external review, full setup. Every setting of the stage.
 #
 # WORKS TODAY: this file loads, and `hail config check --strict` accepts it.
-# DOES NOT WORK YET: Hail is pre-alpha. External review is not connected to the
-# worker, so no reviewer is asked or read. Rotating reviewers, and an agent
+# DOES NOT WORK YET: Hail is pre-alpha. The worker reads reviewers in shadow
+# mode only, so none is asked for real. Rotating reviewers, and an agent
 # that Hail runs itself as a reviewer, have no setting yet. See docs/status.md.
 #
 # All accounts, phrases and check names are invented placeholders. What each
@@ -48,7 +48,9 @@ reviewers:
     # Post exactly that text, for a service that reads anything after its
     # command as an instruction. Leave it out otherwise.
     summon_marker: none
-    approve_pattern: "^No issues found at [0-9a-f]{40}"
+    approve_pattern: "^No issues found"
+    # The service's own words around the commit it reviewed. Never a bare commit id.
+    commit_pattern: "Reviewed commit:\\s*([0-9a-f]{7,40})"
     changes_pattern: "^Found [0-9]+ issues?"
     decline_pattern: "^Review skipped"
     # Many hosted reviewers ignore a request that a bot posts.

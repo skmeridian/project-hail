@@ -1,4 +1,5 @@
 import type { JsonObject, VerdictRecord } from "../../core/types.js";
+import { INTERNAL_SOURCE, UNPUSHED_SOURCE } from "../handlers/reviewAtHead.js";
 import type { ClaimJudgement, FindingFingerprint } from "../types.js";
 import type { ReviewRound } from "./progress.js";
 
@@ -153,7 +154,8 @@ export function reviewHistory(
     const { attempted = [], unproven = [], untested = [] } = answer ?? {};
     return {
       headSha: row.headSha,
-      source: row.source,
+      // A fix of shadow mode is the same loop: its review continues the internal one.
+      source: row.source === UNPUSHED_SOURCE ? INTERNAL_SOURCE : row.source,
       findings,
       attempted: checksConfigured ? [...attempted, ...unproven] : attempted,
       untestable: checksConfigured ? [] : [...untested, ...unproven],
