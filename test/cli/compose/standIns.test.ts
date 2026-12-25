@@ -5,24 +5,7 @@ import {
   AgentStepUnavailableError,
   unavailableAgentStep,
 } from "../../../src/cli/compose/unavailableAgentStep.js";
-import {
-  LoopGovernorUnavailableError,
-  unavailableGovernor,
-} from "../../../src/cli/compose/unavailableGovernor.js";
 import { MemorySteps, MemoryVerdictLog } from "../../pipeline/handlers/agentFakes.js";
-
-const THREAD = "octo-org/widgets#7";
-
-describe("unavailableGovernor", () => {
-  it("lets no round start", async () => {
-    for (const step of ["review", "fix", "external"] as const) {
-      await assert.rejects(
-        unavailableGovernor({ threadKey: THREAD, headSha: "a".repeat(40), step }),
-        LoopGovernorUnavailableError,
-      );
-    }
-  });
-});
 
 describe("unavailableAgentStep", () => {
   it("has no runner and refuses work, starting with the settings, so no step ends quietly", async () => {

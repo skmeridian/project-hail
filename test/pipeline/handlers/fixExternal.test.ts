@@ -245,7 +245,7 @@ test("internal review off: the external findings are the work", async () => {
   w.agents.script(says([fix(thread.id)]));
   const outcome = await run(w);
   assert.equal(outcome.reason, "fix-pushed");
-  assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
+  assert.deepEqual(followUpKinds(outcome), ["run.measure"], "nobody has measured the new head");
 });
 
 test("comments, reviews, checks and stored text are read; an empty one stops with a notice", async (t) => {
@@ -362,4 +362,16 @@ test("review findings come first; the checks are not asked about in that round",
   );
   await run(w);
   assert.doesNotMatch(w.agents.calls[0]?.request.prompt ?? "", /Required check/u);
+});
+
+test("shadow mode: without an internal review nothing reviews the stored commit", async () => {
+  const w = world();
+  w.harness.mode = "shadow";
+  w.harness.stages = { ...w.harness.stages, internal: "off" };
+  const thread = w.host.addThread(w.pr, { author: "second-reader", body: "Leaks a handle." });
+  await external(w, [refOf(thread)]);
+  w.agents.script(says([fix(thread.id)]));
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "shadow-loop-ended");
+  assert.deepEqual(outcome.followUps ?? [], []);
 });

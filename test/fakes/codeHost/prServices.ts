@@ -323,6 +323,7 @@ export function fakeBranchSync(world: World): BranchSync {
 
 /** A merge queue: entries are kept per pull request and enqueue is guarded by the expected head. */
 export function fakeMergeQueue(world: World): MergeQueue {
+  let entries = 0;
   return settled<MergeQueue>({
     enabledFor: (repo, baseBranch) => {
       world.enter("mergeQueue.enabledFor", repo, baseBranch);
@@ -344,6 +345,8 @@ export function fakeMergeQueue(world: World): MergeQueue {
         headSha: expectedHead,
         state: "queued",
         enqueuedAt: world.now(),
+        id: `entry-${String((entries += 1))}`,
+        enqueuedBy: world.config.bot,
       };
       return Promise.resolve();
     },

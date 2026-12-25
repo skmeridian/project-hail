@@ -16,6 +16,7 @@ import type { CheckRun, ForgeRegistry } from "../../../src/forge/types.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 
 const SLUG = "octo-org/widgets";
@@ -37,7 +38,19 @@ function step(config: HailConfig) {
     defaultForgeId: "main",
     get: () => ({ capabilities: capabilities() }),
   } as unknown as ForgeRegistry;
-  return composeGateStep({ config, forges, db: {} as Db, clock: new FakeClock() });
+  const outcome = { head: HEAD, outcome: "blocked" } as const;
+  const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
+  const scans = { scans: both, runScans: both };
+  const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
+  return composeGateStep({
+    config,
+    forges,
+    db: {} as Db,
+    clock: new FakeClock(),
+    log: new MemoryLogger(),
+    scans,
+    runtimeConfig,
+  });
 }
 
 describe("uncomposedConditions", () => {
@@ -125,26 +138,29 @@ describe("composeGateStep", () => {
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
   });
 
-  it("answers no external review only when none is configured; a configured chain throws", () => {
+  it("answers the configured external reviewers, and null when none is configured", () => {
     assert.equal(step(configured()).externalReview(REPO), null);
-    const reviewer = {
-      type: "comment-pattern",
-      accounts: [{ id: "5150", login: "review-service" }],
-      approve_pattern: "^No issues found at [0-9a-f]{40}",
-      changes_pattern: "^Found [0-9]+ issues?",
-      summon_comment: "Please review {head}.",
-    };
     const config = configured(
       { external_review: { reviewers: ["second"] } },
-      { reviewers: { second: reviewer } },
+      { reviewers: { second: { type: "native-review", accounts: ["101"] } } },
     );
-    assert.throws(() => step(config).externalReview(REPO), GatePartUnavailableError);
+    assert.deepEqual(step(config).externalReview(REPO)?.chain.reviewers, ["second"]);
+    assert.throws(
+      () => step(config).externalReview({ ...REPO, slug: "octo-org/other" }),
+      GatePartUnavailableError,
+    );
   });
 
-  it("never reports a scan as clean, and refuses to say that merging is not stopped", async () => {
+  it("answers the scans from the composed source", async () => {
     const { facts } = step(configured());
-    const unread = { head: HEAD, outcome: "unreadable" };
-    assert.deepEqual(await facts.scans(pull()), { secrets: unread, vulnerabilities: unread });
-    await assert.rejects(facts.killSwitch(), GatePartUnavailableError);
+    const composed = { head: HEAD, outcome: "blocked" };
+    const job = {
+      threadKey: "octo-org/widgets#7",
+      jobId: "1",
+      signal: new AbortController().signal,
+    };
+    for (const answer of [await facts.scans(pull()), await facts.runScans(pull(), job)]) {
+      assert.deepEqual(answer, { secrets: composed, vulnerabilities: composed });
+    }
   });
 });

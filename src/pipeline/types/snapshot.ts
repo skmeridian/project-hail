@@ -100,6 +100,8 @@ export interface BodyTrust {
   readonly ignoredSpecLines?: IgnoredSpecLines;
   /** Reasons from hold markers in the body. A hold blocks merging whatever else is true. */
   readonly holds: readonly string[];
+  /** Host-written: where the holds stand and how to lift each. */
+  readonly holdPlaces?: readonly string[];
   /** Evidence the body requires before merging. */
   readonly requiredEvidence: readonly string[];
 }

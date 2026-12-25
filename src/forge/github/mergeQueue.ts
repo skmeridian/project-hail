@@ -2,8 +2,9 @@ import { HostError, isHostError } from "../types.js";
 import type { MergeQueue, MergeQueueEntry, PrRef, RepoRef, Sha } from "../types.js";
 import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { at, isRecord, optSha, optString, reqSha, reqString } from "./json.js";
+import { at, isRecord, optString, reqSha, reqString } from "./json.js";
 import { withoutUndefined } from "./json.js";
+import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullVariables } from "./pulls.js";
 
@@ -17,7 +18,7 @@ const ENTRY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id headRefOid
-      mergeQueueEntry { state enqueuedAt headCommit { oid } }
+      mergeQueueEntry { id state enqueuedAt enqueuer { ${ACTOR_FIELDS} } }
     }
   }
 }`;
@@ -59,10 +60,12 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): MergeQueue 
     const entry = isRecord(raw)
       ? withoutUndefined<MergeQueueEntry>({
           pr,
-          // The commit the queue is testing for this entry, falling back to the pull request head.
-          headSha: optSha(raw, "headCommit.oid", WHAT) ?? head,
+          // Not the entry's own `headCommit`: that is the batch commit the queue built and tests.
+          headSha: head,
           state: STATES[reqString(raw, "state", WHAT)] ?? "unknown",
           enqueuedAt: optString(raw, "enqueuedAt", WHAT),
+          id: optString(raw, "id", WHAT),
+          enqueuedBy: graphqlActor(raw["enqueuer"]) ?? undefined,
         })
       : null;
     return { id: reqString(pull, "id", WHAT), head, entry };

@@ -85,14 +85,22 @@ function codeSpans(text: string): [number, number][] {
     start: match.index,
     end: match.index + match[0].length,
   }));
+  // For each run, the next one of the same width, found from the end so that the work stays linear.
+  const closers: (number | undefined)[] = [];
+  const nextOfWidth = new Map<number, number>();
+  for (let at = runs.length - 1; at >= 0; at -= 1) {
+    const run = runs[at];
+    if (run === undefined) continue;
+    closers[at] = nextOfWidth.get(run.end - run.start);
+    nextOfWidth.set(run.end - run.start, at);
+  }
   const spans: [number, number][] = [];
   let i = 0;
   while (i < runs.length) {
     const open = runs[i];
     if (open === undefined) break;
-    const width = open.end - open.start;
-    const close = runs.findIndex((run, at) => at > i && run.end - run.start === width);
-    if (close === -1) {
+    const close = closers[i];
+    if (close === undefined) {
       i += 1;
       continue;
     }
@@ -102,15 +110,30 @@ function codeSpans(text: string): [number, number][] {
   return spans;
 }
 
+/**
+ * Looks up the span that holds a position, or null. Spans are in order and
+ * apart. Invariant: positions are asked in ascending order, so that all the
+ * lookups together pass over the spans once.
+ */
+function spanLookup(spans: readonly [number, number][]): (at: number) => [number, number] | null {
+  let i = 0;
+  return (at) => {
+    for (let span = spans[i]; span !== undefined; span = spans[(i += 1)]) {
+      if (at < span[1]) return at >= span[0] ? span : null;
+    }
+    return null;
+  };
+}
+
 /** True when the line opens an HTML comment, outside inline code, that it does not close. */
 function leavesCommentOpen(text: string): boolean {
-  const spans = codeSpans(text);
+  const spanAt = spanLookup(codeSpans(text));
   let from = 0;
   for (;;) {
     const open = text.indexOf(COMMENT_OPEN, from);
     if (open === -1) return false;
     from = open + COMMENT_OPEN.length;
-    if (spans.some(([start, end]) => open >= start && open < end)) continue;
+    if (spanAt(open) !== null) continue;
     const close = text.indexOf(COMMENT_CLOSE, from);
     if (close === -1) return true;
     from = close + COMMENT_CLOSE.length;
@@ -242,11 +265,12 @@ function scanLines(text: string): Line[] {
       starts.push(joined.length + (line.length - stripIndent(line).length));
       joined += `${line}\n`;
     }
-    const spans = codeSpans(joined);
+    const spanAt = spanLookup(codeSpans(joined));
     members.forEach((at, i) => {
       const start = starts[i] ?? 0;
       // Strictly inside: a line that itself opens with the delimiter is not a tag anyway.
-      if (spans.some(([from, to]) => start > from && start < to)) inert[at] ??= "code-span";
+      const span = spanAt(start);
+      if (span !== null && start > span[0]) inert[at] ??= "code-span";
     });
   }
 

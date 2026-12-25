@@ -1104,6 +1104,24 @@
           },
           "expr": "sum by (kind) (increase(hail_notices_total[1h]))",
           "legendFormat": "{{kind}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (increase(hail_notices_failed_total[1h]))",
+          "legendFormat": "not posted: {{reason}}"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (increase(hail_merge_queue_not_left_total[1h]))",
+          "legendFormat": "not out of the merge queue: {{reason}}"
         }
       ]
     },

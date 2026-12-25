@@ -2,6 +2,8 @@ import path from "node:path";
 
 import { ConfigError, formatIssues } from "../../config/errors.js";
 import { loadConfig } from "../../config/load.js";
+import { unboundCheckWarnings } from "../../config/checks/unboundChecks.js";
+import { agentWorkerAdvice, stagesOf } from "../../config/stages.js";
 import type { JobNeed } from "../../core/types.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
@@ -39,6 +41,7 @@ export function runtimeOf(context: CliContext): HostRuntime {
     readMigrations: context.readMigrations,
     hostname: context.hostname,
     pid: context.pid,
+    platform: context.platform,
     logLine: (line) => {
       context.stdout(`${line}\n`);
     },
@@ -126,6 +129,14 @@ export const workerCommand: Command = {
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
       });
+      if (!capabilities.includes("agent")) {
+        for (const advice of agentWorkerAdvice(Object.values(config.repos).map(stagesOf))) {
+          context.stderr(`hail: WARNING: this worker takes no agent jobs. ${advice}\n`);
+        }
+      }
+      for (const { path: setting, message } of unboundCheckWarnings(config)) {
+        context.stderr(`hail: WARNING: ${setting}: ${message}\n`);
+      }
       const summary = await worker.run();
       // A job that ended failed is a failure of this run: a scheduler that starts one worker per job must see it.
       return CLEAN_ENDS.has(summary.end) && summary.failed === 0 ? EXIT_OK : EXIT_FAILURE;

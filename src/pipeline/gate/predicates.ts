@@ -1,13 +1,13 @@
 import type { JobKind } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
-import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import type { Blocker, InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
 import { describeChangeRequests } from "./changeRequests.js";
-import type { GateContext, ScanInput } from "./inputs.js";
+import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
 
 /**
  * A gate predicate over the snapshot and the other modules' results. Every
@@ -142,10 +142,12 @@ export const openAndReady: Predicate = {
 export const hold: Predicate = {
   id: "hold",
   inputs: ["bodyTrust"],
-  check: (snapshot) =>
-    need(snapshot.bodyTrust).holds.length === 0
-      ? "pass"
-      : block("hold", "hold", "A merge hold is in force on this pull request.", "refuse"),
+  check: (snapshot) => {
+    const { holds, holdPlaces = [] } = need(snapshot.bodyTrust);
+    if (holds.length === 0) return "pass";
+    const message = ["A merge hold is in force on this pull request.", ...holdPlaces].join(" ");
+    return block("hold", "hold", message, "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,
@@ -438,6 +440,16 @@ export const noPendingInstruction: Predicate = {
   recheckAtMerge: true,
 };
 
+/** The notice about rules of the code host that could not be read. Pure. */
+function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
+  const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
+  return (
+    `The checks the code host requires could not all be read${which === "" ? "" : `: ${which}`}. ` +
+    "Hail does not merge, because the bot account may be able to bypass the rules it cannot see. " +
+    "Give the bot account that read permission. Naming the checks in checks.required does not lift this."
+  );
+}
+
 /**
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
@@ -492,6 +504,9 @@ export const checksGreen: Predicate = {
             "refuse",
           );
         }
+        if (checks.reason === "required-unread") {
+          return block(id, "required-unread", unreadRulesText(checks.unread ?? []), "refuse");
+        }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":
         return context.config.fixOnRedChecks
@@ -504,8 +519,43 @@ export const checksGreen: Predicate = {
   recheckAtMerge: true,
 };
 
+/** Ends the reason of a wait for a scan that has no result yet. */
+const SCAN_PENDING = "-pending";
+
+/** Whether a gate stop waits for the scan job, which wakes the gate. */
+export function awaitsScan(blocker: Blocker): boolean {
+  const { predicate, reason } = blocker;
+  return (
+    (predicate === secretsClean.id || predicate === vulnsWithinPolicy.id) &&
+    reason === `${predicate}${SCAN_PENDING}`
+  );
+}
+
+/** Ends the reason of a wait for a scan whose outcome could not be read. */
+const SCAN_UNREADABLE = "-unreadable";
+/** Ends the reason of a stop because a scan failed for good. */
+const SCAN_FAILED = "-failed";
+
+const scanReasons = (endings: readonly string[]): readonly string[] =>
+  [secretsClean.id, vulnsWithinPolicy.id].flatMap((id) => endings.map((end) => `${id}${end}`));
+
+/** Whether a gate stop waits for a result of either security scan, for whatever reason there is none. */
+export function lacksScan({ reason }: Blocker): boolean {
+  return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
+}
+
+/**
+ * The reasons of every stop that says a security scan did not finish: one
+ * notice tells all of them. Empty when `blocker` is not such a stop.
+ */
+export function unfinishedScan({ reason }: Blocker): readonly string[] {
+  const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
+  return all.includes(reason) ? all : [];
+}
+
 function scanPredicate(
   id: string,
+  name: string,
   pick: (context: GateContext) => ScanInput,
   blockedReason: string,
   blockedMessage: string,
@@ -519,16 +569,28 @@ function scanPredicate(
         // The scan of another commit says nothing; the scan of this one is on its way.
         return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
       }
+      if (scan.outcome === "pending") {
+        const why = scan.tried
+          ? `The ${name} of the current commit did not complete and is tried again.`
+          : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
+        return block(id, `${id}${SCAN_PENDING}`, why, "wait");
+      }
+      if (scan.outcome === "unreadable" && scan.tried === true) {
+        const why = `The ${name} of the current commit failed every time it was tried.`;
+        return block(id, `${id}${SCAN_FAILED}`, why, "refuse");
+      }
       if (scan.outcome === "unreadable") {
         // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.
         return block(
           id,
-          `${id}-unreadable`,
-          "A security scan of the current commit did not complete.",
+          `${id}${SCAN_UNREADABLE}`,
+          `The ${name} of the current commit did not complete.`,
           "wait",
         );
       }
-      return scan.outcome === "clean" ? "pass" : block(id, blockedReason, blockedMessage, "refuse");
+      return scan.outcome === "clean" || scan.outcome === "not-scanned"
+        ? "pass"
+        : block(id, blockedReason, blockedMessage, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",
@@ -536,9 +598,10 @@ function scanPredicate(
   };
 }
 
-/** The secret scan of exactly this head is clean. A failed or stale scan is a bounded wait, never a pass. */
+/** The secret scan of exactly this head is clean, or switched off. A failed or stale scan is a bounded wait, never a pass. */
 export const secretsClean: Predicate = scanPredicate(
   "secrets-clean",
+  "secret scan",
   (context) => context.inputs.secrets,
   "secrets-found",
   "The secret scan found a credential in the pull request.",
@@ -547,6 +610,7 @@ export const secretsClean: Predicate = scanPredicate(
 /** The vulnerability check of exactly this head is within policy. A failed or stale check is a bounded wait, never a pass. */
 export const vulnsWithinPolicy: Predicate = scanPredicate(
   "vulns-within-policy",
+  "vulnerability check",
   (context) => context.inputs.vulnerabilities,
   "vulns-blocked",
   "The pull request introduces a vulnerability above the allowed severity.",

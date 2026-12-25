@@ -210,6 +210,15 @@ describe("universalGate", () => {
       "retry:secrets-clean-stale",
     ],
     [
+      "scans that are switched off",
+      {},
+      {
+        secrets: { head: HEAD, outcome: "not-scanned" },
+        vulnerabilities: { head: HEAD, outcome: "not-scanned" },
+      },
+      "merge",
+    ],
+    [
       "a blocked vulnerability check",
       {},
       { vulnerabilities: { head: HEAD, outcome: "blocked" } },
