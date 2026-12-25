@@ -99,39 +99,12 @@ describe("tree killer (Windows sequence)", () => {
     assert.deepEqual(calls, ["taskkill /PID 4242 /T /F"]);
   });
 
-  it("ends the root itself when taskkill fails, but never a stranger", async () => {
-    // 1 and null: a member could not be ended, or taskkill did not answer. 128: no such process.
-    for (const [code, killed] of [
-      [1, true],
-      [null, true],
-      [128, false],
-    ] as const) {
-      const alive = new Set([4242]);
-      const { sent, signal } = signals(alive, (target, sig) => {
-        if (sig === "SIGKILL") alive.delete(target);
-      });
-      const exec: Exec = () => Promise.resolve({ code, stdout: "" });
-      const killer = createTreeKiller({ platform: "win32", exec, signal, ...instant });
-      assert.equal(await killer.killTree(4242), killed);
-      assert.deepEqual(sent, killed ? ["4242:SIGKILL"] : []);
-    }
-  });
-
-  it("says false, in a bounded time, when nothing ends the root", async () => {
+  it("says false, in a bounded time, when taskkill fails, and does nothing more by id", async () => {
     const { sent, signal } = signals(new Set([4242]));
     const exec: Exec = () => Promise.resolve({ code: 1, stdout: "" });
     const now = jumpingClock();
     const killer = createTreeKiller({ platform: "win32", exec, signal, now, ...instant });
     assert.equal(await killer.killTree(4242), false);
-    assert.deepEqual(sent, ["4242:SIGKILL"]);
-  });
-
-  it("does not signal an id that is taken again after taskkill succeeded", async () => {
-    const { sent, signal } = signals(new Set([4242]));
-    const exec: Exec = () => Promise.resolve({ code: 0, stdout: "" });
-    const now = jumpingClock();
-    const killer = createTreeKiller({ platform: "win32", exec, signal, now, ...instant });
-    assert.equal(await killer.killTree(4242), true);
     assert.deepEqual(sent, []);
   });
 });

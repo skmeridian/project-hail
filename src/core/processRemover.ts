@@ -20,9 +20,9 @@ export interface ProcessIdentity {
  * (tree kill differs per operating system and is never a bare `kill`).
  */
 export interface ProcessControl {
-  /** The identity of a live process, or null when no process has that pid. */
+  /** The identity of a live process, or null when no process has that pid. Rejects when that could not be read. */
   inspect(pid: number): Promise<ProcessIdentity | null>;
-  /** Live processes stamped with `marker` (an environment tag, a working directory). */
+  /** Live processes stamped with `marker` (an environment tag, a working directory). Rejects when they could not be listed. */
   findByMarker(marker: string): Promise<readonly ProcessIdentity[]>;
   /** Kills the process and everything it started. Resolves in a bounded time, also when it fails. */
   killTree(pid: number): Promise<void>;
@@ -42,10 +42,11 @@ const STILL_RUNNING = "the process is still running after it was killed";
  *   killed on the ledger's word alone.
  * - A row counts as removed only when the process is gone afterwards. One that
  *   is still running is reported as a failure, so the row stays and the next
- *   pass tries again.
+ *   pass tries again. When it could not be confirmed, the remover rejects,
+ *   which the janitor records in the same way.
  */
 export function processRemover(control: ProcessControl): ResourceRemover {
-  /** Kills one confirmed process and looks again. True when it is gone. */
+  /** Kills one confirmed process and looks again. True when it is gone; rejects when it could not look. */
   const kill = async ({ pid, generation }: ProcessIdentity): Promise<boolean> => {
     await control.killTree(pid);
     return (await control.inspect(pid))?.generation !== generation;

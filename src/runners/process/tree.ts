@@ -142,7 +142,7 @@ export interface TreeKiller {
   /**
    * Kills the tree rooted at `pid`. Always resolves within a bounded time:
    * true when the root was there and is gone, false when there was nothing to
-   * kill or, on Windows, when the root is still there after every attempt.
+   * kill or, on Windows, when the root is still there.
    */
   killTree(pid: number): Promise<boolean>;
   /** True while a process with this pid exists. */
@@ -159,8 +159,6 @@ export interface TreeKiller {
 }
 
 const POLL_MS = 25;
-/** The exit code of `taskkill` when no process has the id. */
-const TASKKILL_NOT_FOUND = 128;
 
 function errorCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
@@ -173,8 +171,7 @@ function errorCode(error: unknown): string | undefined {
  * Invariants: it never signals pid 0, 1, a negative id or this process, so a
  * corrupt id cannot take the host down; on POSIX a tree is a process group
  * (children are started as group leaders) and gets SIGTERM, a grace period,
- * then SIGKILL; on Windows it is `taskkill /T /F`, and the root alone when
- * that fails. A child's own `kill` is
+ * then SIGKILL; on Windows it is `taskkill /T /F`. A child's own `kill` is
  * never trusted to remove anything but the one process.
  */
 export function createTreeKiller(options: TreeKillerOptions = {}): TreeKiller {
@@ -238,18 +235,10 @@ export function createTreeKiller(options: TreeKillerOptions = {}): TreeKiller {
   const killWindows = async (pid: number): Promise<boolean> => {
     if (!exists(pid)) return false;
     const code = await taskkill([pid]);
-    if (code === 0) {
-      // Windows gives ids away at once, so what still has the id after this may be a stranger.
-      await waitGone(pid, killWaitMs);
-      return true;
-    }
-    if (!exists(pid)) return true;
-    // "Not found" means our process was gone: what has the id now is another one.
-    if (code === TASKKILL_NOT_FOUND) return false;
-    // `taskkill /T` leaves the root running when it cannot end one member of the tree, or what it
-    // takes for one. Ending the root closes the job object, which takes the real members with it.
-    send(pid, "SIGKILL");
-    return waitGone(pid, killWaitMs);
+    // Nothing more is done by id: Windows gives ids away at once, and a root whose children were
+    // ended first often ends by itself while taskkill runs, which taskkill reports as a failure.
+    await waitGone(pid, killWaitMs);
+    return code === 0 || !exists(pid);
   };
 
   return {
