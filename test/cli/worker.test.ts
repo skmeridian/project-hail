@@ -59,6 +59,22 @@ describe("hail worker", () => {
     assert.match(result.err, /this build runs shadow mode only/u);
   });
 
+  it("takes a duration as its time limit and nothing else", async () => {
+    for (const bad of ["soon", "0m", "1.5h", "30"]) {
+      const result = await worker(["--mode", "once", "--time-limit", bad]);
+      assert.equal(result.code, EXIT_FAILURE, bad);
+      assert.match(result.err, /--time-limit needs a duration such as/u);
+    }
+  });
+
+  it("refuses a time limit that no job of a kind it offers fits in", async () => {
+    const shadow = withInstance.replace("widgets: {}", "widgets: { mode: shadow }");
+    const short = await worker(["--mode", "once", "--time-limit", "1m"], shadow);
+    assert.equal(short.code, EXIT_FAILURE);
+    assert.match(short.err, /worker cannot start: --time-limit is too short for .*at least 2m\./u);
+    assert.equal(short.out, "", "nothing is opened before the refusal");
+  });
+
   it("reports an invalid configuration with its problems", async () => {
     const result = await worker(["--mode", "once"], `${MINIMAL}\nno_such_section: 1\n`);
     assert.equal(result.code, EXIT_FAILURE);

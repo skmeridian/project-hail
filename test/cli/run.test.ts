@@ -44,6 +44,7 @@ async function capture(
       readMigrations: () => Promise.resolve(options.migrations ?? []),
       fetch: () => assert.fail("no network in this test"),
       clock: new FakeClock(),
+      startedAt: new FakeClock().now(),
       hostname: "host-a",
       pid: 1,
       platform: process.platform,

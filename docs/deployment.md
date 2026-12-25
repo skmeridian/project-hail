@@ -62,12 +62,42 @@ The merge gate is a short job, but the security scans it waits for (`run.scan`) 
 
 Where each can run:
 
-| Platform                                                                               |        ingest         |          `short` worker           |                                     `agent` worker                                     |             tick              |
-| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :------------------------------------------------------------------------------------: | :---------------------------: |
-| VM (systemd)                                                                           |          yes          |                yes                |                                          yes                                           |              yes              |
-| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                          yes                                           |   yes (as a scheduled job)    |
-| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |    yes (`--drain` or `--once`)    | yes (`--once` or `--drain`), if the job's time limit is longer than `agents.*.timeout` |              yes              |
-| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** |       no: needs a workspace, agent CLIs and more time than function limits allow       | by design; no wrapper shipped |
+| Platform                                                                               |        ingest         |          `short` worker           |                               `agent` worker                               |             tick              |
+| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :------------------------------------------------------------------------: | :---------------------------: |
+| VM (systemd)                                                                           |          yes          |                yes                |                                    yes                                     |              yes              |
+| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                    yes                                     |   yes (as a scheduled job)    |
+| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |    yes (`--drain` or `--once`)    |              yes (`--once` or `--drain`), with `--time-limit`              |              yes              |
+| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** | no: needs a workspace, agent CLIs and more time than function limits allow | by design; no wrapper shipped |
+
+### A host that ends the process after a time
+
+Some hosts end a process when its time is up, whatever it is doing. Tell the worker how much time it has with `--time-limit <duration>`, for example `hail worker --mode drain --time-limit 6h`.
+
+| Way of running                                                             | `--time-limit`                                                                                             |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| VM or another machine of your own                                          | Not needed.                                                                                                |
+| Long-running container                                                     | Not needed, unless the platform replaces the container on a schedule.                                      |
+| Container job (Kubernetes `activeDeadlineSeconds`, a cloud's job time-out) | Needed: the same time as the job's limit, or a little less.                                                |
+| Function                                                                   | Needed, for a worker with `--capabilities short`. An agent job rarely fits in the time a function may run. |
+
+How long a platform lets a process run is in its own documentation, and it changes: look it up, and set both values together.
+
+- **It counts from the start of the process,** not from the first job, and works with every `--mode`.
+- **A job is claimed only when it still fits.** Near the end the worker leaves long jobs in the queue (`worker.claim.closing` in the log), goes on with shorter ones, then gives its leases back and ends with exit code 0. A later worker takes what is left.
+- **It refuses to start when a kind of job could never fit,** because such a job would wait for ever. The message says how much time is needed.
+
+What Hail counts for one job, as if every command ran into its own `timeout`:
+
+| Job    | Time                                                                                                                                                                      |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                    |
+| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, and one claimed test with the fix and without it                                   |
+| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                          |
+| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute |
+
+With the default `agents.*.timeout` of 2 hours a review needs 4 hours and 16 minutes. Lower the timeout if your agents are faster.
+
+A job can still take longer: when a second agent takes over because the first one's allowance ran out, or when many claimed tests run into their time-out. If the host then ends the process, nothing is lost. The job's lease runs out and another worker takes the job.
 
 Two notes on the agent worker:
 

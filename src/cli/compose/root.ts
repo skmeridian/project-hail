@@ -17,7 +17,7 @@ import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
-import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
+import type { HandlerRegistry, JobKind, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
@@ -45,6 +45,8 @@ import { composeScans } from "./scans.js";
 import { assertRootIsolation } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
+import { claimWindow } from "./timeLimit.js";
+import type { ClaimWindow, TimeLimit } from "./timeLimit.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -59,6 +61,8 @@ export interface ComposeWorkerOptions {
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
   readonly warn: (text: string) => void;
+  /** The host ends this process after a time: claim only what still fits, then end. Default: no limit. */
+  readonly timeLimit?: TimeLimit;
   /** After a stop request, in-flight jobs get this long before their signal is aborted. */
   readonly shutdownGraceMs?: number;
   /** Replaces the file-system probe of the root isolation check. Tests only need this seam; the default is the real one. */
@@ -160,6 +164,10 @@ export async function composeWorker(
         "docs/deployment.md). Set mode: shadow on every served repository",
     );
   }
+  const window =
+    options.timeLimit === undefined
+      ? undefined
+      : claimWindow(config, options.capabilities, options.timeLimit);
   await assertRootIsolation(config, options);
 
   const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
@@ -256,6 +264,16 @@ export async function composeWorker(
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
   let failed = 0;
+  /** What no longer fits before the host ends this process. Said once for each kind. */
+  const closing = (limited: ClaimWindow) => {
+    let said = 0;
+    return (): readonly JobKind[] => {
+      const kinds = limited.excluded(now());
+      if (kinds.length > said) log.event("worker.claim.closing", { kinds });
+      said = kinds.length;
+      return kinds;
+    };
+  };
 
   return {
     deps,
@@ -321,6 +339,7 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
+            ...(window === undefined ? {} : { excludeKinds: closing(window) }),
             onJobError: (...failure) => {
               failed += 1;
               return lostNotices.onJobError(...failure);
@@ -329,6 +348,7 @@ export async function composeWorker(
           {
             workerId: makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36)),
             mode: options.mode,
+            ...(window === undefined ? {} : { claimUntil: window.claimUntil }),
             capabilities: options.capabilities,
             retryPolicy: toRetryPolicy(config),
             caps: toWorkerCaps(config),

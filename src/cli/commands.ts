@@ -32,6 +32,8 @@ export interface CliContext {
   /** The network. Injected, so a command never opens a socket in a test. */
   readonly fetch: FetchFn;
   readonly clock: Clock;
+  /** When this process started, which is earlier than the first read of the clock. */
+  readonly startedAt: Date;
   /** This host's name and process id, for the worker id. */
   readonly hostname: string;
   readonly pid: number;

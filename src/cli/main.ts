@@ -31,6 +31,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   readMigrations: () => readMigrations(),
   fetch: (url, init) => fetch(url, init),
   clock: systemClock,
+  startedAt: new Date(performance.timeOrigin),
   hostname: hostname(),
   pid: process.pid,
   platform: process.platform,

@@ -66,6 +66,7 @@ export function testContext(overrides: Partial<CliContext> = {}): {
     readMigrations: () => Promise.resolve([]),
     fetch: () => assert.fail("no network in this test"),
     clock: new FakeClock(),
+    startedAt: new FakeClock().now(),
     hostname: "host-a",
     pid: 1,
     platform: process.platform,

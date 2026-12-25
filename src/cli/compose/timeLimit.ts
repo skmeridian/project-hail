@@ -1,0 +1,131 @@
+import type { HailConfig, RepoConfig } from "../../config/types.js";
+import { canRun, JOB_KINDS, JOB_NEEDS } from "../../core/types.js";
+import type { JobKind, JobNeed } from "../../core/types.js";
+import { formatDuration, parseDuration } from "../../util/duration.js";
+import { ComposeError } from "./runtime.js";
+import { servedRepos } from "./startChecks.js";
+
+/** The longest a job without a workspace is expected to take. */
+export const SHORT_JOB_MS = 60_000;
+/**
+ * What a job with a workspace may need besides the commands that have a
+ * limit of their own: checking out, measuring, the host's own git, posting
+ * the result and cleaning up.
+ */
+export const JOB_MARGIN_MS = 15 * 60_000;
+/** What a worker may need between the start of its process and its first claim. */
+export const START_MARGIN_MS = 60_000;
+/** Agent runs in one job: the turn itself, and one to repair an answer that cannot be read. */
+const AGENT_RUNS = 2;
+
+/** How long this process may run, counted from its start. */
+export interface TimeLimit {
+  readonly startedAt: Date;
+  readonly limitMs: number;
+}
+
+type Command = { readonly timeout: string };
+const total = (commands: readonly Command[]): number =>
+  commands.reduce((sum, { timeout }) => sum + parseDuration(timeout), 0);
+const longest = (commands: readonly Command[]): number =>
+  Math.max(0, ...commands.map(({ timeout }) => parseDuration(timeout)));
+
+/** Two runs of the slowest agent a role may use. */
+function agentTime(config: HailConfig, role: RepoConfig["roles"]["fix"] | undefined): number {
+  if (role === undefined) return 0;
+  const pinned = role.pinned === undefined ? [] : [role.pinned];
+  const ids = [...role.agents, ...role.failover, ...pinned];
+  return AGENT_RUNS * longest(ids.flatMap((id) => config.agents[id] ?? []));
+}
+
+/** What the commands with a limit of their own can add up to in one job of this kind. */
+function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): number {
+  switch (kind) {
+    case "run.internal-review":
+      return repo.review.internal === "off" ? 0 : agentTime(config, repo.roles.review);
+    case "run.fixer": {
+      if (!repo.fix.enabled) return 0;
+      const { setup, commands, claim_tests: tests } = repo.checks;
+      // The checks before the push, then one claimed test with the fix and without it.
+      const claimed = tests.length === 0 ? 0 : 2 * (total(setup) + longest(tests));
+      return agentTime(config, repo.roles.fix) + total(setup) + total(commands) + claimed;
+    }
+    case "run.scan":
+      // Every audit runs on the head and on the commit the branch started from.
+      return (
+        2 *
+        total(
+          repo.security.vulnerabilities.sources.flatMap((source) =>
+            source.type === "command" ? [source] : [],
+          ),
+        )
+      );
+    default:
+      return 0;
+  }
+}
+
+/**
+ * The longest a job of each kind is expected to take with this configuration,
+ * in milliseconds. Pure. It assumes every command runs into its own limit.
+ *
+ * Not counted: a second agent that takes over because the first one's
+ * allowance ran out, and claimed tests after the first. A job that takes
+ * longer for such a reason and is cut off by the host loses nothing: its
+ * lease runs out and another worker takes it.
+ */
+export function jobBounds(config: HailConfig): ReadonlyMap<JobKind, number> {
+  const repos = servedRepos(config).flatMap((slug) => config.repos[slug] ?? []);
+  return new Map(
+    JOB_KINDS.map((kind) => {
+      if (JOB_NEEDS[kind].length === 0) return [kind, SHORT_JOB_MS];
+      const commands = repos.map((repo) => commandTime(config, repo, kind));
+      return [kind, JOB_MARGIN_MS + Math.max(0, ...commands)];
+    }),
+  );
+}
+
+/** What a worker with a time limit may still claim. */
+export interface ClaimWindow {
+  /** After this time not even the shortest job fits. */
+  readonly claimUntil: Date;
+  /** The kinds that no longer fit at `now`. */
+  excluded(now: Date): JobKind[];
+}
+
+const minutes = (ms: number): string => formatDuration(Math.ceil(ms / 60_000) * 60_000);
+
+/**
+ * The claims a worker with a time limit may make. Pure.
+ *
+ * Invariant: every kind the worker offers fits at least right after the
+ * start. A kind that never fits would wait in the queue for ever and nobody
+ * would know, so the worker refuses to start instead.
+ *
+ * @throws {ComposeError} naming the kinds, the time they need and the settings.
+ */
+export function claimWindow(
+  config: HailConfig,
+  capabilities: ReadonlySet<JobNeed>,
+  { startedAt, limitMs }: TimeLimit,
+): ClaimWindow {
+  const bounds = [...jobBounds(config)].filter(([kind]) => canRun(kind, capabilities));
+  const tooLong = bounds.filter(([, bound]) => START_MARGIN_MS + bound > limitMs);
+  if (tooLong.length > 0) {
+    const needed = START_MARGIN_MS + Math.max(...tooLong.map(([, bound]) => bound));
+    throw new ComposeError(
+      `--time-limit is too short for ${tooLong.map(([kind]) => kind).join(", ")}: with this ` +
+        `configuration it must be at least ${minutes(needed)}. ` +
+        (capabilities.size === 0
+          ? "Give this worker more time"
+          : "Give this worker more time, lower the timeouts (agents.*.timeout, checks, " +
+            "security.vulnerabilities.sources), or start it with --capabilities short and run agent jobs elsewhere"),
+    );
+  }
+  const endsAt = startedAt.getTime() + limitMs;
+  return {
+    claimUntil: new Date(endsAt - Math.min(...bounds.map(([, bound]) => bound))),
+    excluded: (now) =>
+      bounds.filter(([, bound]) => now.getTime() + bound > endsAt).map(([kind]) => kind),
+  };
+}
