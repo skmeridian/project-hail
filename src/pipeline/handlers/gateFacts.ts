@@ -17,6 +17,7 @@ import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
+import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
 import { isDone } from "./effect.js";
 import { readActivity, readChain } from "./externalChain.js";
@@ -104,6 +105,11 @@ export interface GateFactSources {
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
   /** Trust of the pull request body by its last editor, with its `Spec:` lines. The gate reads the holds itself. */
   body(pr: PullRequest): Promise<Omit<BodyTrust, "holds">>;
+  /**
+   * Whether anything configured for the repository can ask for a human
+   * approval. False saves reading the roles of approvers. Absent: true.
+   */
+  asksForApproval?(repo: RepoRef): boolean;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
   /**
@@ -300,6 +306,7 @@ export async function readGateFacts(
         consent,
         bodyTrust: none,
         approval: none,
+        approverRoles: none,
         mergeability: none,
         checks: none,
         threads: none,
@@ -369,6 +376,9 @@ export async function readGateFacts(
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
   });
 
+  const asked = deps.facts.asksForApproval?.(repo) ?? true;
+  const roles = asked ? await approverRoles(deps, scope, pull, approval) : ROLES_NOT_ASKED;
+
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
@@ -413,6 +423,7 @@ export async function readGateFacts(
       consent,
       bodyTrust,
       approval,
+      approverRoles: roles,
       mergeability,
       checks,
       threads,

@@ -87,7 +87,7 @@ This gives you one reviewer: a person. It is the shortest path because an approv
 1. **Copy** [`examples/external-review-quick.yaml`](../examples/external-review-quick.yaml) to `hail.config.yaml`.
 2. **Find the reviewer's account id** and put it under `reviewers.second-opinion.accounts`. On GitHub: `gh api users/LOGIN --jq .id`.
 3. **Replace the other placeholders:** the repository, your maintainers, the bot's account id and the two agents.
-4. **Check the file:** `pnpm cli config check --strict hail.config.yaml`. It should end without problems or warnings.
+4. **Check the file:** `pnpm cli config check --strict hail.config.yaml`. It names one choice that is yours, `workspace.accept_detection_only`; the comment in the file explains it. After that it should end without problems or warnings.
 5. **See it work.** Open a pull request, opt it in, and ask that person for a review yourself, because Hail does not request one. Until they approve the newest commit, Hail does not call the pull request ready to merge. The log event `external.verdict` says what Hail read.
 
 The part of the file that matters:
