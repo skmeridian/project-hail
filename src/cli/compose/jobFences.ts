@@ -1,10 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { OwnershipLostError, fenceOwnership } from "../../core/ownershipFence.js";
-import type { FenceTransaction } from "../../core/ownershipFence.js";
-import type { Lease, OwnershipFence } from "../../core/types.js";
+import type { WriteFence } from "../../core/ownershipFence.js";
+import type { ClaimedJob, Lease, OwnershipFence } from "../../core/types.js";
 
-interface JobFence {
+/** Admissions kept. Far above the jobs a worker runs at once, so only finished ones are ever dropped. */
+const KEPT_ADMISSIONS = 1000;
+
+interface Admission {
+  readonly claim: string;
   readonly threadKey: string;
   readonly fence: OwnershipFence;
 }
@@ -23,30 +27,44 @@ const claimOf = (lease: Lease): string =>
  * not write under the epoch of the job that replaced it. The handler's
  * asynchronous context carries it, so handlers need not know of it.
  *
- * Invariant: a write outside a running job, for another thread than the
- * job's own, or under a lease that has been taken over is refused.
+ * Invariant: both fences fail closed. No admission, another thread than the
+ * job's own and a lease that has been taken over are all refused.
  */
 export class JobFences {
-  private readonly admitted = new Map<string, JobFence>();
-  private readonly current = new AsyncLocalStorage<JobFence | undefined>();
+  /** The last job admitted for each thread, oldest first. The queue runs one job per thread at a time. */
+  private readonly admitted = new Map<string, Admission>();
+  private readonly current = new AsyncLocalStorage<Admission | undefined>();
 
   /** Notes the lease a claimed job may run under, before its handler starts. */
-  admit(threadKey: string, lease: Lease, fence: OwnershipFence): void {
-    this.admitted.set(claimOf(lease), { threadKey, fence });
+  admit({ job: { threadKey }, lease }: ClaimedJob, fence: OwnershipFence): void {
+    this.admitted.delete(threadKey);
+    this.admitted.set(threadKey, { claim: claimOf(lease), threadKey, fence });
+    for (const oldest of this.admitted.keys()) {
+      if (this.admitted.size <= KEPT_ADMISSIONS) break;
+      this.admitted.delete(oldest);
+    }
   }
 
   /** Runs a job's handler under the lease it was admitted with; without one, its writes are refused. */
-  run<T>(lease: Lease, handler: () => Promise<T>): Promise<T> {
-    const claim = claimOf(lease);
-    const admitted = this.admitted.get(claim);
-    this.admitted.delete(claim);
-    return this.current.run(admitted, handler);
+  run<T>({ job, lease }: ClaimedJob, handler: () => Promise<T>): Promise<T> {
+    const admission = this.admitted.get(job.threadKey);
+    return this.current.run(admission?.claim === claimOf(lease) ? admission : undefined, handler);
   }
 
-  /** The fence the state stores run inside each write's transaction. */
-  readonly check = async (tx: FenceTransaction, threadKey: string): Promise<void> => {
+  /** For the stores the handlers write to: passes only inside a running job, for its own thread. */
+  readonly inJob: WriteFence = async (tx, threadKey) => {
     const job = this.current.getStore();
     if (job?.threadKey !== threadKey) throw new OwnershipLostError(threadKey);
     await fenceOwnership(tx, job.fence);
+  };
+
+  /**
+   * For what the worker itself records about a job after the handler ended
+   * (the retry budget): the lease the thread's last job was admitted under.
+   */
+  readonly afterJob: WriteFence = async (tx, threadKey) => {
+    const last = this.admitted.get(threadKey);
+    if (last === undefined) throw new OwnershipLostError(threadKey);
+    await fenceOwnership(tx, last.fence);
   };
 }

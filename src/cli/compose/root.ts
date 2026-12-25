@@ -121,7 +121,7 @@ function jobRegistry(fences: JobFences, after: () => Promise<void>): HandlerRegi
     register: (kind, handler) => {
       inner.register(kind, async (ctx) => {
         try {
-          return await fences.run(ctx.lease, () => handler(ctx));
+          return await fences.run(ctx, () => handler(ctx));
         } finally {
           await after();
         }
@@ -216,7 +216,10 @@ export async function composeWorker(
     },
   });
   await assertSchemaCurrent(db, runtime);
+  const fences = new JobFences();
+  const fence = fences.inJob;
   const jobs = new PgJobStore(db, {
+    fence,
     onExhausted: exhaustedNotice,
     maxAttempts: config.jobs.max_attempts,
   });
@@ -226,8 +229,7 @@ export async function composeWorker(
     served.map((slug) => ({ forgeId: config.repos[slug]?.forge ?? config.default_forge, slug })),
     log,
   );
-  const fences = new JobFences();
-  const state = createStateStores(db, forges, fences.check);
+  const state = createStateStores(db, forges, fence);
   const deps = composeHandlerDeps({
     config,
     forges,
@@ -238,10 +240,10 @@ export async function composeWorker(
         ...loose(db),
         transaction: (fn) => db.transaction((tx) => fn(loose(tx))),
       }),
-      threads: new PgThreadStore(db),
-      effects: new PgEffectLedger(db),
-      waits: new PgWaitStore(db),
-      holds: new PgHoldStore(db),
+      threads: new PgThreadStore(db, { fence }),
+      effects: new PgEffectLedger(db, { fence }),
+      waits: new PgWaitStore(db, { fence }),
+      holds: new PgHoldStore(db, { fence }),
       optIns: state.optIns,
       limitGrants: state.limitGrants,
       commandConsent: state.commandConsent,
@@ -313,17 +315,17 @@ export async function composeWorker(
             clock,
             log,
             failureNotice: defaultFailureNotice,
-            retryBudget: new PgRetryBudgetStore(db),
+            retryBudget: new PgRetryBudgetStore(db, { fence: fences.afterJob }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig: new PgRuntimeConfigStore(db),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide: (repo) =>
                 ownershipOf({ config, forges, ownership, identities, instanceId }, repo),
-              onOwned: ({ job, lease: claim }, repo, epoch) => {
+              onOwned: (claimed, repo, epoch) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId !== null) {
-                  fences.admit(job.threadKey, claim, { repoId, instanceId, epoch });
+                  fences.admit(claimed, { repoId, instanceId, epoch });
                 }
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
