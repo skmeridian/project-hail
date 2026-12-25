@@ -275,8 +275,11 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     step === "update" ? "update.max_rounds_per_base" : (`${step}.max_rounds_per_head` as const);
   bounded(here, count(state.roundsAtHead), rounds.perHead, { counter: true });
   if (state.step === "external") {
-    const key = "external.max_unanswered_per_head";
-    bounded(key, count(state.unanswered), config.unanswered, { counter: true });
+    const { unanswered } = state;
+    const { perHead, perPr } = config.unanswered;
+    const mode = { counter: true };
+    bounded("external.max_unanswered_per_pr", count(unanswered.forPr), perPr, mode);
+    bounded("external.max_unanswered_per_head", count(unanswered.atHead), perHead, mode);
   }
   if (state.step === "fix") {
     // A fix nobody may check is not worth its tokens: both rounds are there, or neither starts.

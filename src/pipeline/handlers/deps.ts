@@ -42,10 +42,10 @@ export interface LoopQuestion {
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
   /**
-   * For `update`: the tip of the base branch that would be merged in, under
-   * which `update-run` is spent. The router does not know it and leaves it
-   * out, so the limit per base tip is not checked then. The handler that
-   * runs the update knows it after its fetch and must ask again with it.
+   * For `update`, and required there: the tip of the base branch that would
+   * be merged in, under which `update-run` is spent. The router reads it
+   * from the code host. The base branch can move while the job waits, so the
+   * handler that runs the update asks again with the tip it fetched.
    */
   readonly baseSha?: string;
 }

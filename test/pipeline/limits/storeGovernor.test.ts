@@ -97,7 +97,8 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       claims: [{ fingerprint: { ...print("a") }, claimed, judged: "verified" }],
     });
   const may = async (step: LoopStep, headSha: string): Promise<string> => {
-    const answer = await ask({ threadKey: THREAD, headSha, step });
+    const base = step === "update" ? { baseSha: "base0" } : {};
+    const answer = await ask({ threadKey: THREAD, headSha, step, ...base });
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
   };
   return {
@@ -162,6 +163,11 @@ describe("storeGovernor", () => {
     }
     assert.equal(await may("h9", "base1"), "stop limit-update-max-rounds-per-base");
     assert.equal(await may("h9", "base2"), "continue");
+    // A question that leaves the base tip out is a mistake, not a pass.
+    await assert.rejects(
+      s.ask({ threadKey: THREAD, headSha: "h9", step: "update" }),
+      /base branch/u,
+    );
   });
 
   it("clean updates by the host spend nothing while they lead to no new review", async () => {
@@ -175,14 +181,34 @@ describe("storeGovernor", () => {
     const s = await setup();
     for (let i = 0; i < MAX.update.perPr.max; i += 1) await s.spend("update", `base${i}`);
     assert.match(await s.may("update", "h9"), /^park/u);
-    const other = { threadKey: "octo-org/widgets#8", headSha: "h1", step: "update" } as const;
+    const other = {
+      threadKey: "octo-org/widgets#8",
+      headSha: "h1",
+      step: "update",
+      baseSha: "base0",
+    } as const;
     await s.optIns.open(other.threadKey, START.toISOString());
     assert.equal((await s.ask(other)).action, "continue");
   });
 
+  it("requests without a verdict park the pull request, however many commits they are spread over", async () => {
+    const s = await setup();
+    const { max } = DEFAULT_LOOP_LIMITS.unanswered.perPr;
+    for (let i = 0; i < max; i += 1) {
+      assert.equal(await s.may("external", `h${i}`), "continue");
+      await s.steps.spend({ threadKey: THREAD, headSha: `h${i}`, step: UNANSWERED_STEP });
+    }
+    const parked = "park limit-external-max-unanswered-per-pr";
+    assert.equal(await s.may("external", "new"), parked);
+    s.grants.add(THREAD, "c1", "new", START);
+    assert.equal(await s.may("external", "new"), "continue");
+    await s.steps.spend({ threadKey: THREAD, headSha: "new", step: UNANSWERED_STEP });
+    assert.equal(await s.may("external", "new"), parked, "one command buys one request");
+  });
+
   it("counts the requests to external reviewers that ended without a verdict", async () => {
     const s = await setup();
-    const { max } = DEFAULT_LOOP_LIMITS.unanswered;
+    const { max } = DEFAULT_LOOP_LIMITS.unanswered.perHead;
     const spend = () => s.steps.spend({ threadKey: THREAD, headSha: "h1", step: UNANSWERED_STEP });
     for (let i = 0; i < max; i += 1) {
       assert.equal(await s.may("external", "h1"), "continue");

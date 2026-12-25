@@ -46,4 +46,4 @@ The totals are used only when the file list was what failed. Nothing is left out
 
 Rounds are never counted from the verdict log, so a verdict carried over from an earlier head or an accepted decline is not a round. `thread.cycle` is not read: it is a display and compare-and-set value, never a limit.
 
-A review run is a round as soon as it hands back an answer, usable or not. A run without an answer (a crash, a timeout) is bounded by the retry brake of its step, and an external reviewer that never answers by `external.max_unanswered_per_head`.
+A review run is a round as soon as it hands back an answer, usable or not. A run without an answer (a crash, a timeout) is bounded by the retry brake of its step, and an external reviewer that never answers by the two `external.max_unanswered_*` limits.

@@ -99,9 +99,10 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   const perHead = halt.limit.endsWith("per_head");
-  if (halt.limit === "external.max_unanswered_per_head") {
+  if (halt.limit.startsWith("external.max_unanswered_")) {
+    const where = perHead ? "at this commit" : "too often on this pull request";
     return {
-      what: "The external reviewers were asked and gave no verdict at this commit, so nobody was asked again.",
+      what: `The external reviewers were asked and gave no verdict ${where}, so nobody was asked again.`,
       why: `${figures}. A refusal, silence and a reviewer that has used up its own allowance all count.`,
       first: ["Check that the external reviewer works for this repository and has allowance left."],
     };
@@ -137,6 +138,28 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
   };
 }
 
+/** What one extension buys, for the limits that a new commit does not reset; null for the others. */
+function buys({ limit, step }: Halt): string | null {
+  if (limit === "max_elapsed") return "the configured time once more";
+  if (limit === "no_progress") return "one more round";
+  if (limit === "external.max_unanswered_per_pr") return "one more request";
+  if (limit === "update.max_rounds_per_pr") return "one more update";
+  if (!limit.endsWith(".max_rounds_per_pr")) return null;
+  return step === "fix" ? "one more fix and its review" : "one more round";
+}
+
+/**
+ * How to go on below the hard ceiling. Where the count goes on with the pull
+ * request it says that a new commit does not help: people push one first and
+ * wonder why nothing happens.
+ */
+function resume(halt: Halt, extendCommand: string): string {
+  const bought = buys(halt);
+  return bought === null
+    ? `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`
+    : `To resume, a maintainer comments ${extendCommand}, which allows ${bought}. A new commit does not resume it.`;
+}
+
 /**
  * Builds the one notice for a reached limit: what stopped, why, and what a
  * human can do. The text is host-authored; a file path appears only quoted,
@@ -154,7 +177,7 @@ export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
   }
   const extend = halt.atCeiling
     ? "This limit is at its hard ceiling and cannot be extended."
-    : `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`;
+    : resume(halt, extendCommand);
   const reason =
     halt.progress === undefined
       ? `limit-${halt.limit.replace(/[._]/gu, "-")}`

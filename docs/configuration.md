@@ -161,11 +161,11 @@ Each forge needs `webhook` or `polling` enabled; otherwise no event would ever a
 
 `auth` has a `type`:
 
-| `type`              | Keys                                                                     | Available for  |
-| ------------------- | ------------------------------------------------------------------------ | -------------- |
-| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional) | `github`       |
-| `token`             | `token` (secret reference), `username` (optional)                        | every kind     |
-| `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)             | `azure-devops` |
+| `type`              | Keys                                                                                                                                                                                                      | Available for  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional)                                                                                                                                  | `github`       |
+| `token`             | `token` (secret reference), `username` (optional), `read_token` (optional secret reference: a read-only token of the same account; when set, reads and clones use it and `token` is used for writes only) | every kind     |
+| `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)                                                                                                                                              | `azure-devops` |
 
 `app_id`, `installation_id`, `tenant_id` and `client_id` may be written directly or as a reference. Only GitHub is a reference adapter; the other kinds are planned and will be labelled experimental until verified against a live instance.
 
@@ -301,15 +301,17 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 
 ## `workspace`
 
-| Key              | Default     | Meaning                                                                                                      |
-| ---------------- | ----------- | ------------------------------------------------------------------------------------------------------------ |
-| `root`           | system temp | The work root. Omitted: a `hail` directory under the operating system's temporary directory.                 |
-| `mode`           | `ephemeral` | `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`. |
-| `ttl`            | `24h`       | How long a `per-thread` checkout is kept.                                                                    |
-| `max_disk`       | `20GB`      | The most disk the work root may use.                                                                         |
-| `min_free_disk`  | `2GB`       | With less free disk than this, no agent job is started.                                                      |
-| `cache.enabled`  | `true`      | Keep a shared git object cache so fresh checkouts are fast.                                                  |
-| `cache.max_size` | `5GB`       | The most disk the cache may use.                                                                             |
+| Key                     | Default     | Meaning                                                                                                                                                                  |
+| ----------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `root`                  | system temp | The work root. Omitted: a `hail` directory under the operating system's temporary directory.                                                                             |
+| `mode`                  | `ephemeral` | `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`.                                                             |
+| `ttl`                   | `24h`       | How long a `per-thread` checkout is kept.                                                                                                                                |
+| `host_root`             | none        | Where Hail keeps what agents must never write (the git object cache, seals, transcripts). It must not be the work root, inside it or around it. Checked at worker start. |
+| `accept_detection_only` | `false`     | `true` accepts running write roles although the start-up check could not show that agents are kept out of the host root: a change there is then detected, not prevented. |
+| `max_disk`              | `20GB`      | The most disk the work root may use.                                                                                                                                     |
+| `min_free_disk`         | `2GB`       | With less free disk than this, no agent job is started.                                                                                                                  |
+| `cache.enabled`         | `true`      | Keep a shared git object cache so fresh checkouts are fast.                                                                                                              |
+| `cache.max_size`        | `5GB`       | The most disk the cache may use.                                                                                                                                         |
 
 Local disk is cache and scratch only. All state is in the database, so anything under the work root may be deleted at any time without losing work.
 
@@ -411,9 +413,11 @@ Hot reload for long-lived hosts. Opt-in, and not for serverless functions or con
 
 ## `routing`
 
-| Key           | Default           | Meaning                                                                   |
-| ------------- | ----------------- | ------------------------------------------------------------------------- |
-| `owned_repos` | every listed repo | The repositories this instance serves. Each must be listed under `repos`. |
+| Key           | Default           | Meaning                                                                                                                                                                                                                                       |
+| ------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `owned_repos` | every listed repo | The repositories this instance serves. Each must be listed under `repos`.                                                                                                                                                                     |
+| `instance_id` | none              | This instance's name in the repository ownership lease: lowercase letters, digits, `.`, `_`, `-`. It must stay the same across restarts and differ from every other instance sharing the database. `hail worker` refuses to start without it. |
+| `lease_ttl`   | `5m`              | How long an ownership lease lasts without renewal. A worker renews at a third of it; after a crash, another instance can take a repository over only once it has passed.                                                                      |
 
 An event for a repository that is not listed under `repos`, or is listed but not in `owned_repos`, is dropped before any work. This is how two instances, or Hail and another bot, share a forge without both acting on the same repository.
 
@@ -589,6 +593,7 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                        | External review rounds at one commit.                                                                                                        |
 | `external.max_rounds_per_pr`        | `{ max: 8, action: park }`                        | External review rounds over the life of the pull request.                                                                                    |
 | `external.max_unanswered_per_head`  | `{ max: 3, action: stop }`                        | Requests to external reviewers at one commit that ended without a verdict.                                                                   |
+| `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                       | The same over the life of the pull request.                                                                                                  |
 | `update.max_rounds_per_base`        | `{ max: 2, action: stop }`                        | Conflict resolutions by a model against one commit of the base branch.                                                                       |
 | `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                        | The same over the life of the pull request, plus base-branch updates that led to a new review.                                               |
 | `max_elapsed`                       | `{ max: 12h, action: park }`                      | Time in which its jobs were running since the loop started.                                                                                  |
