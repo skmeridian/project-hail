@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { rekeyBreaker } from "./breakerStore.js";
 import type { Db, Queryable } from "./db.js";
+import { moveJobs } from "./jobRename.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import { seeRepoName } from "./repoNames.js";
@@ -96,7 +97,8 @@ export class PgThreadStore implements ThreadStoreExt {
    * repository id and pull request number under another key is the same
    * thread after a rename or transfer: it is re-keyed, together with its
    * waits, holds, effects, budgets, usage, pauses, preserved work, consent,
-   * verdicts and queued jobs, in one transaction.
+   * verdicts and jobs, in one transaction; a job running under the old key is
+   * stopped and queued again.
    * The fence is asked for `threadKey`: both keys name one repository, and the
    * old name may no longer resolve to it.
    */
@@ -291,8 +293,10 @@ export function forgeOf(threadKey: string): string {
 const KEYED_TABLES = ["thread_wait", "hold", "effect", "retry_budget", "preserved_work"] as const;
 
 /**
- * Moves a thread and everything parked under its key to a new key. Finished
- * and claimed jobs keep the key they ran under; queued jobs follow the thread.
+ * Moves a thread and everything parked under its key to a new key, with its
+ * queued and running jobs ({@link moveJobs}). An effect that a running job had
+ * only reserved is dropped: nothing was sent, and that job can no longer send
+ * it. One that may have been sent moves, and is settled by its probe.
  */
 async function rekey(tx: Queryable, from: string, to: string, repo: string): Promise<ThreadRow> {
   const moved = await tx.query<ThreadRow>(
@@ -304,6 +308,7 @@ async function rekey(tx: Queryable, from: string, to: string, repo: string): Pro
   );
   const row = moved.rows[0];
   if (row === undefined) throw new Error("thread: the row to re-key vanished");
+  await tx.query(`DELETE FROM effect WHERE thread_key = $1 AND state = 'reserved'`, [from]);
   for (const table of KEYED_TABLES) {
     await tx.query(`UPDATE ${table} SET thread_key = $2 WHERE thread_key = $1`, [from, to]);
   }
@@ -312,9 +317,6 @@ async function rekey(tx: Queryable, from: string, to: string, repo: string): Pro
   await rekeyUsage(tx, from, to, repo);
   await moveRepoUsage(tx, to, repo);
   if (row.repo_id !== null) await seeRepoName(tx, forgeOf(to), row.repo_id, repo);
-  await tx.query(
-    `UPDATE job SET thread_key = $2, updated_at = now() WHERE thread_key = $1 AND state = 'queued'`,
-    [from, to],
-  );
+  await moveJobs(tx, from, to);
   return row;
 }

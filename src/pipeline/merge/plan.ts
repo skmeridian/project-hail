@@ -3,6 +3,7 @@ import { renderCommitMessage } from "./commitMessage.js";
 import { mergeEligibility } from "./preconditions.js";
 import type {
   BranchDeletion,
+  BranchForecast,
   MergeCapabilities,
   MergeConfig,
   MergeDecision,
@@ -16,27 +17,48 @@ export function mergeEffectKey(threadKey: string, head: string): string {
 }
 
 /**
- * Whether the head branch is deleted after the merge.
+ * What would become of the head branch once the pull request is merged.
  *
  * Invariants: a branch that another open pull request targets is never
  * deleted, and "could not find out" counts as "it is targeted"; a fork's
- * branch, the base branch and protected branches are never deleted.
+ * branch, the base branch and protected branches are never deleted. The
+ * answer permits nothing: only {@link decideBranchDeletion} does.
  */
-export function decideBranchDeletion(
+export function forecastBranchDeletion(
   pr: Pick<MergePrFacts, "headBranch" | "baseBranch" | "headIsFork">,
   openPrsTargetingHead: MergeFacts["openPrsTargetingHead"],
   config: Pick<MergeConfig, "deleteBranch" | "protectedBranches">,
+): BranchForecast {
+  const keep = (reason: string): BranchForecast => ({ wouldDelete: false, reason });
+  if (!config.deleteBranch) return keep("not-configured");
+  if (pr.headIsFork) return keep("fork-branch");
+  if (pr.headBranch === pr.baseBranch) return keep("is-base-branch");
+  if (matchesAny(config.protectedBranches, pr.headBranch)) return keep("protected-branch");
+  if (!openPrsTargetingHead.ok) return keep("dependents-unreadable");
+  if (openPrsTargetingHead.value !== 0) return keep("has-dependent-pull-requests");
+  return { wouldDelete: true, reason: "safe" };
+}
+
+/**
+ * Whether the head branch is deleted now. `pr` is the pull request as read
+ * directly before the deletion.
+ *
+ * Invariant: true only for a pull request that was read as merged at
+ * `expectedHead`; deleting the branch of an open one would close it and
+ * remove work. What could not be read is not deleted. Every rule of
+ * {@link forecastBranchDeletion} holds as well.
+ */
+export function decideBranchDeletion(
+  pr: MergeFacts["pr"],
+  expectedHead: string,
+  openPrsTargetingHead: MergeFacts["openPrsTargetingHead"],
+  config: Pick<MergeConfig, "deleteBranch" | "protectedBranches">,
 ): BranchDeletion {
-  if (!config.deleteBranch) return { delete: false, reason: "not-configured" };
-  if (pr.headIsFork) return { delete: false, reason: "fork-branch" };
-  if (pr.headBranch === pr.baseBranch) return { delete: false, reason: "is-base-branch" };
-  if (matchesAny(config.protectedBranches, pr.headBranch)) {
-    return { delete: false, reason: "protected-branch" };
-  }
-  if (!openPrsTargetingHead.ok) return { delete: false, reason: "dependents-unreadable" };
-  if (openPrsTargetingHead.value !== 0)
-    return { delete: false, reason: "has-dependent-pull-requests" };
-  return { delete: true, reason: "safe" };
+  if (!pr.ok) return { delete: false, reason: "pull-request-unreadable" };
+  if (pr.value.state !== "merged") return { delete: false, reason: "not-merged" };
+  if (pr.value.headSha !== expectedHead) return { delete: false, reason: "merged-other-head" };
+  const { wouldDelete, reason } = forecastBranchDeletion(pr.value, openPrsTargetingHead, config);
+  return { delete: wouldDelete, reason };
 }
 
 /**
@@ -105,7 +127,7 @@ export function planMerge(
     effectKey: mergeEffectKey(facts.threadKey, facts.expectedHead),
     commitTitle,
     commitBody,
-    deleteBranch: decideBranchDeletion(pr, facts.openPrsTargetingHead, config),
+    deleteBranch: forecastBranchDeletion(pr, facts.openPrsTargetingHead, config),
     headGuard: capabilities.headGuard,
   };
 }
