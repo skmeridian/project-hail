@@ -59,6 +59,8 @@ export interface RunnersInput {
   readonly files: ConfigFiles;
   /** Relative adapter paths resolve against this directory. */
   readonly configDir: string;
+  /** The platform the agents run on. */
+  readonly platform: NodeJS.Platform;
   /** Starts the allow-listed commands of a `direct` agent. */
   readonly processHost: ProcessHost;
 }
@@ -198,7 +200,7 @@ export async function composeRunners(
     const { auth: offered, command: ownCommand } = parseAdapterSpec(spec);
     // The configuration has looked at its own `command`; an adapter file is read only here.
     const command = agent.command ?? ownCommand;
-    if (!isHostProgram(command, process.platform)) {
+    if (!isHostProgram(command, input.platform)) {
       throw new RunnerConfigError(id, "command must be a program name on PATH or a full path");
     }
     const { mode, api_key_env: apiKeyEnv, config_home_env: configHomeEnv } = agent.auth;
