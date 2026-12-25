@@ -67,9 +67,18 @@ Azure DevOps adds at least one request per listed pull request with a long descr
 | Reviews (REST)              | 40   | 0 (their first read) | 40                                     | 40                         |
 | Comments, threads (GraphQL) | 80   | not possible         | 80 (GraphQL limit)                     | 80 (GraphQL limit)         |
 
-- An ETag of GitHub belongs to the credential that asked: the same page has another ETag for another credential. A GitHub App's installation token is replaced about every hour, and every new process asks for its own, so ETags are expected to stop matching then. With a personal access token they keep matching.
 - A page of 100 pull requests is about 2 million characters on GitHub, and `MemoryEtagCache` keeps 64 million by default.
 - A listing is ordered by update time, so a changed pull request moves the rows before it and those pages are sent again.
+
+**ETags are not kept between processes, on purpose.** Do not add a table for them without new facts:
+
+- An ETag of GitHub depends on the credential. Measured on a public repository: the same page, byte for byte, had another ETag with a token than without one, and the ETag of one was answered 200 for the other.
+- The installation token of a GitHub App is replaced about every hour, and every new process asks for its own. Users report that saved ETags then stop matching. GitHub does not document it, and it was not tested here.
+- Storing the token so that it outlives the process is ruled out: no credential is kept in the database.
+
+What is left is a saving for personal access tokens only, and the interval already bounds the cost.
+
+Webhooks are the recommended setup, and polling is the fallback for an installation that cannot receive them. With both, polling is the safety net and its interval can be longer than these:
 
 | Open pull requests | Suggested `polling.interval`                                       |
 | ------------------ | ------------------------------------------------------------------ |
