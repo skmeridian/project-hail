@@ -17,6 +17,7 @@
 | `tracked.ts`         | `withTrackedProcess`: the ledger row is written before the spawn and released after the tree is gone                                    |
 | `envPolicy.ts`       | Pure: the child environment as an allowlist, credential-starved, with per-job home, temp and cache dirs                                 |
 | `transcript.ts`      | The human-readable record of a run: timestamped, redacted, size-capped                                                                  |
+| `openCalls.ts`       | Pure: which tool calls of a run have started and not ended                                                                              |
 | `loopGuard.ts`       | Pure: stops an agent that is alive but looping (turn cap, repeated tool call, repeated output)                                          |
 | `runObserver.ts`     | Follows a run's events: transcript, activity, usage, final signal, loop guard                                                           |
 | `cliRun.ts`          | One CLI run: plan, scratch, environment, tracked spawn, result file, and the pure ending decision                                       |
