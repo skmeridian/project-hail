@@ -65,8 +65,9 @@ const TRIGGERS: Readonly<Partial<Record<JobKind, WaitTrigger>>> = {
 /**
  * Ends everything that would carry a thread forward: the pull request closed or consent is gone.
  *
- * Returns what must still run, for the caller to store with its ending: with a `head` (null when it is not known), the look
- * that takes Hail's own entry out of the merge queue, which would merge after the stop.
+ * Returns what must still run, for the caller to store with its ending: with a `head` (null when
+ * it is not known), the look that takes Hail's own entry out of the merge queue, which would merge
+ * after the stop.
  */
 export async function standDown(
   deps: HandlerDeps,
