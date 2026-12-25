@@ -107,6 +107,30 @@ describe("planJanitor: transcripts", () => {
     assert.deepEqual(removals(plan), []);
   });
 
+  it("keeps the log of a run whose worker died until the age limit, not until the owner is gone", () => {
+    const log = (id: string, ageMs: number) =>
+      row({
+        id,
+        kind: "transcript",
+        locator: path.join(TRANSCRIPTS, `${id}.log`),
+        owner: { kind: "run", id: `run-${id}` },
+        createdAt: ago(ageMs),
+        expiresAt: ago(HOUR),
+      });
+    const plan = planJanitor(
+      input({
+        resources: [log("1", 2 * DAY), log("2", 15 * DAY)],
+        measured: new Map([
+          ["1", facts(MB, 2 * DAY)],
+          ["2", facts(MB, 15 * DAY)],
+        ]),
+        roots: [listing("transcripts", [])],
+        policy: limits,
+      }),
+    );
+    assert.deepEqual(releases(plan), ["2:prune-age"]);
+  });
+
   it("applies no limit that is switched off", () => {
     const files = [file(TRANSCRIPTS, "ancient.jsonl", 900 * MB, 900 * DAY)];
     const off = policy({

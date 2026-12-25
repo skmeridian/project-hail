@@ -12,13 +12,22 @@ const member = (agentId: string, extra: Partial<AccountMember> = {}): AccountMem
   ...extra,
 });
 
+const LEASE = 300_000;
+const LEASED = { leaseMs: LEASE };
+
 test("agents with one sign-in directory share a place on their host, one run at a time", () => {
-  const found = agentAccounts({}, [
-    member("fast"),
-    member("deep"),
-    member("other", { signIn: "OTHER_HOME", renews: false }),
-  ]);
-  const shared = { account: "dir:TOOL_HOME", maxRuns: 1, everyHost: false, whenBusy: "wait" };
+  const found = agentAccounts(
+    {},
+    [member("fast"), member("deep"), member("other", { signIn: "OTHER_HOME", renews: false })],
+    LEASE,
+  );
+  const shared = {
+    ...LEASED,
+    account: "dir:TOOL_HOME",
+    maxRuns: 1,
+    everyHost: false,
+    whenBusy: "wait",
+  };
   assert.deepEqual(found.get("fast"), shared);
   assert.deepEqual(found.get("deep"), shared);
   assert.equal(found.get("other")?.maxRuns, null);
@@ -29,15 +38,20 @@ test("a named account counts every host, and the operator's number wins", () => 
     team: { when_busy: "wait" },
     big: { max_runs: 3, when_busy: "failover" },
   } as const;
-  const found = agentAccounts(accounts, [
-    member("a", { named: "team" }),
-    member("b", { named: "team", signIn: "OTHER_HOME", renews: false }),
-    member("c", { named: "big" }),
-  ]);
-  const team = { account: "name:team", maxRuns: 1, everyHost: true, whenBusy: "wait" };
+  const found = agentAccounts(
+    accounts,
+    [
+      member("a", { named: "team" }),
+      member("b", { named: "team", signIn: "OTHER_HOME", renews: false }),
+      member("c", { named: "big" }),
+    ],
+    LEASE,
+  );
+  const team = { ...LEASED, account: "name:team", maxRuns: 1, everyHost: true, whenBusy: "wait" };
   assert.deepEqual(found.get("a"), team);
   assert.deepEqual(found.get("b"), team, "one agent that renews limits the account");
   assert.deepEqual(found.get("c"), {
+    ...LEASED,
     ...{ account: "name:big", maxRuns: 3, everyHost: true, whenBusy: "failover" },
   });
 });
@@ -69,6 +83,7 @@ test("the bundled adapters: Codex sign-ins go one at a time, Claude Code and API
   );
   assert.equal(runners.accountOf("codex")?.maxRuns, 1);
   assert.equal(runners.accountOf("codex")?.account, "dir:CODEX_HOME");
+  assert.equal(runners.accountOf("codex")?.leaseMs, LEASE, "the default of jobs.lease");
   assert.equal(runners.accountOf("claude")?.maxRuns, null);
   assert.equal(runners.accountOf("keyed"), null);
 });
