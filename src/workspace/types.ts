@@ -369,7 +369,11 @@ export interface HostGit {
    * branch or unreadable: the push refuses that state.
    */
   commitLeftovers(workspace: Workspace, message: string, signal?: AbortSignal): Promise<boolean>;
-  /** The unified diff from the commit the workspace was checked out at to the local head; binary files as text. */
+  /**
+   * What each new commit adds, from the commit the workspace was checked out
+   * at to the local head, as `readHistory` prints it: every commit leaves the
+   * host with a push, also one whose content a later commit removes.
+   */
   pendingDiff(workspace: Workspace, signal?: AbortSignal): Promise<string>;
   /**
    * The commit a base branch points at, read from the remote now. Its

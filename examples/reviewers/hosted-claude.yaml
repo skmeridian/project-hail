@@ -17,6 +17,7 @@ actors:
   # gh api repos/OWNER/REPO/pulls/NUMBER/reviews --jq '.[].user | {id, login, type}'
   - { id: "FILL IN: the account id of the reviewer", bot: true }
 summon:
+  # Always the whole command: a bare mention may start work instead of a review.
   comment: "@claude review"
 approved:
   in: [comment, review]

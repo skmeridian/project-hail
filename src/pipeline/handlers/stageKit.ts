@@ -3,6 +3,7 @@ import type { PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import type { AgentReviewRecord, ReviewerChain, ReviewerRegistry } from "../../reviewers/types.js";
+import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
 import { ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
@@ -86,6 +87,45 @@ export function stopJob(notice: Notice): NewJob {
   });
 }
 
+function setUpStop(
+  ctx: HandlerContext,
+  event: string,
+  stop: Omit<Parameters<typeof buildNotice>[0], "kind" | "what">,
+): StageOutcome {
+  const { reason, why } = stop;
+  const what = "The pull request was not processed.";
+  const notice = buildNotice({ ...stop, kind: "config-invalid", what });
+  return { ...ignore(ctx, event, reason, why), followUps: [stopJob(notice)] };
+}
+
+/**
+ * The end of a job in a repository whose writes are off: one stop per head.
+ * Nothing can be posted while they are off, so the notice handler logs it and
+ * records that it stands; it does not count once writes are on.
+ */
+export function writesOff(
+  ctx: HandlerContext,
+  event: string,
+  threadKey: string,
+  head: string,
+): StageOutcome {
+  const why = "Writes are switched off for this repository.";
+  const actions = ["Ask the operator to switch them on."];
+  return setUpStop(ctx, event, { threadKey, head, reason: "writes-off", why, actions });
+}
+
+/** The end of a gate or merge job in a repository without a gate: one notice per head. */
+export function gateMissing(
+  ctx: HandlerContext,
+  event: string,
+  threadKey: string,
+  head: string,
+): StageOutcome {
+  const why = "No usable merge gate is configured for this repository.";
+  const actions = ["Ask the operator to configure the merge gate."];
+  return setUpStop(ctx, event, { threadKey, head, reason: "gate-not-configured", why, actions });
+}
+
 /** The pull request a stage job is about, read fresh, with everything a stage decides from. */
 export interface StageTarget extends Scope {
   readonly pull: PullRequest;
@@ -95,13 +135,13 @@ export interface StageTarget extends Scope {
 
 /**
  * Opens a stage job: ownership and configuration first (`scopeOf`), then the
- * write mode, then the pull request read fresh. Returns the outcome that ends
+ * pull request read fresh, then the write mode. Returns the outcome that ends
  * the job when there is nothing to act on.
  *
  * Invariants: nothing is taken from the job payload but the thread key; a
- * repository that is not owned, not configured or whose writes are off is
- * left alone before any forge call; a closed or vanished pull request ends
- * the job quietly.
+ * repository that is not owned or not configured is left alone before any
+ * forge call; a closed or vanished pull request ends the job quietly; writes
+ * that are off stop an open one with one notice per head.
  */
 export async function openStage(
   deps: HandlerDeps,
@@ -111,13 +151,11 @@ export async function openStage(
   const scope = await scopeOf(deps, ctx, event);
   if (isOutcome(scope)) return scope;
   const mode = writeModeOf(scope.host, scope.repo);
-  if (mode === "off") {
-    return ignore(ctx, event, "writes-off", "writes are off for this repository");
-  }
   const pull = await readPr(scope);
   if (pull?.state !== "open") {
     return ignore(ctx, event, "not-open", `the pull request is ${pull?.state ?? "gone"}`);
   }
+  if (mode === "off") return writesOff(ctx, event, ctx.job.threadKey, pull.headSha);
   return { ...scope, pull, mode };
 }
 

@@ -24,8 +24,11 @@ export interface OwnedJobsDeps {
   readonly defaultForgeId: string;
   /** The ownership decision for a repository, read now. May throw. */
   readonly decide: (repo: RepoRef) => Promise<OwnershipDecision>;
-  /** Told the lease epoch a job is about to run under, before its handler starts. */
-  readonly onOwned?: (claimed: ClaimedJob, repo: RepoRef, epoch: number) => void;
+  /**
+   * Told the lease epoch a job is about to run under, before its handler starts. When it
+   * rejects, the job goes back to the queue.
+   */
+  readonly onOwned?: (claimed: ClaimedJob, repo: RepoRef, epoch: number) => Promise<void>;
   /** When a job that is not ours right now becomes claimable again. */
   readonly retryAt: () => Date;
   readonly log: Logger;
@@ -56,7 +59,7 @@ export function ownedOrNotNow(
     try {
       const decision = await deps.decide(pr.repo);
       if (decision.allowed) {
-        deps.onOwned?.(claimed, pr.repo, decision.epoch);
+        await deps.onOwned?.(claimed, pr.repo, decision.epoch);
         return null;
       }
       if (decision.reason === "not-listed" || decision.reason === "off") return null;
