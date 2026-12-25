@@ -10,6 +10,11 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The shape of a result-block nonce: the same rule the result protocol applies. */
+const RESULT_NONCE = /^[A-Za-z0-9_-]{1,64}$/u;
+/** The run's row is heartbeaten on activity at most this often. */
+const HEARTBEAT_MS = 15_000;
+
 /**
  * Builds the {@link AgentExecutor}: the single entry point for running an
  * agent, whichever family the runner belongs to.
@@ -58,32 +63,74 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
             });
       log.event("agent.start", { profile: request.profile, family: runner.family });
 
-      let ending: RunEnding;
-      let observer: RunObserver;
-      let reportedModel: string | undefined;
+      const notStarted = (detail: string): RunEnding => ({
+        ok: false,
+        failure: { class: "launch", detail },
+        exitCode: null,
+        finalMessage: "",
+        durationMs: 0,
+        timedOut: false,
+        idleKilled: false,
+        postFinalKilled: false,
+      });
+      const rowFailed = (step: string, error: unknown): void =>
+        log.event("agent.run-row-failed", { step, error: describe(error) });
+
+      // The run's row must be live BEFORE anything is started: a process without a row is one
+      // nobody can account for. A check that errors counts as "no row".
+      let rowLive = false;
       try {
-        if (runner.family === "cli") {
-          ({ ending, observer } = await runCli(deps, runner, request, transcript));
-        } else {
-          const outcome = await runInProcess(deps, runner, request, transcript);
-          ({ ending, observer } = outcome);
-          reportedModel = outcome.model;
-        }
+        rowLive = await deps.runs.touch(request.runId);
       } catch (error) {
-        observer = new RunObserver({ transcript: null });
-        ending = {
-          ok: false,
-          failure: {
-            class: "launch",
-            detail: `the host could not start the run: ${describe(error)}`,
-          },
-          exitCode: null,
-          finalMessage: "",
-          durationMs: 0,
-          timedOut: false,
-          idleKilled: false,
-          postFinalKilled: false,
-        };
+        rowFailed("check", error);
+      }
+
+      let lastBeat = deps.clock.now().getTime();
+      const supervised: HostRunRequest = {
+        ...request,
+        onActivity: () => {
+          const now = deps.clock.now();
+          if (now.getTime() - lastBeat >= HEARTBEAT_MS) {
+            lastBeat = now.getTime();
+            deps.runs
+              .touch(request.runId, { lastActivityAt: now })
+              .catch((error: unknown) => rowFailed("heartbeat", error));
+          }
+          request.onActivity?.();
+        },
+      };
+
+      let ending: RunEnding;
+      let observer: RunObserver = new RunObserver({ transcript: null });
+      let reportedModel: string | undefined;
+      let started = false;
+      const onStarted = (pid: number | undefined): void => {
+        started = true;
+        deps.runs
+          .touch(request.runId, { state: "running", ...(pid === undefined ? {} : { pid }) })
+          .catch((error: unknown) => rowFailed("started", error));
+      };
+      if (!RESULT_NONCE.test(request.resultNonce ?? "")) {
+        ending = notStarted("the request carries no valid result nonce; nothing was started");
+      } else if (!rowLive) {
+        ending = notStarted("the run has no live agent-run row; nothing was started");
+      } else {
+        try {
+          if (runner.family === "cli") {
+            ({ ending, observer } = await runCli(deps, runner, supervised, transcript, onStarted));
+          } else {
+            const outcome = await runInProcess(deps, runner, supervised, transcript, onStarted);
+            ({ ending, observer } = outcome);
+            reportedModel = outcome.model;
+          }
+        } catch (error) {
+          ending = {
+            ...notStarted(`the host failed while running the agent: ${describe(error)}`),
+            // Whatever was started is gone by now (the tracked spawn kills in `finally`), and it
+            // may have left paid work behind.
+            ...(started ? { interrupted: "aborted" as const } : {}),
+          };
+        }
       }
 
       let preservedWork: PreservedWork | undefined;
@@ -106,6 +153,19 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
             reason: ending.interrupted,
             error: describe(error),
           });
+        }
+      }
+
+      if (rowLive) {
+        const killed = ending.interrupted !== undefined && ending.interrupted !== "usage-exhausted";
+        try {
+          await deps.runs.finish(request.runId, {
+            state: killed ? "killed" : "exited",
+            exitCode: ending.exitCode,
+            failure: ending.failure.class === "none" ? null : ending.failure.class,
+          });
+        } catch (error) {
+          rowFailed("finish", error);
         }
       }
 

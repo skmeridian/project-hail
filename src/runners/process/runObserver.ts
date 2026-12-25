@@ -26,9 +26,12 @@ export function estimateTokens(chars: number): number {
  * the transcript, feeds the activity heartbeat, collects usage and the model
  * name, notices the final answer and watches for loops.
  *
- * Usage rule: each `usage` event is a running total for the fields it
- * carries, so the latest value of a field wins. Nothing is summed, which
- * keeps a runner that reports totals several times from being double-counted.
+ * Usage rule: each `usage` event reports ONE step (one model call, one turn),
+ * and the run's usage is the SUM of its events, field by field. An adapter
+ * whose CLI prints running totals must turn them into per-step differences
+ * (or emit a single event at the end). The usage an in-process runner
+ * returns with its result is the run's total: it replaces the summed events
+ * for every field it carries.
  */
 export class RunObserver {
   private readonly options: RunObserverOptions;
@@ -93,9 +96,20 @@ export class RunObserver {
     };
   }
 
-  /** Merges usage a runner returned directly (an in-process runner's result). */
+  /** Takes a run total a runner returned directly (an in-process runner's result) over the summed events. */
   addReport(report: UsageReport): void {
     this.reported = { ...this.reported, ...definedOnly(report) };
+  }
+
+  private addStep(step: UsageReport): void {
+    const sum = { ...this.reported } as { -readonly [K in keyof UsageReport]: UsageReport[K] };
+    for (const [field, amount] of Object.entries(definedOnly(step)) as [
+      keyof UsageReport,
+      number,
+    ][]) {
+      sum[field] = (sum[field] ?? 0) + amount;
+    }
+    this.reported = sum;
   }
 
   private record(event: AgentEvent): void {
@@ -108,7 +122,7 @@ export class RunObserver {
         this.outputChars += event.text.length;
         break;
       case "usage":
-        this.addReport(event);
+        this.addStep(event);
         break;
       case "final":
         this.finalSeen = true;

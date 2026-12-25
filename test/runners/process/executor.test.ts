@@ -37,6 +37,7 @@ function request(overrides: Partial<HostRunRequest> = {}): HostRunRequest {
     scratchDir: SCRATCH,
     transcriptPath: TRANSCRIPT,
     headSha: "a".repeat(40),
+    resultNonce: "n0nce-1",
     ...overrides,
   };
 }
@@ -48,6 +49,19 @@ function setup(overrides: Partial<ExecutorDeps> = {}) {
   const log = new MemoryLogger();
   const clock = new FakeClock();
   const preserved: InterruptedRun[] = [];
+  /** The agent-run row store: every call, in order, with how many children existed at the time. */
+  const rows = {
+    live: true,
+    calls: [] as { call: string; spawned: number; detail?: unknown }[],
+    touch(_id: string, progress?: unknown): Promise<boolean> {
+      this.calls.push({ call: "touch", spawned: host.spawned.length, detail: progress });
+      return Promise.resolve(this.live);
+    },
+    finish(_id: string, end: unknown): Promise<void> {
+      this.calls.push({ call: "finish", spawned: host.spawned.length, detail: end });
+      return Promise.resolve();
+    },
+  };
   const work: PreservedWork = {
     id: "work-1",
     threadKey: "octo-org/widgets#7",
@@ -60,6 +74,7 @@ function setup(overrides: Partial<ExecutorDeps> = {}) {
     host,
     ledger,
     hostName: "worker-a",
+    runs: rows,
     clock,
     log,
     hostEnv: { PATH: "/usr/bin", WIDGET_API_KEY: "widget-key-value", GH_TOKEN: "host-credential" },
@@ -80,7 +95,7 @@ function setup(overrides: Partial<ExecutorDeps> = {}) {
     host.onSpawn = (child) => void setImmediate(() => script(child));
     return executor.run(runner, req);
   };
-  return { host, ledger, fs, log, clock, preserved, work, executor, run };
+  return { host, ledger, fs, log, clock, preserved, work, executor, run, rows };
 }
 
 describe("agent executor (CLI runners)", () => {
@@ -244,6 +259,96 @@ describe("agent executor (CLI runners)", () => {
     assert.ok(log.names().includes("agent.preserve-failed"));
   });
 
+  it("starts nothing without a live agent-run row, and records the run on it", async () => {
+    const absent = setup();
+    absent.rows.live = false;
+    const refusedRun = await absent.executor.run(lineRunner(), request());
+    assert.equal(refusedRun.failure.class, "launch");
+    assert.match(refusedRun.failure.detail ?? "", /agent-run row/u);
+    assert.equal(absent.host.spawned.length, 0);
+    assert.deepEqual(
+      absent.rows.calls.map((entry) => entry.call),
+      ["touch"],
+    );
+
+    const failing = setup({
+      runs: { touch: () => Promise.reject(new Error("db down")), finish: () => Promise.resolve() },
+    });
+    assert.equal((await failing.executor.run(lineRunner(), request())).failure.class, "launch");
+    assert.equal(failing.host.spawned.length, 0, "an unreadable row counts as no row");
+
+    const { rows, run } = setup();
+    await run((child) => {
+      child.printOut("FINAL done");
+      child.end({ exitCode: 0 });
+    });
+    assert.deepEqual(rows.calls[0], { call: "touch", spawned: 0, detail: undefined });
+    assert.deepEqual(rows.calls[1]?.detail, { state: "running", pid: 5000 });
+    assert.deepEqual(rows.calls.at(-1), {
+      call: "finish",
+      spawned: 1,
+      detail: { state: "exited", exitCode: 0, failure: null },
+    });
+
+    const cut = setup();
+    await cut.run((child) => child.end({ exitCode: null, idleKilled: true }));
+    assert.deepEqual(cut.rows.calls.at(-1)?.detail, {
+      state: "killed",
+      exitCode: null,
+      failure: "failed",
+    });
+  });
+
+  it("refuses a request without a well-formed result nonce", async () => {
+    for (const resultNonce of [undefined, "", "has space", "x".repeat(65)]) {
+      const { executor, host, rows } = setup();
+      const bare: HostRunRequest = { ...request(), loop: {} };
+      const result = await executor.run(lineRunner(), {
+        ...Object.fromEntries(Object.entries(bare).filter(([key]) => key !== "resultNonce")),
+        ...(resultNonce === undefined ? {} : { resultNonce }),
+      } as HostRunRequest);
+      assert.equal(result.failure.class, "launch", String(resultNonce));
+      assert.match(result.failure.detail ?? "", /result nonce/u);
+      assert.equal(host.spawned.length, 0);
+      assert.equal(rows.calls.at(-1)?.call, "finish", "the row is still ended");
+    }
+  });
+
+  it("preserves work when the host fails after the child was started", async () => {
+    class BrokenAttach extends MemoryResourceTracker {
+      override attach(): Promise<never> {
+        return Promise.reject(new Error("ledger down"));
+      }
+    }
+    const ledger = new BrokenAttach();
+    const { host, preserved, run } = setup({ ledger });
+    const result = await run(() => undefined);
+    assert.equal(result.ok, false);
+    assert.equal(result.failure.class, "launch");
+    assert.match(result.failure.detail ?? "", /ledger down/u);
+    assert.equal(host.spawned.length, 1);
+    assert.deepEqual(host.livePids(), [], "the child was killed");
+    assert.deepEqual(ledger.active(), []);
+    assert.deepEqual(
+      preserved.map((entry) => entry.reason),
+      ["aborted"],
+    );
+    assert.equal(result.preservedWork?.id, "work-1");
+  });
+
+  it("fails the run when the result file is refused, without falling back to printed text", async () => {
+    const { fs, log, run } = setup();
+    fs.refuseResult = "it is not a regular file";
+    const result = await run((child) => {
+      child.printOut("FINAL printed answer");
+      child.end({ exitCode: 0 });
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.finalMessage, "");
+    assert.match(result.failure.detail ?? "", /result file was refused: it is not a regular file/u);
+    assert.ok(log.names().includes("agent.result-refused"));
+  });
+
   it("does not preserve after a completed or ordinarily failed run", async () => {
     const { preserved, run } = setup();
     await run((child) => {
@@ -352,6 +457,8 @@ describe("agent executor (in-process runners)", () => {
     const { executor, clock, preserved } = setup();
     const runner: InProcessRunner = { ...base, run: () => new Promise(() => undefined) };
     const pending = executor.run(runner, request({ timeoutMs: 5_000 }));
+    // The run-row check comes first; let the run reach the runner before time passes.
+    await new Promise((resolve) => setImmediate(resolve));
     clock.advance(5_000);
     const result = await pending;
     assert.equal(result.ok, false);

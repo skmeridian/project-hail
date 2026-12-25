@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import { buildChildEnv, jobDirsUnder } from "../../../src/runners/process/envPolicy.js";
+import {
+  BASE_ENV_NAMES,
+  buildChildEnv,
+  jobDirsUnder,
+  withoutUserinfo,
+} from "../../../src/runners/process/envPolicy.js";
 import type { ChildEnvPlan, RunnerAuth } from "../../../src/runners/types.js";
 
 const dirs = jobDirsUnder(path.join("scratch", "run-1"));
@@ -131,6 +136,108 @@ describe("buildChildEnv", () => {
     });
     assert.equal(result.env["GCM_INTERACTIVE"], "never");
     assert.equal(result.env["HAIL_RESULT_FILE"], "result.txt");
+  });
+
+  it("applies the forbidden list to the host's own additions too", () => {
+    const result = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key" },
+      hostEnv,
+      platform: "linux",
+      dirs,
+      hostSet: {
+        HAIL_RESULT_FILE: "result.txt",
+        HAIL_DATABASE_URL: "postgres://localhost/hail",
+        GH_TOKEN: "host-forge-credential",
+        NODE_OPTIONS: "--require ./x.js",
+      },
+    });
+    assert.equal(result.env["HAIL_RESULT_FILE"], "result.txt");
+    for (const name of ["HAIL_DATABASE_URL", "GH_TOKEN", "NODE_OPTIONS"]) {
+      assert.equal(result.env[name], undefined, name);
+      assert.ok(result.refused.includes(name), name);
+    }
+  });
+
+  it("refuses variables that make git or a runtime run someone else's code", () => {
+    const names = [
+      "GIT_CONFIG_COUNT",
+      "GIT_CONFIG_KEY_0",
+      "GIT_CONFIG_VALUE_0",
+      "GIT_CONFIG_VALUE_12",
+      "GIT_CONFIG_PARAMETERS",
+      "GIT_SSH_COMMAND",
+      "GIT_ASKPASS",
+      "NODE_OPTIONS",
+      "LD_PRELOAD",
+      "DYLD_INSERT_LIBRARIES",
+      "BASH_ENV",
+      "PYTHONSTARTUP",
+    ];
+    const host = Object.fromEntries(names.map((name) => [name, "x"]));
+    const set = Object.fromEntries(names.map((name) => [name, "y"]));
+    const result = buildChildEnv({
+      plan: { inherit: names, set, strip: [] },
+      auth: { mode: "api-key" },
+      hostEnv: { ...hostEnv, ...host },
+      platform: "linux",
+      dirs,
+    });
+    for (const name of names) assert.equal(result.env[name], undefined, name);
+    assert.deepEqual(result.refused, [...names].sort());
+  });
+
+  it("removes the user and password from an inherited proxy address", () => {
+    const secret = ["hunter2", "hunter2"].join("");
+    const result = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key" },
+      hostEnv: {
+        HTTPS_PROXY: `http://alice:${secret}@proxy.example.com:8080/`,
+        http_proxy: `alice:${secret}@proxy.example.com:8080`,
+        NO_PROXY: "localhost,.example.com",
+      },
+      platform: "linux",
+      dirs,
+    });
+    assert.equal(result.env["HTTPS_PROXY"], "http://proxy.example.com:8080/");
+    assert.equal(result.env["http_proxy"], "proxy.example.com:8080");
+    assert.equal(result.env["NO_PROXY"], "localhost,.example.com");
+    assert.ok(!JSON.stringify(result.env).includes(secret));
+    assert.equal(withoutUserinfo("http://proxy.example.com/a@b"), "http://proxy.example.com/a@b");
+    assert.equal(withoutUserinfo("socks5://u:p@w@proxy.example.com"), "socks5://proxy.example.com");
+  });
+
+  it("always provides the base variables adapter plans assume", () => {
+    for (const name of ["PATH", "SystemRoot", "ComSpec", "PATHEXT", "LANG", "HTTPS_PROXY"]) {
+      assert.ok(BASE_ENV_NAMES.includes(name), name);
+    }
+    const linux = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key" },
+      hostEnv: { PATH: "/usr/bin::bin:.:/opt/tools" },
+      platform: "linux",
+      dirs,
+    });
+    assert.equal(linux.env["PATH"], "/usr/bin:/opt/tools", "only absolute directories are kept");
+    for (const name of ["HOME", "TMPDIR", "TMP", "TEMP"]) assert.ok(linux.env[name], name);
+
+    const windows = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key" },
+      hostEnv: {
+        Path: "C:\\tools;.;bin;;\\dir;/dir;C:relative;\\\\server\\share\\bin;C:\\node",
+        SystemRoot: "C:\\Windows",
+      },
+      platform: "win32",
+      dirs,
+    });
+    // A drive letter or a UNC root is required: "\\dir" is relative to the current drive.
+    assert.equal(windows.env["Path"], "C:\\tools;\\\\server\\share\\bin;C:\\node");
+    assert.equal(windows.env["SystemRoot"], "C:\\Windows");
+    for (const name of ["USERPROFILE", "HOME", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"]) {
+      assert.ok(windows.env[name], name);
+    }
   });
 
   it("matches names without regard to case on Windows, and exactly elsewhere", () => {

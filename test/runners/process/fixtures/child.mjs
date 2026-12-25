@@ -76,7 +76,7 @@ switch (mode) {
     setTimeout(() => process.exit(0), 100);
     break;
   case "final":
-    print("FINAL");
+    print(["FINAL", ...rest].join(" "));
     stayAlive();
     break;
   case "chatty":

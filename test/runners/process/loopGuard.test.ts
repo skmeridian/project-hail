@@ -44,8 +44,9 @@ describe("LoopGuard", () => {
       "more than 2 tool calls in one run",
     ]);
     const reported = new LoopGuard({ maxTurns: 2 });
-    assert.deepEqual(firstReason(reported, [{ kind: "usage", turns: 3 }]), [
-      0,
+    const step: AgentEvent = { kind: "usage", turns: 1 };
+    assert.deepEqual(firstReason(reported, [step, step, step]), [
+      2,
       "more than 2 turns in one run",
     ]);
   });

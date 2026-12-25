@@ -1,4 +1,10 @@
-import type { Clock, Logger, PreservedWork, TwoPhaseResourceTracker } from "../../core/types.js";
+import type {
+  AgentRunStore,
+  Clock,
+  Logger,
+  PreservedWork,
+  TwoPhaseResourceTracker,
+} from "../../core/types.js";
 import type {
   FailureVerdict,
   ModelClient,
@@ -18,6 +24,14 @@ import type { ScratchFs } from "./scratchFs.js";
 export interface RunRequestExtras {
   /** Loop limits for this run, over the executor's defaults. */
   readonly loop?: LoopLimits;
+  /**
+   * The nonce on this run's result-block marker lines. MANDATORY: a request
+   * without a well-formed one (1 to 64 letters, digits, `_` or `-`) is
+   * refused before anything is started, so no run can produce a result block
+   * that text quoted into the prompt could have forged. It is optional in
+   * the type only because the shared `RunRequest` does not carry it yet.
+   */
+  readonly resultNonce?: string;
 }
 
 /** A run request as the executor reads it. */
@@ -52,6 +66,8 @@ export interface ExecutorLimits {
   readonly maxStderrBytes?: number;
   /** Largest final answer (or result file) accepted. A larger one is rejected, never cut into validity. Default 1 MiB. */
   readonly maxFinalMessageBytes?: number;
+  /** How long reading the result file may take. Default 10 seconds. */
+  readonly resultReadTimeoutMs?: number;
   /** How much of each output stream is kept in memory for the adapter (the tail). Default 4 MiB of characters. */
   readonly maxCaptureChars?: number;
   /** Size cap of one transcript. */
@@ -65,6 +81,12 @@ export interface ExecutorLimits {
 export interface ExecutorDeps {
   readonly host: ProcessHost;
   readonly ledger: TwoPhaseResourceTracker;
+  /**
+   * The agent-run rows. The caller records the row (`start`) and passes its
+   * id as `RunRequest.runId`; the executor starts nothing unless that row is
+   * live, records the pid and activity on it, and ends it.
+   */
+  readonly runs: Pick<AgentRunStore, "touch" | "finish">;
   /** This host's name, as the ledger records it. */
   readonly hostName: string;
   readonly clock: Pick<Clock, "now" | "setTimer">;

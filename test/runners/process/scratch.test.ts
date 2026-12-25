@@ -37,16 +37,27 @@ describe("BoundedText", () => {
 });
 
 describe("RunObserver usage", () => {
-  it("takes the latest reported value per field instead of summing", () => {
+  it("sums per-step usage events field by field", () => {
     const observer = new RunObserver({ transcript: null });
     observer.handle([
-      { kind: "usage", inputTokens: 100, outputTokens: 10 },
+      { kind: "usage", inputTokens: 100, outputTokens: 10, costUsd: 0.01 },
       { kind: "usage", inputTokens: 250, costUsd: 0.02 },
     ]);
     assert.deepEqual(observer.usage(0, 0), {
-      inputTokens: 250,
+      inputTokens: 350,
       outputTokens: 10,
-      costUsd: 0.02,
+      costUsd: 0.03,
+      estimated: false,
+    });
+  });
+
+  it("takes a run total returned with the result over the summed events", () => {
+    const observer = new RunObserver({ transcript: null });
+    observer.handle([{ kind: "usage", inputTokens: 100, outputTokens: 10 }]);
+    observer.addReport({ inputTokens: 400 });
+    assert.deepEqual(observer.usage(0, 0), {
+      inputTokens: 400,
+      outputTokens: 10,
       estimated: false,
     });
   });

@@ -37,6 +37,7 @@ function signature(value: unknown): string {
 export class LoopGuard {
   private readonly limits: Required<LoopLimits>;
   private turns = 0;
+  private reportedTurns = 0;
   private lastTool = "";
   private toolStreak = 0;
   private lastOutput = "";
@@ -71,7 +72,9 @@ export class LoopGuard {
       return null;
     }
     if (event.kind === "usage") {
-      if (maxTurns > 0 && event.turns !== undefined && event.turns > maxTurns) {
+      // Usage events are per step and add up, like every other usage figure.
+      this.reportedTurns += event.turns ?? 0;
+      if (maxTurns > 0 && this.reportedTurns > maxTurns) {
         return `more than ${String(maxTurns)} turns in one run`;
       }
       return null;

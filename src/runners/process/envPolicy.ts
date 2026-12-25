@@ -43,8 +43,20 @@ export interface ChildEnv {
   readonly refused: readonly string[];
 }
 
-/** Variables any program needs to run at all. None of them can hold a credential by design. */
-const BASE_NAMES = [
+/**
+ * The base allowlist: variables any program needs to run at all, inherited
+ * from the host for every child without an adapter having to name them.
+ * None of them can hold a credential by design (and a proxy variable has its
+ * user and password removed). Adapter plans may assume these are present
+ * when the host has them.
+ *
+ * The home and temporary directory variables (`HOME`, `USERPROFILE`,
+ * `APPDATA`, `LOCALAPPDATA`, `TMPDIR`, `TMP`, `TEMP`, the XDG directories and
+ * the common tool caches) are ALWAYS present too, but never inherited: they
+ * point at the run's own directories. `PATH` is inherited with every entry
+ * that is not an absolute directory removed.
+ */
+export const BASE_ENV_NAMES: readonly string[] = [
   "PATH",
   "LANG",
   "LANGUAGE",
@@ -83,6 +95,31 @@ const BASE_NAMES = [
 ];
 
 /**
+ * True for a directory that means the same place whatever the working
+ * directory and current drive are. On Windows that needs a drive letter or a
+ * UNC root: `\\dir` is "absolute" to the path library but still relative to
+ * the current drive.
+ */
+export function isFullDirectory(dir: string, windows: boolean): boolean {
+  if (!windows) return path.posix.isAbsolute(dir);
+  return /^[A-Za-z]:[\\/]/u.test(dir) || /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+/u.test(dir);
+}
+
+/** The only host-prefixed names the host itself may set for a child. */
+const HOST_SET_NAMES = new Set(["HAIL_RESULT_FILE"]);
+
+const PROXY_NAME = /^(?:https?|all|ftp)_proxy$/iu;
+
+/**
+ * A proxy address without its user and password. Proxy variables are passed
+ * on so a child can reach the network at all, but a credential embedded in
+ * one belongs to the host.
+ */
+export function withoutUserinfo(address: string): string {
+  return address.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/?#]*@/iu, "$1");
+}
+
+/**
  * Names that never reach a child, whoever asks: code-host credentials, the
  * host's own database and secrets, and agents that would hand out a
  * credential on request. An adapter cannot set or inherit these.
@@ -109,8 +146,32 @@ const FORBIDDEN_NAMES = new Set(
     "GIT_ASKPASS",
     "SSH_ASKPASS",
     "SSH_AUTH_SOCK",
+    // Ways to make git run a command or send a header of someone else's choosing.
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_PROXY_COMMAND",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    // Hooks that load code into every program of a kind before it starts.
+    "NODE_OPTIONS",
+    "LD_PRELOAD",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "PYTHONSTARTUP",
+    "PERL5OPT",
+    "RUBYOPT",
+    "BASH_ENV",
+    "ENV",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "DOTNET_STARTUP_HOOKS",
   ].map((name) => name.toUpperCase()),
 );
+
+/** Numbered names of the same kind: git configuration passed through the environment. */
+const FORBIDDEN_PATTERN = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/iu;
 
 /** Every variable of the host's own configuration is forbidden too. */
 const FORBIDDEN_PREFIX = "HAIL_";
@@ -136,6 +197,11 @@ const CREDENTIAL_NAME =
  *   needs the real one (a CLI whose signed-in session lives in the home
  *   directory) must name that variable in `plan.inherit` or `plan.set`.
  * - "Strip wins": a name in `plan.strip` is absent whatever else allowed it.
+ * - The forbidden list binds everyone: an inherited name, a name the plan
+ *   sets and a name the host itself adds (`hostSet`) are all refused, except
+ *   the few host-made names in `HOST_SET_NAMES`.
+ * - An inherited proxy variable loses its user and password; `PATH` keeps
+ *   only absolute directories.
  */
 export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   const { plan, auth, hostEnv, platform, dirs } = input;
@@ -150,7 +216,9 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   const stripped = new Set(plan.strip.map(fold));
   if (auth.mode === "subscription") for (const name of ownKeys) stripped.add(name);
   const forbidden = (name: string): boolean =>
-    FORBIDDEN_NAMES.has(name.toUpperCase()) || name.toUpperCase().startsWith(FORBIDDEN_PREFIX);
+    FORBIDDEN_NAMES.has(name.toUpperCase()) ||
+    FORBIDDEN_PATTERN.test(name) ||
+    name.toUpperCase().startsWith(FORBIDDEN_PREFIX);
 
   const out = new Map<string, { name: string; value: string }>();
   const refused = new Set<string>();
@@ -160,15 +228,16 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
     const found = hostByName.get(fold(name));
     if (found === undefined) return;
     const ownKey = auth.mode === "api-key" && ownKeys.has(fold(name));
-    const shaped = CREDENTIAL_NAME.test(name) || looksLikeSecret(found.value);
+    const value = PROXY_NAME.test(name) ? withoutUserinfo(found.value) : found.value;
+    const shaped = CREDENTIAL_NAME.test(name) || looksLikeSecret(value);
     if (forbidden(name) || stripped.has(fold(name)) || (shaped && !ownKey && !trusted)) {
       refused.add(found.name);
       return;
     }
-    put(found.name, found.value);
+    put(found.name, value);
   };
 
-  for (const name of BASE_NAMES) inherit(name, false);
+  for (const name of BASE_ENV_NAMES) inherit(name, false);
 
   // Per-job directories first, so an explicit inherit or set below can still override them.
   const posixDirs: Record<string, string> = {
@@ -216,7 +285,20 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   for (const name of stripped) {
     if (out.delete(name)) refused.add(name);
   }
-  for (const [name, value] of Object.entries(input.hostSet ?? {})) put(name, value);
+  // A relative or empty PATH entry means "the working directory", which is the workspace.
+  const searchPath = out.get(fold("PATH"));
+  if (searchPath !== undefined) {
+    const separator = windows ? ";" : ":";
+    const kept = searchPath.value
+      .split(separator)
+      .filter((dir) => isFullDirectory(dir.replace(/^"(.*)"$/u, "$1"), windows));
+    put(searchPath.name, kept.join(separator));
+  }
+  // The host's own additions obey the same rule: nothing forbidden, whoever asks.
+  for (const [name, value] of Object.entries(input.hostSet ?? {})) {
+    if (forbidden(name) && !HOST_SET_NAMES.has(name)) refused.add(name);
+    else put(name, value);
+  }
 
   const env: Record<string, string> = {};
   for (const { name, value } of out.values()) env[name] = value;

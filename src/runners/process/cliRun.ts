@@ -7,6 +7,7 @@ import type {
   FailureVerdict,
   LaunchPlan,
   ProcessExit,
+  ProcessHost,
   SpawnSpec,
   StreamParser,
 } from "../types.js";
@@ -38,6 +39,8 @@ export interface CliEndingInput {
   readonly finalSeen: boolean;
   readonly finalIsError: boolean;
   readonly loopReason: string | undefined;
+  /** Set when a result file was there but was refused (not a regular file, a link, replaced mid-read). */
+  readonly resultRefused?: string;
   /** True when the final answer was larger than the limit. */
   readonly finalMessageTruncated?: boolean;
   /** Asks the adapter to classify. Called at most once, and only when the rule below allows it. */
@@ -79,6 +82,17 @@ export function decideCliEnding(input: CliEndingInput): RunEnding {
   if (exit.launchError !== undefined) return failed({ class: "launch", detail: exit.launchError });
   if (loopReason !== undefined) return failed({ class: "failed", detail: loopReason }, "loop");
   if (exit.aborted) return failed({ class: "failed", detail: "the run was aborted" }, "aborted");
+
+  if (input.resultRefused !== undefined) {
+    // Never fall back to what was printed: something tampered with the result channel.
+    return {
+      ...failed({
+        class: "failed",
+        detail: `the result file was refused: ${input.resultRefused}`,
+      }),
+      finalMessage: "",
+    };
+  }
 
   if (input.finalMessageTruncated === true) {
     return {
@@ -156,6 +170,7 @@ export async function runCli(
   runner: AgentRunner,
   request: HostRunRequest,
   transcript: Transcript | null,
+  onStarted: (pid: number | undefined) => void = () => undefined,
 ): Promise<{ ending: RunEnding; observer: RunObserver }> {
   const platform = deps.platform ?? process.platform;
   const limits = deps.limits ?? {};
@@ -254,9 +269,21 @@ export async function runCli(
     deps.clock.now().getTime() + request.timeoutMs + (limits.ledgerSlackMs ?? 60 * MINUTE_MS),
   );
 
+  // Told at the spawn itself, so a failure between the spawn and the first listener still counts
+  // as "something ran" (and its work is offered back).
+  const announcing: ProcessHost = {
+    spawn: (toStart) => {
+      const child = deps.host.spawn(toStart);
+      if (child.pid !== undefined) onStarted(child.pid);
+      return child;
+    },
+    killTree: (pid) => deps.host.killTree(pid),
+    isAlive: (pid) => deps.host.isAlive(pid),
+  };
+
   try {
     const exit = await withTrackedProcess(
-      { host: deps.host, ledger: deps.ledger, hostName: deps.hostName, log: deps.log },
+      { host: announcing, ledger: deps.ledger, hostName: deps.hostName, log: deps.log },
       spec,
       { owner: { kind: "run", id: request.runId }, expiresAt },
       (child) => {
@@ -287,7 +314,7 @@ export async function runCli(
       postFinalKilled: exit.postFinalKilled,
       readFile: (relative) => {
         const target = insideScratch(request.scratchDir, relative, platform);
-        return target === null ? null : deps.fs.readFile(target);
+        return target === null ? null : deps.fs.readFile(target, capture);
       },
     };
     let printed = "";
@@ -300,13 +327,22 @@ export async function runCli(
       transcript?.line("host", "stdout passed its byte limit; the rest was not read");
 
     // One byte more than the limit is enough to know the answer is too large.
-    const written = deps.fs.readFile(resultPath, maxFinalBytes + 1);
-    const answer = Buffer.from(written !== null && written.trim() !== "" ? written : printed);
+    const read = await deps.fs.readResult(resultPath, {
+      root: request.scratchDir,
+      maxBytes: maxFinalBytes + 1,
+      timeoutMs: limits.resultReadTimeoutMs ?? 10_000,
+    });
+    if (read.status === "refused") {
+      deps.log.event("agent.result-refused", { run: request.runId, reason: read.reason });
+    }
+    const written = read.status === "read" ? read.text : "";
+    const answer = Buffer.from(written.trim() !== "" ? written : printed);
     const tooLarge = answer.byteLength > maxFinalBytes;
     const decided = decideCliEnding({
       exit,
       finalMessage: (tooLarge ? answer.subarray(0, maxFinalBytes) : answer).toString("utf8"),
       finalMessageTruncated: tooLarge,
+      ...(read.status === "refused" ? { resultRefused: read.reason } : {}),
       finalSeen: observer.finalSeen,
       finalIsError: observer.finalIsError,
       loopReason: observer.loopReason,

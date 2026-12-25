@@ -7,7 +7,7 @@ import { createAgentExecutor } from "../../../src/runners/process/executor.js";
 import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
 import { nodeScratchFs } from "../../../src/runners/process/scratchFs.js";
 import { createTreeKiller } from "../../../src/runners/process/tree.js";
-import type { RunRequest } from "../../../src/runners/types.js";
+import type { HostRunRequest } from "../../../src/runners/process/executorTypes.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import { lineRunner } from "./lineRunner.js";
@@ -23,9 +23,12 @@ const log = new MemoryLogger();
 const pids: number[] = [];
 const preservedWhileAlive: boolean[] = [];
 
+const runs = { touch: () => Promise.resolve(true), finish: () => Promise.resolve() };
 const executor = createAgentExecutor({
   host,
   ledger,
+  runs,
+  limits: { postFinalMs: 1_500 },
   hostName: "worker-a",
   clock: {
     now: () => new Date(),
@@ -53,7 +56,7 @@ const executor = createAgentExecutor({
   },
 });
 
-function request(id: string, overrides: Partial<RunRequest> = {}): RunRequest {
+function request(id: string, overrides: Partial<HostRunRequest> = {}): HostRunRequest {
   const cwd = path.join(work.dir, id, "workspace");
   mkdirSync(cwd, { recursive: true });
   return {
@@ -67,12 +70,13 @@ function request(id: string, overrides: Partial<RunRequest> = {}): RunRequest {
     timeoutMs: 60_000,
     scratchDir: path.join(work.dir, id, "scratch"),
     transcriptPath: path.join(work.dir, id, "transcript.log"),
+    resultNonce: "n0nce-1",
     ...overrides,
   };
 }
 
-const runner = (mode: string) =>
-  lineRunner({ plan: { command: process.execPath, args: [CHILD_SCRIPT, mode] } });
+const runner = (mode: string, ...rest: string[]) =>
+  lineRunner({ plan: { command: process.execPath, args: [CHILD_SCRIPT, mode, ...rest] } });
 
 after(async () => {
   assert.deepEqual(host.activePids(), []);
@@ -106,6 +110,20 @@ describe("agent executor with a real child", () => {
     assert.equal(home, path.join(req.scratchDir, "home"));
     assert.equal(env["TMP"], path.join(req.scratchDir, "tmp"));
     assert.ok(existsSync(path.join(req.scratchDir, "home")));
+  });
+
+  it("ends a CLI that lingers after its final answer, and counts the run as complete", async () => {
+    // The parser's `final` event arms the silence-after-final limit; nothing else would end
+    // this child before the wall-clock limit, which would make the run a failure.
+    const result = await executor.run(
+      runner("final", "all", "done"),
+      request("run-real-3", { timeoutMs: 120_000 }),
+    );
+    assert.equal(result.postFinalKilled, true);
+    assert.equal(result.timedOut, false);
+    assert.equal(result.ok, true, JSON.stringify(result.failure));
+    assert.equal(result.finalMessage, "all done");
+    assert.equal(result.preservedWork, undefined);
   });
 
   it("offers the work of a timed-out run only after its process tree is gone", async () => {

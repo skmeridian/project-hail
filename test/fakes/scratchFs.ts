@@ -1,4 +1,8 @@
-import type { ScratchFs } from "../../src/runners/process/scratchFs.js";
+import type {
+  ResultRead,
+  ResultReadOptions,
+  ScratchFs,
+} from "../../src/runners/process/scratchFs.js";
 
 /** An in-memory {@link ScratchFs}: files by path, a list of created directories and of removals. */
 export class MemoryScratchFs implements ScratchFs {
@@ -20,6 +24,17 @@ export class MemoryScratchFs implements ScratchFs {
     const text = this.files.get(file);
     if (text === undefined) return null;
     return maxBytes === undefined ? text : Buffer.from(text).subarray(0, maxBytes).toString();
+  }
+
+  /** When set, the next result read is refused with this reason. */
+  refuseResult: string | undefined;
+
+  readResult(file: string, options: ResultReadOptions): Promise<ResultRead> {
+    if (this.refuseResult !== undefined) {
+      return Promise.resolve({ status: "refused", reason: this.refuseResult });
+    }
+    const text = this.readFile(file, options.maxBytes);
+    return Promise.resolve(text === null ? { status: "absent" } : { status: "read", text });
   }
 
   appendFile(file: string, text: string): void {

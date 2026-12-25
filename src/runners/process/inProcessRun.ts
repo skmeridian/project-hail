@@ -34,6 +34,7 @@ export async function runInProcess(
   runner: InProcessRunner,
   request: HostRunRequest,
   transcript: Transcript | null,
+  onStarted: (pid: number | undefined) => void = () => undefined,
 ): Promise<{ ending: RunEnding; observer: RunObserver; model?: string }> {
   const startedAt = deps.clock.now().getTime();
   const controller = new AbortController();
@@ -74,6 +75,7 @@ export async function runInProcess(
       if (controller.signal.aborted) fail();
       else controller.signal.addEventListener("abort", fail, { once: true });
     });
+    if (cut === undefined) onStarted(undefined);
     const running = cut === undefined ? runner.run(request, context) : cutShort;
     // The loser of the race may still reject later; that must not become an unhandled rejection.
     running.catch(() => undefined);
