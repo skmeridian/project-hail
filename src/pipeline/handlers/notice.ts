@@ -10,7 +10,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { markDone } from "./effect.js";
+import { isDone, markDone } from "./effect.js";
 import { postOnce } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -113,7 +113,8 @@ function invalid(ctx: HandlerContext): Outcome {
  * - A stop is about one head. When the pull request has moved on, the
  *   notice is void and is not posted.
  * - A stop that was posted is recorded as the thread's terminal notice at
- *   that head, which is what tells the router a human has the next move.
+ *   that head, which is what tells the router a human has the next move. An
+ *   expired wait at such a head posts nothing more.
  */
 export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const scope = await scopeOf(deps, ctx, "notice.skipped");
@@ -131,6 +132,13 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   }
   if (!informational && head !== pr.headSha) {
     return ignore(ctx, "notice.skipped", "head-moved", "the stop was at a commit the head left");
+  }
+  // A wait that runs out after a stop was announced at this head tells nobody anything new: the
+  // human already has the next move, and one stop is one notice.
+  const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
+  if (notice.kind === "wait-expired" && (await isDone(deps, scope, terminal))) {
+    ctx.log.event("notice.duplicate", { notice: notice.kind, reason: notice.reason, head });
+    return { kind: "done", summary: "a notice already stands at this commit", reason: "already" };
   }
 
   const namespace = scope.settings.markerNamespace;
@@ -162,7 +170,6 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   if (!informational) {
     // The same transition in shadow and live: a stop was announced at this head, so a human
     // has the next move. In shadow the row is flagged and nothing was posted.
-    const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
     await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
   }
   if (result === "shadowed") {

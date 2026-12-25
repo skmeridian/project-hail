@@ -106,6 +106,22 @@ describe("notice handler", () => {
     assert.equal(await harness.effects.has(threadKey, TERMINAL_NOTICE_EFFECT, pr.headSha), true);
   });
 
+  it("posts nothing for a wait that runs out where a stop was already announced", async () => {
+    const { harness, pr, threadKey, job } = setup();
+    await harness.run(job());
+    const expired = expiryNoticeJob({
+      threadKey,
+      head: pr.headSha,
+      reason: "max-rounds",
+      resumeOn: ["command"],
+      createdAt: new Date(0),
+      expiresAt: new Date(1),
+    });
+    const report = await harness.run(expired);
+    assert.equal(report.job.outcome?.reason, "already");
+    assert.equal(posts(harness, pr.ref).length, 1);
+  });
+
   it("never posts on a pull request that is not opted in", async () => {
     const { harness, pr, threadKey, job } = setup();
     harness.host.editPr(pr.ref, { labels: [] });
