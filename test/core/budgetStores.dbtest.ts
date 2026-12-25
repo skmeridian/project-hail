@@ -28,7 +28,13 @@ import { artifactStoreContract } from "./artifactStore.contract.js";
 import { breakerStoreContract, CONTRACT_NOW } from "./breakerStore.contract.js";
 import { usageLedgerContract } from "./usageLedger.contract.js";
 
-const MIGRATIONS = ["110_usage.sql", "111_breakers.sql", "112_artifacts.sql"];
+const MIGRATIONS = [
+  "002_thread.sql",
+  "017_thread_former_keys.sql",
+  "110_usage.sql",
+  "111_breakers.sql",
+  "112_artifacts.sql",
+];
 const TABLES = "usage_ledger, breaker, breaker_audit, preserved_work";
 const schema = `hail_budget_test_${randomBytes(6).toString("hex")}`;
 
