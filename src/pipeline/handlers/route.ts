@@ -61,21 +61,48 @@ export async function standDown(
   await deps.optIns.close(threadKey);
 }
 
-/** When the current opt-in began: the forge's label time where it has one, otherwise now. */
-export async function optInTime(deps: HandlerDeps, scope: Scope): Promise<string> {
+/** The facts of an opt-in: when it began and, where the forge names one, the account id that gave it. */
+export interface OptInFacts {
+  readonly at: string;
+  readonly byId?: string;
+}
+
+/**
+ * When the current opt-in began, and who gave it.
+ *
+ * The time is the forge's label time where it has one, otherwise now. The
+ * account is who applied the label, or who gave the command in force. It is
+ * for the record only: consent is decided by the consent reader, so an
+ * account that cannot be read is left out and stops nothing.
+ */
+export async function optInFacts(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+): Promise<OptInFacts> {
   const { consent } = scope.settings;
-  if (consent.mode === "label" && scope.host.editHistory !== undefined) {
-    try {
-      const at = await scope.host.editHistory.labelAddedAt(
-        { kind: "pr", ...scope.pr },
-        consent.label,
-      );
-      if (at !== null && !Number.isNaN(Date.parse(at))) return at;
-    } catch {
-      // The later time is the stricter one: fewer comments count as commands.
+  const facts = (at: string | null | undefined, byId: string | undefined): OptInFacts => ({
+    at: at == null || Number.isNaN(Date.parse(at)) ? deps.clock.now().toISOString() : at,
+    ...(byId === undefined || byId === "" ? {} : { byId }),
+  });
+  try {
+    if (consent.mode === "label" && scope.host.editHistory !== undefined) {
+      const history = scope.host.editHistory;
+      const target = { kind: "pr" as const, ...scope.pr };
+      if (history.labelAppliedBy === undefined) {
+        return facts(await history.labelAddedAt(target, consent.label), undefined);
+      }
+      const grant = await history.labelAppliedBy(target, consent.label);
+      return facts(grant?.at, grant?.actor.id);
     }
+    if (consent.mode === "command") {
+      const { record, stale } = await deps.commandConsent.get(threadKey);
+      return facts(null, stale || record?.state !== "on" ? undefined : record.byId);
+    }
+  } catch {
+    // The later time is the stricter one: fewer comments count as commands.
   }
-  return deps.clock.now().toISOString();
+  return facts(null, undefined);
 }
 
 /**
@@ -173,9 +200,9 @@ async function routeConsented(
   );
   const fresh = (await deps.optIns.get(threadKey)) === null;
   if (fresh) {
-    const since = await optInTime(deps, scope);
+    const { at, byId } = await optInFacts(deps, scope, threadKey);
     await allowed();
-    await deps.optIns.open(threadKey, since);
+    await deps.optIns.open(threadKey, at, byId);
   }
   const moved = thread.headSha !== head;
   if (moved) {

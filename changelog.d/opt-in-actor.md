@@ -1,0 +1,1 @@
+Added: The router and the command handler now record which account opted a pull request in (who applied the consent label, or who gave the `on` command in force), by stable account id. The id is for the record only and decides nothing; consent modes where the forge names nobody record none.
