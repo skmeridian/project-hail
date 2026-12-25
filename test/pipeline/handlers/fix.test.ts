@@ -306,6 +306,29 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
 });
 
+type Helper = NonNullable<
+  Extract<FixPushOutcome, { kind: "refused" }>["violations"][number]["helper"]
+>;
+
+test("a refused helper is named with the reason, and a person is told what to do", async () => {
+  const path = "src/routes/a`\n# b.ts";
+  const by = { importedBy: "test/routes.test.ts" };
+  const notice = async (helper: Helper) => {
+    const w = await ready();
+    const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, helper }] };
+    w.agents.script(fixed());
+    const text = JSON.stringify((await run(w)).followUps);
+    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`fix\.allow: \[harness-changes\]`/u);
+    return text;
+  };
+  const only = await notice({ path, basis: "only-tests", ...by });
+  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  const unclear = await notice({ path, basis: "unclear", ...by });
+  assert.match(unclear, /import in `test\/routes\.test\.ts` could not be resolved and may mean/u);
+  assert.match(await notice({ path, basis: "limit" }), /could not be determined/u);
+});
+
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
   const w = await ready();
   w.agents.script(fixed());
