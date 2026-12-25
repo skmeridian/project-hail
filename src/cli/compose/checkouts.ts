@@ -45,6 +45,8 @@ import type {
 } from "../../workspace/types.js";
 import { createClaimTestRunner } from "./claimTests.js";
 import type { ClaimTestOptions } from "./claimTests.js";
+import { createFixChecks } from "./fixChecks.js";
+import type { FixCheckOptions, RunFixChecks } from "./fixChecks.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
@@ -89,6 +91,8 @@ export interface CheckoutPortOptions {
   readonly maxPatchBytes: number;
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
   readonly runClaimedTest?: RunClaimedTest;
+  /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
+  readonly runFixChecks?: RunFixChecks;
 }
 
 /** The checkout members of the handlers' agent-step ports. */
@@ -202,12 +206,28 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
-      push: async (mode) => {
+      runChecks: async (commit) => {
+        // Nothing was committed, so nothing would be pushed.
+        if (commit === workspace.headSha) return { kind: "none" };
+        const { jobId, onActivity } = request;
+        const more = onActivity === undefined ? {} : { onActivity };
+        const { runFixChecks } = options;
+        if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
+        return runFixChecks({ workspace, commit, jobId, signal, ...more });
+      },
+      push: async (mode, commit) => {
         let outcome: PushOutcome;
         try {
           if (mode === "dry-run") {
             const { remoteUrl } = workspace;
-            const check = { host, remoteUrl, baseTip, expectedRemoteHead: remoteSha, signal };
+            const check = {
+              host,
+              remoteUrl,
+              commit,
+              baseTip,
+              expectedRemoteHead: remoteSha,
+              signal,
+            };
             outcome = await hostGit.checkPush(workspace, check);
             // Compared with the remote head, the start of this round is itself new: it is no change.
             if (outcome.kind === "shadowed" && outcome.head === workspace.headSha) {
@@ -217,7 +237,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
             if (unpushed) throw new Error("a commit of shadow mode is never pushed");
             const credentials = await host.identity.pushCredentials(repo);
             const auth = { url: workspace.remoteUrl, credentials };
-            outcome = await hostGit.push(workspace, { host, auth, baseTip, signal });
+            outcome = await hostGit.push(workspace, { host, auth, commit, baseTip, signal });
           }
         } catch (error) {
           if (error instanceof PushOutcomeUnknownError) return { kind: "unknown" };
@@ -381,6 +401,11 @@ export interface ComposeCheckoutsInput {
     ClaimTestOptions,
     "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
   >;
+  /** Runs the operator's checks before a push; see `createFixChecks`. Absent: asking for them fails. */
+  readonly fixChecks?: Pick<
+    FixCheckOptions,
+    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
+  >;
   /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;
   /** Replaces the process boundary git runs through. Tests only. */
@@ -413,6 +438,13 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
           ...{ git, layout, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
+  const runFixChecks =
+    input.fixChecks === undefined
+      ? undefined
+      : createFixChecks({
+          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...input.fixChecks,
+        });
   return createCheckoutPorts({
     forges: input.forges,
     workspaces: new GitWorkspaceManager({
@@ -428,5 +460,6 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     shadowCommits: input.shadowCommits,
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
+    ...(runFixChecks === undefined ? {} : { runFixChecks }),
   });
 }
