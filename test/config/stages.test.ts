@@ -88,7 +88,7 @@ describe("the stages of a repository", () => {
     assert.match(gadgets, /internal review: required: .*\n.*external review: off: /u);
     assert.match(
       gears,
-      /internal review: off: .*\n.*external review: off: .*\n.*fixer: on\n.*merge: a person merges/u,
+      /internal review: off: .*\n.*external review: off: .*\n.*fixer: on\n(?:.* scan: .*\n){2}.*merge: a person merges/u,
     );
   });
 
@@ -122,6 +122,23 @@ describe("the stages of a repository", () => {
     assert.doesNotMatch(report("off", "required", false, "manual"), advice);
     const off = minimal({ repos: { "octo-org/widgets": { mode: "off" } } });
     assert.doesNotMatch(formatConfigCheck(checkConfig(off)), advice);
+  });
+
+  it("says which scans a merge needs, and never calls a scan that is off clean", () => {
+    const source = { type: "command", name: "audit", run: ["widget-audit"], format: "npm-audit" };
+    const lines = (security: Raw): string[] => {
+      const base = minimal();
+      const defaults = { ...(base["defaults"] as Raw), security };
+      return stagesOf(widgets({ ...base, defaults }))
+        .stages.filter(({ stage }) => stage.endsWith("scan"))
+        .map(({ does }) => does.split(":")[0] ?? "");
+    };
+    assert.deepEqual(lines({}), ["on", "off"]);
+    assert.deepEqual(lines({ secret_scan: { scan_pull_requests: false } }), ["off", "off"]);
+    assert.deepEqual(lines({ vulnerabilities: { sources: [source] } }), ["on", "on"]);
+    const text = formatConfigCheck(checkConfig(minimal()));
+    assert.match(text, /vulnerability scan: off: .*nothing is scanned/u);
+    assert.doesNotMatch(text, /vulnerability scan: .*clean/u);
   });
 
   it("switching the reviews off leaves consent, limits, checks, security and rules as they were", () => {

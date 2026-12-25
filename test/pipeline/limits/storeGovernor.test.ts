@@ -13,6 +13,7 @@ import type { SizeFacts } from "../../../src/pipeline/limits/sizeTypes.js";
 import type { FindingFingerprint } from "../../../src/pipeline/types.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryOptInStore } from "../../fakes/handlerStores.js";
+import { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
 import { MemoryLimitGrantLog } from "../../fakes/limitGrantLog.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemorySteps, MemoryVerdictLog } from "../handlers/agentFakes.js";
@@ -35,6 +36,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
   const clock = new FakeClock(START);
   const verdicts = new MemoryVerdictLog(() => clock.now());
   const steps = new MemorySteps();
+  const effects = new MemoryEffectLedger(clock);
   const optIns = new MemoryOptInStore();
   const grants = new MemoryLimitGrantLog();
   const log = new MemoryLogger();
@@ -43,9 +45,11 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     limitsFor: () => ({
       limits: DEFAULT_LOOP_LIMITS,
       blockingSeverities: ["BLOCKER", "MAJOR"],
+      stages: { internal: "required", external: "off" },
     }),
     verdicts,
     steps,
+    effects,
     optIns,
     grants,
     fixClaims: () => Promise.resolve({}),
@@ -73,7 +77,13 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       ...rest,
     });
   };
-  const fix = (headSha: string) => spend("fix", headSha);
+  /** What the fix handler leaves behind: the round, and the head it pushed when it pushed one. */
+  const fix = async (headSha: string, pushed?: string) => {
+    await spend("fix", headSha);
+    if (pushed !== undefined) {
+      await effects.record(THREAD, "fix-push", pushed, { startHead: headSha, files: 1 });
+    }
+  };
   const may = async (step: LoopStep, headSha: string): Promise<string> => {
     const answer = await ask({ threadKey: THREAD, headSha, step });
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
@@ -137,7 +147,9 @@ describe("storeGovernor", () => {
   });
 
   it("refuses to answer for a change nobody could measure, and stops one that is too large", async () => {
-    const s = await setup({ measure: () => Promise.resolve(null) });
+    const totals = { changedLines: null, files: null };
+    const unmeasured = { unmeasured: "checkout-unreadable", totals } as const;
+    const s = await setup({ measure: () => Promise.resolve(unmeasured) });
     s.grants.add(THREAD, "c1", "h1", START);
     await assert.rejects(s.may("review", "h1"), TransientError);
     assert.equal(s.grants.rows[0]?.use, null);
@@ -173,6 +185,59 @@ describe("storeGovernor", () => {
       assert.equal(await s.may("fix", "h1"), "continue");
       await s.fix("h1");
       assert.equal(await s.may("fix", "h1"), "stop limit-fix-max-rounds-per-head");
+    });
+
+    const PASS = { verdict: "pass" } as const;
+
+    it("an extended fix can still be reviewed: one command buys both rounds", async () => {
+      const s = await setup();
+      for (let i = 1; i <= MAX.review.perPr.max; i += 1) await s.review(`h${i}`, {}, PASS);
+      for (let i = 1; i <= MAX.fix.perPr.max; i += 1) await s.fix(`h${i}`);
+      assert.match(await s.may("fix", "new6"), /^park/u);
+      s.grants.add(THREAD, "c1", "new6", START);
+      assert.equal(await s.may("fix", "new6"), "continue");
+      assert.match(await s.may("review", "new9"), /^park/u);
+      await s.fix("new6", "new7");
+      assert.match(
+        await s.may("review", "new9"),
+        /^park/u,
+        "only the fixed head may use the round",
+      );
+      assert.equal(await s.may("review", "new7"), "continue");
+      await s.review("new7", {}, PASS);
+      assert.match(await s.may("review", "new7"), /^park/u);
+      assert.match(await s.may("fix", "new7"), /^park/u);
+      // A second command buys a second round, on top of the first.
+      s.grants.add(THREAD, "c2", "new7", START);
+      assert.equal(await s.may("fix", "new7"), "continue");
+      await s.fix("new7", "new8");
+      assert.equal(await s.may("review", "new8"), "continue");
+    });
+
+    it("the same holds when only the review round is missing", async () => {
+      const s = await setup();
+      for (let i = 1; i <= MAX.review.perPr.max; i += 1) await s.review(`h${i}`, {}, PASS);
+      assert.equal(await s.may("fix", "new6"), "park limit-review-max-rounds-per-pr");
+      s.grants.add(THREAD, "c1", "new6", START);
+      assert.equal(await s.may("fix", "new6"), "continue");
+      assert.equal(s.grants.rows[0]?.use?.limit, "fix.max_rounds_per_pr");
+      await s.fix("new6", "new7");
+      assert.equal(await s.may("review", "new7"), "continue");
+    });
+
+    it("an extension at one commit does not move a later stop for the pull request", async () => {
+      const s = await setup();
+      for (let i = 0; i < MAX.fix.perHead.max; i += 1) await s.fix("h3");
+      assert.match(await s.may("fix", "h3"), /per-head$/u);
+      s.grants.add(THREAD, "c1", "h3", START);
+      assert.equal(await s.may("fix", "h3"), "continue");
+      assert.equal(s.grants.rows[0]?.use?.limit, "fix.max_rounds_per_head");
+      await s.fix("h3", "h4");
+      for (let i = MAX.fix.perHead.max + 1; i < MAX.fix.perPr.max; i += 1) await s.fix("h4");
+      assert.equal(await s.may("fix", "h5"), "park limit-fix-max-rounds-per-pr");
+      const { max } = MAX.review.perPr;
+      for (let i = 0; i < max; i += 1) await s.review(`r${i}`, {}, PASS);
+      assert.equal(await s.may("review", "h5"), "park limit-review-max-rounds-per-pr");
     });
 
     it("a grant that is not enough, expired or given at another head stays unspent", async () => {

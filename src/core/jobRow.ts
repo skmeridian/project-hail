@@ -68,12 +68,14 @@ export function parseOutcome(value: unknown): Outcome | null {
   if (typeof kind !== "string" || !OUTCOME_KINDS.includes(kind)) return null;
   if (typeof summary !== "string") return null;
   const reason = value["reason"];
+  const waitedFor = value["waitedFor"];
   const blockers = parseBlockers(value["blockers"]);
   return {
     kind: kind as Outcome["kind"],
     summary,
     ...(typeof reason === "string" ? { reason } : {}),
     ...(blockers !== undefined ? { blockers } : {}),
+    ...(typeof waitedFor === "string" ? { waitedFor } : {}),
   };
 }
 
@@ -191,6 +193,7 @@ export function requeueLimitOutcome(lastReason: string, limit: number): Outcome 
       `stopped after ${String(limit)} deferrals without progress (last reason: ${lastReason})`,
     ),
     reason: REASON_REQUEUE_LIMIT,
+    waitedFor: lastReason,
   };
 }
 
