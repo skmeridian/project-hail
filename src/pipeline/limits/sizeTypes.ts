@@ -21,34 +21,58 @@ export interface GrowthLimit {
   readonly action: LimitAction;
 }
 
-/** The size limits of one repository. Every number is host-computed from the diff, never judged by a model. */
-export interface SizeLimitsConfig {
-  /** Generated, lock and vendored files: their lines and file count are left out of every limit. */
+/**
+ * What is left out of the size limits. Nothing here can be chosen by the
+ * author of a pull request: a file is excluded because its name is a known
+ * lockfile, because the operator's configuration lists its path, or because
+ * the base branch already marks it generated.
+ */
+export interface SizeExclusions {
+  /** Lockfile names, matched exactly against the file name in any directory. */
+  readonly lockfiles: readonly string[];
+  /** Path patterns from the operator's configuration. Empty unless configured. */
   readonly excludedPaths: readonly string[];
+}
+
+/** The size limits of one repository. Every number is host-computed from the diff, never judged by a model. */
+export interface SizeLimitsConfig extends SizeExclusions {
   readonly pr: { readonly maxChangedLines: SizeLimit; readonly maxFiles: SizeLimit };
   readonly file: { readonly maxLines: SizeLimit };
   readonly fix: { readonly maxChangedLinesPerRound: SizeLimit; readonly maxGrowth: GrowthLimit };
 }
 
-/** Paths excluded unless configured otherwise: lockfiles, vendored trees and generated output. */
-export const DEFAULT_EXCLUDED_PATHS: readonly string[] = [
-  "*.lock",
-  "*-lock.json",
-  "*-lock.yaml",
+/**
+ * Lockfiles excluded unless configured otherwise, by exact file name. There
+ * is deliberately no default pattern such as `vendor/**` or `*.generated.*`:
+ * an author could move code under such a name to hide its size.
+ */
+export const DEFAULT_LOCKFILES: readonly string[] = [
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "Cargo.lock",
   "go.sum",
-  "vendor/**",
-  "third_party/**",
-  "node_modules/**",
-  "*.min.js",
-  "*.min.css",
-  "*.snap",
-  "*.generated.*",
-  "*.pb.go",
+  "poetry.lock",
+  "uv.lock",
+  "Pipfile.lock",
+  "Gemfile.lock",
+  "composer.lock",
+  "packages.lock.json",
+  "gradle.lockfile",
+  "mix.lock",
+  "pubspec.lock",
+  "Podfile.lock",
+  "Package.resolved",
+  "flake.lock",
 ];
 
 /** The size limits in force when a repository configures none. */
 export const DEFAULT_SIZE_LIMITS: SizeLimitsConfig = {
-  excludedPaths: DEFAULT_EXCLUDED_PATHS,
+  lockfiles: DEFAULT_LOCKFILES,
+  excludedPaths: [],
   pr: {
     maxChangedLines: { max: LIMIT_BOUNDS["pr.max_changed_lines"].default, action: "stop" },
     maxFiles: { max: LIMIT_BOUNDS["pr.max_files"].default, action: "stop" },
@@ -93,7 +117,7 @@ export interface ChangeMeasure {
   readonly changedLines: number;
   /** Counted files. */
   readonly files: number;
-  /** Lines and files left out because their path is excluded. */
+  /** Lines and files left out: lockfiles, operator-listed paths and files the base branch marks generated. */
   readonly excludedLines: number;
   readonly excludedFiles: number;
   /** The counted file with the most changed lines; ties go to the first path in code-unit order. */
