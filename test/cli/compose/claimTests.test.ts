@@ -5,11 +5,8 @@ import { after, before, beforeEach, describe, it } from "node:test";
 
 import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
 import { claimSettingsFor, fillCommand } from "../../../src/cli/compose/claimTests.js";
-import type {
-  ClaimSettings,
-  ClaimTestCommand,
-  HostCommand,
-} from "../../../src/cli/compose/claimTests.js";
+import type { ClaimSettings, ClaimTestCommand } from "../../../src/cli/compose/claimTests.js";
+import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
@@ -140,7 +137,7 @@ describe("the claim test runner", () => {
     try {
       const sha = await commitFiles(root.git, checkout.cwd, files, "agent commit");
       await options.plant?.(checkout.cwd);
-      assert.equal((await checkout.push("dry-run")).kind, "would-push");
+      assert.equal((await checkout.push("dry-run", await checkout.head())).kind, "would-push");
       const seen = await checkout.observeClaim({
         sha: options.claimBase === true ? baseSha : sha,
         ...{ test: options.test ?? TEST, testName: options.testName ?? "counts" },

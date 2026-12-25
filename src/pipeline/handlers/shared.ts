@@ -213,11 +213,14 @@ export type GovernedRound =
  * asked before every review and every fix round, and a governor that throws
  * stops the job (the error propagates) rather than letting the round run. It
  * is asked with a {@link LoopQuestion}: no counter is passed from here.
+ *
+ * @param because a sentence on what made the round necessary, for the notice
  */
 export async function governRound(
   deps: AgentStepDeps,
   question: LoopQuestion,
   log: Pick<Logger, "event">,
+  because = "",
 ): Promise<GovernedRound> {
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
@@ -231,7 +234,7 @@ export async function governRound(
     {
       reason: decision.reason,
       what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
-      why: decision.detail,
+      why: because === "" ? decision.detail : `${because} ${decision.detail}`,
     },
     ["Decide the open findings yourself, or split the change into smaller pull requests."],
   );

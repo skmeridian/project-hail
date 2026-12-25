@@ -508,6 +508,7 @@ export class GitHost implements HostGit {
     const { signal } = check;
     const ready = await this.inspectPush(workspace, {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
+      ...(check.commit === undefined ? {} : { commit: check.commit }),
       ...(check.baseTip === undefined ? {} : { baseTip: check.baseTip }),
       expected: check.expectedRemoteHead ?? workspace.headSha,
       ...(signal === undefined ? {} : { signal }),
@@ -523,6 +524,7 @@ export class GitHost implements HostGit {
       readonly host: CodeHost;
       readonly remoteUrl: string;
       readonly expected: string;
+      readonly commit?: string;
       readonly baseTip?: () => Promise<string>;
       readonly signal?: AbortSignal;
     },
@@ -574,6 +576,15 @@ export class GitHost implements HostGit {
         },
       ]);
     }
+    if (request.commit !== undefined && agent.sha !== request.commit) {
+      return refuse([
+        {
+          rule: "commit-changed",
+          action: "refuse",
+          detail: "the head is not the commit that was checked",
+        },
+      ]);
+    }
     const facts = await readPushFacts(git, {
       ...local,
       expectedBranch: workspace.branch,
@@ -613,6 +624,7 @@ export class GitHost implements HostGit {
     const expected = request.expectedRemoteHead ?? workspace.headSha;
     const facts = await this.inspectPush(workspace, {
       ...{ host, expected, remoteUrl: request.auth.url },
+      ...(request.commit === undefined ? {} : { commit: request.commit }),
       ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
       ...(signal === undefined ? {} : { signal }),
     });
