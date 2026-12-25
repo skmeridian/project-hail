@@ -110,6 +110,7 @@ export async function runShadowFix(
       ...{ pull, headSha: commit, files: opened.files, diff: opened.diff },
       ...{ findings, threads: [], instructions, settings: fix.fix, nonce },
       lineAllowance,
+      checkOutput: "",
     });
     const turn = fixTurn(scene, fix, spent, entry.consent.authorTrusted);
     const ticket = await openTicket(deps, turn);

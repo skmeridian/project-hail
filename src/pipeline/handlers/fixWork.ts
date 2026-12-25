@@ -163,6 +163,8 @@ export interface FixWork {
   readonly declined: number;
   /** Failing required checks a fixer already declined at this head on a trusted instruction. */
   readonly declinedChecks: number;
+  /** The failing required checks among `findings`, whose logs the fixer is given. */
+  readonly checks: readonly FailingCheck[];
   /** Blocking external findings whose text cannot be read, so no fixer can answer them. */
   readonly unreadable: number;
 }
@@ -180,8 +182,12 @@ export interface FixWorkInput {
   readonly answeredBefore: boolean;
   /** Whether the external finding with this id was declined at this head. */
   declinedAt(findingId: string): Promise<boolean>;
-  /** The required checks failing at this head (`FixSettings.failingChecks`). */
-  failingChecks(): Promise<readonly FailingCheck[]>;
+  /**
+   * The required checks failing at this head (`FixSettings.failingChecks`);
+   * null when the repository has no fixer to hand them to. An empty list means
+   * "read, and nothing fails"; it never stands for "not read".
+   */
+  readonly failingChecks: (() => Promise<readonly FailingCheck[]>) | null;
 }
 
 type AdvisoryRule = Pick<FixWorkInput, "stages" | "fixSeverities" | "answeredBefore">;
@@ -290,7 +296,9 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
     }
   }
   let declinedChecks = 0;
-  if (findings.length + internalBlockingIds.length + declined + unreadable === 0) {
+  const checks: FailingCheck[] = [];
+  const noFinding = findings.length + internalBlockingIds.length + declined + unreadable === 0;
+  if (noFinding && input.failingChecks !== null) {
     for (const check of await input.failingChecks()) {
       const id = externalFindingId({ source: "check", id: check.name });
       if (await input.declinedAt(id)) {
@@ -307,11 +315,12 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
         body: `${title}. Find the cause in this change and repair it. Do not weaken the check.${where}`,
         fingerprint: fingerprintFinding({ title }, "external"),
       });
+      checks.push(check);
       blockingIds.push(id);
     }
   }
   return {
     ...{ findings, internalIds, blockingIds, internalBlockingIds },
-    ...{ declined, declinedChecks, unreadable },
+    ...{ declined, declinedChecks, unreadable, checks },
   };
 }
