@@ -29,6 +29,8 @@ import { MemoryLogger } from "../../fakes/logger.js";
 import { MemoryHoldStore } from "../../fakes/memoryHoldStore.js";
 import { MemoryJobStore } from "../../fakes/memoryJobStore.js";
 import { FakePermissionLookup } from "../../fakes/permissionLookup.js";
+import { createAgentFakes } from "./agentFakes.js";
+import type { AgentFakeOptions, AgentFakes } from "./agentFakes.js";
 
 /** The invented people of every handler test. Ids are what trust is decided on. */
 export const ALICE: Actor = { login: "alice", id: "u-alice" };
@@ -55,6 +57,8 @@ export interface HarnessOptions {
   readonly host?: FakeCodeHostOptions;
   readonly settings?: Partial<RepoSettings>;
   readonly stages?: StagePolicy;
+  /** Shapes the agent-step fakes: runners, failover, prompt budget. */
+  readonly agent?: AgentFakeOptions;
   /** Replaces members of the bundle (an ownership seam that denies, a governor that stops). */
   readonly overrides?: Partial<HandlerDeps>;
   /** Replaces the handler of individual kinds. */
@@ -82,6 +86,8 @@ export interface Harness {
   readonly audit: MemoryAuditStore;
   readonly commandConsent: MemoryCommandConsentStore;
   readonly permissions: FakePermissionLookup;
+  /** The fakes behind `deps.agentStep`: scripted agents, verdict log, budget, checkouts. */
+  readonly agent: AgentFakes;
   /** Counter increments recorded through `deps.metrics`, as `name{label=value,…}`. */
   readonly metrics: string[];
   /** What `deps.loopGovernor` answers; replace to stop or park the loop. */
@@ -113,6 +119,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const commandConsent = new MemoryCommandConsentStore();
   const permissions = new FakePermissionLookup();
   const metrics: string[] = [];
+  const agent = createAgentFakes(now, options.agent);
   const threadKey = (pr: PrRef): string => threadKeyFor(pr, host.forgeId);
   const consentContext = {
     isTrustedAuthor: (actor: { readonly id: string }) =>
@@ -137,6 +144,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     audit: new MemoryAuditStore(now),
     commandConsent,
     permissions,
+    agent,
     metrics,
     governor: () => ({ action: "continue" }),
     stages: options.stages ?? { internal: "required", external: "off" },
@@ -241,6 +249,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       self: () => ({ accountIds: [BOT_ID] }),
       clock,
       log,
+      agentStep: agent.ports,
       metrics: {
         inc: (name, labels = {}) => {
           const pairs = Object.entries(labels).map(([key, value]) => `${key}=${value}`);

@@ -360,6 +360,21 @@ describe("runJob outcome mapping", () => {
     assert.ok(r.log.names().includes("job.replan.build-failed"));
   });
 
+  it("fails the job with one notice when the re-plan builder returns no job", async () => {
+    const stale = Object.assign(new Error("the head moved"), { retryClass: "replan" as const });
+    const r = rig(() => Promise.reject(stale));
+    const claimed = await r.claim();
+    assert.equal(await runJob(r.deps({ replanJob: () => null }), claimed), "failed");
+    const job = await row(r, claimed.job.id);
+    assert.equal(job.state, "failed");
+    assert.equal(job.outcome?.reason, "replan-not-built");
+    const queued = await notices(r);
+    assert.equal(queued.length, 1, "a stale plan never ends with nothing queued and nobody told");
+    assert.equal(queued[0]?.payload["reason"], "replan-not-built");
+    assert.ok(r.log.names().includes("job.replan.not-built"));
+    assert.equal(r.log.names().includes("job.replan"), false);
+  });
+
   it("queues no re-plan when the stale job's write lost the lease", async () => {
     const stale = Object.assign(new Error("the head moved"), { retryClass: "replan" as const });
     const r = rig(async (ctx) => {

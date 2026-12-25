@@ -12,6 +12,7 @@ import {
   windowElapsed,
 } from "./shared.js";
 import type { ReviewerAccount } from "./shared.js";
+import { mayRepostSummon, SummonUnsettledError } from "./summonReadback.js";
 import type {
   ExternalReviewer,
   ExternalVerdict,
@@ -183,10 +184,14 @@ export function findUnmarkedSummon(
  *
  * The host's record is the idempotency: `posted` means done; `attempted`
  * means a post may have gone out, so Hail's own comments are read back and a
- * matching one is adopted instead of posting again; only when none is found
- * is the comment posted. The start of the post is recorded before it is sent
- * and the comment id straight after. A failed read or write stops the summon
- * with nothing (more) posted.
+ * matching one is adopted instead of posting again. One read-back that finds
+ * nothing does not allow a second post, because the list may lag: the
+ * absence is recorded and the summon stops with {@link SummonUnsettledError}
+ * (posting nothing) until a later read-back, at least
+ * `SUMMON_READBACK_GAP_SECONDS` after the first, finds nothing either.
+ * The start of the post is recorded before it is sent and the comment id
+ * straight after. A failed read or write stops the summon with nothing
+ * (more) posted.
  */
 async function summonWithoutMarker(
   context: SummonContext,
@@ -203,6 +208,12 @@ async function summonWithoutMarker(
       await record.confirm(existing);
       return;
     }
+    if (!mayRepostSummon(state.absentSince, context.now)) {
+      await record.noteAbsent(context.now);
+      throw new SummonUnsettledError();
+    }
+    // Two spaced read-backs found nothing. The new post starts its own count.
+    await record.noteAbsent(null);
   } else {
     await record.begin(context.now);
   }

@@ -4,6 +4,7 @@ import { TransientError } from "../../core/types.js";
 import type { HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
+import { limitNoticeKind } from "../limits/verdict.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 
 import { ignore, isOutcome, noticeJob, otherLiveJobs, readPr, scopeOf } from "./common.js";
@@ -87,8 +88,9 @@ export async function optInTime(deps: HandlerDeps, scope: Scope): Promise<string
  *   held back.
  * - A stop yields exactly one notice job. A park yields a wait with an
  *   expiry AND exactly one notice job, at park time, so nobody learns of a
- *   parked pull request only when the wait runs out. The wait's own expiry
- *   notice has the same `(kind, reason, head)` and so is the same notice.
+ *   parked pull request only when the wait runs out. Once posted it is the
+ *   terminal notice at this head, so the expiry of the wait posts no second
+ *   one (see `noticeHandler`).
  * - `allowed` is called immediately before the wait is written and throws
  *   when the pull request may no longer be acted on.
  */
@@ -105,7 +107,12 @@ export async function planStep(
     const verdict = await deps.loopGovernor({ threadKey, headSha: head, step });
     if (verdict.action !== "continue") {
       const { reason, detail } = verdict;
-      const notice = noticeJob(threadKey, { kind: "fix-failed", reason, head, detail });
+      const notice = noticeJob(threadKey, {
+        kind: limitNoticeKind(verdict.action),
+        reason,
+        head,
+        detail,
+      });
       if (verdict.action === "park") {
         await allowed();
         await deps.waits.wait(threadKey, head, reason, ["command", "push"], verdict.until, {

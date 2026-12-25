@@ -4,6 +4,7 @@ import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/type
 import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
 import { noticeHandler } from "./notice.js";
+import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
@@ -55,7 +56,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
 
   "run.fixer": notImplemented("run.fixer"),
 
-  "run.internal-review": notImplemented("run.internal-review"),
+  "run.internal-review": createReviewHandler,
 
   "run.external-review": notImplemented("run.external-review"),
   "run.merge": notImplemented("run.merge"),

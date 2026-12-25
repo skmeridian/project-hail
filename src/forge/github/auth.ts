@@ -149,6 +149,9 @@ export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
  * everything the app was granted:
  *
  * - `read`: reading pull requests, comments, reviews, files, checks and statuses.
+ *   `actions` is what lets a check run made by GitHub Actions be traced to
+ *   the workflow that produced it; without it such a run has no workflow
+ *   source and can never satisfy a required check bound to one.
  * - `write`: the host's API writes. Comments and labels (`issues`), reviews
  *   and pull request edits (`pull_requests`), merging and deleting a branch
  *   (`contents`), publishing Hail's own status (`statuses`).
@@ -168,6 +171,7 @@ export const GITHUB_TOKEN_PERMISSIONS: Readonly<Record<GitHubTokenUse, GitHubTok
     issues: "read",
     checks: "read",
     statuses: "read",
+    actions: "read",
   },
   write: {
     metadata: "read",
@@ -202,7 +206,11 @@ export interface GitHubAppTokensOptions {
    * wider reach if a token leaks.
    */
   readonly scope?: "repository" | "installation";
-  /** The use `token()` serves when no view was chosen with `forUse`. Default `write`. */
+  /**
+   * The use `token()` serves when no view was chosen with `forUse`. Default
+   * `read`: a caller that never said what it needs gets a token that cannot
+   * change anything. Code that writes asks for `forUse("write")` explicitly.
+   */
   readonly defaultUse?: GitHubTokenUse;
   /** Replaces the permission set of a use, for an app that is granted less or needs more. */
   readonly permissions?: Partial<Record<GitHubTokenUse, GitHubTokenPermissions>>;
@@ -243,9 +251,13 @@ export class GitHubAppTokens implements TokenProvider {
 
   constructor(private readonly options: GitHubAppTokensOptions) {}
 
-  /** A token for the configured default use (`write` unless set otherwise). */
+  /**
+   * A token for the configured default use: `read` unless set otherwise, so
+   * the least privilege is what a caller gets without asking. Writes use
+   * `forUse("write")`.
+   */
   token(request: { repo?: RepoRef; identity?: ForgeIdentity }): Promise<AccessToken> {
-    return this.tokenFor(this.options.defaultUse ?? "write", request);
+    return this.tokenFor(this.options.defaultUse ?? "read", request);
   }
 
   /**

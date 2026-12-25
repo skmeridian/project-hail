@@ -21,34 +21,85 @@ export interface GrowthLimit {
   readonly action: LimitAction;
 }
 
-/** The size limits of one repository. Every number is host-computed from the diff, never judged by a model. */
-export interface SizeLimitsConfig {
-  /** Generated, lock and vendored files: their lines and file count are left out of every limit. */
+/** A lockfile and the manifests that justify it. Names are file names, matched exactly. */
+export interface LockfileRule {
+  readonly lockfile: string;
+  /** The lockfile is left out only when one of these is in the same directory, in the base tree and in the head tree. */
+  readonly manifests: readonly string[];
+}
+
+/**
+ * What is left out of the size limits. Nothing here can be chosen by the
+ * author of a pull request through a file name alone: a file is excluded
+ * because it is a known lockfile sitting next to its manifest, because the
+ * operator's configuration lists its path, or because the base branch
+ * already marks it generated.
+ */
+export interface SizeExclusions {
+  readonly lockfiles: readonly LockfileRule[];
+  /** Path patterns from the operator's configuration. Empty unless configured. */
   readonly excludedPaths: readonly string[];
+}
+
+/** Facts about the repository tree that the host reads and passes in as data. */
+export interface SizeTreeFacts {
+  /**
+   * Changed paths that the BASE branch marks generated (its `.gitattributes`,
+   * attribute `linguist-generated`). Never the pull request's own attributes:
+   * the author writes those.
+   */
+  readonly baseGeneratedPaths: readonly string[];
+  /** Paths of package manifests that exist in the head tree, at least those beside a changed lockfile. */
+  readonly manifestPaths: readonly string[];
+  /**
+   * The same for the BASE tree. A lockfile is left out only when its manifest
+   * is in both: the author writes the head tree, so a manifest added by the
+   * pull request itself excuses nothing.
+   */
+  readonly baseManifestPaths: readonly string[];
+}
+
+/** The size limits of one repository. Every number is host-computed from the diff, never judged by a model. */
+export interface SizeLimitsConfig extends SizeExclusions {
   readonly pr: { readonly maxChangedLines: SizeLimit; readonly maxFiles: SizeLimit };
   readonly file: { readonly maxLines: SizeLimit };
   readonly fix: { readonly maxChangedLinesPerRound: SizeLimit; readonly maxGrowth: GrowthLimit };
 }
 
-/** Paths excluded unless configured otherwise: lockfiles, vendored trees and generated output. */
-export const DEFAULT_EXCLUDED_PATHS: readonly string[] = [
-  "*.lock",
-  "*-lock.json",
-  "*-lock.yaml",
-  "go.sum",
-  "vendor/**",
-  "third_party/**",
-  "node_modules/**",
-  "*.min.js",
-  "*.min.css",
-  "*.snap",
-  "*.generated.*",
-  "*.pb.go",
+const rule = (lockfile: string, ...manifests: string[]): LockfileRule => ({ lockfile, manifests });
+
+/**
+ * Lockfiles excluded unless configured otherwise, each with the manifest it
+ * belongs to. There is deliberately no default pattern such as `vendor/**`
+ * or `*.generated.*`, and a bare lockfile name is not enough: a file called
+ * `yarn.lock` in a directory with no `package.json` counts in full.
+ */
+export const DEFAULT_LOCKFILES: readonly LockfileRule[] = [
+  rule("package-lock.json", "package.json"),
+  rule("npm-shrinkwrap.json", "package.json"),
+  rule("pnpm-lock.yaml", "package.json"),
+  rule("yarn.lock", "package.json"),
+  rule("bun.lock", "package.json"),
+  rule("bun.lockb", "package.json"),
+  rule("Cargo.lock", "Cargo.toml"),
+  rule("go.sum", "go.mod"),
+  rule("poetry.lock", "pyproject.toml"),
+  rule("uv.lock", "pyproject.toml"),
+  rule("Pipfile.lock", "Pipfile"),
+  rule("Gemfile.lock", "Gemfile"),
+  rule("composer.lock", "composer.json"),
+  rule("gradle.lockfile", "build.gradle", "build.gradle.kts"),
+  rule("mix.lock", "mix.exs"),
+  rule("pubspec.lock", "pubspec.yaml"),
+  rule("Podfile.lock", "Podfile"),
+  rule("Package.resolved", "Package.swift"),
+  rule("flake.lock", "flake.nix"),
 ];
 
 /** The size limits in force when a repository configures none. */
 export const DEFAULT_SIZE_LIMITS: SizeLimitsConfig = {
-  excludedPaths: DEFAULT_EXCLUDED_PATHS,
+  lockfiles: DEFAULT_LOCKFILES,
+  excludedPaths: [],
   pr: {
     maxChangedLines: { max: LIMIT_BOUNDS["pr.max_changed_lines"].default, action: "stop" },
     maxFiles: { max: LIMIT_BOUNDS["pr.max_files"].default, action: "stop" },
@@ -93,7 +144,7 @@ export interface ChangeMeasure {
   readonly changedLines: number;
   /** Counted files. */
   readonly files: number;
-  /** Lines and files left out because their path is excluded. */
+  /** Lines and files left out: lockfiles, operator-listed paths and files the base branch marks generated. */
   readonly excludedLines: number;
   readonly excludedFiles: number;
   /** The counted file with the most changed lines; ties go to the first path in code-unit order. */

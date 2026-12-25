@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { HostError, isHostError } from "../../../src/forge/types.js";
+import { setup } from "./hostSetup.js";
+import { BASE, HEAD, R, pr, pullJson, repo } from "./restFixtures.js";
+import { data } from "./stubTransport.js";
+
+describe("GitHub merge queue", () => {
+  const entryReply = (head: string, entry: unknown): ReturnType<typeof data> =>
+    data({
+      repository: { pullRequest: { id: "PR_node7", headRefOid: head, mergeQueueEntry: entry } },
+    });
+  const queued = {
+    state: "AWAITING_CHECKS",
+    enqueuedAt: "2026-01-02T00:00:00Z",
+    headCommit: { oid: BASE },
+  };
+
+  it("reads the queue entry and whether a branch has a queue", async () => {
+    const { transport, host } = setup();
+    transport
+      .onGraphql("mergeQueueEntry", (_variables, call) =>
+        entryReply(HEAD, call === 1 ? queued : null),
+      )
+      .onGraphql("mergeQueue(branch", (variables) =>
+        data({ repository: { mergeQueue: variables["branch"] === "main" ? { id: "MQ" } : null } }),
+      );
+    assert.deepEqual(await host.mergeQueue.entry(pr), {
+      pr,
+      headSha: BASE,
+      state: "awaiting_checks",
+      enqueuedAt: "2026-01-02T00:00:00Z",
+    });
+    assert.equal(await host.mergeQueue.entry(pr), null);
+    assert.equal(await host.mergeQueue.enabledFor(repo, "main"), true);
+    assert.equal(await host.mergeQueue.enabledFor(repo, "release"), false);
+  });
+
+  it("refuses a stale head before sending anything", async () => {
+    const { transport, host } = setup();
+    transport.onGraphql("mergeQueueEntry", () => entryReply(BASE, null));
+    await assert.rejects(host.mergeQueue.enqueue(pr, HEAD), (err) =>
+      isHostError(err, "head_moved"),
+    );
+    assert.equal(transport.writes.length, 0);
+  });
+
+  it("enqueues with the head guard, and leaves a queued pull request alone", async () => {
+    const { transport, host } = setup();
+    transport
+      .onGraphql("mergeQueueEntry { state enqueuedAt", (_variables, call) =>
+        entryReply(HEAD, call === 1 ? null : queued),
+      )
+      .onGraphql("enqueuePullRequest", (variables) => {
+        assert.deepEqual(variables, { id: "PR_node7", head: HEAD });
+        return data({ enqueuePullRequest: { mergeQueueEntry: { state: "QUEUED" } } });
+      });
+    await host.mergeQueue.enqueue(pr, HEAD);
+    await host.mergeQueue.enqueue(pr, HEAD);
+    assert.equal(transport.writes.length, 1);
+  });
+
+  it("classifies a refused enqueue by reading the head again", async () => {
+    for (const [after, kind] of [
+      [HEAD, "not_mergeable"],
+      [BASE, "head_moved"],
+    ] as const) {
+      const { transport, host } = setup();
+      transport
+        .onGraphql("mergeQueueEntry { state enqueuedAt", (_variables, call) =>
+          entryReply(call === 1 ? HEAD : after, null),
+        )
+        .onGraphql("enqueuePullRequest", () => ({ json: { errors: [{ type: "UNPROCESSABLE" }] } }));
+      await assert.rejects(host.mergeQueue.enqueue(pr, HEAD), (err) => isHostError(err, kind));
+    }
+  });
+
+  it("dequeues only what is queued", async () => {
+    const { transport, host } = setup();
+    transport
+      .onGraphql("mergeQueueEntry { state enqueuedAt", (_variables, call) =>
+        entryReply(HEAD, call === 1 ? null : queued),
+      )
+      .onGraphql("dequeuePullRequest", () =>
+        data({ dequeuePullRequest: { mergeQueueEntry: null } }),
+      );
+    await host.mergeQueue.dequeue(pr);
+    assert.equal(transport.writes.length, 0);
+    await host.mergeQueue.dequeue(pr);
+    assert.equal(transport.writes.length, 1);
+  });
+});
+
+describe("GitHub branch update", () => {
+  const state = (mergeable: string): ReturnType<typeof data> =>
+    data({
+      repository: {
+        pullRequest: {
+          headRefOid: HEAD,
+          isDraft: false,
+          mergeable,
+          mergeStateStatus: mergeable === "CONFLICTING" ? "DIRTY" : "CLEAN",
+          isInMergeQueue: false,
+          autoMergeRequest: null,
+        },
+      },
+    });
+  const refused = new HostError("validation", "unprocessable", 422);
+
+  it("sends the expected head", async () => {
+    const { transport, host } = setup();
+    transport.on("PUT", `${R}/pulls/7/update-branch`, {
+      status: 202,
+      json: { message: "scheduled" },
+    });
+    await host.branchSync.updateFromBase(pr, HEAD);
+    assert.deepEqual(transport.requests[0]?.body, { expected_head_sha: HEAD });
+  });
+
+  it("tells a moved head, a conflict and an up-to-date branch apart", async () => {
+    const moved = setup();
+    moved.transport
+      .on("PUT", `${R}/pulls/7/update-branch`, refused)
+      .on("GET", `${R}/pulls/7`, { json: pullJson() });
+    await assert.rejects(moved.host.branchSync.updateFromBase(pr, BASE), (err) =>
+      isHostError(err, "head_moved"),
+    );
+
+    const conflicting = setup();
+    conflicting.transport
+      .on("PUT", `${R}/pulls/7/update-branch`, refused)
+      .on("GET", `${R}/pulls/7`, { json: pullJson() })
+      .onGraphql("mergeStateStatus", () => state("CONFLICTING"));
+    await assert.rejects(conflicting.host.branchSync.updateFromBase(pr, HEAD), (err) =>
+      isHostError(err, "conflict"),
+    );
+
+    for (const [behind, ok] of [
+      [0, true],
+      [2, false],
+    ] as const) {
+      const current = setup();
+      current.transport
+        .on("PUT", `${R}/pulls/7/update-branch`, refused)
+        .on("GET", `${R}/pulls/7`, { json: pullJson() })
+        .on("GET", `${R}/compare/main...${HEAD}`, { json: { behind_by: behind, ahead_by: 1 } })
+        .onGraphql("mergeStateStatus", () => state("MERGEABLE"));
+      const update = current.host.branchSync.updateFromBase(pr, HEAD);
+      if (ok) await update;
+      else await assert.rejects(update, (err) => isHostError(err, "validation"));
+    }
+  });
+});

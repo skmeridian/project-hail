@@ -3,6 +3,8 @@ import type { PrRef, RepoMeta, RepoRef, Sha, WebTarget } from "../types.js";
 import { encodeRefPath, ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { reqSha, reqString } from "./json.js";
+import type { WritePacer } from "./pacing.js";
+import { ProtectedBranchRefused } from "./types.js";
 
 /** Public GitHub. A self-hosted instance uses its own host. */
 export const DEFAULT_WEB_URL = "https://github.com";
@@ -65,5 +67,38 @@ export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL
       if (target.kind === "commit") return `${base}/commit/${encodeURIComponent(target.sha)}`;
       return `${base}/${target.kind === "pr" ? "pull" : "issues"}/${String(target.number)}`;
     },
+  };
+}
+
+/**
+ * Builds `deleteBranch`. Deleting is idempotent: a branch that is already
+ * gone is success. A refusal while the branch still exists is reported as
+ * {@link ProtectedBranchRefused}. The caller has already checked that no
+ * open pull request targets the branch; this function does not re-check.
+ */
+export function createDeleteBranch(
+  api: GitHubApi,
+  reads: Pick<GitHubRepoReads, "branchHead">,
+  pacer: WritePacer,
+): RepoMeta["deleteBranch"] {
+  return async (repo: RepoRef, branch: string): Promise<void> => {
+    if (branch === "") throw new HostError("validation", "a branch name is not empty");
+    try {
+      await pacer.run(undefined, () =>
+        api.rest({
+          method: "DELETE",
+          path: `${repoPath(repo)}/git/refs/heads/${encodeRefPath(branch)}`,
+          repo,
+        }),
+      );
+    } catch (err) {
+      if (!isHostError(err) || (err.kind !== "validation" && err.kind !== "not_found")) throw err;
+      // 422 covers both "no such reference" and a refusal; reading tells them apart.
+      if ((await reads.branchHead(repo, branch)) === null) return;
+      throw new ProtectedBranchRefused("GitHub refused to delete the branch", err.status, {
+        cause: err,
+        kind: "protected_branch",
+      });
+    }
   };
 }

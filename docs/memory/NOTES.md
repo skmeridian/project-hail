@@ -12,6 +12,22 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-24: Verification status page
+
+### Current state
+
+- [`docs/status.md`](../status.md) is now the one place that says what is confirmed to work and on what evidence. It is generated from `docs/status.data.json` (`pnpm status:write`, `pnpm status:check`), and `test/docs/status.test.ts` holds it to the tree: a forge directory, bundled runner adapter, command, job kind, secrets provider, observability source file, audit format or deploy directory without a row fails the test, and so does a row whose evidence file is missing.
+- The README's "What exists today" points there instead of repeating the detail.
+- This corrects the entry below in three places: a Postgres job store (`PgJobStore`), a migration runner and Postgres stores for threads, effects, waits and holds are on `main` and tested against a real Postgres; `hail config check` is a command; three adapters (GitLab, Gitea/Forgejo, Bitbucket Cloud) have a permission lookup and two (GitLab, Gitea/Forgejo) read who applied a label. Still true: no verdict or agent-run store on Postgres; every job handler except the notice handler is a placeholder; no worker command.
+- No row is Live-verified. The tree holds no record of any run against a real code host, agent CLI, model endpoint, cloud secret store or monitoring backend.
+
+### Next steps
+
+- Update a row in the pull request that changes what it describes; raise a level only with the evidence ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#raising-a-verification-level)).
+- Pages that still contradict the tree and were left alone here: `docs/deployment.md` and the two serverless READMEs say the ingest function is not implemented (it is, as a library); `docs/deployment.md` says polling ingest is not implemented (it is, as a library); `test/README.md` says unit tests start no real process (several do); `src/observability/README.md` and `docs/roadmap.md` predate the job-queue migration.
+
+---
+
 ## 2026-12-24: Shared documents brought back in line with `main`
 
 About 85 pull requests merged in one day from parallel work that kept away from shared files, so the shared documents fell behind the tree. This entry is the current state; it replaces the "Current state" of every entry below.
@@ -185,6 +201,12 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - Open: repository settings the maintainer still has to turn on are listed at the end of `docs/supply-chain.md`. The `packageManager` field pins a version but carries no integrity hash yet. No release process exists, so the release rules are untested.
 
 ---
+
+## 2026-12-24: GitHub adapter complete behind the forge interface
+
+- `src/forge/github` implements `CodeHost` (reads, writes, review threads, merge queue, branch update, edit history with `labelAppliedBy`) and the webhook source. `createGitHubCodeHost` assembles it; nothing composes it into the `hail` command yet.
+- [`docs/forges/github.md`](../forges/github.md) lists every call, its documentation, the App permission it needs and what was verified. Reads were run live and read-only with `scripts/verify-github.mjs`; no write has ever been sent to a real repository.
+- Open: writes need a first run against a disposable repository; App installation tokens, review threads with content and a real merge-queue entry were not exercised live; GitHub Enterprise Server is unchecked.
 
 ## 2026-12-24: Configuration, second pass
 

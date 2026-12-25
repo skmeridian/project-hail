@@ -172,7 +172,7 @@ describe("command handler", () => {
     s.harness.effects.seed(
       s.threadKey,
       NOTICE_EFFECT,
-      `fix-failed:max-rounds:${head}`,
+      `limit-reached:max-rounds:${head}`,
       "confirmed",
       head,
     );
@@ -181,7 +181,7 @@ describe("command handler", () => {
     assert.deepEqual(kinds(report), ["run.internal-review"]);
     assert.equal(await s.harness.effects.has(s.threadKey, TERMINAL_NOTICE_EFFECT, head), false);
     assert.equal(
-      await s.harness.effects.has(s.threadKey, NOTICE_EFFECT, `fix-failed:max-rounds:${head}`),
+      await s.harness.effects.has(s.threadKey, NOTICE_EFFECT, `limit-reached:max-rounds:${head}`),
       false,
     );
   });

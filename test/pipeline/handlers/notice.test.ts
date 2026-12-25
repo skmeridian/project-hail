@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { JsonObject } from "../../../src/core/types.js";
+import { expiryNoticeJob } from "../../../src/core/waits.js";
 import type { PrRef } from "../../../src/forge/types.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
@@ -49,6 +50,18 @@ describe("notice handler", () => {
     assert.deepEqual(harness.metrics, ["hail_notices_total{kind=fix-failed}"]);
   });
 
+  it("a limit notice sends nobody to a retry that would only reach the limit again", async () => {
+    const { harness, pr, threadKey } = setup();
+    const detail = "The loop reached its round limit. Push a commit.";
+    const reason = "limit-fix-max-rounds-per-head";
+    const request = { kind: "limit-reached", reason, head: pr.headSha, detail } as const;
+    await harness.run(noticeJob(threadKey, request));
+    const [body] = posts(harness, pr.ref);
+    assert.match(body ?? "", /Stopped at a limit/u);
+    assert.match(body ?? "", /Push a commit\./u);
+    assert.doesNotMatch(body ?? "", /bot:retry/u);
+  });
+
   it("posts exactly one notice per stop however many jobs ask for it", async () => {
     const { harness, pr, job } = setup();
     await harness.run(job());
@@ -84,6 +97,41 @@ describe("notice handler", () => {
     const report = await harness.run(job());
     assert.equal(report.job.outcome?.reason, "posted");
     assert.equal(posts(harness, pr.ref).length, 2);
+  });
+
+  it("posts the notice of a wait that ran out, from the job the wait store enqueues", async () => {
+    const { harness, pr, threadKey } = setup();
+    const expired = expiryNoticeJob({
+      threadKey,
+      head: pr.headSha,
+      reason: "human-ruling",
+      resumeOn: ["ruling"],
+      createdAt: new Date(0),
+      expiresAt: new Date(1),
+      onExpiry: "notice",
+    });
+    const report = await harness.run(expired);
+    assert.equal(report.job.outcome?.reason, "posted");
+    const [body] = posts(harness, pr.ref);
+    assert.match(body ?? "", /Waiting ended without an answer/u);
+    assert.match(body ?? "", /human-ruling/u);
+    assert.equal(await harness.effects.has(threadKey, TERMINAL_NOTICE_EFFECT, pr.headSha), true);
+  });
+
+  it("posts nothing for a wait that runs out where a stop was already announced", async () => {
+    const { harness, pr, threadKey, job } = setup();
+    await harness.run(job());
+    const expired = expiryNoticeJob({
+      threadKey,
+      head: pr.headSha,
+      reason: "max-rounds",
+      resumeOn: ["command"],
+      createdAt: new Date(0),
+      expiresAt: new Date(1),
+    });
+    const report = await harness.run(expired);
+    assert.equal(report.job.outcome?.reason, "already");
+    assert.equal(posts(harness, pr.ref).length, 1);
   });
 
   it("never posts on a pull request that is not opted in", async () => {
