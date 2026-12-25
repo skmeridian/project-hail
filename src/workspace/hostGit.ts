@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
+import { isLeaseNotHeld } from "../core/types.js";
 import type { Logger } from "../core/types.js";
 import {
   assertWritable,
@@ -668,7 +669,7 @@ export class GitHost implements HostGit {
       }
     } catch (error) {
       // A refusal was thrown before anything was sent: there is no outcome to look up.
-      if (error instanceof WriteRefusedError) throw error;
+      if (error instanceof WriteRefusedError || isLeaseNotHeld(error)) throw error;
       // A push that failed or was aborted after it was sent has an unknown
       // outcome. Read the remote, without the aborted signal; never guess.
       let after: string | null;

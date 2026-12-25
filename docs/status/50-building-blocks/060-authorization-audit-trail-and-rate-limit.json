@@ -1,0 +1,8 @@
+{
+  "item": "Authorization audit trail and rate-limit stores",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/authz/pgStores.dbtest.ts", "test/cli/compose/root.test.ts"],
+  "limits": ""
+}

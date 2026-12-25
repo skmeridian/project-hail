@@ -1,0 +1,9 @@
+{
+  "item": "Azure Functions ingest wrapper",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["deploy/azure-functions/README.md", "test/deploy/azureFunctions.test.ts"],
+  "limits": "Unit-tested with invented requests in the Node.js v4 model. Never deployed to a subscription. Nothing composes it with the ingest function.",
+  "covers": ["deploy:azure-functions"]
+}
