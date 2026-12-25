@@ -1,4 +1,3 @@
-import { SupersededError } from "../../core/types.js";
 import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types.js";
 import { currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
@@ -11,6 +10,7 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
+import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import { describeEffect, effect, isDone, isShadowRow, markDone, standingRow } from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
@@ -431,7 +431,7 @@ async function summon(
 
   const named = { threadKey, kind: SUMMON_EFFECT, key, head };
   const result = await effect(deps, ctx, target, named, () => reviewer.summon(context), probe);
-  if (result.status === "not-owned") throw new SupersededError("the repository changed owner");
+  if (result.status === "not-owned") throw ownershipLost();
   // Answers that arrived after an earlier attempt count: the receipt keeps the earliest time.
   const at =
     prior?.sent === true || result.status === "already"
