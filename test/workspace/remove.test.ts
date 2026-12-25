@@ -7,7 +7,7 @@ import { KeyedLock } from "../../src/workspace/lock.js";
 import { isInside, safeDirName } from "../../src/workspace/paths.js";
 import { clearStaleGitLocks, pathExists, removeTree } from "../../src/workspace/remove.js";
 import type { TempRoot } from "./support/harness.js";
-import { makeTempRoot } from "./support/harness.js";
+import { makeTempRoot, memoryAdvisory } from "./support/harness.js";
 
 describe("removeTree", () => {
   let root: TempRoot;
@@ -70,7 +70,9 @@ describe("removeTree", () => {
     await writeFile(path.join(gitDir, "objects", "pack", "tmp_pack_abc"), "");
     await writeFile(path.join(gitDir, "refs", "heads", "main"), "ref");
     await writeFile(path.join(gitDir, "objects", "pack", "pack-1.pack"), "");
-    assert.equal(await clearStaleGitLocks(gitDir), 3);
+    // Fresh lock files may belong to a git process that is still running.
+    assert.equal(await clearStaleGitLocks(gitDir, new Date()), 0);
+    assert.equal(await clearStaleGitLocks(gitDir, new Date(Date.now() + 3_600_000)), 3);
     assert.equal(await pathExists(path.join(gitDir, "refs", "heads", "main")), true);
     assert.equal(await pathExists(path.join(gitDir, "objects", "pack", "pack-1.pack")), true);
     await removeTree(root.dir, path.join(root.dir, "stale"));
@@ -100,7 +102,7 @@ describe("paths", () => {
 
 describe("KeyedLock", () => {
   it("runs holders of one key in arrival order and different keys independently", async () => {
-    const lock = new KeyedLock();
+    const lock = new KeyedLock(memoryAdvisory());
     const order: string[] = [];
     let openFirst: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -118,8 +120,8 @@ describe("KeyedLock", () => {
     assert.equal(lock.activeKeys, 0);
   });
 
-  it("releases when the holder throws and when a waiter aborts", async () => {
-    const lock = new KeyedLock();
+  it("releases when the holder throws, and an aborted waiter stops at once", async () => {
+    const lock = new KeyedLock(memoryAdvisory());
     await assert.rejects(
       lock.withLock("a", () => Promise.reject(new Error("boom"))),
       /boom/u,
@@ -127,9 +129,15 @@ describe("KeyedLock", () => {
     const release = await lock.acquire("a");
     const controller = new AbortController();
     const waiter = lock.withLock("a", () => Promise.resolve("ran"), controller.signal);
+    const order: string[] = [];
+    const behind = lock.withLock("a", () => Promise.resolve(order.push("behind")));
     controller.abort(new Error("gave up"));
-    await release();
+    // The aborted waiter stops while the lock is still held by someone else.
     await assert.rejects(waiter, /gave up/u);
+    assert.deepEqual(order, []);
+    await release();
+    await behind;
+    assert.deepEqual(order, ["behind"]);
     assert.equal(await lock.withLock("a", () => Promise.resolve("next")), "next");
     assert.equal(lock.activeKeys, 0);
   });
