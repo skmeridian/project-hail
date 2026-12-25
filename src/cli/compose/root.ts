@@ -45,7 +45,7 @@ import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
-import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
+import { assertGitVersion, assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { warnLeftBehind } from "./queueLeftBehind.js";
@@ -67,6 +67,8 @@ export interface ComposeWorkerOptions {
   readonly shutdownGraceMs?: number;
   /** Replaces the file-system probe of the root isolation check. Tests only need this seam; the default is the real one. */
   readonly rootProbe?: RootProbe;
+  /** Replaces the call of `git --version` at start. Tests only need this seam; the default is the real one. */
+  readonly gitVersion?: () => Promise<string>;
   /** Replaces the metrics exporter. Default: none (metrics are recorded in memory and not sent). */
   readonly exporter?: MetricsExporter;
 }
@@ -134,7 +136,7 @@ function flushingRegistry(after: () => Promise<void>): HandlerRegistry {
  *   redaction before the first log line that could carry it is written.
  * - It refuses rather than degrade: no instance id, no database URL, a state
  *   store that does not exist in this build, in-memory state for a live
- *   repository, a failed isolation check and an uncomposed forge kind are
+ *   repository, a failed isolation check, a git that is too old and an uncomposed forge kind are
  *   all {@link ComposeError}s, raised before anything is claimed.
  * - No handler is replaced here: kinds without an implementation keep the
  *   registry's default, which fails with a notice (`run.*`) or ignores.
@@ -166,6 +168,7 @@ export async function composeWorker(
   }
   await assertRootIsolation(config, options);
   warnUncheckedFixes(config, options);
+  await assertGitVersion(runtime.env, options);
 
   const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({

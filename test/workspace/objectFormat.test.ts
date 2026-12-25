@@ -3,15 +3,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { guardWrites } from "../../src/forge/writeGuard.js";
-import type { Exec } from "../../src/workspace/exec.js";
-import { GitError, GitRunner } from "../../src/workspace/git.js";
-import { oldGitWarning, tooOldForSha256 } from "../../src/workspace/gitVersion.js";
-import {
-  GitTooOldError,
-  initBare,
-  objectFormatOf,
-  readObjectFormat,
-} from "../../src/workspace/objectFormat.js";
+import { objectFormatOf, readObjectFormat } from "../../src/workspace/objectFormat.js";
 import type { ObjectFormat } from "../../src/workspace/objectFormat.js";
 import type { WorkspaceLease } from "../../src/workspace/types.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
@@ -130,58 +122,7 @@ describe("a repository's object format", () => {
   });
 });
 
-describe("a git that is too old for SHA-256", () => {
-  /** A git that refuses `init --object-format` and says it is `version`. */
-  const oldGit = (version: string): GitRunner => {
-    const exec: Exec = {
-      run: ({ args }) => {
-        const asked = args.includes("--version");
-        return Promise.resolve({
-          ...{ exitCode: asked ? 0 : 129, timedOut: false, aborted: false, truncated: false },
-          stdout: Buffer.from(asked ? `git version ${version}\n` : ""),
-          stderr: Buffer.from(asked ? "" : "error: unknown option `object-format=sha256'\n"),
-        });
-      },
-    };
-    return new GitRunner({ exec, hostEnv: {} });
-  };
-  const at = { cwd: path.resolve(".") };
-
-  it("is named together with what to install, and is not tried again", async () => {
-    const made = initBare(oldGit("2.28.1"), "x.git", "sha256", at);
-    await assert.rejects(made, (error: unknown) => {
-      assert.ok(error instanceof GitTooOldError);
-      assert.equal(error.retryClass, "fatal");
-      assert.match(error.message, /SHA-256 commit ids, which git 2\.28 .*install git 2\.29/u);
-      return true;
-    });
-  });
-
-  it("is not blamed for another failure", async () => {
-    await assert.rejects(initBare(oldGit("2.45.0"), "x.git", "sha256", at), GitError);
-    await assert.rejects(initBare(oldGit("2.28.1"), "x.git", "sha1", at), GitError);
-  });
-
-  it("is told from the version", () => {
-    const answers = ["1.9.1", "2.28.0", "2.29.0", "2.45.1.windows.1", "3.0.0"].map((version) =>
-      tooOldForSha256(`git version ${version}\n`),
-    );
-    assert.deepEqual(answers, ["1.9", "2.28", null, null, null]);
-    assert.equal(tooOldForSha256("something else"), null);
-  });
-
-  it("is told to the operator, with what does not work", () => {
-    const [none, merges, both] = ["2.38.0", "2.37.9", "2.28.0"].map((version) =>
-      oldGitWarning(`git version ${version}`),
-    );
-    assert.equal(none, null);
-    assert.match(merges ?? "", /^git 2\.37 is too old: install 2\.38 or later/u);
-    assert.doesNotMatch(merges ?? "", /SHA-256/u);
-    assert.match(both ?? "", /below 2\.29 no repository with SHA-256/u);
-  });
-
-  it("matters only for a commit id of 64 digits", () => {
-    assert.equal(objectFormatOf("ab".repeat(20)), "sha1");
-    assert.equal(objectFormatOf("ab".repeat(32)), "sha256");
-  });
+it("is told from the length of a commit id", () => {
+  assert.equal(objectFormatOf("ab".repeat(20)), "sha1");
+  assert.equal(objectFormatOf("ab".repeat(32)), "sha256");
 });

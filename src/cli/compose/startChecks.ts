@@ -10,6 +10,9 @@ import { JOB_NEEDS } from "../../core/types.js";
 import type { JobNeed } from "../../core/types.js";
 import { checkRootIsolation } from "../../workspace/preflight.js";
 import type { RootProbe, RunnerEnforcement } from "../../workspace/preflight.js";
+import { NodeExec } from "../../workspace/exec.js";
+import { GitRunner } from "../../workspace/git.js";
+import { MIN_HOST_GIT, namesGitVersion, oldGitProblem } from "../../workspace/gitVersion.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 
@@ -97,6 +100,47 @@ export async function assertRootIsolation(
       "refused. Set workspace.root and workspace.host_root to separate directories that agents " +
       "cannot write, require `sandboxed` runners for the fix and resolve roles, run this worker " +
       "without the workspace capability, or accept detection only with workspace.accept_detection_only",
+  );
+}
+
+/** What the check of the installed git needs from the way the worker was started. */
+export interface GitCheckOptions extends Pick<IsolationOptions, "capabilities" | "warn"> {
+  /** Replaces the call of `git --version`. Tests only need this seam; the default is the real one. */
+  readonly gitVersion?: () => Promise<string>;
+}
+
+/**
+ * The start-up check of the installed git.
+ *
+ * Invariant: a worker that makes checkouts does not start with a git that is
+ * known to be too old. Every fix would run, cost tokens and then fail at the
+ * check before its push. A version that cannot be told is only a warning. A
+ * worker without the `workspace` capability runs no git and is not asked.
+ *
+ * @throws {ComposeError} naming the installed version and the one to install.
+ */
+export async function assertGitVersion(
+  env: Readonly<Record<string, string | undefined>>,
+  options: GitCheckOptions,
+): Promise<void> {
+  if (!options.capabilities.has("workspace")) return;
+  const read =
+    options.gitVersion ??
+    (() => new GitRunner({ exec: new NodeExec(), hostEnv: env }).text(["--version"], { cwd: "." }));
+  let output: string;
+  try {
+    output = await read();
+  } catch {
+    throw new ComposeError(
+      `a worker that takes agent jobs needs git ${MIN_HOST_GIT} or later, and \`git --version\` failed`,
+    );
+  }
+  const problem = oldGitProblem(output);
+  if (problem !== null) throw new ComposeError(problem);
+  if (namesGitVersion(output)) return;
+  options.warn(
+    `WARNING: \`git --version\` names no version. This worker needs git ${MIN_HOST_GIT} or ` +
+      "later: with an older one, merging the base branch and every push of a fix fail.\n",
   );
 }
 

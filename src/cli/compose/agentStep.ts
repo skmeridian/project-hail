@@ -34,7 +34,6 @@ import type { RoleAssignment } from "../../runners/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
-import { oldGitWarning } from "../../workspace/gitVersion.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
@@ -224,8 +223,6 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
-  const oldGit = oldGitWarning(gitVersion);
-  if (oldGit !== null) log.event("worker.git-too-old", { message: oldGit });
   const breakers = createBreakerStore(db, () => clock.now());
   const longestRunMs = Math.max(
     0,
