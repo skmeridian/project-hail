@@ -9,7 +9,11 @@ export interface SecretRule {
   readonly id: string;
   /** What the rule detects, in words. Never includes matched text. */
   readonly description: string;
-  /** Global regex. */
+  /**
+   * Global regex. It is run on whole lines of any length, so it must take time
+   * in proportion to the length on every text: no part of any length may be
+   * read again for each place at which a match could start.
+   */
   readonly pattern: RegExp;
   /** Capture groups that may hold the secret, first defined wins. Empty means the whole match. */
   readonly groups: readonly number[];
@@ -37,6 +41,26 @@ function passwordLike(value: string, match: RegExpMatchArray): boolean {
   if (isPlaceholder(value) || shannonEntropy(value) < 2.5) return false;
   return match[3] === undefined || /[0-9-]/u.test(value);
 }
+
+const PASSWORD_NAME = String.raw`(?:password|passwd|passphrase|pwd)[A-Za-z0-9_-]{0,40}["']?\s*`;
+const UNQUOTED = String.raw`[^\s"'\x60;,.(){}[\]<>$]`;
+const UNQUOTED_ASSIGNMENT = String.raw`${PASSWORD_NAME}(?:=>|:=|=|:(?!=))\s*`;
+
+/**
+ * A quoted value, or an unquoted one at the end of the line. The second is
+ * looked for once, from the end backwards: a search from each name would read
+ * the rest of the line every time. The first look back only asks whether there
+ * is a name at all, with a repeat (`*?`) that needs no stack: the engine gives
+ * up on the second one in a run of millions of characters, and such a run
+ * without a name is ordinary data.
+ */
+const PASSWORD = new RegExp(
+  [
+    String.raw`${PASSWORD_NAME}(?:=>|:=|[:=])\s*(["'\x60])([^"'\x60\s]{8,})\1`,
+    String.raw`$(?<=${UNQUOTED_ASSIGNMENT}${UNQUOTED}*?${UNQUOTED}{8}\s*)(?<=${UNQUOTED_ASSIGNMENT}(${UNQUOTED}{8,})\s*)`,
+  ].join("|"),
+  "giu",
+);
 
 /**
  * The rule table. Token rules match documented provider formats and need no
@@ -114,7 +138,9 @@ export const SECRET_RULES: readonly SecretRule[] = [
   {
     id: "jwt",
     description: "JSON Web Token",
-    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu,
+    // Starts at the first dot and looks back at the header, so that each run is read once.
+    pattern:
+      /\.(?<=\beyJ[A-Za-z0-9_-]*?[A-Za-z0-9_-]{8}\.)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8}/gu,
     groups: [],
   },
   {
@@ -143,8 +169,7 @@ export const SECRET_RULES: readonly SecretRule[] = [
   {
     id: "assigned-password",
     description: "literal value assigned to a password-like name",
-    pattern:
-      /(?:password|passwd|passphrase|pwd)[A-Za-z0-9_-]{0,40}["']?\s*(?:=>|:=|[:=])\s*(?:(["'`])([^"'`\s]{8,})\1|([^\s"'`;,.(){}[\]<>$]{8,})\s*$)/giu,
+    pattern: PASSWORD,
     groups: [2, 3],
     accept: passwordLike,
   },
@@ -153,9 +178,13 @@ export const SECRET_RULES: readonly SecretRule[] = [
 /** Id of the path-based rule that reports files the configuration forbids, such as `*.pem`. */
 export const FORBIDDEN_FILE_RULE_ID = "forbidden-file";
 
-/** Every rule id, including the path-based ones. Allow-lists naming any other id are rejected. */
+/** Id of the finding for a line that cannot be scanned. It has no pattern, so it is not in {@link SECRET_RULES}. */
+export const UNSCANNED_LINE_RULE_ID = "unscanned-line";
+
+/** Every rule id, including those without a pattern. Allow-lists naming any other id are rejected. */
 export const SECRET_RULE_IDS: readonly string[] = [
   ...SECRET_RULES.map((rule) => rule.id),
   ENV_FILE_RULE_ID,
   FORBIDDEN_FILE_RULE_ID,
+  UNSCANNED_LINE_RULE_ID,
 ];
