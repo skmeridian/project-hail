@@ -64,7 +64,11 @@ export interface CommentSummonedSpec {
     /** Accounts to request a review from. */
     readonly requestReview?: readonly string[];
   };
-  readonly approved: {
+  /**
+   * How an approval looks. Absent: this reviewer never approves, because
+   * nobody knows how its approval would look. It can still raise findings.
+   */
+  readonly approved?: {
     readonly in: readonly AnswerSource[];
     readonly match: string;
     /** Pattern whose first capture group is the commit the reviewer says it read. */
@@ -108,6 +112,8 @@ type Binding =
 const OTHER_COMMIT = "the reviewer answered for a different commit";
 const NO_COMMIT = "the reviewer's approval does not say which commit it covers";
 const UNRECOGNISED = "the reviewer's answer was not recognised";
+const NO_APPROVAL_FORM =
+  "the reviewer answered without findings, and no wording is configured that would make that an approval";
 
 /** Marker kind of the hidden marker a summon comment carries. */
 export const SUMMON_MARKER_KIND = "summon";
@@ -256,12 +262,13 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   const { id, policy } = spec;
   assertPolicy(id, policy);
   const isMine = actorMatcher(id, spec.actors);
-  const approved = compilePattern(id, "approved.match", spec.approved.match);
+  const approved =
+    spec.approved === undefined ? null : compilePattern(id, "approved.match", spec.approved.match);
   const commit =
-    spec.approved.commit === undefined
+    spec.approved?.commit === undefined
       ? null
       : compilePattern(id, "approved.commit", spec.approved.commit, 1);
-  const commitFromReview = spec.approved.commitFromReview === true;
+  const commitFromReview = spec.approved?.commitFromReview === true;
   const changes =
     spec.changes.match === undefined
       ? null
@@ -272,13 +279,15 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     rule,
     pattern: compilePattern(id, `declined[${String(index)}].match`, rule.match),
   }));
-  const approvedIn = new Set<AnswerSource>(spec.approved.in);
+  const approvedIn = new Set<AnswerSource>(spec.approved?.in ?? []);
   const comment = spec.summon.comment;
   const markerFree = spec.summon.marker === "none";
   const requestReview = spec.summon.requestReview ?? [];
 
-  if (approvedIn.size === 0) throw new ReviewerSpecError(id, "approved.in must list a source");
-  if (commit === null && !commitFromReview && !policy.allowTimeBoundApproval) {
+  if (approved !== null && approvedIn.size === 0) {
+    throw new ReviewerSpecError(id, "approved.in must list a source");
+  }
+  if (approved !== null && commit === null && !commitFromReview && !policy.allowTimeBoundApproval) {
     throw new ReviewerSpecError(
       id,
       "no approval could ever bind to a commit: set approved.commit, approved.commitFromReview or allowTimeBoundApproval",
@@ -337,7 +346,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   };
 
   const isApproval = (answer: Answer): boolean =>
-    approvedIn.has(answer.source) && approved.test(answer.text);
+    approved !== null && approvedIn.has(answer.source) && approved.test(answer.text);
 
   const raisesFindings = (answer: Answer, activity: PrActivity, head: Sha): boolean => {
     const stated =
@@ -415,6 +424,8 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     if (pending?.test(newest.text) === true || spec.unrecognised === "pending") {
       return { kind: "pending" };
     }
+    // Asking again could not bring an approval either, and may cost money.
+    if (approved === null) return { kind: "declined", reason: NO_APPROVAL_FORM, retryable: false };
     return { kind: "declined", reason: UNRECOGNISED, retryable: true };
   };
 

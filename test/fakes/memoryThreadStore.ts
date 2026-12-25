@@ -24,7 +24,13 @@ export class MemoryThreadStore implements ThreadStoreExt {
       thread.repoId === repoId &&
       thread.pr === pr &&
       forgeOf(thread.threadKey) === forge;
-    if (existing !== undefined) {
+    if (existing?.repoId != null && repoId !== undefined && existing.repoId !== repoId) {
+      // Another repository has the name now: its old thread waits under its id.
+      const aside = `id:${existing.repoId}#${String(pr)}${forge === "" ? "" : `@${forge}`}`;
+      this.threads.delete(threadKey);
+      this.write({ ...existing, threadKey: aside, repo: `id:${existing.repoId}` });
+      this.onRekey(threadKey, aside);
+    } else if (existing !== undefined) {
       const taken = [...this.threads.values()].some(sameIdentity);
       if (repoId === undefined || existing.repoId != null || existing.pr !== pr || taken) {
         return Promise.resolve(existing);
