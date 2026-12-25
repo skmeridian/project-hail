@@ -25,6 +25,8 @@ export interface HostRuntime {
   /** This host's name and process id, for the worker id. */
   readonly hostname: string;
   readonly pid: number;
+  /** The platform this host runs on. */
+  readonly platform: NodeJS.Platform;
   /** Receives each structured log line (one JSON document, no line break). */
   readonly logLine: (line: string) => void;
   /**

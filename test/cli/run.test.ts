@@ -46,6 +46,7 @@ async function capture(
       clock: new FakeClock(),
       hostname: "host-a",
       pid: 1,
+      platform: process.platform,
       onStop: () => () => undefined,
       version: "1.2.3",
     },
