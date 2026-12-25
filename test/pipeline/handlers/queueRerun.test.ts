@@ -76,6 +76,24 @@ async function dropped(log = NOISE, maxRounds = 2): Promise<Scene> {
 }
 
 describe("an eviction whose checks failed outside the code", () => {
+  it("runs a check again whose runner went away, and not one that only prints so", async () => {
+    const said = "##[error]The hosted runner lost communication with the server.";
+    const log = `=== job unit (1) ===\n##[group]Run make verify\n${said}\n##[error]exit code 1.`;
+    const real = await dropped(log);
+    assert.equal((await real.look()).notices.length, 1);
+    assert.equal(real.sent(), 0);
+
+    const lost = await dropped(log);
+    lost.h.host.setBrokenOff(lost.pr.ref.repo, "77", [{ name: "unit", step: "unfinished" }]);
+    assert.deepEqual((await lost.look()).notices, []);
+    assert.equal(lost.sent(), 1);
+
+    const unread = await dropped(log);
+    unread.h.host.fail("ci.brokenOff", "forbidden");
+    assert.equal((await unread.look()).notices.length, 1, "unknown is taken for real");
+    assert.equal(unread.sent(), 0);
+  });
+
   it("runs them again once, waits without a word, and tells once that they passed", async () => {
     const s = await dropped();
     const asked = await s.look();

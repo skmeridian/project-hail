@@ -1,6 +1,6 @@
 import { fromFirstLine, tailBytes } from "../logTail.js";
 import { HostError } from "../types.js";
-import type { CiPipelines, PipelineRun, RepoRef } from "../types.js";
+import type { BrokenOffJob, CiPipelines, PipelineRun, RepoRef } from "../types.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { optString, reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
@@ -10,6 +10,25 @@ const WHAT = "GitHub response";
 /** Failed jobs of one run whose logs are read. A matrix can fail in dozens of jobs for one reason. */
 const MAX_JOBS = 5;
 const FAILED = ["failure", "timed_out"];
+
+/**
+ * How a failed job was broken off, or null when it was not or that is not clear.
+ *
+ * GitHub does not document what a lost runner looks like. Observed: the job
+ * ends as `failure` while a step stays `in_progress` and later ones `pending`;
+ * after a shutdown of the runner its step is `cancelled`. A program that fails
+ * always leaves a failed step, so one failed step rules both out.
+ */
+function brokenOffStep(job: unknown): BrokenOffJob["step"] | null {
+  if (optString(job, "conclusion", WHAT) !== "failure") return null;
+  const steps = reqArray(job, "steps", WHAT).map((step) => ({
+    status: reqString(step, "status", WHAT),
+    conclusion: optString(step, "conclusion", WHAT),
+  }));
+  if (steps.some(({ conclusion: ended }) => FAILED.includes(ended ?? ""))) return null;
+  if (steps.some(({ status }) => status === "in_progress")) return "unfinished";
+  return steps.some(({ conclusion: ended }) => ended === "cancelled") ? "cancelled" : null;
+}
 
 /**
  * Reading GitHub Actions: runs, and the end of the logs of failed jobs.
@@ -40,6 +59,28 @@ export function createCi(api: GitHubApi): CiPipelines {
       },
       (page) => reqArray(page, "workflow_runs", WHAT),
     );
+  /** The jobs of the newest run behind a check suite; none when no workflow ran for it. */
+  const latestJobs = async (
+    repo: RepoRef,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<unknown[]> => {
+    if (!/^\d+$/u.test(runId)) throw new HostError("validation", "not a check suite id");
+    const ids = (await runs(repo, { check_suite_id: runId }, signal)).map((run) =>
+      reqInt(run, "id", WHAT),
+    );
+    if (ids.length === 0) return [];
+    return api.paginate(
+      {
+        method: "GET",
+        path: `${repoPath(repo)}/actions/runs/${String(Math.max(...ids))}/jobs`,
+        repo,
+        query: { filter: "latest" },
+        ...(signal === undefined ? {} : { signal }),
+      },
+      (page) => reqArray(page, "jobs", WHAT),
+    );
+  };
   return {
     list: async (repo, filter) => {
       const found = await runs(repo, { head_sha: filter.headSha, branch: filter.ref });
@@ -61,21 +102,7 @@ export function createCi(api: GitHubApi): CiPipelines {
     },
 
     failedLog: async (repo, runId, maxBytes, signal) => {
-      if (!/^\d+$/u.test(runId)) throw new HostError("validation", "not a check suite id");
-      const ids = (await runs(repo, { check_suite_id: runId }, signal)).map((run) =>
-        reqInt(run, "id", WHAT),
-      );
-      if (ids.length === 0) return "";
-      const jobs = await api.paginate(
-        {
-          method: "GET",
-          path: `${repoPath(repo)}/actions/runs/${String(Math.max(...ids))}/jobs`,
-          repo,
-          query: { filter: "latest" },
-          ...(signal === undefined ? {} : { signal }),
-        },
-        (page) => reqArray(page, "jobs", WHAT),
-      );
+      const jobs = await latestJobs(repo, runId, signal);
       const failed = jobs.filter((job) =>
         FAILED.includes(optString(job, "conclusion", WHAT) ?? ""),
       );
@@ -103,6 +130,16 @@ export function createCi(api: GitHubApi): CiPipelines {
         parts.push(`[${String(failed.length - read.length)} more failed jobs are not shown]`);
       }
       return tailBytes(parts.join("\n"), maxBytes);
+    },
+
+    brokenOff: async (repo, runId, signal) => {
+      const jobs = (await latestJobs(repo, runId, signal)).map((job) => ({
+        name: reqString(job, "name", WHAT),
+        step: brokenOffStep(job),
+      }));
+      return jobs.flatMap(({ name, step }) =>
+        step === null || jobs.filter((one) => one.name === name).length > 1 ? [] : [{ name, step }],
+      );
     },
   };
 }

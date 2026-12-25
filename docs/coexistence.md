@@ -78,7 +78,7 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 
 - The verdict is recorded under a source of its own, `internal-unpushed`. No rule that lets a pull request go on reads that source: not the merge gate, not after the repository goes live, and not when the same commit is later pushed by somebody.
 - Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit.
-- Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
+- Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post. An extension (`extend`) may allow fewer rounds here than it would live, so do not use it while you compare.
 - If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
 - When the review asks for nothing more, the loop ends in one recorded line, `shadow.loop-ended`, with the commit and the stage a live run would go to next. The required checks, an external review and the merge gate are not asked: they cannot see a commit that was not pushed. **The line is never a pass for them.**
 - A stored commit that is gone or damaged ends the loop in one notice. No fix is repeated.

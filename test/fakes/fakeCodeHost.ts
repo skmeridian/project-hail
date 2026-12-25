@@ -1,5 +1,11 @@
 import { RateLimited } from "../../src/forge/types.js";
-import type { Actor, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
+import type {
+  Actor,
+  BranchSync,
+  BrokenOffJob,
+  ChangedFile,
+  CheckRun,
+} from "../../src/forge/types.js";
 import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
@@ -398,6 +404,11 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.repo(repo);
     record.pipelines.push(run);
     if (failedLog !== undefined) record.pipelineLogs.set(run.id, failedLog);
+  }
+
+  /** Says which jobs of a run were broken off, as the CI system records it. */
+  setBrokenOff(repo: RepoRef, runId: string, jobs: readonly BrokenOffJob[]): void {
+    this.world.repo(repo).brokenOffJobs.set(runId, jobs);
   }
 
   /** Turns the merge queue on for a base branch. */

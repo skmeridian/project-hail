@@ -156,15 +156,18 @@ Starting a failed workflow run again needs the repository permission **Actions: 
 
 Grant it only when you want re-runs, because it allows more than that. With Actions: write an App can also start, enable and disable workflows, approve and cancel runs, and delete runs, their logs, artifacts and caches. Hail calls only the re-run. For an App it uses a token minted for that one purpose; a personal access token is a single token and carries whatever it was given.
 
-Hail runs checks again only when the log of every failed job proves that the code was not the reason ([Merging](../merging.md)). **Confirm these on your first real runs;** if one differs, Hail takes the failure for real and starts nothing:
+Hail runs checks again only when the record or the log of every failed job proves that the code was not the reason ([Merging](../merging.md)). **Confirm these on your first real runs;** if one differs, Hail takes the failure for real and starts nothing:
 
-| What Hail relies on                                                                                        | How far it was checked                                                 |
-| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| A step opens with the line `##[group]Run ...`, and an error of the runner starts with `##[error]`          | Seen in a real job log                                                 |
-| Runner stopped: `The runner has received a shutdown signal`                                                | The text is in the public source of the runner; not seen in a log      |
-| Runner gone: `... lost communication with the server`                                                      | Not checked. GitHub may show it only on the run's page, not in the log |
-| Disk full: `No space left on device`, printed by the runner itself                                         | Not checked                                                            |
-| The failed jobs of a run can be started again after GitHub deleted the temporary branch of the merge queue | Not checked                                                            |
+| What Hail relies on                                                                                                                                        | How far it was checked                                                           |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| A step opens with the line `##[group]Run ...`, and an error of the runner starts with `##[error]`                                                          | Seen in real job logs                                                            |
+| Runner went away: the job failed, no step failed, and one step is still `in_progress`                                                                      | Seen in a few public jobs; GitHub does not document it                           |
+| Runner shut down: the job failed, no step failed, one step is `cancelled`, and the log holds the runner's line `The runner has received a shutdown signal` | The steps were seen in a few public jobs, the text in the runner's public source |
+| The failed jobs of a run can be started again after GitHub deleted the temporary branch of the merge queue                                                 | Not checked                                                                      |
+
+GitHub does not document how a lost runner shows in the record of a job, so this can change without notice. Hail then no longer recognises it and takes the failure for real: it runs nothing again and tells a person. The same holds for a job whose list of steps is empty or cannot be read.
+
+Words in a log alone never prove that a runner was lost, because a test can print them. A full disk has no sign of its own, so it counts as a real failure. A test that uses up the memory of its machine can make the runner go away as well; the bound on re-runs then ends it, and the notice says that it failed again.
 
 GitHub allows a run to be started again for 30 days after it first ran, and at most 50 times. A re-run tests the same commit again; it does not put a pull request back into a merge queue.
 

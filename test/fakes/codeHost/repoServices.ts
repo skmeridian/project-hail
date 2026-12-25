@@ -318,6 +318,10 @@ export function fakeCiPipelines(world: World): CiPipelines {
         bytes.length <= maxBytes ? log : bytes.subarray(bytes.length - maxBytes).toString("utf8"),
       );
     },
+    brokenOff: (repo, runId) => {
+      world.enter("ci.brokenOff", repo, runId);
+      return Promise.resolve(copy([...(world.repo(repo).brokenOffJobs.get(runId) ?? [])]));
+    },
   });
 }
 

@@ -1,4 +1,4 @@
-import type { QueueRemovalReason } from "../../forge/types.js";
+import type { BrokenOffJob, QueueRemovalReason } from "../../forge/types.js";
 import { findFailingLine } from "../checks/failingLine.js";
 import type { FailingLine } from "../checks/failingLine.js";
 import { failedOutsideCode } from "../checks/noise.js";
@@ -103,6 +103,26 @@ function withoutHeaders(output: string | null): string | null {
   return output?.replace(/^=== job .*$/gmu, "") ?? null;
 }
 
+/**
+ * How the job of each check was broken off, by the id of its run and its name.
+ * A run that cannot be read has no entry, so its checks count as real failures.
+ */
+async function readBrokenOff(
+  { ctx, scope }: MergeRun,
+  runIds: ReadonlySet<string>,
+): Promise<ReadonlyMap<string, BrokenOffJob["step"]>> {
+  const found = new Map<string, BrokenOffJob["step"]>();
+  for (const id of runIds) {
+    try {
+      const jobs = (await scope.host.ci?.brokenOff?.(scope.repo, id, ctx.signal)) ?? [];
+      for (const { name, step } of jobs) found.set(`${id} ${name}`, step);
+    } catch {
+      ctx.signal.throwIfAborted();
+    }
+  }
+  return found;
+}
+
 async function readFailed(
   run: MergeRun,
   batchSha: string,
@@ -127,6 +147,8 @@ async function readFailed(
           settings,
           maxBytes: OUTPUT_BYTES * read.length,
         });
+  const runIds = new Set(read.flatMap(({ pipelineId }) => pipelineId ?? []));
+  const brokenOff = await readBrokenOff(run, runIds);
   return {
     running,
     failed: failed.map((check, index) => {
@@ -134,7 +156,12 @@ async function readFailed(
       return {
         name: check.name,
         line: output === null ? null : findFailingLine(output),
-        outsideCode: index < MAX_CHECKS_READ && failedOutsideCode(outputs[index]?.job ?? null),
+        outsideCode:
+          index < MAX_CHECKS_READ &&
+          failedOutsideCode(
+            outputs[index]?.job ?? null,
+            brokenOff.get(`${check.pipelineId ?? ""} ${check.name}`) ?? null,
+          ),
         ...(check.pipelineId === undefined ? {} : { pipelineId: check.pipelineId }),
       };
     }),
