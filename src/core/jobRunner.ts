@@ -7,7 +7,8 @@ import { resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
 import { defaultFailureNotice, defaultReplanJob, fallbackFailureNotice } from "./jobEndings.js";
 import type { FailureNoticeOf, ReplanJobOf } from "./jobEndings.js";
-import { classifyError, LeaseLostError, LONG_KINDS } from "./types.js";
+import { withSendCheck } from "../util/sendCheck.js";
+import { classifyError, LeaseLostError, LONG_KINDS, TransientError } from "./types.js";
 import type {
   ClaimedJob,
   Clock,
@@ -131,7 +132,9 @@ type Settled =
  *
  * Invariants:
  * - The promise never rejects; a failure of any kind is a returned result.
- * - Once the lease is lost, nothing more is written and no hook runs.
+ * - Once the lease is lost, nothing more is written and no hook runs. The
+ *   lease is read again before every live write of the handler to a code host;
+ *   an unreadable lease counts as lost for that write.
  * - A failure and the job that posts its notice are one store write. The
  *   failure hook runs only after the store confirmed that write, at most once.
  * - Retry budget is spent only after the lease-fenced write was applied.
@@ -225,6 +228,21 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
     clock,
   };
 
+  /**
+   * Asked by the write guard before every write of the handler. A worker that
+   * stalled past `jobs.lease` has lost the job to another one, and must not
+   * send what it decided before.
+   */
+  const stillHeld = async (): Promise<void> => {
+    try {
+      await ctx.heartbeat();
+    } catch (error) {
+      if (error instanceof LeaseLostError) throw error;
+      // Not knowing is not holding.
+      throw new TransientError("the job's lease could not be read", { cause: error });
+    }
+  };
+
   log.event("job.start");
   let settled: Settled;
   const handler: Handler =
@@ -239,7 +257,7 @@ async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<Job
   try {
     // First for every job, also one without a handler: its failure notice needs the lease bound.
     const early = deps.preflight === undefined ? null : await deps.preflight(claimed);
-    const split = splitOutcome(early ?? (await handler(ctx)));
+    const split = splitOutcome(early ?? (await withSendCheck(stillHeld, () => handler(ctx))));
     settled =
       split === null
         ? { returned: false, error: new Error("the handler returned no valid outcome") }

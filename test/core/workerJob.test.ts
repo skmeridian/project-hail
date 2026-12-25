@@ -15,6 +15,7 @@ import type { ClaimedJob, Handler, JobKind, JsonObject } from "../../src/core/ty
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { MemoryJobStore } from "../fakes/memoryJobStore.js";
+import { assertMaySend } from "../../src/util/sendCheck.js";
 import { MemoryRetryBudget } from "../fakes/memoryRetryBudget.js";
 import { deferred, flush, newJob } from "./support.js";
 import { inventedValue } from "../fakes/secrets.js";
@@ -460,6 +461,23 @@ describe("runJob leases and heartbeats", () => {
     const claimed = await r.claim();
     assert.equal(await runJob(r.deps(), claimed), "lease-lost");
     assert.equal((await row(r, claimed.job.id)).outcome?.kind, "superseded");
+  });
+
+  it("lets nothing be sent while the lease cannot be read, and runs the job again", async () => {
+    let sent = 0;
+    const r = rig(async () => {
+      await assertMaySend();
+      sent += 1;
+      return { kind: "done", summary: "sent" };
+    });
+    const heartbeat = r.store.heartbeat.bind(r.store);
+    r.store.heartbeat = () => Promise.reject(new Error("the database is away"));
+    assert.equal(await runJob(r.deps(), await r.claim()), "retry");
+    assert.equal(sent, 0);
+    r.store.heartbeat = heartbeat;
+    r.clock.advance(3_600_000);
+    assert.equal(await runJob(r.deps(), await r.claim()), "done");
+    assert.equal(sent, 1);
   });
 
   it("does not call the failure hook when the failed write lost the lease", async () => {
