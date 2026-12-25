@@ -1,9 +1,12 @@
 import { HostError } from "../types.js";
-import type { ApprovalRecord, ApprovalState, ApprovalSummary, PrRef, Review } from "../types.js";
+import type { ApprovalRecord, ApprovalState, ApprovalSummary } from "../types.js";
+import type { ForgeIdentity, PrRef, Review, Sha } from "../types.js";
 import type { GitHubApi } from "./api.js";
 import { at, optSha, optString, reqString } from "./json.js";
 import { ACTOR_FIELDS, GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
+import type { WritePacer } from "./pacing.js";
 import { pullNode, pullPath, pullVariables } from "./pulls.js";
+import type { GitHubPullRequestReads } from "./pulls.js";
 
 const WHAT = "GitHub response";
 
@@ -78,6 +81,65 @@ export function createReviewReads(api: GitHubApi): GitHubReviewReads {
         });
       }
       return { state: approvalState(decision), approvers };
+    },
+  };
+}
+
+/** The review write operations. */
+export interface GitHubReviewWrites {
+  approve(pr: PrRef, body: string, options?: { expectedHead?: Sha }): Promise<void>;
+  requestReview(
+    pr: PrRef,
+    logins: readonly string[],
+    options?: { as?: ForgeIdentity },
+  ): Promise<void>;
+}
+
+/**
+ * Builds the review writes.
+ *
+ * `approve` binds the approval to a commit. GitHub does not refuse an
+ * approval for an older commit, so with `expectedHead` the head is read first
+ * and a different head is `head_moved`; the approval is then submitted for
+ * exactly that commit, so a head that moves in between leaves an approval of
+ * the old commit, never of the new one.
+ */
+export function createReviewWrites(
+  api: GitHubApi,
+  reads: Pick<GitHubPullRequestReads, "get">,
+  pacer: WritePacer,
+): GitHubReviewWrites {
+  return {
+    async approve(pr, body, options = {}): Promise<void> {
+      const expected = options.expectedHead?.toLowerCase();
+      if (expected !== undefined && (await reads.get(pr)).headSha !== expected) {
+        throw new HostError("head_moved", "the head changed before the approval");
+      }
+      await pacer.run(undefined, () =>
+        api.json({
+          method: "POST",
+          path: `${pullPath(pr)}/reviews`,
+          repo: pr.repo,
+          body: {
+            event: "APPROVE",
+            body,
+            ...(expected === undefined ? {} : { commit_id: expected }),
+          },
+        }),
+      );
+    },
+
+    async requestReview(pr, logins, options = {}): Promise<void> {
+      if (logins.length === 0) return;
+      await pacer.run(options.as, () =>
+        api.json({
+          method: "POST",
+          path: `${pullPath(pr)}/requested_reviewers`,
+          repo: pr.repo,
+          body: { reviewers: [...logins] },
+          ...(options.as === undefined ? {} : { identity: options.as }),
+        }),
+      );
     },
   };
 }
