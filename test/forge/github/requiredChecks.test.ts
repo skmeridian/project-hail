@@ -38,13 +38,17 @@ const details = (rule: Record<string, unknown> | null): unknown => ({
       ref: {
         refUpdateRule: rule && {
           ...{ requiredApprovingReviewCount: 0, requiresCodeOwnerReviews: false },
-          ...{ requiresConversationResolution: false, requiresLinearHistory: false },
-          ...{ requiresSignatures: false, ...rule },
+          ...{ requiresLinearHistory: false, requiresSignatures: false, viewerCanPush: true },
+          ...rule,
         },
       },
     },
   },
 });
+
+const NO_TERMS = {
+  ...{ approvals: 0, extraForBotAuthor: false, codeOwners: false },
+};
 
 function read(branch: StubReply | Error, rules: StubReply | Error, admin?: boolean) {
   const { transport, host } = setup();
@@ -180,7 +184,7 @@ describe("the checks GitHub requires for a base branch", () => {
 
 describe("rules about a merge that Hail leaves to GitHub", () => {
   const SET = (id: number) => `${R}/rulesets/${String(id)}`;
-  const from = (id: number | undefined, type = "pull_request") => ({ type, ruleset_id: id });
+  const from = (id: number | undefined, type = "required_signatures") => ({ type, ruleset_id: id });
   /** `leftToHost` when each ruleset in `sets` answers as given. */
   async function left(rules: unknown[], sets: Record<number, StubReply | Error>, admin = false) {
     const { transport, host } = setup();
@@ -193,8 +197,13 @@ describe("rules about a merge that Hail leaves to GitHub", () => {
 
   it("are named for every type that holds back a merge, with what GitHub says of the account", async () => {
     for (const type of [
-      ...["pull_request", "merge_queue", "required_linear_history", "required_signatures"],
-      ...["required_deployments", "code_scanning", "code_quality", "code_coverage"],
+      ...[
+        "required_signatures",
+        "required_deployments",
+        "code_scanning",
+        "code_quality",
+        "code_coverage",
+      ],
       ...["license_compliance_scanning", "update", "commit_message_pattern"],
       ...["commit_author_email_pattern", "committer_email_pattern", "file_path_restriction"],
       ...["max_file_path_length", "file_extension_restriction", "max_file_size"],
@@ -217,11 +226,57 @@ describe("rules about a merge that Hail leaves to GitHub", () => {
         const answer = await left([from(11, type), from(11, type)], { 11: says(value) });
         assert.deepEqual(
           answer,
-          [{ rules: [type], mayBypass, confirmable: true }],
+          [{ rules: [type], terms: NO_TERMS, mayBypass, confirmable: true }],
           `${type}: ${String(value)}`,
         );
       }
     }
+  });
+
+  it("are split into what Hail can check and what it cannot, the strictest value winning", async () => {
+    const review = (parameters: Record<string, unknown>) => ({
+      ...from(11, "pull_request"),
+      parameters: {
+        ...{ required_approving_review_count: 1, require_code_owner_review: false },
+        ...{ dismiss_stale_reviews_on_push: true, require_last_push_approval: true },
+        ...{ required_review_thread_resolution: true, ...parameters },
+      },
+    });
+    const team = (minimum_approvals: number) => ({ minimum_approvals, file_patterns: ["*"] });
+    const cases: [unknown[], Record<string, unknown>, string[]][] = [
+      [[review({})], { approvals: 1 }, []],
+      [[review({ required_approving_review_count: 2 }), review({})], { approvals: 2 }, []],
+      [
+        [review({ require_code_owner_review: true }), from(11, "merge_queue")],
+        { approvals: 1, codeOwners: true },
+        ["merge_queue"],
+      ],
+      [
+        [review({ allowed_merge_methods: ["merge", "squash"] })],
+        { approvals: 1 },
+        ["pull_request parameter allowed_merge_methods"],
+      ],
+      [[review({ allowed_merge_methods: ["merge", "squash", "rebase"] })], { approvals: 1 }, []],
+      [
+        [review({ require_extra_approval_for_unattributed_changes: true })],
+        { approvals: 1, extraForBotAuthor: true },
+        [],
+      ],
+      [[review({ required_reviewers: [team(0)] })], { approvals: 1 }, []],
+      [
+        [review({ required_reviewers: [team(0), team(1)], invented: true })],
+        { approvals: 1 },
+        ["pull_request parameter invented", "pull_request parameter required_reviewers"],
+      ],
+      [[from(11, "pull_request")], {}, ["pull_request"]],
+    ];
+    for (const [rules, terms, names] of cases) {
+      const [found] = (await left(rules, { 11: says("never") })) ?? [];
+      assert.deepEqual(found?.terms, { ...NO_TERMS, ...terms });
+      assert.deepEqual(found.rules, names);
+    }
+    const harmless = review({ required_approving_review_count: 0 });
+    assert.deepEqual(await left([harmless], { 11: says("always") }), [], "nothing is asked for");
   });
 
   it("bind the account only when every ruleset that contributed a rule says never", async () => {
@@ -260,13 +315,12 @@ describe("rules of classic protection beyond the checks", () => {
   }
 
   it("are named one by one, and the bypass is never excluded", async () => {
-    for (const [rule, name] of [
-      [{ requiredApprovingReviewCount: 1 }, "1 approving review"],
-      [{ requiredApprovingReviewCount: 2 }, "2 approving reviews"],
-      [{ requiresCodeOwnerReviews: true }, "code owner review"],
-      [{ requiresConversationResolution: true }, "resolved conversations"],
-      [{ requiresLinearHistory: true }, "linear history"],
-      [{ requiresSignatures: true }, "signed commits"],
+    for (const [rule, rules, terms] of [
+      [{ requiredApprovingReviewCount: 2 }, [], { approvals: 2 }],
+      [{ requiresCodeOwnerReviews: true }, [], { codeOwners: true }],
+      [{ requiresLinearHistory: true }, ["linear history"], {}],
+      [{ requiresSignatures: true }, ["signed commits"], {}],
+      [{ viewerCanPush: false }, ["restricted pushes"], {}],
     ] as const) {
       for (const [admin, mayBypass] of [
         ...([
@@ -276,7 +330,8 @@ describe("rules of classic protection beyond the checks", () => {
         ] as const),
       ]) {
         const answer = await left({ json: details(rule) }, admin);
-        assert.deepEqual(answer.leftToHost, [{ rules: [name], mayBypass, confirmable: false }]);
+        const expected = { rules, terms: { ...NO_TERMS, ...terms }, mayBypass, confirmable: false };
+        assert.deepEqual(answer.leftToHost, [expected]);
       }
     }
   });

@@ -6,7 +6,8 @@ import type {
   EditHistory,
   ForgeCapabilities,
 } from "../types.js";
-import type { HttpTransport, Identity, Labels, MergeQueue, RepoMeta } from "../types.js";
+import type { HttpTransport, Identity, Labels, MergeQueue } from "../types.js";
+import type { PullRequests, RepoMeta } from "../types.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchSync } from "./branchSync.js";
@@ -18,6 +19,7 @@ import type { CommentReads, CommentWrites } from "./comments.js";
 import { createEditHistory } from "./editHistory.js";
 import { createIdentity } from "./identity.js";
 import { createLabelReads, createLabelWrites } from "./labels.js";
+import { createLastPusher } from "./lastPusher.js";
 import { createMergeQueue } from "./mergeQueue.js";
 import { createWritePacer } from "./pacing.js";
 import type { WritePacer } from "./pacing.js";
@@ -80,7 +82,9 @@ export interface GitHubCodeHostOptions {
  */
 export interface GitHubCodeHost extends CodeHost {
   readonly kind: "github";
-  readonly prs: GitHubPullRequestReads & GitHubPullRequestWrites;
+  readonly prs: GitHubPullRequestReads &
+    GitHubPullRequestWrites &
+    Required<Pick<PullRequests, "lastPusher">>;
   readonly comments: CommentReads & CommentWrites;
   readonly reviews: GitHubReviewReads &
     Partial<GitHubReviewWrites> &
@@ -160,6 +164,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     capabilities: githubCapabilities(botAccount),
     prs: {
       ...pullReads,
+      lastPusher: createLastPusher(api),
       ...createPullRequestWrites({ api, reads: pullReads, pacer, deleteBranch }),
     },
     comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },

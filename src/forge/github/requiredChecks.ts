@@ -1,6 +1,7 @@
 import { isHostError } from "../types.js";
 import type { RepoRef, RequiredCheck, RequiredChecks } from "../types.js";
-import type { RulesLeftToHost, UnevaluatedRule, UnreadRules } from "../types.js";
+import type { MergeTerms, RulesLeftToHost } from "../types.js";
+import type { UnevaluatedRule, UnreadRules } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import {
@@ -27,13 +28,80 @@ const RULESETS: UnreadRules = { rules: "rulesets", permission: "Metadata: read" 
  * are reported in `leftToHost`. A type that is in neither list is unknown.
  */
 const LEFT_TO_GITHUB: ReadonlySet<string> = new Set([
-  ...["pull_request", "merge_queue", "required_linear_history", "required_signatures"],
+  ...["merge_queue", "required_linear_history", "required_signatures"],
   ...["required_deployments", "code_scanning", "code_quality", "code_coverage"],
   ...["license_compliance_scanning", "update"],
   ...["commit_message_pattern", "commit_author_email_pattern", "committer_email_pattern"],
   ...["file_path_restriction", "max_file_path_length"],
   ...["file_extension_restriction", "max_file_size"],
 ]);
+
+/** The parameters of a `pull_request` rule Hail knows. Another one is a rule it cannot check. */
+const REVIEW_PARAMETERS: ReadonlySet<string> = new Set([
+  ...["required_approving_review_count", "require_code_owner_review", "allowed_merge_methods"],
+  ...["required_reviewers", "require_extra_approval_for_unattributed_changes"],
+  // Covered by counting only approvals of the current head that whoever pushed last did not give.
+  ...["dismiss_stale_reviews_on_push", "require_last_push_approval"],
+  // Covered by the gate's own condition that every thread is resolved.
+  "required_review_thread_resolution",
+  // About who may dismiss a review, not about a merge.
+  "dismissal_restriction",
+]);
+
+const METHODS = ["squash", "merge", "rebase"] as const;
+
+const NO_TERMS: MergeTerms = {
+  approvals: 0,
+  extraForBotAuthor: false,
+  codeOwners: false,
+};
+
+/** Both terms at once: the strictest value of each. Pure. */
+function strictest(a: MergeTerms, b: Partial<MergeTerms>): MergeTerms {
+  const other = { ...NO_TERMS, ...b };
+  return {
+    approvals: Math.max(a.approvals, other.approvals),
+    extraForBotAuthor: a.extraForBotAuthor || other.extraForBotAuthor,
+    codeOwners: a.codeOwners || other.codeOwners,
+  };
+}
+
+/** Whether the terms ask for anything. Pure. */
+function asks(terms: MergeTerms | undefined): boolean {
+  if (terms === undefined) return false;
+  return terms.approvals > 0 || terms.codeOwners;
+}
+
+/** Reads one `pull_request` rule: what Hail can check, and the names of what it cannot. Pure. */
+function reviewTerms(rule: unknown): { terms: Partial<MergeTerms>; left: string[] } {
+  const parameters = at(rule, "parameters");
+  if (!isRecord(parameters)) return { terms: {}, left: ["pull_request"] };
+  const left = Object.keys(parameters)
+    .filter((name) => !REVIEW_PARAMETERS.has(name))
+    .map((name) => `pull_request parameter ${name}`);
+  const { required_reviewers: reviewers, allowed_merge_methods: allowed } = parameters;
+  if (reviewers !== undefined && reviewers !== null) {
+    const teams = reqArray(parameters, "required_reviewers", WHAT);
+    if (teams.some((team) => reqInt(team, "minimum_approvals", WHAT) > 0)) {
+      left.push("pull_request parameter required_reviewers");
+    }
+  }
+  if (allowed !== undefined && allowed !== null) {
+    const methods = reqArray(parameters, "allowed_merge_methods", WHAT);
+    if (!METHODS.every((method) => methods.includes(method))) {
+      left.push("pull_request parameter allowed_merge_methods");
+    }
+  }
+  return {
+    terms: {
+      approvals: reqInt(parameters, "required_approving_review_count", WHAT),
+      extraForBotAuthor:
+        optBool(parameters, "require_extra_approval_for_unattributed_changes", WHAT) === true,
+      codeOwners: reqBool(parameters, "require_code_owner_review", WHAT),
+    },
+    left,
+  };
+}
 
 /** Rule types that a merge of a pull request cannot break, whoever merges. */
 const NOT_ABOUT_A_MERGE: ReadonlySet<string> = new Set([
@@ -49,20 +117,12 @@ const DETAILS_QUERY = `query($owner: String!, $name: String!, $ref: String!) {
   repository(owner: $owner, name: $name) {
     ref(qualifiedName: $ref) {
       refUpdateRule {
-        requiredApprovingReviewCount requiresCodeOwnerReviews requiresConversationResolution
-        requiresLinearHistory requiresSignatures
+        requiredApprovingReviewCount requiresCodeOwnerReviews
+        requiresLinearHistory requiresSignatures viewerCanPush
       }
     }
   }
 }`;
-
-/** The rules of classic protection beyond its checks, as named to a person. */
-const CLASSIC_FLAGS = {
-  requiresCodeOwnerReviews: "code owner review",
-  requiresConversationResolution: "resolved conversations",
-  requiresLinearHistory: "linear history",
-  requiresSignatures: "signed commits",
-} as const;
 
 /** Stands for the rules when GitHub says that a branch is protected and does not show how. */
 const CLASSIC_HIDDEN = "classic branch protection, details not shown";
@@ -74,8 +134,10 @@ const PASSES: ReadonlySet<string> = new Set(["always", "pull_requests_only", "ex
 function readRules(rules: readonly unknown[]): {
   checks: RequiredCheck[];
   unevaluated: UnevaluatedRule[];
-  /** The types in `LEFT_TO_GITHUB` that are active, once each. */
+  /** What is active and Hail cannot check, once each. */
   left: string[];
+  /** What Hail can check, over all rulesets. */
+  terms: MergeTerms;
   /** Every ruleset that contributed a rule; null stands for one without a usable id. */
   rulesets: (number | null)[];
 } {
@@ -83,6 +145,7 @@ function readRules(rules: readonly unknown[]): {
   const unevaluated: UnevaluatedRule[] = [];
   const left = new Set<string>();
   const rulesets = new Set<number | null>();
+  let terms = NO_TERMS;
   for (const rule of rules) {
     const type = reqString(rule, "type", WHAT);
     const id = at(rule, "ruleset_id");
@@ -98,13 +161,17 @@ function readRules(rules: readonly unknown[]): {
         const name = `${reqString(workflow, "path", WHAT)} in repository ${repository}`;
         unevaluated.push({ kind: "workflow", name });
       }
+    } else if (type === "pull_request") {
+      const review = reviewTerms(rule);
+      terms = strictest(terms, review.terms);
+      review.left.forEach((name) => left.add(name));
     } else if (LEFT_TO_GITHUB.has(type)) {
       left.add(type);
     } else if (!NOT_ABOUT_A_MERGE.has(type)) {
       unevaluated.push({ kind: "unknown", name: type });
     }
   }
-  return { checks, unevaluated, left: [...left], rulesets: [...rulesets] };
+  return { checks, unevaluated, left: [...left], terms, rulesets: [...rulesets] };
 }
 
 /**
@@ -189,20 +256,28 @@ export function createRequiredChecks(
    * Hail may read says who can bypass the protection. No usable answer about
    * a protected branch is a rule of its own, never "no rules".
    */
-  async function classicRules(repo: RepoRef, branch: string): Promise<string[]> {
-    const rules = await readOrNull(async () => {
+  async function classicRules(
+    repo: RepoRef,
+    branch: string,
+  ): Promise<{ rules: string[]; terms?: MergeTerms }> {
+    const read = await readOrNull(async () => {
       const variables = { ...ownerAndName(repo), ref: `refs/heads/${branch}` };
       const data = await api.graphql(DETAILS_QUERY, variables, { repo });
       const rule = at(data, "repository.ref.refUpdateRule");
       if (!isRecord(rule)) return null;
-      const count = optInt(rule, "requiredApprovingReviewCount", WHAT) ?? 0;
-      const flags = Object.entries(CLASSIC_FLAGS).filter(([field]) => reqBool(rule, field, WHAT));
-      return [
-        ...(count > 0 ? [`${String(count)} approving review${count === 1 ? "" : "s"}`] : []),
-        ...flags.map(([, name]) => name),
+      const rules = [
+        ...(reqBool(rule, "requiresLinearHistory", WHAT) ? ["linear history"] : []),
+        ...(reqBool(rule, "requiresSignatures", WHAT) ? ["signed commits"] : []),
+        ...(reqBool(rule, "viewerCanPush", WHAT) ? [] : ["restricted pushes"]),
       ];
+      const terms: MergeTerms = {
+        ...NO_TERMS,
+        approvals: optInt(rule, "requiredApprovingReviewCount", WHAT) ?? 0,
+        codeOwners: reqBool(rule, "requiresCodeOwnerReviews", WHAT),
+      };
+      return { rules, terms };
     });
-    return rules ?? [CLASSIC_HIDDEN];
+    return read ?? { rules: [CLASSIC_HIDDEN] };
   }
 
   /**
@@ -263,16 +338,17 @@ export function createRequiredChecks(
       ...(classic === null ? [CLASSIC] : []),
       ...(rulesets === null ? [RULESETS] : []),
     ];
-    const fromSets = rulesets?.left ?? [];
-    const beyondChecks = classic?.enabled === true ? await classicRules(repo, branch) : [];
     const leftToHost: RulesLeftToHost[] = [];
-    if (fromSets.length > 0) {
-      const bypass = await mayBypassRulesets(repo, rulesets?.rulesets ?? []);
-      leftToHost.push({ rules: fromSets, mayBypass: bypass, confirmable: true });
+    if (rulesets !== null && (rulesets.left.length > 0 || asks(rulesets.terms))) {
+      const bypass = await mayBypassRulesets(repo, rulesets.rulesets);
+      const { left: rules, terms } = rulesets;
+      leftToHost.push({ rules, terms, mayBypass: bypass, confirmable: true });
     }
-    if (beyondChecks.length > 0) {
-      const bypass = await mayBypass(repo);
-      leftToHost.push({ rules: beyondChecks, mayBypass: bypass, confirmable: false });
+    if (classic?.enabled === true) {
+      const beyond = await classicRules(repo, branch);
+      if (beyond.rules.length > 0 || asks(beyond.terms)) {
+        leftToHost.push({ ...beyond, mayBypass: await mayBypass(repo), confirmable: false });
+      }
     }
     return {
       checks: [...(classic?.checks ?? []), ...(rulesets?.checks ?? [])],

@@ -1,38 +1,17 @@
 import type { JobKind } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
-import type { Blocker, InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
+import { hostRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
+import { block, inlineName, need, unread } from "./predicateKit.js";
+import type { Predicate } from "./predicateKit.js";
 
-/**
- * A gate predicate over the snapshot and the other modules' results. Every
- * universal predicate guards an invariant, so none can be written to pass on
- * an unreadable input.
- */
-export type Predicate = InvariantPredicate<GateContext>;
-
-/**
- * Reads a snapshot field inside a predicate's `check`. The evaluator calls
- * `check` only when every declared input is readable, so reaching the throw
- * means a predicate read a field it did not declare.
- */
-function need<T>(field: Readable<T>): T {
-  if (!field.ok) throw new TypeError("gate predicate read an input it did not declare");
-  return field.value;
-}
-
-function block(
-  predicate: string,
-  reason: string,
-  message: string,
-  stop: Exclude<StopKind, "route">,
-): StrictBlocker {
-  return { predicate, reason, message, stop };
-}
+export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
 
@@ -50,27 +29,6 @@ function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): stri
   });
   const more = threads.length - places.length;
   return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
-}
-
-/**
- * The blocker for a value read inside `check` that could not be read: a
- * transient failure is retried quietly, anything else waits (with an expiry).
- */
-function unread(
-  predicate: string,
-  read: { readonly why: string; readonly retryAt?: Date },
-  message: string,
-): StrictBlocker {
-  if (read.why === "transient") return block(predicate, "read-transient", message, "retry");
-  if (read.why === "rate-limited" && read.retryAt !== undefined) {
-    return { ...block(predicate, "rate-limited", message, "wait"), retryAt: read.retryAt };
-  }
-  return block(
-    predicate,
-    read.why === "rate-limited" ? "rate-limited" : "unreadable",
-    message,
-    "wait",
-  );
 }
 
 function route(
@@ -439,12 +397,6 @@ export const noPendingInstruction: Predicate = {
   recheckAtMerge: true,
 };
 
-/** A short untrusted name as inline code: only characters a path or a rule type needs, and cut. Pure. */
-function inlineName(name: string): string {
-  const clean = name.replace(/[^\w./ -]/gu, "?");
-  return `\`${clean.length > 120 ? `${clean.slice(0, 120)}...` : clean}\``;
-}
-
 /** The notice about rules of the code host that Hail read and cannot evaluate. Pure. */
 function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string {
   const names = (kind: string): string => {
@@ -463,23 +415,6 @@ function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string
       ? [`The code host has a type of rule that Hail does not know: ${names("unknown")}.`]
       : []),
     "Hail does not merge, because it cannot tell whether the rule is met. A person can merge this pull request.",
-  ].join(" ");
-}
-
-/** The notice about rules Hail leaves to the code host and may be able to bypass. Pure. */
-function bypassText(left: NonNullable<ChecksInput["leftToHost"]>): string {
-  const rules = left.flatMap((source) => source.rules.map(inlineName)).join(", ");
-  return [
-    `The code host has rules for this branch that Hail does not check yet: ${rules}.`,
-    left.some((source) => source.mayBypass === true)
-      ? "The bot account may be able to merge against them, so Hail does not merge."
-      : "The code host did not say that the bot account is bound by them, so Hail does not merge.",
-    ...(left.every((source) => source.confirmable)
-      ? [
-          "Take the bot account off the bypass list of the ruleset. Hail goes on when the code host confirms that the account cannot bypass it.",
-        ]
-      : ["This is a limit of Hail, not a mistake in the setup."]),
-    "A person can merge this pull request.",
   ].join(" ");
 }
 
@@ -552,9 +487,6 @@ export const checksGreen: Predicate = {
         }
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
-        }
-        if (checks.reason === "host-rules-bypass") {
-          return block(id, checks.reason, bypassText(checks.leftToHost ?? []), "refuse");
         }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":
@@ -767,5 +699,6 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   secretsClean,
   vulnsWithinPolicy,
   checksGreen,
+  hostRules,
   mergeable,
 ];

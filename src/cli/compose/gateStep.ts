@@ -25,7 +25,7 @@ import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { toTrustPolicy } from "./access.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { bypassable, requiredChecksOf } from "./requiredChecks.js";
+import { requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -102,7 +102,6 @@ export function checksInputOf(
     ...{ head, verdict, reason },
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
-    ...(reason === "host-rules-bypass" ? { leftToHost: bypassable(stated) } : {}),
     ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
   };
 }
@@ -191,7 +190,17 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const facts: GateFactSources = {
     checks: async (pull, runs) => {
       const repo = listed(pull.ref.repo);
-      return checksInputOf(repo, pull, runs, await requiredByHost(repo, pull));
+      const host = await requiredByHost(repo, pull);
+      const input = checksInputOf(repo, pull, runs, host);
+      const sources = host?.ok === true ? (host.value.leftToHost ?? []) : [];
+      if (sources.length === 0) return input;
+      const approvals = sources.some(
+        ({ terms }) => (terms?.approvals ?? 0) > 0 || terms?.codeOwners === true,
+      );
+      const { prs } = forges.get(pull.ref.repo.forgeId);
+      const ask = prs.lastPusher?.bind(prs);
+      const lastPusher = approvals && ask !== undefined ? await attempt(() => ask(pull)) : null;
+      return { ...input, hostRules: { sources, lastPusher } };
     },
     ...input.scans,
     budget: async (threadKey) => {

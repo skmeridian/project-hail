@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
-import type { PullRequest } from "../../../src/forge/types.js";
+import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
@@ -267,6 +267,72 @@ describe("run.merge handler: the gate", () => {
     await s.run();
     const all = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
     assert.equal(all.length, 1);
+  });
+
+  describe("approvals the code host requires and the head does not have", () => {
+    const DAY = 24 * 60 * MINUTE;
+    const needs = (pusher: Actor) => (h: StageHarness) => {
+      const terms = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
+      const source = {
+        ...{ rules: [], mayBypass: false, confirmable: true },
+        terms,
+      };
+      h.world.hostRules = { sources: [source], lastPusher: { ok: true, value: pusher } };
+    };
+    /** Runs the notice jobs that wait, as the worker would. Returns how many comments stand then. */
+    const post = async (s: Scene): Promise<number> => {
+      const jobs = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+      await s.h.store.supersedeQueued(s.key, "test", ["run.notice"]);
+      for (const job of jobs) await s.h.run(s.h.jobFor("run.notice", s.pr.ref, { ...job.payload }));
+      return s.h.host.callsTo("comments.post").length;
+    };
+
+    it("after Hail's own push: one notice at that head, the wait stays, and its end tells nothing more", async () => {
+      const s = scene(needs(BOT));
+      const start = s.h.clock.now().getTime();
+      const first = await s.run();
+      assert.deepEqual(
+        notices(first.queued).map((job) => job.payload["reason"]),
+        ["approvals-missing"],
+      );
+      const [wait] = await s.h.waits.list(s.key);
+      assert.equal(wait?.reason, "approvals-missing");
+      assert.equal(wait.expiresAt?.getTime(), start + 14 * DAY);
+      assert.ok(wait.resumeOn.includes("review"), "an approval wakes the gate");
+      assert.equal(await post(s), 1);
+
+      s.h.clock.advance(DAY);
+      assert.deepEqual(notices((await s.run()).queued), []);
+      s.h.clock.advance(13 * DAY);
+      const late = await s.run();
+      assert.equal(late.job.outcome?.reason, "approvals-missing-expired");
+      assert.deepEqual(notices(late.queued), []);
+      assert.deepEqual(await s.h.waits.list(s.key), []);
+      assert.equal(await post(s), 1);
+    });
+
+    it("after a person's push: quiet, and one notice when the wait ends", async () => {
+      const s = scene(needs({ login: "alice", id: "u-alice", isBot: false }));
+      assert.deepEqual(notices((await s.run()).queued), []);
+      s.h.clock.advance(14 * DAY);
+      const late = await s.run();
+      assert.deepEqual(
+        notices(late.queued).map((job) => job.payload["reason"]),
+        ["approvals-missing-expired"],
+      );
+    });
+
+    it("never starts a review or a fix, and a new head is told again", async () => {
+      const s = scene(needs(BOT));
+      assert.deepEqual(kinds((await s.run()).queued), ["run.notice"]);
+      await post(s);
+      s.h.host.pushHead(s.pr.ref);
+      const pr = await s.h.host.prs.get(s.pr.ref);
+      await s.h.store.supersedeQueued(s.key, "test", ["run.merge"]);
+      const next = await s.h.run(s.h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+      assert.deepEqual(kinds(next.queued), ["run.notice"]);
+      assert.equal(next.queued[0]?.payload["headSha"], pr.headSha);
+    });
   });
 
   it("wait: a new head starts its own wait", async () => {

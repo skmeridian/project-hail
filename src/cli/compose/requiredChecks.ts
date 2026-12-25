@@ -1,12 +1,6 @@
 import type { RepoConfig } from "../../config/types.js";
 import { TransientError } from "../../core/types.js";
-import type {
-  CheckRun,
-  CodeHost,
-  PullRequest,
-  RequiredChecks,
-  RulesLeftToHost,
-} from "../../forge/types.js";
+import type { CheckRun, CodeHost, PullRequest, RequiredChecks } from "../../forge/types.js";
 import { currentChecks } from "../../forge/types.js";
 import { byNameOrder, checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
@@ -54,25 +48,6 @@ function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): 
   return { ...result, verdict: "missing", reason: workflow ? "required-workflow" : "unknown-rule" };
 }
 
-/** The rules left to the host that Hail's account may be able to bypass. Pure. */
-export function bypassable(host: RequiredChecks | null): readonly RulesLeftToHost[] {
-  return (host?.leftToHost ?? []).filter(
-    (left) => left.rules.length > 0 && left.mayBypass !== false,
-  );
-}
-
-/**
- * Refuses while a rule about merges is left to the host and the host has not
- * said that Hail's account is bound by it: Hail could merge around a required
- * approval or a merge queue, and nobody would stop it. An earlier refusal, a
- * failed check and a read that is to be repeated stay the answer. Pure.
- */
-function refuseBypass(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
-  if (bypassable(host).length === 0) return result;
-  if (result.verdict !== "green" && result.verdict !== "pending") return result;
-  return { ...result, verdict: "missing", reason: "host-rules-bypass" };
-}
-
 /**
  * The verdict on the required checks of a commit, from results read just now. Pure.
  *
@@ -86,8 +61,8 @@ function refuseBypass(result: ChecksVerdict, host: RequiredChecks | null): Check
  * refusal, whatever the configuration names, because nobody knows what they
  * ask for; only an account the forge says is bound by them may go on, since
  * the forge then refuses the merge itself. A rule Hail read and cannot
- * evaluate refuses too, and so does one that is left to the forge unless the
- * account is bound by it. A required check that has not reported at this commit
+ * evaluate refuses too. Rules about the merge itself are the gate condition
+ * `host-rules`. A required check that has not reported at this commit
  * is `pending` and listed under `waiting`: it may still start, and
  * `allow_no_checks` is about a repository that names no check. Only a check
  * that waiting cannot bring (it names no producer) stays `missing`.
@@ -109,7 +84,7 @@ export function requiredChecksOf(
     host?.ok === false ? host : ({ ok: true, value: [...marked, ...listed] } as const);
   const required = resolveRequired({ forgeRequired, reported, config: settings });
   const verdict = awaitUnreported(checksVerdict(runs, required, headSha, settings));
-  return refuseBypass(refuseUnevaluated(refuseUnread(verdict, stated), stated), stated);
+  return refuseUnevaluated(refuseUnread(verdict, stated), stated);
 }
 
 /**

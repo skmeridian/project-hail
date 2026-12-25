@@ -9,6 +9,8 @@ import type {
   CheckRun,
   ForgeRegistry,
   RequiredCheck,
+  PullRequest,
+  PullRequests,
   RequiredChecks,
   UnevaluatedRule,
 } from "../../../src/forge/types.js";
@@ -32,7 +34,11 @@ const hidden = (mayBypass: boolean | null, ...checks: RequiredCheck[]): Required
 });
 
 /** The gate's checks fact over a host that answers `answer`; null is a host that cannot tell. */
-function gate(answer: RequiredChecks | Error | null, checks: Raw = { allow_no_checks: true }) {
+function gate(
+  answer: RequiredChecks | Error | null,
+  checks: Raw = { allow_no_checks: true },
+  prs: Partial<PullRequests> = {},
+) {
   const log = new MemoryLogger();
   const asked: string[] = [];
   const requiredFor = (_repo: unknown, branch: string): Promise<RequiredChecks | null> => {
@@ -41,7 +47,11 @@ function gate(answer: RequiredChecks | Error | null, checks: Raw = { allow_no_ch
   };
   const forges = {
     defaultForgeId: "main",
-    get: () => ({ capabilities: capabilities(), checks: answer === null ? {} : { requiredFor } }),
+    get: () => ({
+      capabilities: capabilities(),
+      checks: answer === null ? {} : { requiredFor },
+      prs,
+    }),
   } as unknown as ForgeRegistry;
   const config = parseConfig(minimal({ repos: { "octo-org/widgets": { checks } } }));
   const unasked = () => Promise.reject(new Error("no test here asks for it"));
@@ -218,40 +228,39 @@ describe("rules of the code host that Hail read and cannot evaluate", () => {
     assert.doesNotMatch(text, /[@<>\n]/u);
     assert.ok(text.length < 400);
   });
+});
 
-  it("refuse a rule left to the host unless the account is bound by it", async () => {
-    const left = (type: string, mayBypass: boolean | null): RequiredChecks => ({
-      ...requires({ name: "build" }),
-      leftToHost: [{ rules: [type], mayBypass, confirmable: true }],
-    });
-    for (const type of ["pull_request", "merge_queue", "required_deployments"]) {
-      assert.equal(decide(await gate(left(type, false)).read(run("build"))), "pass");
-      for (const mayBypass of [true, null]) {
-        const { read } = gate(left(type, mayBypass));
-        for (const runs of [[run("build")], []]) {
-          const input = await read(...runs);
-          assert.deepEqual(decide(input), ["host-rules-bypass", "refuse"]);
-          assert.ok(notice(input).includes(`\`${type}\``));
-          assert.match(notice(input), /off the bypass list of the ruleset/u);
-          assert.match(
-            notice(input),
-            mayBypass === true ? /may be able to merge against them/u : /did not say/u,
-          );
-        }
-        const red = await read(run("build", { conclusion: "failure" }));
-        assert.equal(red.verdict, "red", "a failed check keeps its own way on");
-      }
-    }
+describe("the code host's rules about the merge itself", () => {
+  const terms = {
+    ...{ approvals: 1, extraForBotAuthor: false, codeOwners: false },
+  };
+  const ruled = (over: Partial<typeof terms>): RequiredChecks => ({
+    ...requires({ name: "build" }),
+    leftToHost: [{ rules: [], terms: { ...terms, ...over }, mayBypass: null, confirmable: true }],
+  });
+  const alice = { login: "alice", id: "1001", isBot: false };
+
+  it("reach the gate with who pushed last, asked only when approvals are needed", async () => {
+    const asked: string[] = [];
+    const lastPusher = (pr: PullRequest) => Promise.resolve((asked.push(pr.headSha), alice));
+    const wanted = ruled({});
+    const input = await gate(wanted, undefined, { lastPusher }).read(run("build"));
+    assert.equal(input.verdict, "green", "the checks themselves are judged on their own");
+    const sources = wanted.leftToHost;
+    assert.deepEqual(input.hostRules, { sources, lastPusher: { ok: true, value: alice } });
+    assert.deepEqual(asked, [HEAD]);
+    const owners = ruled({ approvals: 0, codeOwners: true });
+    await gate(owners, undefined, { lastPusher }).read();
+    assert.equal(asked.length, 2, "a missing code owner is told after Hail's own push too");
+    const other = await gate(ruled({ approvals: 0 }), undefined, {
+      lastPusher,
+    }).read();
+    assert.equal(other.hostRules?.lastPusher, null);
+    assert.equal(asked.length, 2);
   });
 
-  it("say that a rule nobody can confirm is a limit of Hail, and do not advise the bypass list", async () => {
-    const classic = { rules: ["2 approving reviews"], mayBypass: null, confirmable: false };
-    const bound = { rules: ["pull_request"], mayBypass: false, confirmable: true };
-    const { read } = gate({ ...requires({ name: "build" }), leftToHost: [bound, classic] });
-    const input = await read(run("build"));
-    assert.deepEqual(decide(input), ["host-rules-bypass", "refuse"]);
-    assert.match(notice(input), /does not check yet: `2 approving reviews`\./u);
-    assert.match(notice(input), /a limit of Hail, not a mistake in the setup/u);
-    assert.doesNotMatch(notice(input), /bypass list|pull_request/u);
+  it("say that nobody is known where the forge cannot tell, and nothing without rules", async () => {
+    assert.equal((await gate(ruled({})).read()).hostRules?.lastPusher, null);
+    assert.equal((await gate(requires({ name: "build" })).read()).hostRules, undefined);
   });
 });

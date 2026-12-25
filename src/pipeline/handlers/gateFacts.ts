@@ -250,7 +250,8 @@ export async function readGateFacts(
   ]);
   const consent = toReadableConsent(decision);
   const botId = deps.self(repo.forgeId).accountIds.find((id) => id !== "") ?? null;
-  const replyAuthors = { botId, trustedIds: deps.facts.trustedIds(repo) };
+  const selfIds = deps.self(repo.forgeId).accountIds.filter((id) => id !== "");
+  const replyAuthors = { botId, selfIds, trustedIds: deps.facts.trustedIds(repo) };
   const budget = await attempt(() => deps.facts.budget(threadKey));
   const budgetInput = { stopped: !budget.ok || budget.value.stopped };
   const budgets: Readable<readonly BudgetStatus[]> = budget.ok

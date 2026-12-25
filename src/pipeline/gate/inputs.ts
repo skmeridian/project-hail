@@ -1,3 +1,4 @@
+import type { Actor, RulesLeftToHost } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 
 /**
@@ -22,8 +23,7 @@ export interface ChecksInput {
    * no producer, and `required-unread` that some rules of the code host could
    * not be read while the bot account may be able to bypass them; no amount
    * of waiting can fix either. `required-workflow` and `unknown-rule` mean
-   * the code host has a rule that Hail cannot evaluate, and
-   * `host-rules-bypass` that it has one Hail does not check and may bypass.
+   * the code host has a rule that Hail cannot evaluate.
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
@@ -36,13 +36,12 @@ export interface ChecksInput {
     readonly kind: "workflow" | "unknown";
     readonly name: string;
   }[];
-  /** With `host-rules-bypass`: the rules Hail leaves to the code host and may be able to bypass. */
-  readonly leftToHost?: readonly {
-    readonly rules: readonly string[];
-    readonly mayBypass: boolean | null;
-    /** False: the code host never says that the account is bound by these. */
-    readonly confirmable: boolean;
-  }[];
+  /** What the code host's rules ask of a merge beyond the checks, for the condition `host-rules`. Absent: nothing known. */
+  readonly hostRules?: {
+    readonly sources: readonly RulesLeftToHost[];
+    /** Who pushed the head. Null: not asked, or the code host cannot tell. */
+    readonly lastPusher: Readable<Actor | null> | null;
+  };
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */
@@ -100,6 +99,8 @@ export interface GateInputs {
      * names one of these. Absent: none is verified, so no such reply counts.
      */
     readonly verifiedFixes?: readonly string[];
+    /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
+    readonly selfIds?: readonly string[];
   };
   /**
    * When the current head was first seen. A park waits for an event about

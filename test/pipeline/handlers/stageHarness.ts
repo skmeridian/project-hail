@@ -40,6 +40,8 @@ export interface StageHarness extends Harness {
   /** What the fact sources answer; a test changes a field to change the fact. */
   world: {
     checks: ChecksInput["verdict"];
+    /** The code host's rules about the merge, as the checks source reports them. */
+    hostRules?: ChecksInput["hostRules"];
     /** The commit the checks verdict names; null: the pull request's head. */
     checksHead: string | null;
     secrets: ScanInput["outcome"];
@@ -146,6 +148,7 @@ export function createStageHarness(
       Promise.resolve({
         head: harness.world.checksHead ?? pr.headSha,
         verdict: harness.world.checks,
+        ...(harness.world.hostRules === undefined ? {} : { hostRules: harness.world.hostRules }),
       }),
     scans: (pr) => {
       const { secrets, vulnerabilities } = harness.world;

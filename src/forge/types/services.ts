@@ -61,6 +61,12 @@ export interface PullRequests {
   /** Returns every match or throws `HostError("truncated")`; adapters paginate internally. */
   list(repo: RepoRef, filter?: PrFilter): Promise<PullRequest[]>;
   mergeability(pr: PrRef): Promise<Mergeability>;
+  /**
+   * Who made the head branch point at the current head. Null: the forge names
+   * nobody. Optional: absent where the forge does not record pushes. Never
+   * taken from the commit itself, whose author is free text.
+   */
+  lastPusher?(pull: PullRequest): Promise<Actor | null>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
@@ -160,14 +166,26 @@ export interface UnreadRules {
   readonly permission: string;
 }
 
+/** What the rules of one source ask of a merge, where Hail can check it by itself. The strictest value wins. */
+export interface MergeTerms {
+  /** Approving reviews needed. */
+  readonly approvals: number;
+  /** One approval more is needed when the author is not known to be a person. */
+  readonly extraForBotAuthor: boolean;
+  /** Changed files with a code owner need that owner's approval. */
+  readonly codeOwners: boolean;
+}
+
 /**
  * Rules of one source (rulesets, a branch protection) that Hail leaves to the
  * host. Unless `mayBypass` is false a caller must not merge, because the host
  * may let this account merge around them.
  */
 export interface RulesLeftToHost {
-  /** The host's name of each rule or type of rule. */
+  /** The host's name of each rule or type of rule that Hail cannot check. */
   readonly rules: readonly string[];
+  /** The rules Hail can check. Absent: none. */
+  readonly terms?: MergeTerms;
   /** As in `RequiredChecks.unread`: false only when the host said so. */
   readonly mayBypass: boolean | null;
   /**
