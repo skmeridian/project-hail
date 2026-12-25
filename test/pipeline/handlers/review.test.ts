@@ -182,14 +182,23 @@ test("a result naming another commit does not count for this head", async () => 
   assert.equal(w.verdicts.rows.length, 0);
 });
 
-test("an empty diff is decided by rule: no model call", async () => {
+test("an empty diff is decided by rule: one notice, no model call", async () => {
   const w = world({ files: [] });
   const outcome = await run(w);
 
-  assert.equal(outcome.kind, "ignored");
   assert.equal(outcome.reason, "empty-diff");
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.match(JSON.stringify(notices(outcome)), /changes no files/u);
   assert.equal(w.agents.calls.length, 0);
   assert.ok(w.log.names().includes("ai.skipped"));
+});
+
+test("an advisory review of an empty diff holds nothing up", async () => {
+  const w = world({ files: [], stages: { internal: "advisory", external: "off" } });
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "empty-diff");
+  assert.deepEqual(followUpKinds(outcome), ["run.merge"]);
+  assert.equal(w.agents.calls.length, 0);
 });
 
 test("a head that already has a verdict is not reviewed again, and its post is not repeated", async () => {
