@@ -3,8 +3,8 @@
 # Four agents that call a model API directly: two local, two hosted. The
 # roles below mix them. See docs/open-models.md for what each setting means.
 #
-# Hail is pre-alpha: this file validates against the schema, but the loop it
-# describes is not runnable yet.
+# Hail is pre-alpha and no worker has run with this file. For a first trial
+# take docs/try-shadow-mode.md.
 #
 # Every model id below is a placeholder. Hail has no built-in model name;
 # replace each `<...>` with an id your endpoint serves.

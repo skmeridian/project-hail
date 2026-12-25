@@ -2,9 +2,8 @@
 #
 # One forge, one agent, one repository and its test command; review, fix and
 # merge with every default. All values are invented placeholders: replace them
-# with your own.
-# Hail is pre-alpha: this file validates against the schema, but the loop it
-# describes is not runnable yet.
+# with your own. Hail is pre-alpha and no worker has run with this file. For a
+# first trial take docs/try-shadow-mode.md.
 #
 # Secrets never appear here. The `secrets` section says where each one lives,
 # and everything else refers to it by name as `${secret:NAME}`.

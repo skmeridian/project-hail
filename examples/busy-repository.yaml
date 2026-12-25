@@ -3,9 +3,9 @@
 # Merge conflicts and merging set the pace here, so this file is built against
 # both. It assumes you already ran the repository in shadow mode, and that the
 # merge queue is turned on at the code host. All values are invented
-# placeholders, and the figures are starting points. Hail is pre-alpha: this
-# file validates, but the loop is not runnable yet. The reasons are in
-# docs/recommendations.md.
+# placeholders, and the figures are starting points. Hail is pre-alpha and no
+# worker has run with this file. For a first trial take
+# docs/try-shadow-mode.md. The reasons are in docs/recommendations.md.
 
 version: 1
 

@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) is a redesign, not a first attempt. This page says where it came from, what the earlier system taught us, and why the result is a new codebase instead of a release of the old one.
 
-**Status today: pre-alpha.** The repository holds the foundation and work in progress. Nothing here can be installed and run yet. This page describes history and intent; the [roadmap](roadmap.md) says what exists.
+**Status today: pre-alpha.** Hail can only be [tried in shadow mode](try-shadow-mode.md). This page describes history and intent; the [roadmap](roadmap.md) says what exists.
 
 ## Where it started
 
@@ -100,4 +100,4 @@ The reasons are in [ADR 0006](decisions/0006-policy-plugins-and-supervised-reloa
 
 ## Status today
 
-Pre-alpha. The foundation and the module contracts (interfaces without implementations) are on `main`; the first modules are being built on branches. There is no release, and nothing on this page should be read as a description of software you can run today.
+Pre-alpha. A worker runs the loop in shadow mode, and so far only with a simulated code host and simulated agents. There is no release, and nothing on this page should be read as a description of software you can run today.

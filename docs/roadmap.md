@@ -2,7 +2,7 @@
 
 What Project Hail intends to build, in what order, and how far each part has got.
 
-**Status: pre-alpha. Nothing is usable yet.** There are no dates. Versions are scopes, not promises.
+**Status: pre-alpha. Only a [trial in shadow mode](try-shadow-mode.md) is possible.** There are no dates. Versions are scopes, not promises.
 
 ## How to read this page
 
@@ -39,7 +39,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | One job in flight per pull request, proven with concurrent workers against a real Postgres   | Not started |                                                                                                                                                                                                              |
 | Worker modes: loop, run-once, drain; workers claim only the kinds of job they can run        | In progress | The worker engine (claim loop, job runner, heartbeats, follow-up jobs, graceful shutdown), tested against the in-memory store. No command starts it and no handler is registered                             |
 | Scheduled work as `hail tick`: reconcile, reap expired leases, sweeps                        | In progress | `hail tick` polls, reaps expired leases and applies database retention. No sweep of the disk, no reconcile task                                                                                              |
-| Typed configuration file with per-repository overrides; configuration from environment alone | In progress | Schema, loader (file or environment) and per-repository resolution. Nothing consumes it                                                                                                                      |
+| Typed configuration file with per-repository overrides; configuration from environment alone | In progress | Schema, loader (file or environment) and per-repository resolution. `hail worker` uses it                                                                                                                    |
 | Small audited set of runtime settings (pauses, concurrency, kill switch, dry run)            | Not started | Contract only                                                                                                                                                                                                |
 | `hail` command line                                                                          | In progress | `--version` and `--help`, and pure mappers from configuration to module options that nothing calls                                                                                                           |
 

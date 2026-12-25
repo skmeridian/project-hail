@@ -2,7 +2,7 @@
 
 Project Hail never guesses what an agent concluded. Every agent role ends its final answer with one delimited block of JSON, the host validates that block against the role's schema, and only a valid block counts. This page is the contract between Hail and any agent, model or runner. The code is in [`src/pipeline/protocol/`](../src/pipeline/protocol/) and [`src/pipeline/verdict.ts`](../src/pipeline/verdict.ts).
 
-Status: the parsing, validation and decision rules described here are implemented as pure functions with tests. The handlers that call them are not in the tree yet.
+Status: the parsing, validation and decision rules described here are implemented as pure functions with tests. The review and fix handlers use them, in shadow mode and so far with simulated agents only.
 
 ## The block
 

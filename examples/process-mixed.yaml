@@ -2,9 +2,9 @@
 #
 # `defaults` holds the full process. A repository states only what differs.
 #
-# All values are invented placeholders. Hail is pre-alpha: this file validates,
-# but the loop is not runnable yet. Every combination of stages is described in
-# docs/stages.md.
+# All values are invented placeholders. Hail is pre-alpha and no worker has
+# run with this file. For a first trial take docs/try-shadow-mode.md. Every
+# combination of stages is described in docs/stages.md.
 
 version: 1
 

@@ -1,12 +1,12 @@
 # Project Hail: a configuration that uses most of what the schema offers.
 #
-# Two forges, three agents (two CLI agents that rotate, one local model),
-# an external reviewer, budgets, the security gate, checks and merge windows,
+# Two forges, three agents (two CLI agents that rotate, one local model), an
+# external reviewer, budgets, the security gate, checks and merge windows,
 # declared secrets, roles and permissions, and a policy plugin. Settings that
-# have no effect yet are left out; docs/configuration.md marks them.
-# All values are invented placeholders, including every model id: replace
-# them with your own. Hail is pre-alpha: this file validates against the
-# schema, but the loop it describes is not runnable yet.
+# have no effect yet are left out; docs/configuration.md marks them. All
+# values are invented placeholders, including every model id: replace them
+# with your own. Hail is pre-alpha and no worker has run with this file. For a
+# first trial take docs/try-shadow-mode.md.
 #
 # See docs/configuration.md for every setting and its default.
 

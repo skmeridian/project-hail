@@ -2,9 +2,10 @@
 #
 # Pull requests in different repositories do not conflict, so more can run at
 # once. What matters is sharing: strict defaults for all, small overrides, and
-# a daily budget for each repository. All values are invented placeholders, and
-# the figures are starting points. Hail is pre-alpha: this file validates, but
-# the loop is not runnable yet. The reasons are in docs/recommendations.md.
+# a daily budget for each repository. All values are invented placeholders,
+# and the figures are starting points. Hail is pre-alpha and no worker has run
+# with this file. For a first trial take docs/try-shadow-mode.md. The reasons
+# are in docs/recommendations.md.
 
 version: 1
 

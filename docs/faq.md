@@ -6,7 +6,7 @@ Short answers about Project Hail. Where an answer describes behaviour, it descri
 
 ### Can I use it today?
 
-No. There is no release and nothing to install. The repository holds the foundation and modules under construction.
+Only to [try it in shadow mode](try-shadow-mode.md): it reviews, fixes and decides, and writes nothing to the code host. There is no release and no live mode, and it has not run with a real code host or a real model yet.
 
 ### What is it, in one sentence?
 

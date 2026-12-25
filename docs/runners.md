@@ -2,7 +2,7 @@
 
 Project Hail runs every AI role (review, fix, resolve) through a **runner**. A runner is either an agent CLI described by a declarative **adapter spec**, or an in-process runner that calls a model API directly (see the roadmap). This page covers CLI adapters (the spec format, the bundled adapters and what was verified about each, and how to describe any other CLI) and how a role is assigned to a runner.
 
-Hail is pre-alpha. The spec format, its interpreter, the bundled adapters, the registry and assignment are in the tree. The process host that starts a CLI is a separate module; until it lands nothing here launches an agent.
+Hail is pre-alpha. The spec format, its interpreter, the bundled adapters, the registry and assignment are in the tree. `hail worker --capabilities agent` starts agents with them, in shadow mode. So far these were stand-ins: Hail has not run a real agent CLI session yet.
 
 ## How a CLI adapter works
 
