@@ -1,0 +1,8 @@
+{
+  "item": "macOS",
+  "level": "not-built",
+  "wired": "n/a",
+  "date": "2026-12-24",
+  "evidence": [".github/workflows/ci.yml"],
+  "limits": "No CI job runs on macOS. The code is written to be portable, and that is all that can be said. To raise: add a macOS job to CI."
+}

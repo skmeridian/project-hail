@@ -1,0 +1,8 @@
+{
+  "item": "GitLab: permission lookup",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitlab.md", "test/forge/gitlab/trustFields.test.ts"],
+  "limits": "Assumes a non-member answers 404 and that a blocked member is not `active`; neither is stated in the documentation."
+}

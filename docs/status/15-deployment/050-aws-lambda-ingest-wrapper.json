@@ -1,0 +1,9 @@
+{
+  "item": "AWS Lambda ingest wrapper",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["deploy/aws-lambda/README.md", "test/deploy/awsLambda.test.ts"],
+  "limits": "Unit-tested with invented events in payload format 2.0. Never deployed to an AWS account. Nothing composes it with the ingest function.",
+  "covers": ["deploy:aws-lambda"]
+}
