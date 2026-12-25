@@ -32,7 +32,11 @@ beforeEach(async () => {
 });
 
 const store = (options: Partial<StateStoreOptions> = {}, db: Db = testDb.db): PgAgentRunStore =>
-  new PgAgentRunStore(db, { isShadow: () => false, ...options });
+  new PgAgentRunStore(db, {
+    isShadow: () => false,
+    fence: unfenced("run store tests"),
+    ...options,
+  });
 
 const run = (extra: Partial<NewAgentRun> = {}): NewAgentRun => ({
   jobId: "12",
@@ -182,7 +186,7 @@ describe("PgAgentRunStore", () => {
     const fenced: string[] = [];
     const stale = store({
       fence: async (tx, threadKey) => {
-        await tx.query("SELECT 1");
+        await tx.query("SELECT 1", []);
         fenced.push(threadKey);
         throw new Error("stale lease");
       },
@@ -203,6 +207,73 @@ describe("PgAgentRunStore", () => {
     await threads.ensure(KEY, "octo-org/widgets", 7, "repo-42");
     assert.equal((await store().get(id))?.threadKey, KEY);
     assert.equal(await store().touch(id), true);
+  });
+});
+
+describe("runs whose host has gone", () => {
+  const STALE = 300;
+
+  /** A job claimed ten minutes ago and a run started under that claim; ages in seconds. */
+  async function supervised(jobBeat: number, runBeat: number): Promise<string> {
+    const job = await testDb.db.query<{ id: string }>(
+      `INSERT INTO job (thread_key, kind, dedupe_key, state, claimed_by, lease_token, claimed_at, heartbeat_at)
+       VALUES ($1, 'run.fixer', 'k', 'claimed', 'w', gen_random_uuid()::text, now() - interval '10 minutes',
+               now() - make_interval(secs => $2))
+       RETURNING id::text AS id`,
+      [KEY, jobBeat],
+    );
+    const { id } = await store().start(run({ jobId: job.rows[0]?.id ?? "" }));
+    await testDb.db.query(
+      `UPDATE agent_run SET started_at = now() - interval '9 minutes',
+              heartbeat_at = now() - make_interval(secs => $2) WHERE id = $1`,
+      [id, runBeat],
+    );
+    return id;
+  }
+
+  beforeEach(async () => {
+    await testDb.db.query("TRUNCATE job");
+  });
+
+  it("are ended once both the job's lease and the run's heartbeat have expired", async () => {
+    const id = await supervised(400, 400);
+    assert.deepEqual(await store().markLost(STALE), [id]);
+    const ended = await store().get(id);
+    assert.deepEqual([ended?.state, ended?.failure, ended?.exitCode], ["lost", "host-gone", null]);
+    assert.deepEqual(await store().markLost(STALE), []);
+    assert.deepEqual(await new PgLeaseReader(driver).liveOwners([{ kind: "run", id }]), []);
+  });
+
+  it("are kept while either one is live", async () => {
+    await supervised(10, 400);
+    assert.deepEqual(await store().markLost(STALE), [], "a quiet agent under a live worker");
+    await testDb.db.query("TRUNCATE job");
+    await testDb.db.query("TRUNCATE agent_run");
+    await supervised(400, 10);
+    assert.deepEqual(await store().markLost(STALE), [], "a live run under a silent claim");
+  });
+
+  it("are ended when the job is back in the queue, finished, deleted or claimed anew", async () => {
+    for (const change of [
+      "UPDATE job SET state = 'queued', claimed_by = NULL, lease_token = NULL, claimed_at = NULL, heartbeat_at = NULL",
+      "UPDATE job SET state = 'done', lease_token = NULL, finished_at = now()",
+      "DELETE FROM job",
+      "UPDATE job SET claimed_at = now(), heartbeat_at = now()",
+    ]) {
+      const id = await supervised(10, 400);
+      await testDb.db.query(change);
+      assert.deepEqual(await store().markLost(STALE), [id], change);
+      await testDb.db.query("TRUNCATE job");
+    }
+  });
+
+  it("are ended by one of several janitors, and a run that ended itself keeps its end", async () => {
+    const id = await supervised(400, 400);
+    const done = await store().start(run());
+    await store().finish(done.id, EXITED);
+    const ended = await Promise.all(Array.from({ length: 6 }, () => store().markLost(STALE)));
+    assert.deepEqual(ended.flat(), [id]);
+    assert.equal((await store().get(done.id))?.state, "exited");
   });
 });
 

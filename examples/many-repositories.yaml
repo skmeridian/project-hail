@@ -37,7 +37,7 @@ agents:
 
 budgets:
   limits:
-    - { scope: thread, window: per_pr, unit: agent_runs, limit: 12 }
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
     # No `id`: the limit applies to each repository separately.
     - { scope: repo, window: per_day, unit: agent_runs, limit: 60 }
     - { scope: global, window: per_day, unit: agent_runs, limit: 200 }

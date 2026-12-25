@@ -258,6 +258,9 @@ export interface PushAuth extends GitAuth {
   readonly credentials: PushCredentials;
 }
 
+/** What {@link HostGit.checkPush} judges a push by. It names no credential, because nothing is sent. */
+export type PushCheck = Omit<PushRequest, "auth"> & { readonly remoteUrl: string };
+
 /** What the host needs to push a workspace's commits. */
 export interface PushRequest {
   /**
@@ -348,6 +351,28 @@ export interface HostGit {
     auth: GitAuth,
     options?: MergeOptions,
   ): Promise<MergeOutcome>;
+  /**
+   * Commits whatever the agent left uncommitted or untracked (and not
+   * ignored) on the workspace branch, as the host. Resolves true when a
+   * commit was made. Does nothing when the agent's repository is on another
+   * branch or unreadable: the push refuses that state.
+   */
+  commitLeftovers(workspace: Workspace, message: string, signal?: AbortSignal): Promise<boolean>;
+  /** The unified diff from the commit the workspace was checked out at to the local head; binary files as text. */
+  pendingDiff(workspace: Workspace, signal?: AbortSignal): Promise<string>;
+  /**
+   * Whether `sha`, which may be abbreviated and is untrusted, names a commit
+   * reachable from `head`. An id that names nothing, or more than one thing, is not.
+   */
+  contains(workspace: Workspace, head: Sha, sha: string, signal?: AbortSignal): Promise<boolean>;
+  /** Whether `file`, a repository path, is a file in commit `sha`. */
+  hasFile(workspace: Workspace, sha: string, file: string, signal?: AbortSignal): Promise<boolean>;
+  /**
+   * Everything `push` checks before it contacts the remote, and nothing
+   * else: `shadowed` when the push would be sent. It never sends, whatever
+   * the write mode is or becomes.
+   */
+  checkPush(workspace: Workspace, check: PushCheck): Promise<PushOutcome>;
   /** Applies the push policy and, when it passes, pushes without force and confirms by reading the remote. */
   push(workspace: Workspace, request: PushRequest): Promise<PushOutcome>;
 }

@@ -174,6 +174,16 @@ describe("limits configuration", () => {
     assert.equal(widgets(minimal()).commands.extend, "bot:extend");
   });
 
+  it("the defaults fit each other: every fix a pull request may have can still be reviewed", () => {
+    const { fix, review, external, pr } = widgets(minimal()).limits;
+    assert.deepEqual(fix.max_rounds_per_pr, { max: 8, action: "park" });
+    assert.deepEqual(review.max_rounds_per_pr, { max: 10, action: "park" });
+    assert.deepEqual(external.max_rounds_per_pr, { max: 8, action: "park" });
+    assert.deepEqual(pr.max_changed_lines, { max: 1000, action: "stop" });
+    // The first review finds the problems, and each fix is reviewed once.
+    assert.ok(review.max_rounds_per_pr.max >= fix.max_rounds_per_pr.max + 1);
+  });
+
   it("docs/limits.md lists every limit with its default and its hard ceiling", () => {
     const doc = readFileSync(new URL("../../docs/limits.md", import.meta.url), "utf8");
     const show = (key: string, value: number): string =>

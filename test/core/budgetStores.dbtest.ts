@@ -15,6 +15,7 @@ import pg from "pg";
 
 import { createArtifactStore } from "../../src/core/artifacts.js";
 import { createBreakerStore } from "../../src/core/breakerStore.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import type { Queryable, TransactionalDb } from "../../src/core/usageStore.js";
 import { createUsageLedger, exclusiveLedger } from "../../src/core/usageStore.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
@@ -27,9 +28,18 @@ import { artifactStoreContract } from "./artifactStore.contract.js";
 import { breakerStoreContract, CONTRACT_NOW } from "./breakerStore.contract.js";
 import { usageLedgerContract } from "./usageLedger.contract.js";
 
-const MIGRATIONS = ["110_usage.sql", "111_breakers.sql", "112_artifacts.sql"];
+const MIGRATIONS = [
+  "002_thread.sql",
+  "017_thread_former_keys.sql",
+  "110_usage.sql",
+  "111_breakers.sql",
+  "112_artifacts.sql",
+  "115_breaker_repo_id.sql",
+];
 const TABLES = "usage_ledger, breaker, breaker_audit, preserved_work";
 const schema = `hail_budget_test_${randomBytes(6).toString("hex")}`;
+
+const fence = unfenced("store contract tests without an owner");
 
 let pool: pg.Pool | undefined;
 
@@ -78,9 +88,9 @@ async function applyMigrations(): Promise<void> {
   }
 }
 
-async function empty(): Promise<Queryable> {
+async function empty(): Promise<TransactionalDb> {
   await db().query(`TRUNCATE ${TABLES} RESTART IDENTITY`);
-  return db();
+  return transactional();
 }
 
 before(async () => {
@@ -105,7 +115,7 @@ after(async () => {
 
 usageLedgerContract("postgres", async () => createUsageLedger(await empty()));
 breakerStoreContract("postgres", async () => createBreakerStore(await empty(), () => CONTRACT_NOW));
-artifactStoreContract("postgres", async () => createArtifactStore(await empty()));
+artifactStoreContract("postgres", async () => createArtifactStore(await empty(), { fence }));
 budgetLedgerContract("postgres", async (clock) => {
   await empty();
   return createBudgetLedger({
@@ -224,7 +234,7 @@ describe("budget store migrations and SQL details", () => {
   });
 
   it("reports a damaged patch as absent", async () => {
-    const store = createArtifactStore(await empty());
+    const store = createArtifactStore(await empty(), { fence });
     await store.save({
       id: "w1",
       threadKey: "octo-org/widgets#7",
