@@ -26,7 +26,9 @@ export interface ChangeSourceDeps {
  * - The checkout is registered before it is created, owned by the thread
  *   with an expiry, and released when the figures are read. No agent ever
  *   runs in it.
- * - The base is the branch's tip as the remote has it now.
+ * - The change is compared with the merge base of the head and the base
+ *   branch, as code hosts show it. Attributes and manifests are read from the
+ *   base branch's tip as the remote has it now.
  * - Credentials are asked for per checkout and only reach host git.
  *
  * With per-thread workspaces the thread's checkout is locked while in use:

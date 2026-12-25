@@ -20,18 +20,28 @@ import type { UnmeasuredSize } from "./sizeTypes.js";
 const whole = (value: number): number =>
   Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 
-/** The limits of one complete round. A grant of either fix limit covers all of them. */
-const ROUND_UNIT: readonly LimitId[] = [
-  "fix.max_rounds_per_head",
-  "fix.max_rounds_per_pr",
-  "review.max_rounds_per_pr",
-  "external.max_rounds_per_pr",
-];
-
-function covers(granted: LimitId, limit: LimitId, state: LoopState): boolean {
-  if (granted === limit) return true;
-  if (!granted.startsWith("fix.max_rounds_") || !ROUND_UNIT.includes(limit)) return false;
-  return limit !== "external.max_rounds_per_pr" || state.checks.external !== null;
+/**
+ * True when a grant raises a limit. A grant of `fix.max_rounds_per_pr` buys a
+ * complete round, so it also raises the fix limit at the head it was given
+ * at, and the limits of the reviews that check that fix.
+ *
+ * Invariants:
+ * - No other grant raises a second limit: a grant for one commit never adds
+ *   to a count of the whole pull request.
+ * - A bought review round belongs to the head the fix pushed. Elsewhere the
+ *   raise shows only once that round has run and is in the count, so no other
+ *   review can use it up.
+ */
+function covers(grant: ExtendGrant, limit: LimitId, state: LoopState): boolean {
+  if (grant.limit === limit) return true;
+  if (grant.limit !== "fix.max_rounds_per_pr") return false;
+  const atGrant = state.step === "fix" && grant.headSha === state.headSha;
+  if (limit === "fix.max_rounds_per_head") return atGrant;
+  if (limit !== "review.max_rounds_per_pr" && limit !== "external.max_rounds_per_pr") return false;
+  const check = limit === "review.max_rounds_per_pr" ? "review" : "external";
+  if (state.checks[check] === null) return false;
+  const answers = state.fixedHeads.filter((fixed) => fixed.from === grant.headSha);
+  return atGrant || answers.some((fixed) => fixed[check] || fixed.head === state.headSha);
 }
 
 /** Reads grants and keeps what this decision has used, so one unit is never used twice. */
@@ -44,8 +54,7 @@ class Grants {
     const perHead = limit.endsWith("per_head");
     return this.state.grants.filter(
       (grant) =>
-        covers(grant.limit, limit, this.state) &&
-        (!perHead || grant.headSha === this.state.headSha),
+        covers(grant, limit, this.state) && (!perHead || grant.headSha === this.state.headSha),
     );
   }
 
@@ -61,6 +70,8 @@ class Grants {
   /** Uses up to `units` from the first unexpired grant with any left; returns what was used. */
   take(limit: LimitId, units: number): number {
     for (const grant of this.matching(limit)) {
+      // A complete round is bought before its fix, never at one of its reviews.
+      if (grant.limit !== limit && this.state.step !== "fix") continue;
       const expiry = grant.expiresAt.getTime();
       if (!(this.state.now.getTime() < expiry)) continue;
       const left = whole(grant.amount) - whole(grant.used) - (this.spent.get(grant.id) ?? 0);
@@ -127,21 +138,29 @@ function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAct
 }
 
 /**
- * An unmeasured change whose totals, as the forge states them, are past a
- * hard ceiling. No extension could cover it, so waiting for a measurement
- * would only delay the stop.
+ * The unmeasured changes that no later attempt can measure. Trying again
+ * would only delay the stop, and no extension could cover either:
+ *
+ * - the totals, as the forge states them, are past a hard ceiling;
+ * - the forge lists only part of the files, or files that the checkout does
+ *   not have. Those are facts about this commit, not failures that pass.
  */
-function pastCeilingUnmeasured(size: UnmeasuredSize): Halt[] {
+function unmeasurable(size: UnmeasuredSize): Halt[] {
   const totals = [
     ["pr.max_changed_lines", size.totals.changedLines],
     ["pr.max_files", size.totals.files],
   ] as const;
-  return totals.flatMap(([limit, actual]) => {
+  const past = totals.flatMap(([limit, actual]): Halt[] => {
     const max = SIZE_CEILING[limit];
     if (actual === null || actual <= max) return [];
     const finding = { limit, action: "stop", fixable: false, actual, max } as const;
-    return [{ limit, action: "stop", actual, max, atCeiling: true, finding, unmeasured: true }];
+    return [{ limit, action: "stop", actual, max, atCeiling: true, finding, unmeasured: "total" }];
   });
+  const { unmeasured } = size;
+  const lasting = unmeasured === "file-list-truncated" || unmeasured === "sources-disagree";
+  if (past.length > 0 || !lasting) return past;
+  const [limit, max] = ["pr.max_files", SIZE_CEILING["pr.max_files"]] as const;
+  return [{ limit, action: "stop", actual: 0, max, atCeiling: true, unmeasured }];
 }
 
 /**
@@ -162,8 +181,8 @@ function pastCeilingUnmeasured(size: UnmeasuredSize): Halt[] {
  * - A fix and the review that checks it are one unit: a fix is refused when
  *   no round is left for that review.
  * - A size finding never routes to a fixer: it stops, parks or warns.
- * - A change that could not be measured never continues: it stops when the
- *   totals alone are past a hard ceiling, and is otherwise `unmeasured`.
+ * - A change that could not be measured never continues: it stops when no
+ *   later attempt could measure it, and is otherwise `unmeasured`.
  * - Grant units are used only by a `continue`; a stop or park uses none.
  * - An unreadable clock or count fails closed: it counts as past the ceiling, so the loop stops.
  * - Pure: same state and configuration, same decision.
@@ -215,7 +234,7 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
 
   const unmeasured = "unmeasured" in state.size ? state.size : null;
   if ("unmeasured" in state.size) {
-    halts.push(...pastCeilingUnmeasured(state.size));
+    halts.push(...unmeasurable(state.size));
   } else {
     for (const finding of evaluateSizeLimits(state.size, config.size).findings) {
       if (finding.action === "warn") {

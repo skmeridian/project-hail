@@ -48,7 +48,7 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 | `fix.max_growth.floor_lines`        | 200     | 5000    | (same limit)   | The growth always allowed, so a small pull request is not held to a few lines. Written beside `percent`.           | As above.                                                                                |
 | `fix.max_rounds_per_head`           | 2       | 10      | `stop`         | Fixer rounds at one commit.                                                                                        | Push a commit (a new commit has its own count). Extend once.                             |
 | `fix.max_rounds_per_pr`             | 5       | 30      | `stop`         | Fixer rounds over the life of the pull request. A new commit does not reset it.                                    | Finish by hand, or open a smaller pull request. Extend once.                             |
-| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review rounds at one commit.                                                                              | Push a commit. Extend once.                                                              |
+| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review runs at one commit, those with an unusable answer included.                                        | Push a commit. Extend once.                                                              |
 | `review.max_rounds_per_pr`          | 6       | 40      | `stop`         | Internal review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
 | `external.max_rounds_per_head`      | 3       | 10      | `stop`         | External review rounds at one commit.                                                                              | Ask the reviewer directly. Push a commit. Extend once.                                   |
 | `external.max_rounds_per_pr`        | 6       | 30      | `stop`         | External review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
@@ -75,7 +75,8 @@ What was left out is reported beside the counted figures.
 The code host may refuse to list every file of a very large pull request, or a checkout may fail. Such a change is **unmeasured**, and an unmeasured change is never taken for a small one:
 
 - When the code host's own totals are past a hard ceiling (20000 changed lines or 1000 files), the loop stops with one notice, whatever limits and actions are configured. Nothing is left out of these totals, lockfiles and generated files included, because there is no file list to judge them by.
-- Otherwise no round starts. The job is retried, and if the change still cannot be measured it ends with one failure notice.
+- When the code host lists only part of the files, the loop stops with one notice at once. Trying again would get the same list, so only a smaller change helps. The same holds when the code host lists changed files that the branch itself does not show as changed: then the notice asks for a merge of the base branch.
+- Otherwise (the code host or the checkout failed) no round starts. The job is retried, and if the change still cannot be measured it ends with one failure notice.
 
 A file that git takes for binary counts as one file with no lines, here as on the code hosts.
 
@@ -85,16 +86,21 @@ After a stop or park at a limit, a maintainer can raise that limit once for that
 
 One command buys exactly this, and nothing more:
 
-| Stopped at                                         | One `extend` gives                                                                               | With the defaults                           |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------- |
-| a round limit, before a fix                        | one complete round: 1 fix, 1 internal review, and 1 external review where that stage is required | 5 fixes become 6, and 6 reviews become 7    |
-| `review.max_rounds_*`, before a review             | 1 internal review, counted at the limit that stopped it                                          | 6 reviews become 7                          |
-| `external.max_rounds_*`, before an external review | 1 external review, counted at the limit that stopped it                                          | 6 become 7                                  |
-| a size limit                                       | the configured value of that one limit, added once                                               | 1500 lines become 3000; 60 files become 120 |
-| `max_elapsed`                                      | the configured time, added once                                                                  | 2 days become 4                             |
-| "not converging"                                   | 1 more lap, until the next review is recorded                                                    | 1 fix and its review                        |
+| Stopped at                                             | One `extend` gives                                                                               | With the defaults                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| a round limit for the whole pull request, before a fix | one complete round: 1 fix, 1 internal review, and 1 external review where that stage is required | 5 fixes become 6, and 6 reviews become 7    |
+| `fix.max_rounds_per_head`, before a fix                | 1 more fix at this commit; no count of the whole pull request changes                            | 2 fixes at the commit become 3              |
+| `review.max_rounds_*`, before a review                 | 1 internal review, counted at the limit that stopped it                                          | 6 reviews become 7                          |
+| `external.max_rounds_*`, before an external review     | 1 external review, counted at the limit that stopped it                                          | 6 become 7                                  |
+| a size limit                                           | the configured value of that one limit, added once                                               | 1500 lines become 3000; 60 files become 120 |
+| `max_elapsed`                                          | the configured time, added once                                                                  | 2 days become 4                             |
+| "not converging"                                       | 1 more lap, until the next review is recorded                                                    | 1 fix and its review                        |
 
-It does **not** raise a limit to its ceiling, and it does not remove a limit. A second command is needed for a second step.
+The reviews of a complete round belong to the commit that the fix pushes. A review of any other commit, for example one somebody pushed on top of the fix, cannot use them. If such a commit needs another review, the loop stops again and needs another command.
+
+The other limits still hold for the review of an extended fix: a change that has become too large, a loop that has run too long or one that is not converging stops before that review. The fix then stays on the branch without a review, and the pull request cannot be merged by Hail.
+
+A command does **not** raise a limit to its ceiling, and it does not remove a limit. A second command is needed for a second step.
 
 - The command names no limit. It extends the limit that stopped the loop; when two unrelated limits are reached, it takes two commands.
 - It is given at one commit. It must be needed at that commit, within `park_timeout`, or it is void. Once used, it stays in force for what it bought; an extension of a per-commit limit applies to that commit only.

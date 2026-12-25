@@ -138,7 +138,10 @@ function isShadowRow(row: EffectRecord | null): boolean {
  * When the plain key holds a shadow row, the live effect uses a key of its
  * own, so it runs (once) for real after the repository goes live.
  */
-export async function liveKeyOf(deps: HandlerDeps, key: EffectKey): Promise<string> {
+export async function liveKeyOf(
+  deps: { readonly effects: Pick<HandlerDeps["effects"], "get"> },
+  key: EffectKey,
+): Promise<string> {
   const row = await deps.effects.get(key.threadKey, key.kind, key.key);
   return isShadowRow(row) ? `${key.key}${LIVE_KEY_SUFFIX}` : key.key;
 }

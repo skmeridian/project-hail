@@ -96,9 +96,11 @@ The host gives each finding a fingerprint (`FindingFingerprint`): its source (`i
 | `summary`       | text                                   | Required.                                                        |
 | `startHead`     | string                                 | Required. The full commit id the fixer started from.             |
 | `commits`       | list of commit ids                     | Commits the fixer says it made, oldest first (7 to 64 hex each). |
-| `dispositions`  | list of dispositions                   | At most one per finding.                                         |
+| `dispositions`  | list of dispositions                   | At most one per finding or review thread.                        |
 | `evidence`      | list of `{ command, outcome }`         | Commands the fixer ran and what they showed.                     |
 | `threadReplies` | list of `{ threadId, body, resolves }` | Replies for the host to post. `resolves` defaults to `false`.    |
+
+`finding` names a finding by its id, or a review thread by its thread id: a thread is its own finding, and a fix of a nearby finding never counts for it.
 
 A disposition is one of:
 
@@ -114,7 +116,7 @@ Everything in a fix result is a claim. The fixer cannot post, resolve a thread, 
 - **`declined` needs authority.** The host accepts a decline only when `specRef` matches an instruction line it took itself from a trusted pull request body. A line's id is derived from its text (`S-` and eight hex digits of a hash), never from its position, so an id cannot come to mean a different instruction when the body is edited: a changed line has a new id and the old one cites nothing. The fixer's `reason` is prose and carries no authority.
 - **`deferred` needs a place to live.** A deferral without a tracking reference is invalid.
 - **Silence is not an answer.** A `BLOCKER` or `MAJOR` finding with no disposition is unanswered, not fixed, and a disposition for a finding the host never handed over is reported, not trusted.
-- **A thread is resolved by the host** only when the fixer asked for it, the claim behind the reply was verified (or a decline accepted), and the reply was read back from the code host as published.
+- **A thread is resolved by the host** only when the fixer asked for it, the disposition that names that thread was verified (or its decline accepted), the reply has the canonical form (`Fixed in <sha>. Test: <test>` or `Declined. Spec: <line>`, written by the host), and the reply was read back from the code host as published. A thread fix that names no test is posted but not resolved.
 
 ## Resolve
 
