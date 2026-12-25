@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import type { TickContext } from "../../../src/core/types.js";
 import { HostError, RateLimited, deliveryOf, jobOf } from "../../../src/forge/types.js";
 import type { Comment, NormalisedEvent, PrFilter, PullRequest } from "../../../src/forge/types.js";
-import type { RepoRef } from "../../../src/forge/types.js";
+import type { PrRef, RepoRef } from "../../../src/forge/types.js";
 import { POLL_TASK_ID, createPollTask, pollRepo } from "../../../src/pipeline/poll/index.js";
 import type { PollDeps, PollOptions, PollSource } from "../../../src/pipeline/poll/index.js";
 import { FakeClock } from "../../fakes/clock.js";
@@ -22,6 +22,9 @@ class ScriptedSource implements PollSource {
   comments = new Map<number, Comment[]>();
   fail = new Map<string, Error>();
   failActivity: Error | null = null;
+  /** What reading one pull request on its own returns, by number. */
+  single = new Map<number, PullRequest>();
+  gets: number[] = [];
   filters: PrFilter[] = [];
   activityReads = 0;
 
@@ -30,6 +33,14 @@ class ScriptedSource implements PollSource {
     const failure = this.fail.get(repo.slug);
     if (failure !== undefined) return Promise.reject(failure);
     return Promise.resolve(this.prs.get(repo.slug) ?? []);
+  }
+
+  getPr(ref: PrRef): Promise<PullRequest> {
+    this.gets.push(ref.number);
+    const pr = this.single.get(ref.number);
+    return pr === undefined
+      ? Promise.reject(new HostError("not_found", "no such pull request", 404))
+      : Promise.resolve(pr);
   }
 
   listComments(target: { number: number }): Promise<Comment[]> {
@@ -83,8 +94,8 @@ describe("polling tick task", () => {
     });
     assert.deepEqual(source.filters[0], { state: "open" });
     assert.equal((await tick()).counts?.["events"], 0);
-    // The newest update (minute 0) is older than the start of the first pass less the clock margin.
-    assert.deepEqual(source.filters[1], { state: "all", updatedSince: "2026-03-01T10:00:00.000Z" });
+    // Every poll lists every open pull request: no time bound that could hide one.
+    assert.deepEqual(source.filters[1], { state: "open" });
 
     source.prs.set(widgets.slug, [pull(7, { headSha: SHA_B, updatedAt: at(31) })]);
     source.comments.set(7, [comment("c1", at(31))]);
@@ -98,6 +109,64 @@ describe("polling tick task", () => {
       ],
     );
     assert.equal(jobs.queued.get("octo-org/widgets#7:comment:c1")?.threadKey, "octo-org/widgets#7");
+  });
+
+  it("finds a changed pull request wherever it stands in the listing", async () => {
+    const { source, jobs, tick } = setup();
+    source.prs.set(widgets.slug, [pull(7), pull(8), pull(9)]);
+    await tick();
+    source.prs.set(widgets.slug, [
+      pull(7, { headSha: SHA_B, updatedAt: at(31) }),
+      pull(8),
+      // Out of order: newer than the ones before it, yet listed last.
+      pull(9, { headSha: SHA_B, updatedAt: at(32) }),
+      // The listing repeats a row that moved while it was paged.
+      pull(7, { headSha: SHA_B, updatedAt: at(31) }),
+    ]);
+    assert.equal((await tick()).counts?.["enqueued"], 2);
+    assert.equal(jobs.queued.has("octo-org/widgets#9:pr.synchronize"), true);
+    assert.equal(source.activityReads, 2);
+  });
+
+  it("reads a known open pull request on its own when the listing lacks it", async () => {
+    const { source, jobs, tick } = setup();
+    source.prs.set(widgets.slug, [pull(7), pull(8), pull(9)]);
+    await tick();
+    source.prs.set(widgets.slug, [pull(9)]);
+    source.single.set(7, pull(7, { state: "merged", updatedAt: at(31) }));
+    // Still open and changed: paging skipped it.
+    source.single.set(8, pull(8, { headSha: SHA_B, updatedAt: at(31) }));
+    assert.equal((await tick()).counts?.["enqueued"], 2);
+    assert.deepEqual(source.gets, [7, 8]);
+    assert.equal(jobs.queued.get("octo-org/widgets#7:pr.closed")?.payload["merged"], true);
+    assert.equal(jobs.queued.has("octo-org/widgets#8:pr.synchronize"), true);
+    await tick();
+    assert.deepEqual(source.gets, [7, 8, 8], "a closed one is not read again");
+  });
+
+  it("reads the activity of an opted-in pull request again after an hour, changed ones first", async () => {
+    const { source, jobs, clock, deps } = setup([widgets], { maxActivityReads: 1 });
+    const optedIn = {
+      get: (key: string) => Promise.resolve(key.endsWith("#7") ? { at: at(0) } : null),
+    };
+    const tick = () => pollRepo({ ...deps, optIns: optedIn }, widgets, clock.now());
+    source.prs.set(widgets.slug, [pull(7), pull(8)]);
+    await tick();
+    // The forge never moves the update time for this comment.
+    source.comments.set(7, [comment("c1", at(31))]);
+    clock.advance(59 * 60_000);
+    await tick();
+    assert.equal(source.activityReads, 0);
+    clock.advance(60_000);
+    source.prs.set(widgets.slug, [pull(7), pull(8, { headSha: SHA_B, updatedAt: at(32) })]);
+    assert.equal((await tick()).deferred, 0);
+    assert.equal(jobs.queued.has("octo-org/widgets#8:pr.synchronize"), true);
+    assert.equal(jobs.queued.has("octo-org/widgets#7:comment:c1"), false, "one read per poll");
+    await tick();
+    assert.equal(jobs.queued.has("octo-org/widgets#7:comment:c1"), true);
+    assert.equal(source.activityReads, 2);
+    await tick();
+    assert.equal(source.activityReads, 2, "read again only after another hour");
   });
 
   it("collapses with a webhook that reported the same change", async () => {

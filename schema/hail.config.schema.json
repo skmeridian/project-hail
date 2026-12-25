@@ -309,6 +309,7 @@
       "properties": {
         "concurrency": { "default": 2, "$ref": "#/$defs/__schema9" },
         "short_concurrency": { "default": 4, "$ref": "#/$defs/__schema9" },
+        "min_free_memory": { "default": "2GB", "$ref": "#/$defs/__schema33" },
         "lease": { "default": "5m", "$ref": "#/$defs/__schema3" },
         "heartbeat": { "default": "30s", "$ref": "#/$defs/__schema3" },
         "max_attempts": { "default": 6, "$ref": "#/$defs/__schema9" },
@@ -682,7 +683,7 @@
       "additionalProperties": false
     },
     "__schema16": { "type": "string", "enum": ["low", "medium", "high", "max"] },
-    "__schema17": { "default": "30m", "$ref": "#/$defs/__schema3" },
+    "__schema17": { "default": "2h", "$ref": "#/$defs/__schema3" },
     "__schema18": { "default": "10m", "$ref": "#/$defs/__schema3" },
     "__schema19": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema6" } },
     "__schema20": { "default": false, "type": "boolean" },

@@ -2,7 +2,9 @@
 
 Hail's loop of review and fix rounds always ends. This page lists every limit that ends it, what each one does when reached, and what a person can do then. Token and cost budgets are a separate mechanism, described in [budgets.md](budgets.md).
 
-> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), and the `limits` section loads from the configuration file. They are **not yet wired** into a running worker. The `extend` command records a grant; nothing spends one yet.
+> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. They are **not yet wired** into a running worker. The `extend` command records a grant, and `storeGovernor` spends it.
+>
+> Two inputs have no source yet: nothing measures a real pull request yet, and an unmeasured change never lets a round start; and nothing stores what the fixer claimed to have fixed, so `no_progress.max_repeated_findings` cannot trip.
 
 ## Principles
 
@@ -36,7 +38,7 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 | `fix.max_growth.floor_lines`        | 200     | 5000    | (same limit)   | The growth always allowed, so a small pull request is not held to a few lines. Written beside `percent`.           | As above.                                                                                |
 | `fix.max_rounds_per_head`           | 2       | 10      | `stop`         | Fixer rounds at one commit.                                                                                        | Push a commit (a new commit has its own count). Extend once.                             |
 | `fix.max_rounds_per_pr`             | 5       | 30      | `stop`         | Fixer rounds over the life of the pull request. A new commit does not reset it.                                    | Finish by hand, or open a smaller pull request. Extend once.                             |
-| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review rounds at one commit.                                                                              | Push a commit. Extend once.                                                              |
+| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review runs at one commit, those with an unusable answer included.                                        | Push a commit. Extend once.                                                              |
 | `review.max_rounds_per_pr`          | 6       | 40      | `stop`         | Internal review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
 | `external.max_rounds_per_head`      | 3       | 10      | `stop`         | External review rounds at one commit.                                                                              | Ask the reviewer directly. Push a commit. Extend once.                                   |
 | `external.max_rounds_per_pr`        | 6       | 30      | `stop`         | External review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
@@ -62,9 +64,11 @@ What was left out is reported beside the counted figures.
 
 After a stop or park at a limit, a maintainer can raise that limit once for that pull request with the `extend` command (`commands.extend`, default `bot:extend`). It needs the `extend` permission, which is `maintainer` by default and cannot be set lower; see [authorization.md](authorization.md).
 
-- An extension has an amount and an expiry. For round limits and for "not converging", one unit buys one more round. For size limits and for `max_elapsed` (in minutes), the whole extension is used the first time it is needed.
-- An extension for a per-commit limit belongs to the commit it was given at.
-- An extension is consumed when used and stays in force for what it bought; an unused one is void after its expiry.
+- The command names no limit. It extends the limit that stopped the loop; when two limits are reached, it takes two commands.
+- For round limits it buys one more round. For size limits and `max_elapsed` it adds the configured limit once more: a pull request held at 1500 lines may then reach 3000.
+- For "not converging" it buys one more lap: it lasts until the next review is recorded.
+- It is given at one commit. It must be needed at that commit, within `park_timeout`, or it is void. Once used, it stays in force for what it bought; an extension of a per-commit limit applies to that commit only.
+- An extension that is not enough is not used up: it waits for a second one.
 - **No extension lifts a limit past its hard ceiling.** At the ceiling the notice says the limit cannot be extended.
 
 ## Older keys

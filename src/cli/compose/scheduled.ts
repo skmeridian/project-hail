@@ -42,6 +42,7 @@ export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): Tic
       const host = forges.get(forgeId);
       return {
         listPrs: (repo, filter) => host.prs.list(repo, filter),
+        getPr: (pr) => host.prs.get(pr),
         listComments: (target, options) => host.comments.list(target, options),
         listReviews: (pr) => host.reviews.list(pr),
       };
