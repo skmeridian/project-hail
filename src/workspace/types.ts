@@ -248,12 +248,14 @@ export type MergePrediction =
   | { readonly clean: false; readonly conflictedPaths: readonly string[] };
 
 /**
- * The remote to push to and the credential for it. The credential must be
- * one the forge handed out for pushing (`identity.pushCredentials` of the
- * guarded host): a fetch credential is refused.
+ * The remote to push to and the credential for it. The credential is
+ * required, and it must be the very object `identity.pushCredentials` of
+ * the guarded host returned for this repository while it was live: a fetch
+ * credential, a copy and a hand-made object are refused, and so is a push
+ * with no credential at all. The URL must carry no credentials of its own.
  */
 export interface PushAuth extends GitAuth {
-  readonly credentials?: PushCredentials;
+  readonly credentials: PushCredentials;
 }
 
 /** What the host needs to push a workspace's commits. */

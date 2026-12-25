@@ -1,5 +1,11 @@
 import { EffectNotSentError, LeaseLostError, TransientError } from "../../core/types.js";
-import type { EffectProbe, EffectRecord, HandlerContext, JsonObject } from "../../core/types.js";
+import type {
+  ClassifiedError,
+  EffectProbe,
+  EffectRecord,
+  HandlerContext,
+  JsonObject,
+} from "../../core/types.js";
 import {
   LIVE_KEY_SUFFIX,
   onceWhenLive,
@@ -18,6 +24,19 @@ export interface EffectKey {
   readonly key: string;
   /** The head the effect is about, so a trusted retry can clear it for that head. */
   readonly head?: string;
+}
+
+/**
+ * An earlier attempt of an effect has an unknown outcome and the caller has
+ * no way to read it back. Fatal: retrying cannot settle it, so the job fails
+ * at once and a human is told once.
+ */
+export class EffectUnsettledError extends Error implements ClassifiedError {
+  readonly retryClass = "fatal" as const;
+  constructor(kind: string) {
+    super(`an earlier attempt of effect ${kind} has an unknown outcome and nothing can settle it`);
+    this.name = "EffectUnsettledError";
+  }
 }
 
 /**
@@ -57,8 +76,9 @@ export type EffectResult<T> =
  *   of the forge) and never repeated blind; without a probe it is not repeated.
  *
  * @throws {LeaseLostError} when the job's lease is gone; nothing was sent.
- * @throws {TransientError} when another worker holds the effect, or its
- * outcome is unknown and could not be settled; the job is retried.
+ * @throws {TransientError} when another worker holds the effect or changed it
+ * at the same time; the job is retried.
+ * @throws {EffectUnsettledError} when an earlier outcome is unknown and there is no `probe`.
  */
 export async function effect<T>(
   deps: HandlerDeps,
@@ -100,6 +120,7 @@ export async function effect<T>(
   if ("shadowed" in result) return { status: "shadowed" };
   if (result.leaseLost === true) throw new LeaseLostError();
   if (result.state === "confirmed") return { status: "already" };
+  if (result.state === "attempted" && probe === undefined) throw new EffectUnsettledError(key.kind);
   throw new TransientError(`effect ${key.kind} is ${result.state ?? "pending"}; settling later`);
 }
 
@@ -128,24 +149,37 @@ export async function liveKeyOf(deps: HandlerDeps, key: EffectKey): Promise<stri
  *
  * Invariant: in shadow mode the row carries `{ shadow: true }` and none of
  * `detail` that names a forge object; live rows never carry the flag.
- * Idempotent. An `attempted` row belongs to a write whose outcome is unknown;
- * it is never confirmed from here, because only a read of the forge
- * ({@link effect} with a probe) can settle it.
+ * Idempotent. Only a row this call reserved itself is confirmed. An
+ * `attempted` row belongs to a write whose outcome is unknown: `probe` (a read
+ * of the source of truth) settles it, and a write it proves is confirmed
+ * without the shadow flag, because it was made for real.
  *
- * @throws {TransientError} when the key holds an attempt that is not settled.
+ * @throws {TransientError} when another worker holds the key; the job is retried.
+ * @throws {EffectUnsettledError} when the key holds an unknown outcome and there is no `probe`.
  */
 export async function markDone(
   deps: HandlerDeps,
   target: { readonly host: CodeHost; readonly repo: RepoRef },
   key: EffectKey,
   detail: JsonObject = {},
+  probe?: () => Promise<EffectProbe<unknown>>,
 ): Promise<void> {
   const shadow = writeModeOf(target.host, target.repo) === "shadow";
   const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
-  const taken = await deps.effects.reserve(key.threadKey, key.kind, effectKey, key.head);
-  if (!taken.reserved && taken.existing.state === "confirmed") return;
+  let taken = await deps.effects.reserve(key.threadKey, key.kind, effectKey, key.head);
   if (!taken.reserved && taken.existing.state === "attempted") {
-    throw new TransientError(`effect ${key.kind} is attempted; settling later`);
+    if (probe === undefined) throw new EffectUnsettledError(key.kind);
+    if ((await probe()).happened) {
+      await deps.effects.confirm(key.threadKey, key.kind, effectKey, detail);
+      return;
+    }
+    // The read proved it did not happen: the key may be taken again, by whoever is first.
+    await deps.effects.release(key.threadKey, key.kind, effectKey, true);
+    taken = await deps.effects.reserve(key.threadKey, key.kind, effectKey, key.head);
+  }
+  if (!taken.reserved) {
+    if (taken.existing.state === "confirmed") return;
+    throw new TransientError(`effect ${key.kind} is held by another worker; settling later`);
   }
   const stored = shadow ? { ...detail, [SHADOW_FLAG]: true } : detail;
   await deps.effects.confirm(key.threadKey, key.kind, effectKey, stored);
