@@ -3,6 +3,7 @@ import { ChildProcess } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, describe, it, mock } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import {
   JOB_REFUSED_ERROR,
@@ -445,6 +446,8 @@ describe("node process host stop order", () => {
     }
     process.kill(pid, "SIGKILL");
     await assertAllGone((p) => host.isAlive(p), [pid]);
+    // The exit event can come a little after the system stops listing the process.
+    for (let tries = 0; tries < 200 && deaf.activePids().includes(pid); tries += 1) await sleep(25);
     assert.ok(!deaf.activePids().includes(pid), "it is forgotten once it has ended");
   });
 
