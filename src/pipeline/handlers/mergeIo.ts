@@ -109,7 +109,7 @@ export function readMergeFacts(
   expectedHead: string,
   gateFacts: GateFacts,
 ): Promise<MergeFacts> {
-  const { host, repo } = scope;
+  const { host } = scope;
   const fresh = (): Promise<GateFacts> => Promise.resolve(gateFacts);
   return mergeFactsReader(setup.gate, {
     threadKey,
