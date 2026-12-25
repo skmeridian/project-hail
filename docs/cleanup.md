@@ -46,6 +46,8 @@ By default a checkout lives for one job. Keeping one per pull request is an expl
 
 ## What the janitor removes
 
+An agent run whose host has gone still looks unfinished. So the janitor first ends, as `lost`, every run whose own heartbeat and whose job claim have both been silent for the job lease (`jobs.lease`). While either is alive the run is left alone: a quiet agent sends no heartbeat, and its worker's claim keeps the run. What an ended run owned is then removed by the `owner-gone` rule below, and retention applies to its row. If this step fails, nothing is condemned and the next run tries again.
+
 The decision is one pure function, `planJanitor` in `src/core/janitor.ts`. Given the ledger rows, the live leases, a listing of the managed directories, free disk space and the policy, it returns a list of actions. The executor, `runJanitor`, gathers those facts and carries the actions out.
 
 | Rule                                        | Removes                                                                                                                                                                                                  |
@@ -99,7 +101,7 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 
 ## Log events
 
-`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.maintenance.failed`, `gc.done`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
+`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.done`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
 
 ## Adding a new kind of resource
 

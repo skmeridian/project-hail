@@ -59,6 +59,11 @@ export interface FixScene {
   readonly specLines: readonly string[];
   /** The ids of the unresolved review threads: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
+  /**
+   * The lines this round may change, added plus removed, as the governor
+   * computed them and the fixer was told. Null when no limit gave a number.
+   */
+  readonly lineAllowance: number | null;
 }
 
 /**

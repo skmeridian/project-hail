@@ -57,12 +57,15 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
   rounds: {
     review: {
       perHead: bound("review.max_rounds_per_head"),
-      perPr: bound("review.max_rounds_per_pr"),
+      perPr: bound("review.max_rounds_per_pr", "park"),
     },
-    fix: { perHead: bound("fix.max_rounds_per_head"), perPr: bound("fix.max_rounds_per_pr") },
+    fix: {
+      perHead: bound("fix.max_rounds_per_head"),
+      perPr: bound("fix.max_rounds_per_pr", "park"),
+    },
     external: {
       perHead: bound("external.max_rounds_per_head"),
-      perPr: bound("external.max_rounds_per_pr"),
+      perPr: bound("external.max_rounds_per_pr", "park"),
     },
     update: {
       perHead: bound("update.max_rounds_per_head"),
