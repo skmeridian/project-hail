@@ -1083,6 +1083,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     "notice.terminal",
     "thread-reply",
     "thread-resolve",
+    "thread-would-resolve",
   ]);
   assert.ok(
     rows.every((row) => row.detail?.["shadow"] === true),

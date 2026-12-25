@@ -1,0 +1,1 @@
+Added: `hail tick` runs the scheduled work once: polling where it is enabled, taking back jobs of dead workers, and deleting database rows past their `retention`. Run it from any timer; running it twice or on several hosts at once does no harm.

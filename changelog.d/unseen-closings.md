@@ -1,0 +1,1 @@
+Added: `hail tick` finds pull requests that were closed or merged while Hail was not running, or whose event was lost, so their database rows are cleaned up too. It asks the code host about at most 20 open pull requests per run that nothing has touched for a day.

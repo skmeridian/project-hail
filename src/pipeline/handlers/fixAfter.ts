@@ -5,13 +5,14 @@
  */
 import type { HandlerContext } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
 import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ClaimJudgement, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
-import { effect } from "./effect.js";
+import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
@@ -24,6 +25,8 @@ import { recordVerifiedFix } from "./verifiedFix.js";
 export const FIX_POST_EFFECT = "fix-post";
 export const THREAD_REPLY_EFFECT = "thread-reply";
 export const THREAD_RESOLVE_EFFECT = "thread-resolve";
+/** The record that shadow mode held a resolve back, keyed `<commit>:<thread>`: a live run would have resolved it. */
+export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
 
 /** The host's judgement of one disposition. */
 export interface JudgedClaim {
@@ -352,6 +355,11 @@ export async function answerThreads(
       },
     );
     if (done.status === "not-owned") throw ownershipLost();
+    if (writeModeOf(host, scope.repo) === "shadow") {
+      // Per round: the row above names the thread only, and stands from an earlier round too.
+      const key = { threadKey, kind: WOULD_RESOLVE_EFFECT, key: `${newHead}:${thread.id}` };
+      await markDone(deps.kit, scope, { ...key, head: newHead });
+    }
     if (done.status === "shadowed") continue;
     resolved += 1;
   }

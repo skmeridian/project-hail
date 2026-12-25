@@ -20,7 +20,8 @@ import { openUnpushed } from "./reviewSubject.js";
 import { governRound, heldStop, refusalStop, stopNotice, stopWith } from "./shared.js";
 import type { StepEntry } from "./shared.js";
 import {
-  endShadowLoop,
+  markAccepted,
+  toShadowGate,
   endShadowRound,
   newestUnpushedAt,
   resumeShadowedFix,
@@ -67,7 +68,7 @@ export async function runShadowFix(
     fixSeverities: settings.fixSeverities,
     answeredBefore: await answeredAt(deps, scope, threadKey, commit),
   });
-  if (findings.length === 0) return endShadowLoop(deps, scene, pull, commit);
+  if (findings.length === 0) return toShadowGate(scene, pull, commit);
   if (fix === null) {
     const notice = stopNotice("gate-blocked", at, {
       reason: "no-fixer",
@@ -125,7 +126,10 @@ export async function runShadowFix(
     if (ended.mode === "answered") {
       const settled = ended.judged.filter((claim) => claim.judgement === "accepted");
       const open = blockingIds.filter((id) => !settled.some((claim) => claim.finding === id));
-      if (open.length === 0) return await endShadowLoop(deps, scene, pull, commit);
+      if (open.length === 0) {
+        await markAccepted(deps, scene, commit);
+        return toShadowGate(scene, pull, commit);
+      }
       const notice = stopNotice("gate-blocked", at, {
         reason: "findings-open",
         what: "The fixer answered every finding without changing the code, and some stay open.",

@@ -1,5 +1,5 @@
 import { HostError } from "../types.js";
-import type { PrRef, ReviewThread, ReviewThreads, ThreadReply } from "../types.js";
+import type { EditState, PrRef, ReviewThread, ReviewThreads, ThreadReply } from "../types.js";
 import { readConnection } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optInt, optSha, optString, reqBool, reqString } from "./json.js";
@@ -10,7 +10,7 @@ import { pullNode, pullVariables } from "./pulls.js";
 
 const WHAT = "GitHub response";
 
-const COMMENT = `author { ${ACTOR_FIELDS} } body createdAt state
+const COMMENT = `author { ${ACTOR_FIELDS} } body createdAt lastEditedAt editor { ${ACTOR_FIELDS} } state
   pullRequestReview { fullDatabaseId databaseId commit { oid } }`;
 
 const LIST_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -63,6 +63,15 @@ function published(comment: unknown): boolean {
   return reqString(comment, "state", WHAT) === "SUBMITTED";
 }
 
+/** Who changed a comment last. A deleted editor is an edit without a name. */
+function editState(comment: unknown): EditState {
+  const editedAt = at(comment, "lastEditedAt");
+  if (editedAt === undefined) return {};
+  return editedAt === null
+    ? { edited: false }
+    : { edited: true, lastEditor: graphqlActor(at(comment, "editor")) };
+}
+
 /** Pure mapping of one thread node and its complete, ordered comment list. */
 export function mapThread(node: unknown, comments: readonly unknown[]): ReviewThread {
   const [first, ...rest] = comments;
@@ -80,12 +89,14 @@ export function mapThread(node: unknown, comments: readonly unknown[]): ReviewTh
     author: first === undefined ? null : graphqlActor(at(first, "author")),
     body: first === undefined ? "" : reqString(first, "body", WHAT),
     createdAt: first === undefined ? null : reqString(first, "createdAt", WHAT),
+    ...editState(first),
     reviewId,
     reviewCommit: optSha(review, "commit.oid", WHAT),
     replies: rest.map((reply): ThreadReply => ({
       author: graphqlActor(at(reply, "author")),
       body: reqString(reply, "body", WHAT),
       published: published(reply),
+      ...editState(reply),
     })),
   });
 }
