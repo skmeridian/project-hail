@@ -151,7 +151,8 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
       followUps.push(lookAgain(threadKey, head));
       return "planned";
     }
-    const at = Date.parse(String(row.detail?.["at"]));
+    const planned = row.detail?.["at"];
+    const at = typeof planned === "string" ? Date.parse(planned) : Number.NaN;
     if (at > settled.getTime()) return "settling";
     deps.metrics.inc("hail_reconcile_total", { result: "lost-again" });
     ctx.log.event(LOST_AGAIN_EVENT, { thread_key: threadKey, head });
