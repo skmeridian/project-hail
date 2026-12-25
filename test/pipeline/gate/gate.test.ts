@@ -908,6 +908,10 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
     assert.equal(answered(body, [HEAD]), "merge");
     assert.equal(answered(`Fixed in ${HEAD.slice(0, 9)}.`, [HEAD]), unanswered, "names no test");
     assert.equal(answered("Fixed in abc. Test: x", [HEAD]), unanswered, "names no commit");
+    for (const sha of ["ab".repeat(20), "ab".repeat(32)]) {
+      assert.equal(answered(`Fixed in ${sha}. Test: x`, [sha]), "merge", String(sha.length));
+      assert.equal(answered(`Fixed in ${sha}. Test: x`, [HEAD]), unanswered);
+    }
   });
 });
 

@@ -5,6 +5,7 @@ import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
+import { COMMIT_ID } from "../../util/commitId.js";
 
 import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
@@ -264,7 +265,7 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const FIXED_IN = new RegExp(`^\\s*fixed in\\s+\`?(${COMMIT_ID})\\b`, "iu");
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */

@@ -12,6 +12,7 @@ import {
   writeModeOf,
 } from "../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../forge/types.js";
+import { isCommitId, isFullCommitId } from "../util/commitId.js";
 import type { AgentHead } from "./agentRepo.js";
 import {
   assertSealed,
@@ -103,7 +104,7 @@ export class GitHost implements HostGit {
           stdin: `${agent.sha}\n^${hostHead}\n`,
         });
         const name = packed.stdout.trim();
-        if (packed.exitCode !== 0 || !/^[0-9a-f]{40,64}$/u.test(name)) return unreadable;
+        if (packed.exitCode !== 0 || !isFullCommitId(name)) return unreadable;
         packName = name;
         const pack = `${base}-${packName}.pack`;
         await rm(`${base}-${packName}.idx`, { force: true });
@@ -495,7 +496,7 @@ export class GitHost implements HostGit {
     sha: string,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    if (!/^[0-9a-f]{7,64}$/u.test(sha)) return null;
+    if (!isCommitId(sha)) return null;
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
     const read = await this.options.git.run(
       ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`],

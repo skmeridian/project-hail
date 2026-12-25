@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import { mkdir, readdir } from "node:fs/promises";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+
+import { sealGitDir } from "../../src/workspace/agentRepo.js";
+import { withCleanTree } from "../../src/workspace/cleanTree.js";
+import type { Workspace } from "../../src/workspace/types.js";
+import { MemoryTracker, commitFiles, makeTempRoot } from "./support/harness.js";
+import type { TempRoot } from "./support/harness.js";
+
+describe("the files of a commit with another commit's version of some", () => {
+  let root: TempRoot;
+  before(async () => {
+    root = await makeTempRoot();
+  });
+  after(() => root.dispose());
+
+  for (const format of ["sha1", "sha256"]) {
+    it(`removes a file the other commit lacks, in a ${format} repository`, async (t) => {
+      const { git, dir } = root;
+      const repo = path.join(dir, format);
+      const init = ["init", "--quiet", "--initial-branch=main", `--object-format=${format}`];
+      const made = await git.run([...init, "--", repo], { cwd: dir, okExitCodes: [0, 128, 129] });
+      if (made.exitCode !== 0) {
+        t.skip("this git does not know the object format");
+        return;
+      }
+      const base = await commitFiles(git, repo, { "a.ts": "a\n" }, "base");
+      const files = { "a.ts": "changed\n", "test/new.test.ts": "new\n" };
+      const commit = await commitFiles(git, repo, files, "change");
+      assert.equal(commit.length, format === "sha1" ? 40 : 64);
+
+      const jobs = path.join(dir, `${format}-jobs`);
+      const hostDir = path.join(dir, `${format}-host`);
+      for (const made of [jobs, hostDir]) await mkdir(made);
+      const gitDir = path.join(repo, ".git");
+      const workspace = { gitDir, gitDirSeal: await sealGitDir(gitDir), hostDir };
+      const tracker = new MemoryTracker();
+      const seen = await withCleanTree(
+        { git, tracker, layout: { root: dir, jobs }, hostname: "host-a" },
+        {
+          workspace: workspace as unknown as Workspace,
+          ...{ commit, jobId: "1", signal: new AbortController().signal },
+          overlays: [{ from: base, covers: (file) => file.startsWith("test/") }],
+        },
+        async ({ repoDir, overlaid }) => ({ files: await readdir(repoDir), overlaid }),
+      );
+      assert.deepEqual(seen, { files: ["a.ts"], overlaid: ["test/new.test.ts"] });
+      assert.deepEqual(tracker.active(), []);
+    });
+  }
+});

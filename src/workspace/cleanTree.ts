@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import type { ResourceTracker } from "../core/types.js";
+import { isCommitId } from "../util/commitId.js";
 import { assertSealed } from "./agentRepo.js";
 import type { GitRunner } from "./git.js";
 import type { WorkRootLayout } from "./paths.js";
@@ -66,10 +67,12 @@ async function applyOverlay(
   const changed: string[] = [];
   for (const file of new Set([...own.keys(), ...theirs.keys()])) {
     const wanted = theirs.get(file);
-    if (wanted === own.get(file)) continue;
+    const present = own.get(file);
+    if (wanted === present) continue;
     changed.push(file);
-    // Mode 0 removes the entry.
-    lines.push(`${wanted ?? `0 ${"0".repeat(40)}`}\t${file}\0`);
+    // Mode 0 removes the entry. Its object id is all zeros, as long as every id of the repository.
+    const removal = `0 ${"0".repeat((present ?? "").split(" ")[1]?.length ?? 40)}`;
+    lines.push(`${wanted ?? removal}\t${file}\0`);
   }
   if (lines.length > 0) {
     await git.run(["update-index", "-z", "--replace", "--index-info"], {
@@ -111,7 +114,7 @@ export async function withCleanTree<T>(
 ): Promise<T> {
   const { git, layout, tracker } = deps;
   const { workspace, commit, signal } = request;
-  if (!/^[0-9a-f]{7,64}$/u.test(commit)) throw new TypeError("not a commit id");
+  if (!isCommitId(commit)) throw new TypeError("not a commit id");
   const name = safeDirName("c", randomUUID());
   const root = path.join(layout.jobs, name);
   const dirs = {

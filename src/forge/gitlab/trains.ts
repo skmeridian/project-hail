@@ -2,6 +2,7 @@ import { tailBytes } from "../logTail.js";
 import { HostError, isHostError } from "../types.js";
 import type { CiPipelines, CiReruns, MergeQueue, MergeQueueEntry } from "../types.js";
 import type { PipelineRun, PrRef, RepoRef } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import type { GitLabApi } from "./api.js";
 import { actorOf, checkStateOf } from "./map.js";
 import { mergeRequestPath } from "./reads.js";
@@ -68,7 +69,7 @@ export function gitlabMergeTrains(api: GitLabApi): MergeQueue {
       };
     },
     enqueue: async (pr, expectedHead) => {
-      if (!/^[0-9a-f]{40,64}$/u.test(expectedHead)) {
+      if (!isFullCommitId(expectedHead)) {
         throw new HostError("validation", "the expected head is not a commit id");
       }
       await remap(

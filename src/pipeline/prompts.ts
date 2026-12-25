@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { quoteUntrusted } from "../util/quote.js";
+import { isFullCommitId } from "../util/commitId.js";
 import type { SpecLine } from "./protocol/claims.js";
 import { beginLine, endLine } from "./protocol/extract.js";
 
@@ -111,9 +112,6 @@ export interface PromptOverlay {
   readonly source: OverlaySource;
 }
 
-/** A full commit id: 40 hex digits (SHA-1) or 64 (SHA-256). An abbreviation names no single commit. */
-const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-
 /** The run parameter that carries the base branch tip a base-branch overlay must have been read at. */
 export const RUN_BASE_KEY = "base";
 
@@ -142,7 +140,7 @@ function overlayText(overlay: PromptOverlay | undefined, run: PromptRequest["run
     throw new TypeError("a prompt overlay must come from configuration or the base branch");
   }
   const sha = typeof source.sha === "string" ? source.sha.toLowerCase() : "";
-  if (!FULL_COMMIT_ID.test(sha)) {
+  if (!isFullCommitId(sha)) {
     throw new TypeError("a base-branch prompt overlay must name the full commit id it was read at");
   }
   const stated = (key: string): string => {
@@ -150,7 +148,7 @@ function overlayText(overlay: PromptOverlay | undefined, run: PromptRequest["run
     return typeof value === "string" ? value.toLowerCase() : "";
   };
   const base = stated(RUN_BASE_KEY);
-  if (!FULL_COMMIT_ID.test(base)) {
+  if (!isFullCommitId(base)) {
     throw new TypeError("a base-branch prompt overlay needs the base branch tip as run.base");
   }
   if (sha !== base) {
