@@ -70,8 +70,8 @@ export interface HailBudgetLedger extends BudgetLedger {
 export interface BudgetLedgerOptions {
   /** The configured budgets. Validated at construction. */
   readonly rules: readonly BudgetRule[];
-  /** The ledger, for single-statement operations. */
-  readonly ledger: UsageLedger;
+  /** The ledger, for single-statement operations. A reservation goes through `exclusive` only. */
+  readonly ledger: Omit<UsageLedger, "reserve">;
   /** Exclusive access to the same ledger, for check-and-reserve. */
   readonly exclusive: ExclusiveLedger;
   readonly now: () => Date;
@@ -131,7 +131,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
 
   return {
     reserve(subject: RunSubject, estimate: UsageAmount): Promise<BudgetReserveResult> {
-      return exclusive(async (locked): Promise<BudgetReserveResult> => {
+      return exclusive(subject.threadKey, async (locked): Promise<BudgetReserveResult> => {
         const at = now();
         const existing = await locked.get(subject.runId);
         if (existing !== null) return { ok: true, reservation: reservationOf(existing) };
