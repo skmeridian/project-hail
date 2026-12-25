@@ -1,0 +1,1 @@
+Added: When a merge of the base branch conflicts, Hail names the pull request that brought in the other side, in the notice and with a file that conflicts again. The number is what the code host records for the commit; it is never read from a commit message, and it is left out when the code host names none or several.

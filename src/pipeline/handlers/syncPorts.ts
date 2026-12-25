@@ -39,6 +39,8 @@ export interface LaidOutConflict {
     readonly text: string | null;
     /** The file's name before, when git finds that one of the sides renamed it. */
     readonly renamedFrom?: string;
+    /** The newest commit of the base branch that touched the file since the two sides parted. */
+    readonly broughtBy?: string;
   }[];
   /** Conflicted files the host regenerates with a command: nobody merges them by hand. */
   readonly lockfiles: readonly string[];

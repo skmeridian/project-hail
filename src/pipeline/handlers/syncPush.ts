@@ -46,7 +46,7 @@ export interface Update {
   readonly headSha: string;
   /** How a stop of this handler is told. */
   readonly told: { readonly kind: NoticeKind; readonly what: string };
-  /** What the host says about the conflict in every stop from here on: which files conflicted before. */
+  /** Host-written sentences about the conflict for every stop from here on: which pull requests collide. */
   readonly about?: string;
 }
 
