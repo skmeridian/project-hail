@@ -112,6 +112,27 @@ describe("the stages of a repository", () => {
     assert.match(text, /octo-org\/gears \(shadow: Hail decides and logs, and writes nothing\)\n/u);
   });
 
+  it("says that reviews and fixes need a worker that takes agent jobs, and only when there are any", () => {
+    const advice =
+      /NOTE: Reviews and fixes run only on a worker started with --capabilities agent\./u;
+    const report = (...stages: Parameters<typeof config>) =>
+      formatConfigCheck(checkConfig(config(...stages)));
+    assert.match(report("required", "off", false, "manual"), advice);
+    assert.match(report("off", "off", true, "manual"), advice);
+    const external = report("off", "required", false, "manual");
+    assert.doesNotMatch(external, advice);
+    assert.match(
+      external,
+      /NOTE: octo-org\/widgets: only an external review runs here\..* --capabilities agent\./u,
+    );
+    assert.doesNotMatch(
+      report("required", "required", false, "manual"),
+      /only an external review/u,
+    );
+    const off = minimal({ repos: { "octo-org/widgets": { mode: "off" } } });
+    assert.doesNotMatch(formatConfigCheck(checkConfig(off)), advice);
+  });
+
   it("says which scans a merge needs, and never calls a scan that is off clean", () => {
     const source = { type: "command", name: "audit", run: ["widget-audit"], format: "npm-audit" };
     const lines = (security: Raw): string[] => {
