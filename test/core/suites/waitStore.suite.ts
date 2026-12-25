@@ -199,6 +199,7 @@ export function waitStoreSuite(
         notice: "wait-expired",
         reason: "human-ruling",
         headSha: "ccc",
+        detail: 'The wait "human-ruling" ran out before anything it was waiting for happened.',
       });
       assert.equal(expired.find((wait) => wait.onExpiry === "notice")?.followUp?.kind, "run.fixer");
     });

@@ -86,20 +86,26 @@ export interface WaitStoreOptions {
   readonly expiryNotice?: (wait: WaitRecord) => NewJob;
 }
 
-/** The `notice` code carried by the job of a wait that ran out. */
+/** The notice kind carried by the job of a wait that ran out. */
 export const WAIT_EXPIRED_NOTICE = "wait-expired";
 
 /**
  * The `run.notice` job for a wait that expired with `onExpiry: "notice"`.
  * Its dedupe key names the wait's reason and head, so the same wait running
- * out twice at one head yields one notice. The payload carries codes only.
+ * out twice at one head yields one notice. The payload is host-written; its
+ * `notice` is the pipeline's notice kind of the same name.
  */
 export function expiryNoticeJob(wait: WaitRecord): NewJob {
   return {
     kind: "run.notice",
     threadKey: wait.threadKey,
     dedupeKey: `${wait.threadKey}:run.notice:${WAIT_EXPIRED_NOTICE}:${wait.reason}:${wait.head}`,
-    payload: { notice: WAIT_EXPIRED_NOTICE, reason: wait.reason, headSha: wait.head },
+    payload: {
+      notice: WAIT_EXPIRED_NOTICE,
+      reason: wait.reason,
+      headSha: wait.head,
+      detail: `The wait "${wait.reason}" ran out before anything it was waiting for happened.`,
+    },
   };
 }
 

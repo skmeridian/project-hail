@@ -27,6 +27,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "runner-unavailable": "No agent runner was available for this step.",
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
+  "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
   merged: "The pull request was merged.",
 };
 
