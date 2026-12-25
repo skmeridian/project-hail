@@ -112,6 +112,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   const compose = (
     schema = scratch.schema,
     changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop" | "fetch">> = {},
+    settings = config,
   ): Promise<ComposedWorker> => {
     const { onStop, fetch = network.fetch, ...options } = changes;
     const { runtime } = testRuntime({
@@ -123,7 +124,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       logLine: (line) => lines.push(line),
       ...(onStop === undefined ? {} : { onStop }),
     });
-    return composeWorker(config, runtime, {
+    return composeWorker(settings, runtime, {
       mode: "once",
       capabilities: new Set(),
       schema,
