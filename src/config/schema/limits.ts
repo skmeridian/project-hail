@@ -99,7 +99,7 @@ export const limits = z
         max_unanswered_per_head: loopBound("external.max_unanswered_per_head"),
       })
       .prefault({}),
-    /** Updates from the base branch and conflict resolutions, whatever caused them. */
+    /** Conflict resolutions by a model, and updates from the base branch that led to a new review. */
     update: z.strictObject(rounds("update")).prefault({}),
     /** Time in which jobs of the pull request were running since the loop started; waiting and queueing are not counted. */
     max_elapsed: z

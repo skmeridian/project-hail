@@ -23,6 +23,21 @@ export function roundCount(byHead: Readonly<Record<string, number>>, head: strin
   return { atHead: Object.hasOwn(byHead, head) ? (byHead[head] ?? 0) : 0, forPr };
 }
 
+/**
+ * How many updates that cost nothing led to a new review: the heads made by a
+ * clean update at which a review, internal or external, was then counted.
+ *
+ * Invariant: it counts heads, so an update recorded twice is one update.
+ */
+export function reviewedUpdates(
+  cleanUpdates: Readonly<Record<string, number>>,
+  reviews: readonly Readonly<Record<string, number>>[],
+): number {
+  const reviewed = (head: string) =>
+    reviews.some((byHead) => Object.hasOwn(byHead, head) && (byHead[head] ?? 0) > 0);
+  return Object.keys(cleanUpdates).filter(reviewed).length;
+}
+
 /** Reads a stored fingerprint, or null when the row does not hold a well-formed one. */
 function fingerprintOf(value: unknown): FindingFingerprint | null {
   if (typeof value !== "object" || value === null) return null;

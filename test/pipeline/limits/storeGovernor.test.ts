@@ -6,7 +6,11 @@ import type { JsonObject, VerdictRecord } from "../../../src/core/types.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import type { LoopStep } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
-import { ROUND_STEPS, UNANSWERED_STEP } from "../../../src/pipeline/limits/roundSteps.js";
+import {
+  CLEAN_UPDATE_STEP,
+  ROUND_STEPS,
+  UNANSWERED_STEP,
+} from "../../../src/pipeline/limits/roundSteps.js";
 import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { StoreGovernorDeps } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { SizeFacts } from "../../../src/pipeline/limits/sizeTypes.js";
@@ -61,6 +65,9 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
   });
   const spend = (step: LoopStep, headSha: string) =>
     steps.spend({ threadKey: THREAD, headSha, step: ROUND_STEPS[step] });
+  /** What the host records for an update with no conflict and no model call, at the head it made. */
+  const cleanUpdate = (made: string) =>
+    steps.spend({ threadKey: THREAD, headSha: made, step: CLEAN_UPDATE_STEP });
   /** What the review handler leaves behind: the round, then the verdict. */
   const review = async (
     headSha: string,
@@ -89,7 +96,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     const answer = await ask({ threadKey: THREAD, headSha, step });
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
   };
-  return { clock, steps, optIns, grants, log, verdicts, ask, spend, review, fix, may };
+  return { clock, steps, cleanUpdate, optIns, grants, log, verdicts, ask, spend, review, fix, may };
 }
 
 describe("storeGovernor", () => {
@@ -113,14 +120,21 @@ describe("storeGovernor", () => {
     let updates = 0;
     // Every update makes a new head, which is reviewed, passes, and is behind its base once more.
     while ((await s.may("update", `h${updates}`)) === "continue") {
-      await s.spend("update", `h${updates}`);
       updates += 1;
+      await s.cleanUpdate(`h${updates}`);
       if ((await s.may("review", `h${updates}`)) !== "continue") break;
       await s.review(`h${updates}`, {}, { verdict: "pass" });
       assert.ok(updates <= max, "the loop did not end");
     }
     assert.equal(updates, max);
     assert.equal(await s.may("update", `h${updates}`), "stop limit-update-max-rounds-per-pr");
+  });
+
+  it("clean updates by the host spend nothing while they lead to no new review", async () => {
+    const s = await setup();
+    await s.review("h0", {}, { verdict: "pass" });
+    for (let i = 1; i <= MAX.update.perPr.max * 3; i += 1) await s.cleanUpdate(`h${i}`);
+    assert.equal(await s.may("update", "h99"), "continue");
   });
 
   it("two pull requests that conflict again after every merge each stop on their own", async () => {
