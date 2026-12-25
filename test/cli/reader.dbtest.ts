@@ -150,6 +150,11 @@ describe("the reader account", () => {
        VALUES ($2, '1', $1, false, $2, $2, $2, 'running', $2, $2, now(), $2)`,
       ...[KEY, HIDDEN],
     );
+    await run(
+      `INSERT INTO worker_presence (worker_id, instance_id, host, mode, capabilities, version)
+       VALUES ($1, $1, $1, 'loop', ARRAY['agent', $1], $1)`,
+      HIDDEN,
+    );
     for (const view of await names(views, "VIEW")) {
       const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
       assert.notEqual(text, "[]", view);

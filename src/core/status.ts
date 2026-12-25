@@ -75,6 +75,8 @@ export interface StatusFacts {
   }[];
   /** How the pull request stood when the repository was last polled; null without polling. */
   readonly polled: { readonly at: Date; readonly state: string | null } | null;
+  /** Whether any worker process is running. Null when none has ever signed in. */
+  readonly workerRunning: boolean | null;
 }
 
 /** In the order in which a person should look at them. */
@@ -215,7 +217,13 @@ function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: 
   return { ...nobody("working", `Hail is at work: ${step}.`, job.since), doing };
 }
 
-function queued(job: NonNullable<StatusFacts["job"]>, now: number): Answer {
+const NOT_TAKEN_UP = {
+  running: "A worker is running, so it is busy, or it lacks what this step needs.",
+  none: "No worker is running now.",
+  unknown: "All are busy, or none is running.",
+};
+
+function queued(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   const next = { step: stepName(job.kind), at: job.dueAt };
   if (job.waitReason?.startsWith("runners-paused") === true) {
     const paused = because("paused", "runners-paused", job.since, false);
@@ -223,9 +231,11 @@ function queued(job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   }
   const due = job.dueAt.getTime();
   if (now - due > OVERDUE_MS) {
+    const { workerRunning: runs } = facts;
+    const why = NOT_TAKEN_UP[runs === null ? "unknown" : runs ? "running" : "none"];
     return {
       ...{ state: "queued", who: "operator", since: job.dueAt, certainty: "assumption", next },
-      cause: `No worker has taken up ${next.step}. All are busy, or none is running.`,
+      cause: `No worker has taken up ${next.step}. ${why}`,
     };
   }
   if (due > now && job.waitReason !== null) {
@@ -278,7 +288,7 @@ function answer(facts: StatusFacts, now: number): Answer {
     };
   }
   const planned = (it: NonNullable<StatusFacts["job"]>): Answer =>
-    it.claimed ? claimed(facts, it, now) : queued(it, now);
+    it.claimed ? claimed(facts, it, now) : queued(facts, it, now);
   const step = job !== null && jobRank(job.kind) === 0 ? job : null;
   if (step?.claimed === true) return planned(step);
   if (holds !== null) return because("held", "hold", holds.since, true);

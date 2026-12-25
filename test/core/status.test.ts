@@ -16,7 +16,7 @@ function facts(over: Partial<StatusFacts> = {}): StatusFacts {
     ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12, head: HEAD },
     ...{ closedAt: null, shadow: false, optedInAt: ago(600), job: null, agent: null, wait: null },
     ...{ stop: null, gate: null, decision: null, lastJob: null, holds: null },
-    ...{ reviews: [], done: [], polled: null },
+    ...{ reviews: [], done: [], polled: null, workerRunning: null },
     ...over,
   };
 }
@@ -133,6 +133,11 @@ describe("statusOf", () => {
     assert.equal(short({ job: job(), agent: own })[0], "working", "the limit of its own run");
     const late = short({ job: job({ claimed: false, dueAt: ago(14) }) });
     assert.deepEqual(late, ["queued", "operator", "assumption", 14]);
+    const why = (workerRunning: boolean | null) =>
+      statusOf(facts({ job: job({ claimed: false, dueAt: ago(14) }), workerRunning }), NOW).cause;
+    assert.match(why(null), /All are busy, or none is running\.$/u);
+    assert.match(why(false), /No worker is running now\.$/u);
+    assert.match(why(true), /A worker is running, so it is busy/u);
   });
 
   it("says what the agent does now, only while its worker gives signs, and no name that is not one word", () => {

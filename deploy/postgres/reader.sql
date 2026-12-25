@@ -129,6 +129,11 @@ CREATE OR REPLACE VIEW hail_read.agent_run AS
   SELECT job_id, thread_key, started_at, last_activity_at, finished_at,
          hail_read.tool(tool) AS tool, tool_since, idle_limit_ms FROM agent_run;
 
+-- The worker processes, without the names of their machines and their ids.
+CREATE OR REPLACE VIEW hail_read.worker_presence AS
+  SELECT ARRAY(SELECT need FROM unnest(capabilities) need WHERE need IN ('agent', 'workspace')) AS capabilities,
+         last_seen_at, ended_at FROM worker_presence;
+
 CREATE OR REPLACE VIEW hail_read.thread_wait AS
   SELECT thread_key, hail_read.code(reason) AS reason, created_at, expires_at FROM thread_wait;
 

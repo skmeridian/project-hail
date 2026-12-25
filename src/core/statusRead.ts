@@ -1,6 +1,7 @@
 import type { Db } from "./db.js";
 import { HOUSEKEEPING, STATUS_STATES, statusOf } from "./status.js";
 import type { Status, StatusFacts, StatusState } from "./status.js";
+import { PRESENCE_ALIVE_MS } from "./workerPresence.js";
 
 /** The kinds of the pipeline's effects that a status rests on. Given by the caller, because core does not know them. */
 export interface StatusEffects {
@@ -33,6 +34,18 @@ export interface StatusEntry {
   readonly status: Status;
 }
 
+/** The worker processes of the installation, all together. No name of a machine. */
+export interface WorkersSeen {
+  /** How many are running. */
+  readonly running: number;
+  /** Whether one of those can run an AI agent. */
+  readonly withAgent: boolean;
+  /** The last sign of any of them, also of one that is gone; null when none has ever signed in. */
+  readonly lastSign: Date | null;
+  /** Whether the one seen last ended cleanly, and did not just fall silent. */
+  readonly stoppedCleanly: boolean;
+}
+
 /** The answer, all of it from one moment. */
 export interface StatusList {
   /** The time of the database at which everything was read. */
@@ -43,6 +56,7 @@ export interface StatusList {
   readonly total: number;
   /** How many are in each state; a state with none is absent. */
   readonly counts: ReadonlyMap<StatusState, number>;
+  readonly workers: WorkersSeen;
 }
 
 /** The most pull requests one answer reads. */
@@ -125,6 +139,16 @@ WHERE ($1::text[] IS NULL OR (lower(t.repo) = ANY ($1)
            ELSE lower(t.thread_key) = lower($2) END
 ORDER BY t.updated_at DESC, t.thread_key LIMIT $3`;
 
+/** One row, also over an empty table. `alive` is that of `PgWorkerPresenceStore`; `$1` is its limit. */
+const WORKERS = `
+WITH w AS (SELECT capabilities, last_seen_at, ended_at, ended_at IS NULL
+    AND last_seen_at > now() - $1::double precision * interval '1 millisecond' AS alive FROM worker_presence)
+SELECT (count(*) FILTER (WHERE alive))::int AS running,
+  COALESCE(bool_or(alive AND 'agent' = ANY (capabilities)), false) AS "withAgent",
+  max(last_seen_at) AS "lastSign",
+  COALESCE((SELECT ended_at IS NOT NULL FROM w ORDER BY last_seen_at DESC LIMIT 1), false) AS "stoppedCleanly"
+FROM w`;
+
 /** The keys of {@link StatusFacts} that hold a time. */
 const DATES = /^(?:\w+At|at|since|until|lastSign)$/u;
 
@@ -146,7 +170,7 @@ export async function readStatus(
   filter: StatusFilter,
   effects: StatusEffects,
 ): Promise<StatusList> {
-  const { rows, readAt } = await db.transaction(async (tx) => {
+  const { rows, readAt, workers } = await db.transaction(async (tx) => {
     // The first statement of the transaction, as Postgres asks for.
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const clock = await tx.query<{ at: Date }>("SELECT now() AS at");
@@ -155,13 +179,16 @@ export async function readStatus(
       ...[MAX_READ, effects.terminal, effects.merge, effects.fixPush, effects.shadowFlag],
       ...[filter.repo ?? null, HOUSEKEEPING],
     ]);
-    const at = clock.rows[0]?.at;
-    if (at === undefined) throw new Error("status: the database gave no time");
-    return { rows: read.rows, readAt: at };
+    const seen = await tx.query<WorkersSeen>(WORKERS, [PRESENCE_ALIVE_MS]);
+    const [at, all] = [clock.rows[0]?.at, seen.rows[0]];
+    if (at === undefined || all === undefined) throw new Error("status: the database gave no time");
+    return { rows: read.rows, readAt: at, workers: all };
   });
+  const workerRunning = workers.lastSign === null ? null : workers.running > 0;
   const entries = rows.map((row): StatusEntry => {
     // The shape is that of the statement above, which names every key.
-    const facts = JSON.parse(row.facts, revive) as StatusFacts;
+    const stored = JSON.parse(row.facts, revive) as Omit<StatusFacts, "workerRunning">;
+    const facts = { ...stored, workerRunning };
     return { facts, status: statusOf(facts, readAt) };
   });
   const rank = ({ status }: StatusEntry): number => STATUS_STATES.indexOf(status.state);
@@ -169,5 +196,5 @@ export async function readStatus(
   entries.sort((a, b) => rank(a) - rank(b) || since(a) - since(b));
   const counts = new Map<StatusState, number>();
   for (const { status } of entries) counts.set(status.state, (counts.get(status.state) ?? 0) + 1);
-  return { readAt, entries, total: rows[0]?.total ?? 0, counts };
+  return { readAt, entries, total: rows[0]?.total ?? 0, counts, workers };
 }

@@ -46,7 +46,7 @@ describe("hail status against Postgres", () => {
   });
   beforeEach(async () => {
     await scratch.db.query(
-      "TRUNCATE job, thread, thread_wait, opt_in, shadow_decision, effect, hold, verdict, agent_run, poll_cursor",
+      "TRUNCATE job, thread, thread_wait, opt_in, shadow_decision, effect, hold, verdict, agent_run, poll_cursor, worker_presence",
     );
   });
   const sql = (text: string, ...params: (string | number | boolean | null)[]) =>
@@ -121,7 +121,7 @@ describe("hail status against Postgres", () => {
       ],
     );
     assert.deepEqual(answer["counts"], { "needs-you": 1, ready: 1, working: 1 });
-    assert.equal((answer["worker"] as { state: string }).state, "at-work");
+    assert.equal((answer["worker"] as { state: string }).state, "running");
     const { code, text } = await hail();
     assert.equal(code, EXIT_OK);
     assert.match(
@@ -152,6 +152,30 @@ describe("hail status against Postgres", () => {
     assert.equal(await cause(), "Next is a fix.", "asked for after the stop");
     await sql("UPDATE effect SET updated_at = now() + interval '5 minutes'");
     assert.match(String(await cause()), /changes more files/u);
+  });
+
+  it("tells a worker that runs from one that stopped, one that was lost and one it never saw", async () => {
+    const worker = async () => {
+      const { state, running, note } = (await json())["worker"] as Record<string, unknown>;
+      return [state, running, note];
+    };
+    const sign = (id: string, needs: string, seen: string, ended: boolean) =>
+      sql(
+        `INSERT INTO worker_presence (worker_id, instance_id, host, mode, capabilities, version, last_seen_at, ended_at)
+         SELECT $1, 'main', $5, 'once', $2::text[], '0', at, CASE WHEN $4 THEN at END
+         FROM (SELECT now() - $3::interval AS at) t`,
+        ...[id, needs, seen, ended, FORBIDDEN.host],
+      );
+    assert.equal((await worker())[0], "unknown");
+    await sign("a", "{agent}", "2 hours", false);
+    assert.match(String((await worker())[2]), /fell silent 2 h 0 min ago without stopping/u);
+    await sign("b", "{agent}", "20 minutes", true);
+    assert.deepEqual((await worker()).slice(0, 2), ["stopped", 0]);
+    await sign("c", "{}", "1 minute", false);
+    assert.match((await worker()).join(), /^running,1,1 worker\(s\) running\. None of them can/u);
+    await sign("d", "{agent,workspace}", "4 minutes", false);
+    assert.deepEqual(await worker(), ["running", 2, "2 worker(s) running."]);
+    assert.ok(!(await hail()).text.includes(FORBIDDEN.host));
   });
 
   it("says what the agent does now", async () => {
