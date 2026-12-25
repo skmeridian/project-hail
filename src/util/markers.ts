@@ -136,9 +136,10 @@ export function findMarker(text: string, ns: string, kind: string): Marker | nul
 /**
  * Neutralises HTML comment delimiters in untrusted or model-written text
  * before the host posts it, so the text can never be read back as a marker
- * of any namespace. `<!--` becomes `&lt;!--` and `-->` becomes `--&gt;`,
- * which render as the original characters.
+ * of any namespace. `<!--` becomes `&lt;!--`, and `-->` and `--!>`, which a
+ * browser takes for the same, become `--&gt;` and `--!&gt;`. They render as the
+ * original characters.
  */
 export function defangMarkers(text: string): string {
-  return text.replace(/<!--/gu, "&lt;!--").replace(/-->/gu, "--&gt;");
+  return text.replace(/<!--/gu, "&lt;!--").replace(/--(!?)>/gu, "--$1&gt;");
 }
