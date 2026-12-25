@@ -13,7 +13,7 @@ export interface OwnChecksOptions {
   readonly appId: () => Promise<number>;
 }
 
-const FULL_SHA = /^[0-9a-f]{40}$/u;
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 const OUTCOMES = {
   pending: { status: "in_progress" },

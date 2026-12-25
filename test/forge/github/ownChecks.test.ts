@@ -42,6 +42,14 @@ describe("Hail's own check on GitHub", () => {
     assert.equal(await host.checks.ownSource?.(), "app:4242", "the form a run's source has");
   });
 
+  it("takes a commit id of a repository that uses SHA-256", async () => {
+    const { own, host } = withApp();
+    own.on("POST", `${R}/check-runs`, { status: 201, json: { id: 1 } });
+    const sha = "a1".repeat(32);
+    await host.checks.publishOwn?.(repo, { ...check, sha, state: "success" });
+    assert.equal((own.requests.at(-1)?.body as { head_sha: string }).head_sha, sha);
+  });
+
   it("refuses a shortened commit before any request", async () => {
     const { own, host } = withApp();
     const cut = host.checks.publishOwn?.(repo, { ...check, sha: "abc1234", state: "success" });
