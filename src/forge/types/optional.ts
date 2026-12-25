@@ -1,3 +1,4 @@
+import type { ConsentGrant } from "./capabilities.js";
 import type {
   Actor,
   ChangedFile,
@@ -95,4 +96,12 @@ export interface EditHistory {
   lastEditors(target: Target): Promise<{ body: Actor | null; title: Actor | null }>;
   /** When the label was last added, or null when unknown. */
   labelAddedAt(target: Target, label: string): Promise<string | null>;
+  /**
+   * Who last added the label that is on the target now, and when. Returns
+   * null when the label is absent or the forge kept no record of who added
+   * it; throws `HostError` when the record could not be read whole. Optional:
+   * absent where the forge has no such record at all. `label` consent needs
+   * it (see {@link ConsentGrant}); without it that mode grants nothing.
+   */
+  labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
 }

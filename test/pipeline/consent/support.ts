@@ -1,4 +1,5 @@
-import type { Comment, ForgeCapabilities, PrRef, PullRequest } from "../../../src/forge/types.js";
+import type { Comment, ConsentGrant, ForgeCapabilities } from "../../../src/forge/types.js";
+import type { PrRef, PullRequest } from "../../../src/forge/types.js";
 import type { ConsentContext } from "../../../src/pipeline/consent/index.js";
 
 export const BOT = "hail-bot[bot]";
@@ -10,6 +11,11 @@ export const ctx: ConsentContext = {
   isTrustedAuthor: (login) => login === "alice" || login === "bob",
   isSelf: (login) => login === BOT,
 };
+
+/** A label grant by `login`; the invented account id is derived from the login. */
+export function grantBy(login: string, id = `id:${login}`): ConsentGrant {
+  return { actor: { login, id }, at: "2026-01-01T00:00:00Z" };
+}
 
 export function pull(patch: Partial<PullRequest> = {}): PullRequest {
   return {

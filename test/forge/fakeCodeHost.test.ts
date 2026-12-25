@@ -186,6 +186,30 @@ describe("FakeCodeHost forge behaviour", () => {
     assert.equal(typeof (await host.editHistory?.labelAddedAt(target, "bot")), "string");
   });
 
+  it("says who applied a label that is on the pull request now", async () => {
+    const host = new FakeCodeHost();
+    const pr = host.addPr({ author: "alice", labels: ["seeded"] });
+    const target = { kind: "pr", ...pr.ref } as const;
+    const appliedBy = async (label: string) =>
+      (await host.editHistory?.labelAppliedBy?.(target, label)) ?? null;
+    assert.equal(await appliedBy("bot"), null);
+    assert.deepEqual((await appliedBy("seeded"))?.actor, { login: "alice", id: "id:alice" });
+
+    host.editPr(pr.ref, { labels: ["seeded", "bot"] }, "mallory");
+    const grant = await appliedBy("bot");
+    assert.equal(grant?.actor.login, "mallory");
+    assert.equal(grant?.actor.id, "id:mallory");
+    assert.equal(typeof grant?.at, "string");
+
+    // Removed and put back through the API: now the bot applied it.
+    host.editPr(pr.ref, { labels: ["seeded"] }, "mallory");
+    assert.equal(await appliedBy("bot"), null);
+    await host.labels?.add(target, ["bot"]);
+    assert.equal(host.identity.isSelf((await appliedBy("bot"))?.actor.login ?? ""), true);
+    await host.labels?.remove(target, ["bot"]);
+    assert.equal(await appliedBy("bot"), null);
+  });
+
   it("reports the body's last editor on the pull request, or nothing without edit history", async () => {
     const host = new FakeCodeHost();
     const pr = host.addPr({ author: "alice" });

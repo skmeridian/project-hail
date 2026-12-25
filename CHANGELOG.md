@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Label consent: a consent label counts only when the code host says who applied it and that account may opt a pull request in now (never the bot itself). An unreadable answer is no consent. New `ConsentGrant` type, `EditHistory.labelAppliedBy`, `Actor.id`, consent reason `granter-untrusted`. **Behaviour change:** the consent reader needs `labelAppliedBy`; without it `label` consent grants nothing, and no adapter implements it yet.
 - Command tags: a tag inside text that renders as code is no longer read as a command. A closing code fence indented four or more columns does not close the block, an indented line is never a command, and tags inside list-item fences, multi-line inline code, continued quotes and HTML comments are ignored. **Behaviour change:** a tag indented four or more columns (or by a tab) used to count and no longer does.
 - Trust: command reading and `Spec:` line reading now use the same scanner as command tags, so a tag or a `Spec:` line inside an HTML comment, an indented code block, a multi-line code span or a fenced block in a list is never an instruction. **Behaviour change:** a `Spec:` line indented four or more columns no longer counts. Hold and evidence markers are still read from every line outside a fenced block or a quote.
 - Container health check: the time limit is now a total deadline for the whole probe, so a peer that keeps sending bytes cannot hold the check open.
