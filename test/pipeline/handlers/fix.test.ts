@@ -290,6 +290,7 @@ test("every push outcome is answered", async (t) => {
     w.agents.script(fixed());
     await assert.rejects(run(w), TransientError);
     assert.equal(w.fixCheckouts.released, 1);
+    assert.ok(!w.effects.all().some((row) => row.kind === "fix-push-outcome"));
     assert.deepEqual(w.posted(), []);
   });
 });
@@ -1052,11 +1053,12 @@ test("a mode that leaves live right before the push: no push is recorded and the
   w.fixCheckouts.pushOutcome = { kind: "would-push", head: COMMIT, files: 1 };
   w.agents.script(fixed());
   await assert.rejects(run(w), TransientError);
-  // Only who wrote the commit that was about to leave, which no pull request has as its head.
+  // Only who wrote the commit that was about to leave, and that it never left.
   assert.deepEqual(
     w.effects.all().map((row) => row.kind),
-    ["fix-author"],
+    ["fix-author", "fix-push-outcome"],
   );
+  assert.equal(w.effects.all()[1]?.detail?.["outcome"], "would-push");
   assert.deepEqual(w.posted(), []);
 });
 

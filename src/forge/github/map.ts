@@ -1,6 +1,6 @@
 import { HostError } from "../types.js";
 import type { Actor, ChangedFile, CheckConclusion, CheckStatus, Comment } from "../types.js";
-import type { MergeMethod, PrRef, RepoRef, Review } from "../types.js";
+import type { MergeMethod, PrCommit, PrRef, RepoRef, Review } from "../types.js";
 import { at, isRecord, optBool, optInt, optSha, optString } from "./json.js";
 import { reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
 import type { GitHubCheckRun, GitHubPullRequest } from "./types.js";
@@ -197,6 +197,20 @@ export function mapReview(json: unknown): Review {
     // A pending review has not been submitted and carries no time.
     submittedAt: optString(json, "submitted_at", WHAT) ?? "",
   });
+}
+
+/** A commit of a pull request. An account GitHub cannot match to the commit is left out. */
+export function mapPrCommit(json: unknown): PrCommit {
+  const ids = ["author", "committer"].flatMap((role) => {
+    const user = at(json, role);
+    const id = isRecord(user) ? optInt(user, "id", WHAT) : undefined;
+    return id === undefined ? [] : [String(id)];
+  });
+  return {
+    sha: reqSha(json, "sha", WHAT),
+    parents: reqArray(json, "parents", WHAT).map((parent) => reqSha(parent, "sha", WHAT)),
+    accountIds: [...new Set(ids)],
+  };
 }
 
 function checkStatus(value: string): CheckStatus {

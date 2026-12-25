@@ -18,7 +18,7 @@ import type { JudgedClaim } from "./fixAfter.js";
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
-import { recordAuthors } from "./fixAuthor.js";
+import { FIX_PUSH_OUTCOME_EFFECT, recordAuthors } from "./fixAuthor.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -204,14 +204,21 @@ export async function finishInCheckout(
 
   // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
   const live = writeModeOf(host, pr.repo) === "live";
+  let sending: string | null = null;
   if (live) {
     await leaveMergeQueue(deps, scene);
     const head = await checkout.head();
+    if (head !== headSha) sending = head;
     // Nothing committed: the head is still somebody else's.
-    if (head !== headSha) await recordAuthors(deps, scope, threadKey, head, authors);
+    if (head !== headSha) await recordAuthors(deps, scope, threadKey, head, authors, headSha);
   }
   const push = await checkout.push(live ? "send" : "dry-run");
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
+  if (sending !== null && push.kind !== "unknown") {
+    // Without this, a push that was refused looks like one nobody knows the end of (`headAuthors`).
+    const ended = { threadKey, kind: FIX_PUSH_OUTCOME_EFFECT, key: sending, head: sending };
+    await markDone(deps.kit, scope, ended, { outcome: push.kind });
+  }
   switch (push.kind) {
     case "would-push": {
       keep.work = false;

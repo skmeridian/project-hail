@@ -265,6 +265,18 @@ export interface Review {
   readonly submittedAt: IsoTime;
 }
 
+/** A commit of a pull request. */
+export interface PrCommit {
+  readonly sha: Sha;
+  readonly parents: readonly Sha[];
+  /**
+   * The accounts the forge matches to the commit's author and committer.
+   * Weak: whoever makes a commit chooses the names in it. Good enough to
+   * become suspicious, never to trust.
+   */
+  readonly accountIds: readonly string[];
+}
+
 /** One reply in a review thread. `published: false` means only its author can see it. */
 export interface ThreadReply {
   readonly author: Actor | null;

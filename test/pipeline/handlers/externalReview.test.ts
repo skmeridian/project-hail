@@ -364,7 +364,7 @@ describe("run.external-review handler", () => {
           at: answered,
           id: "run-1",
           runner: "runner-b",
-          author: { kind: "human" },
+          author: { kind: "not-hail" },
           result: { kind: "declined", reason: "busy", retryable: true },
         },
       ];
@@ -548,7 +548,7 @@ describe("run.external-review handler", () => {
         at: agent.h.clock.now().toISOString(),
         id: "run-1",
         runner: "runner-b",
-        author: { kind: "human" },
+        author: { kind: "not-hail" },
         result: {
           kind: "changes",
           findings: [{ source: "review", id: "f-1", body: "Off by one\n" + "x".repeat(20_000) }],

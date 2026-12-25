@@ -93,7 +93,7 @@ export async function recordAgentReview(
 function authorIn(value: unknown): ReviewedAuthor {
   if (typeof value !== "object" || value === null) return { kind: "unknown" };
   const { kind, runner } = value as Record<string, unknown>;
-  if (kind === "human") return { kind };
+  if (kind === "not-hail") return { kind };
   return kind === "runner" && typeof runner === "string" ? { kind, runner } : { kind: "unknown" };
 }
 

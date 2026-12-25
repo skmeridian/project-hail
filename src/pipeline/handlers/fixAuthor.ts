@@ -6,11 +6,19 @@ import type { AgentStepDeps } from "./ports.js";
 import type { Scope } from "./common.js";
 import { markDone } from "./effect.js";
 
-/** The record of the agents behind a pushed head, keyed by that head: `{ runners: [id, ...] }`. */
+/** The record of the agents behind a pushed head, keyed by that head: `{ runners: [id, ...], startHead }`. */
 export const FIX_AUTHOR_EFFECT = "fix-author";
 
 /**
+ * How the push of a recorded commit ended, keyed by that commit: `{ outcome }`.
+ * Absent when the outcome is not known (the push said so, or the job died).
+ */
+export const FIX_PUSH_OUTCOME_EFFECT = "fix-push-outcome";
+
+/**
  * Records who wrote `head`, which must be a commit the host is about to push.
+ *
+ * `startHead` is where the round began: the commits after it are the push.
  *
  * Invariant: called before the push. The commit id is known then, so a crash
  * right after the push cannot leave Hail's own commit without an author. A
@@ -23,9 +31,10 @@ export function recordAuthors(
   threadKey: string,
   head: string,
   runners: readonly string[],
+  startHead: string,
 ): Promise<void> {
   const key = { threadKey, kind: FIX_AUTHOR_EFFECT, key: head, head };
-  return markDone(deps.kit, scope, key, { runners: [...new Set(runners)] });
+  return markDone(deps.kit, scope, key, { runners: [...new Set(runners)], startHead });
 }
 
 /**

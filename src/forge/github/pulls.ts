@@ -1,10 +1,11 @@
 import { HostError, isHostError } from "../types.js";
-import type { ChangedFile, PrFilter, PrRef, PrSize, PullRequests, RepoRef } from "../types.js";
+import type { ChangedFile, PrCommit, PrFilter, PrRef, PrSize } from "../types.js";
+import type { PullRequests, RepoRef } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optString, reqBool, reqInt, reqSha, reqString } from "./json.js";
 import type { JsonRecord } from "./json.js";
-import { mapChangedFile, mapPullRequest } from "./map.js";
+import { mapChangedFile, mapPrCommit, mapPullRequest } from "./map.js";
 import type { GitHubMergeability, GitHubPullRequest, MergeBlockedReason } from "./types.js";
 
 const WHAT = "GitHub response";
@@ -12,12 +13,16 @@ const WHAT = "GitHub response";
 /** "List pull requests files" never returns more than this many files, however many pages are read. */
 const FILES_CAP = 3000;
 
+/** "List commits on a pull request" stops here without saying so. */
+const COMMITS_CAP = 250;
+
 /** The pull request read operations, with GitHub's richer return types. */
 export interface GitHubPullRequestReads extends Pick<
   PullRequests,
   "list" | "size" | "files" | "diff"
 > {
   get(pr: PrRef): Promise<GitHubPullRequest>;
+  commits(pr: PrRef): Promise<PrCommit[]>;
   list(repo: RepoRef, filter?: PrFilter): Promise<GitHubPullRequest[]>;
   mergeability(pr: PrRef): Promise<GitHubMergeability>;
 }
@@ -108,6 +113,8 @@ export function mapMergeability(node: unknown): GitHubMergeability {
  *
  * - `list` returns every match or throws `truncated`.
  * - `files` throws `truncated` when GitHub's own cap hides files.
+ * - `commits` throws `truncated` at GitHub's cap, where a full list and a cut
+ *   one look the same.
  * - `diff` throws `truncated` when GitHub refuses the diff as too large.
  */
 export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
@@ -185,6 +192,18 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
         throw new HostError("truncated", "the pull request changes more files than GitHub lists");
       }
       return raw.map(mapChangedFile);
+    },
+
+    async commits(pr: PrRef): Promise<PrCommit[]> {
+      const raw = await api.paginate({
+        method: "GET",
+        path: `${pullPath(pr)}/commits`,
+        repo: pr.repo,
+      });
+      if (raw.length >= COMMITS_CAP) {
+        throw new HostError("truncated", "the pull request has more commits than GitHub lists");
+      }
+      return raw.map(mapPrCommit);
     },
 
     async diff(pr: PrRef): Promise<string> {

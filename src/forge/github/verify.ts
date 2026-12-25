@@ -227,6 +227,17 @@ export async function verifyGitHubReads(
       },
     ],
     [
+      "prs.commits",
+      "GET /repos/{owner}/{repo}/pulls/{n}/commits",
+      async () => {
+        const commits = await host.prs.commits(pr);
+        if (!commits.some((commit) => commit.sha === headSha)) {
+          throw new Error("the commit list does not hold the head");
+        }
+        return count(commits, "commits");
+      },
+    ],
+    [
       "prs.diff",
       "GET /repos/{owner}/{repo}/pulls/{n} (diff media type)",
       async () => `${String((await host.prs.diff(pr)).length)} characters`,

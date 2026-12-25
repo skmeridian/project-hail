@@ -35,7 +35,7 @@ function answer(s: Scene, result: AgentReviewRecord["result"], id: string): void
       at: s.h.clock.now().toISOString(),
       id,
       runner: "runner-b",
-      author: { kind: "human" },
+      author: { kind: "not-hail" },
       result,
     },
   ];

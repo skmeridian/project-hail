@@ -261,6 +261,26 @@ describe("GitHub pull requests: size, files and diff", () => {
     await assert.rejects(prs.files(pr), (err) => isHostError(err, "truncated"));
   });
 
+  it("reads the commits with their parents and accounts, and never a cut list", async () => {
+    const [a, b, base] = ["a", "b", "c"].map((letter) => letter.repeat(40));
+    const { transport, prs } = setup();
+    transport.on("GET", /\/pulls\/7\/commits/u, {
+      json: [
+        { sha: a, parents: [{ sha: base }], author: { id: 7 }, committer: { id: 9 } },
+        { sha: b, parents: [{ sha: a }, { sha: base }], author: null, committer: null },
+      ],
+    });
+    assert.deepEqual(await prs.commits(pr), [
+      { sha: a, parents: [base], accountIds: ["7", "9"] },
+      { sha: b, parents: [a, base], accountIds: [] },
+    ]);
+
+    const full = setup();
+    const many = Array.from({ length: 250 }, () => ({ sha: a, parents: [] }));
+    full.transport.on("GET", /\/pulls\/7\/commits/u, { json: many });
+    await assert.rejects(full.prs.commits(pr), (err) => isHostError(err, "truncated"));
+  });
+
   it("asks for the diff media type and maps a refusal to truncated", async () => {
     const ok = setup();
     ok.transport.on("GET", `${R}/pulls/7`, { text: "diff --git a/x b/x\n" });

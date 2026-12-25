@@ -177,6 +177,23 @@ export class PgEffectLedger implements EffectLedger {
     return row === undefined ? null : toRecord(row);
   }
 
+  async list(
+    kind: string,
+    where: { readonly threadKey: string } | { readonly keys: readonly string[] },
+  ): Promise<EffectRecord[]> {
+    const byThread = "threadKey" in where;
+    if (!byThread && where.keys.length === 0) return [];
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<EffectRow>(
+        byThread
+          ? `SELECT ${COLUMNS} FROM effect WHERE kind = $1 AND thread_key = $2`
+          : `SELECT ${COLUMNS} FROM effect WHERE kind = $1 AND key = ANY($2::text[])`,
+        [kind, byThread ? where.threadKey : [...where.keys]],
+      ),
+    );
+    return result.rows.map(toRecord);
+  }
+
   /**
    * Not replayed after a connection loss of unknown outcome: a replay would
    * find its own reservation and could not tell it from another worker's.

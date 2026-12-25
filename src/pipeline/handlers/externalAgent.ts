@@ -15,7 +15,7 @@ import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
 import { ignore, isOutcome } from "./common.js";
 import { AGENT_REVIEW_EFFECT, readAgentReview, recordAgentReview } from "./externalAgentRecord.js";
 import type { AgentReviewKey, StoredAgentReview } from "./externalAgentRecord.js";
-import { authorsOf } from "./fixAuthor.js";
+import { headAuthors } from "./headAuthors.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps } from "./ports.js";
 import { postOnce, readConsentOrRetry } from "./post.js";
@@ -52,25 +52,8 @@ function requestIn(payload: JsonObject): (AgentReviewKey & { readonly headSha: s
 const AUTHOR_UNKNOWN: StoredAgentReview["outcome"] = {
   kind: "unavailable",
   reason:
-    "it is not known who wrote this commit, and this reviewer must not be an agent that wrote it",
+    "it cannot be shown that none of Hail's agents wrote this change, and this reviewer must not review its own work",
 };
-
-/**
- * Who wrote the head, as far as Hail can show.
- *
- * Invariant: a head without a record of a fixer is `unknown`, not `human`. A
- * branch update, or an agent Hail has no record of, leaves the same gap.
- */
-async function authorOf(
-  deps: StageDeps,
-  threadKey: string,
-  head: string,
-  [first]: readonly string[],
-): Promise<ReviewedAuthor> {
-  if (first !== undefined) return { kind: "runner", runner: first };
-  const person = (await deps.pushedByPerson?.(threadKey, head)) === true;
-  return { kind: person ? "human" : "unknown" };
-}
 
 const declined = (reason: string, retryable: boolean): StoredAgentReview["outcome"] => ({
   kind: "declined",
@@ -124,8 +107,9 @@ async function runOnce(
  *   is discarded and nothing is recorded or posted.
  * - A crash, a timeout, an unusable answer, a usage limit or a spent budget
  *   is recorded as "no review happened", never as a pass.
- * - Under `notFixer: require` a head whose author is not known is not
- *   reviewed at all: no agent could be shown to be independent of it.
+ * - Every agent of Hail's that wrote a commit of the pull request is an author
+ *   (`headAuthors`). Under `notFixer: require` a change whose authors are not
+ *   known is not reviewed at all: no agent could be shown to be independent.
  * - The agent gets a read-only checkout and no code-host credential; the
  *   host posts the result, held back in shadow mode.
  */
@@ -165,11 +149,17 @@ export function externalAgentHandler(deps: StageDeps): Handler {
       if (!consent.granted) {
         return ignore(ctx, EVENT, "no-consent", `consent is absent (${consent.reason})`);
       }
-      const authors = await authorsOf(agents, threadKey, head);
-      let author = await authorOf(deps, threadKey, head, authors);
-      const unproven = author.kind === "unknown" && settings.notFixer !== "off";
+      const written = await headAuthors(agents, target, threadKey, head);
+      const authors: readonly string[] = written.runners;
+      const [first] = authors;
+      let author: ReviewedAuthor =
+        written.kind === "runners" && first !== undefined
+          ? { kind: "runner", runner: first }
+          : { kind: written.kind === "not-hail" ? "not-hail" : "unknown" };
+      const unproven = written.kind === "unknown" && settings.notFixer !== "off";
       if (unproven) {
-        log.event("external-agent.author-unknown", { head, rule: settings.notFixer });
+        const { why } = written;
+        log.event("external-agent.author-unknown", { head, rule: settings.notFixer, why });
       }
       const history = await deps.verdicts.history(threadKey);
       const reviewers = internalAt(history, head).flatMap((row) => row.runner ?? []);

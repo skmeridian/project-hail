@@ -939,7 +939,7 @@
           "wired": "no",
           "date": "2026-12-25",
           "evidence": ["test/pipeline/handlers/externalAgent.test.ts"],
-          "limits": "Tested through the real job runner against in-memory fakes and a scripted agent. Registered. Its settings (`type: agent` under `reviewers`) load and are mapped onto it, but no composition code uses that mapping, nothing supplies evidence that a person pushed a commit (so under the default rule only commits by Hail's fixer can be reviewed), and no model has ever produced a review for it.",
+          "limits": "Tested through the real job runner against in-memory fakes and a scripted agent. Registered. Its settings (`type: agent` under `reviewers`) load and are mapped onto it, but no composition code uses that mapping, who wrote a change is established only where the code host's adapter lists commits (GitHub), and no model has ever produced a review for it.",
           "covers": ["job:run.external-agent"]
         },
         {

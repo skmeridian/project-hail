@@ -52,7 +52,7 @@ const SAME_RUNNER =
   "the review was run by the runner that wrote the change, and this reviewer requires a different one";
 const UNKNOWN_RUNNER = "the review does not say which runner performed it";
 const UNKNOWN_AUTHOR =
-  "the host could not establish who wrote the head commit, so the review cannot be shown to be independent";
+  "the host could not establish which agents wrote the change, so the review cannot be shown to be independent";
 
 /**
  * Why a recorded review does not meet the independence rule, or null when it
@@ -61,7 +61,7 @@ const UNKNOWN_AUTHOR =
  * Under `different-runner` everything that is not known fails closed: a
  * missing reviewer runner, an author the host recorded as `unknown`, an
  * author runner without an id and a record with no author at all are
- * problems. Only an explicit `human` author, or a named runner that differs
+ * problems. Only an explicit `not-hail` author, or a named runner that differs
  * from the reviewing one, is independence.
  */
 export function independenceProblem(record: IndependenceRecord): string | null {
@@ -71,7 +71,7 @@ export function independenceProblem(record: IndependenceRecord): string | null {
   }
   const author = record.author as ReviewedAuthor | null | undefined;
   if (author === null || author === undefined) return UNKNOWN_AUTHOR;
-  if (author.kind === "human") return null;
+  if (author.kind === "not-hail") return null;
   if (author.kind !== "runner") return UNKNOWN_AUTHOR;
   if (typeof author.runner !== "string" || author.runner.trim() === "") return UNKNOWN_AUTHOR;
   return author.runner === record.reviewerRunner ? SAME_RUNNER : null;

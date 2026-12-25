@@ -12,6 +12,7 @@ import type {
   MergeMethod,
   Mergeability,
   PrRef,
+  PrCommit,
   PrSize,
   PrState,
 } from "./domain.js";
@@ -64,6 +65,11 @@ export interface PullRequests {
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
+  /**
+   * Every commit between the merge base and the head, oldest first, or
+   * `truncated`. Absent where the adapter cannot read them.
+   */
+  commits?(pr: PrRef): Promise<PrCommit[]>;
   /** The unified diff of the pull request. */
   diff(pr: PrRef): Promise<string>;
   create(

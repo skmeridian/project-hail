@@ -278,11 +278,19 @@ export class FakeCodeHost implements CodeHost {
   }
 
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */
-  pushHead(pr: PrRef, sha?: Sha): Sha {
+  pushHead(
+    pr: PrRef,
+    sha?: Sha,
+    commit: { parents?: readonly Sha[]; accountIds?: readonly string[] } = {},
+  ): Sha {
     const record = this.world.pr(pr);
     const head = sha ?? this.world.nextSha();
     const repo = this.world.repo(pr.repo);
-    repo.commits.set(head, { parents: [record.pr.headSha], committedAt: this.world.now() });
+    repo.commits.set(head, {
+      parents: [record.pr.headSha],
+      committedAt: this.world.now(),
+      ...commit,
+    });
     if (!record.pr.headIsFork) repo.branches.set(record.pr.headBranch, head);
     record.pr = { ...record.pr, headSha: head, updatedAt: this.world.now() };
     return head;
