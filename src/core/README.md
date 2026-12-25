@@ -28,7 +28,7 @@ Status: the interfaces are in `types.ts` (see [docs/architecture.md](../../docs/
 
 The worker refuses to start on a job store that does not declare `transactionalFollowUps`. The worker is tested against the in-memory fake; the fake and the Postgres job store (see the end of this page) pass the same conformance suite in `test/core/jobStoreConformance.ts`.
 
-Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. Not in the tree yet: the Postgres thread, effect, wait and verdict stores and their migrations. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
+Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. Not in the tree yet: a Postgres agent-run store and its migration. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
 
 ## Postgres job store
 
@@ -56,11 +56,13 @@ Queue rules worth knowing before changing the SQL:
 
 ## Postgres state stores
 
-| File                  | What it provides                                                                                                                          |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `threads.ts`          | `PgThreadStore`: per-pull-request state; a renamed repository keeps its thread; cycle and head move only by compare-and-set               |
-| `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                        |
-| `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly |
-| `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped      |
-| `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                             |
-| `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                  |
+| File                  | What it provides                                                                                                                                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `threads.ts`          | `PgThreadStore`: per-pull-request state; a renamed repository keeps its thread; cycle and head move only by compare-and-set                                                                                   |
+| `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                                                                                            |
+| `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly                                                                     |
+| `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped                                                                          |
+| `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                                                                                                 |
+| `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                                                                                      |
+| `verdictsPg.ts`       | `PgVerdictLog`: the append-only verdict log; a verdict recorded in shadow mode is never returned once the repository is live                                                                                  |
+| `stateRows.ts`        | What the verdict log and the stores in `src/pipeline/stores` share: rows kept apart by mode, one writer per thread at a time, the place an ownership fence plugs in, and the move to a new key after a rename |
