@@ -154,8 +154,6 @@ A pause is a breaker: a durable row saying "no agent work in this scope for now"
 | `time`      | The stated time passes.                                                                                         |
 | `manual`    | An operator resumes it.                                                                                         |
 
-**Ending a pause by hand.** `hail breaker list` shows every open breaker with its scope, reason and end. `hail breaker clear <scope>` closes one, for example `hail breaker clear runner:hosted`; the audit table records who did it (`--by <name>`, by default the operating system's user name). Waiting jobs are due at once. A job may wait for a limited time only (24 hours by default) and then ends as failed; those that ended that way since the pause opened are queued again, unless their pull request has had a later job of the same kind.
-
 Opening a breaker that is already open changes nothing, which is what makes the operator notice happen once. If a breaker cannot be read, agent work is treated as paused: failing closed costs a delay, failing open costs money.
 
 ## Notices: exactly one
@@ -188,6 +186,8 @@ The patch is stored in the database, not on disk, because the next run may be on
 - a patch over the size cap (5 MiB by default) is not offered;
 - a patch is handed to exactly one later run;
 - old patches are removed by retention in bounded batches.
+
+**Ending a pause by hand.** `hail breaker list` shows every open breaker with its scope, reason and end. `hail breaker clear <scope>` closes one, for example `hail breaker clear runner:hosted`; the audit table records who did it (`--by <name>`, by default the operating system's user name). Waiting jobs are due at once. A job may wait for a limited time only (24 hours by default) and then ends as failed; those that ended that way since the pause opened are queued again, unless their pull request has had a later job of the same kind.
 
 Each breaker open, replacement and close is written to an audit table with the actor.
 
