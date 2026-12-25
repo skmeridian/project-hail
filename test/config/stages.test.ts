@@ -18,7 +18,13 @@ function config(internal: Stage, external: Stage, fixer: boolean, mode: string):
   const role = { agents: ["helper"] };
   const chained = external !== "off";
   const base = minimal(
-    chained ? { reviewers: { second: { type: "status-check", check: "second-opinion" } } } : {},
+    chained
+      ? {
+          reviewers: {
+            second: { type: "status-check", check: "second-opinion", source: "app:4242" },
+          },
+        }
+      : {},
   );
   return {
     ...base,
