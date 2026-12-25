@@ -49,7 +49,10 @@ function scene(rule: keyof typeof RULES, author: Actor = ALICE): Scene {
         sources: {
           ...NO_ROLE_SOURCES,
           users: { contributor: [], maintainer: [MONA.id ?? ""], operator: [] },
-          forgePermission: { maintain: "maintainer", write: "contributor" },
+          forgePermission: {
+            ...{ admin: "maintainer", maintain: "maintainer", write: "contributor" },
+            ...{ triage: "none", read: "none", none: "none" },
+          },
           botIds: [BOT.id ?? ""],
         },
         matrix: DEFAULT_PERMISSION_MATRIX,

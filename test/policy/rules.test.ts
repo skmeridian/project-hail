@@ -180,10 +180,13 @@ describe("riskyChangePredicate", () => {
 
   it("counts nobody who may not approve a merge, and waits for a role that was not read", () => {
     const by = (approverRoles: PrSnapshot["approverRoles"]) =>
-      riskyChangePredicate([hit], []).check({
-        ...withApprovers(approvalBy("bob", HEAD)),
-        approverRoles,
-      });
+      riskyChangePredicate([hit], []).check(
+        {
+          ...withApprovers(approvalBy("bob", HEAD)),
+          approverRoles,
+        },
+        undefined,
+      );
     const reasonOf = (answer: ReturnType<typeof by>) =>
       answer === "pass" ? answer : [answer.reason, answer.stop];
     assert.deepEqual(reasonOf(by(readable(rolesOf(["bob"], "no")))), [
