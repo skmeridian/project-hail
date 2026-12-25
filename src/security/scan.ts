@@ -23,6 +23,11 @@ export interface SecretFinding {
   /** 1-based line number in the scanned version of the file. */
   readonly line: number;
   readonly origin: LineOrigin;
+  /**
+   * The commit that added the line, when a history was scanned. The line
+   * number is the one in that commit; the line may be gone from the head.
+   */
+  readonly commit?: string;
 }
 
 /**
@@ -41,6 +46,11 @@ export interface SecretScanResult {
   readonly findings: readonly SecretFinding[];
   /** How many hits the allow-list or an inline pragma suppressed. */
   readonly suppressed: number;
+  /**
+   * Set when part of what was to be scanned could not be seen. Such a result
+   * is never clean, whatever it found.
+   */
+  readonly incomplete?: true;
 }
 
 /** Lines are scanned in windows of this size so a huge line cannot make a pattern slow. */
@@ -98,12 +108,19 @@ class Collector {
   suppressed = 0;
   constructor(private readonly allow: SecretScanPolicy) {}
 
-  file(path: string, origin: LineOrigin): void {
+  file(path: string, origin: LineOrigin, commit?: string): void {
     const ruleId = fileRule(path, this.allow);
-    if (ruleId !== null) this.report(ruleId, path, 1, origin, "");
+    if (ruleId !== null) this.report(ruleId, path, 1, origin, "", commit);
   }
 
-  report(ruleId: string, path: string, line: number, origin: LineOrigin, text: string): void {
+  report(
+    ruleId: string,
+    path: string,
+    line: number,
+    origin: LineOrigin,
+    text: string,
+    commit?: string,
+  ): void {
     const pragma =
       this.allow.inlinePragma &&
       origin === "existing" &&
@@ -112,11 +129,13 @@ class Collector {
       this.suppressed += 1;
       return;
     }
-    this.findings.push({ ruleId, path, line, origin });
+    this.findings.push({ ruleId, path, line, origin, ...(commit === undefined ? {} : { commit }) });
   }
 
-  line(path: string, line: number, origin: LineOrigin, text: string): void {
-    for (const ruleId of matchRules(text)) this.report(ruleId, path, line, origin, text);
+  line(path: string, line: number, origin: LineOrigin, raw: string, commit?: string): void {
+    // UTF-16 text shown byte by byte is ASCII with a NUL beside each character.
+    const text = raw.replaceAll("\0", "");
+    for (const ruleId of matchRules(text)) this.report(ruleId, path, line, origin, text, commit);
   }
 
   result(): SecretScanResult {
@@ -129,15 +148,19 @@ class Collector {
  * pragmas in the diff are ignored and only the base-branch allow-list can
  * suppress a hit. An environment file that the diff creates or changes is
  * reported once, whatever it contains.
+ *
+ * The text may be a history (see `parseUnifiedDiff`): every commit is then
+ * scanned on its own, so a secret that a later commit removes is found too.
+ * A text that does not show all of the change gives an `incomplete` result.
  */
 export function scanDiff(diff: string, allow: SecretScanPolicy): SecretScanResult {
   const parsed = parseUnifiedDiff(diff);
   const collector = new Collector(allow);
-  for (const path of parsed.files) {
-    collector.file(path, "added");
+  for (const file of parsed.touched) collector.file(file.path, "added", file.commit);
+  for (const { path, line, text, commit } of parsed.added) {
+    collector.line(path, line, "added", text, commit);
   }
-  for (const added of parsed.added) collector.line(added.path, added.line, "added", added.text);
-  return collector.result();
+  return parsed.complete ? collector.result() : { ...collector.result(), incomplete: true };
 }
 
 /**
@@ -167,6 +190,7 @@ export function mergeScanResults(results: readonly SecretScanResult[]): SecretSc
   return {
     findings: results.flatMap((result) => result.findings),
     suppressed: results.reduce((sum, result) => sum + result.suppressed, 0),
+    ...(results.some((result) => result.incomplete === true) ? { incomplete: true as const } : {}),
   };
 }
 
@@ -181,5 +205,6 @@ export function describeFinding(finding: SecretFinding): string {
     (finding.ruleId === FORBIDDEN_FILE_RULE_ID
       ? "file of a kind that must not be committed"
       : "environment file committed");
-  return `${finding.path}:${String(finding.line)} [${finding.ruleId}] ${what}`;
+  const commit = finding.commit === undefined ? "" : ` (commit ${finding.commit.slice(0, 12)})`;
+  return `${finding.path}:${String(finding.line)} [${finding.ruleId}] ${what}${commit}`;
 }

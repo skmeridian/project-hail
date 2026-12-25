@@ -37,6 +37,8 @@ export interface ProcessControlOptions {
   readonly platform?: NodeJS.Platform;
   readonly exec?: Exec;
   readonly procFs?: ProcFs;
+  /** Ends one process outright, without its tree. */
+  readonly endProcess?: (pid: number) => void;
 }
 
 /**
@@ -63,6 +65,23 @@ export function environHasMarker(environ: string, marker: string): boolean {
   return environ.split("\0").includes(`${RUN_MARKER_ENV}=${marker}`);
 }
 
+const UNREADABLE = "the state of the process could not be read";
+const GONE = "gone";
+/**
+ * Prints the start time of a process, or `gone` when no process has the id.
+ * Anything else, such as a process that may not be read, is no answer. It
+ * walks the list because an id that does not exist is then no exception that
+ * would have to be told from the others.
+ */
+function windowsInspectScript(pid: number): string {
+  return (
+    "foreach ($p in [System.Diagnostics.Process]::GetProcesses()) { " +
+    `if ($p.Id -eq ${String(pid)}) { $t = $null; try { $t = $p.StartTime.ToFileTimeUtc() } catch { }; ` +
+    `if ($t) { [string]$t } elseif ($p.HasExited) { '${GONE}' } else { 'unreadable' }; exit 0 } }; ` +
+    `'${GONE}'`
+  );
+}
+
 const POWERSHELL = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"];
 /** Lists `pid commandline` for every launcher; uses .NET only, so no PowerShell module is loaded. */
 const WINDOWS_LAUNCHERS_SCRIPT =
@@ -83,6 +102,9 @@ const WINDOWS_LAUNCHERS_SCRIPT =
  * - `findByMarker` returns only processes that provably carry the marker:
  *   in their environment (Linux, macOS) or, on Windows, in the command line
  *   of the job launcher, whose death takes the whole job with it.
+ * - "No such process" is only said when the system said so. When it could not
+ *   be asked, `inspect` and `findByMarker` throw, so a failed look is never
+ *   taken for a process that is gone.
  * - A marker that is not a well-formed run marker finds nothing; pids come
  *   from the system, never from text.
  */
@@ -90,6 +112,16 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
   const platform = options.platform ?? process.platform;
   const exec = options.exec ?? nodeExec;
   const procFs = options.procFs ?? realProcFs;
+
+  const endProcess =
+    options.endProcess ??
+    ((pid: number): void => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Gone, or not ours to end: the remover looks again and reports it.
+      }
+    });
 
   const inspect = async (pid: number): Promise<ProcessIdentity | null> => {
     if (!Number.isInteger(pid) || pid <= 1) return null;
@@ -99,15 +131,17 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
       return ticks === null ? null : { pid, generation: `ticks:${ticks}` };
     }
     if (platform === "win32") {
-      const script = `[System.Diagnostics.Process]::GetProcessById(${String(pid)}).StartTime.ToFileTimeUtc()`;
+      const script = windowsInspectScript(pid);
       const result = await exec("powershell.exe", [...POWERSHELL, script], 30_000);
       const value = result.stdout.trim();
-      return result.code === 0 && /^\d+$/u.test(value)
-        ? { pid, generation: `filetime:${value}` }
-        : null;
+      if (result.code === 0 && value === GONE) return null;
+      if (result.code !== 0 || !/^\d+$/u.test(value)) throw new Error(UNREADABLE);
+      return { pid, generation: `filetime:${value}` };
     }
     const result = await exec("ps", ["-o", "lstart=", "-p", String(pid)], 15_000);
     const value = result.stdout.trim().replace(/\s+/gu, " ");
+    // `ps` answers 1 for an id nobody has; null means it did not answer.
+    if (result.code === null) throw new Error(UNREADABLE);
     return result.code === 0 && value !== "" ? { pid, generation: `lstart:${value}` } : null;
   };
 
@@ -126,7 +160,7 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
       platform === "win32"
         ? await exec("powershell.exe", [...POWERSHELL, WINDOWS_LAUNCHERS_SCRIPT], 60_000)
         : await exec("ps", ["-A", "-E", "-ww", "-o", "pid=,command="], 30_000);
-    if (lines.code !== 0) return [];
+    if (lines.code !== 0) throw new Error("the processes of this host could not be listed");
     const needle =
       platform === "win32" ? launcherMarkerToken(marker) : `${RUN_MARKER_ENV}=${marker}`;
     const found: number[] = [];
@@ -147,7 +181,13 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
       return identities.filter((identity): identity is ProcessIdentity => identity !== null);
     },
     killTree: async (pid) => {
+      const before = platform === "win32" ? await inspect(pid) : null;
       await options.killer.killTree(pid);
+      if (before === null) return;
+      // `taskkill /T` leaves the root running when it cannot end one member of the tree. Ending the
+      // root closes the job object, which takes the members with it. The id is used again only
+      // after another look proved that it is still the same process.
+      if ((await inspect(pid))?.generation === before.generation) endProcess(pid);
     },
   };
 }

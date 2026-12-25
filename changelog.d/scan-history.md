@@ -1,0 +1,1 @@
+Security: the secret scan that runs before a fix is pushed reads the change commit by commit, so a secret that one commit adds and a later one removes is found too. A change that could not be read completely is refused and never counts as clean. The fix role is not composed yet, so no command runs this scan.

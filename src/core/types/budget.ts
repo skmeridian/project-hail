@@ -186,6 +186,19 @@ export interface BreakerRecord {
 }
 
 /**
+ * A breaker to open. A pause of a repository always names a pull request of
+ * it: the store finds the repository through the thread, also when it was
+ * renamed meanwhile, and keeps its immutable id. A name alone would land on
+ * whatever repository has it by then. `scopeId` is only what the caller calls
+ * the repository; the store lists the pause under its name of today.
+ */
+export type NewBreaker = Omit<BreakerRecord, "openedAt" | "scope"> &
+  (
+    | { readonly scope: Exclude<BudgetScope, "repo"> }
+    | { readonly scope: "repo"; readonly threadKey: string }
+  );
+
+/**
  * Read and write access to breakers. Assignment reads it to skip paused
  * runners; the budget module writes it. A breaker affects only agent work:
  * ingest and short jobs keep flowing while one is open.
@@ -204,8 +217,11 @@ export interface BreakerStore {
     now: Date,
     subject?: Pick<BudgetSubject, "threadKey" | "repo">,
   ): Promise<BreakerRecord[]>;
-  /** Opens (or replaces) the breaker for a scope. */
-  open(breaker: Omit<BreakerRecord, "openedAt">): Promise<void>;
+  /**
+   * Opens (or replaces) the breaker for a scope.
+   * @throws when a repository is to be paused through a thread nobody knows: nothing was paused then.
+   */
+  open(breaker: NewBreaker): Promise<void>;
   /** Closes a breaker. @returns false when none was open. */
   close(scope: BudgetScope, scopeId: string, actor: string): Promise<boolean>;
 }
