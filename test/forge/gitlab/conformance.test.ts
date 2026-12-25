@@ -103,7 +103,7 @@ function serve(request: HttpRequest): HttpResponse {
   };
   switch (route) {
     case "GET ":
-      return ok({ default_branch: world.defaultBranch, merge_trains_enabled: true });
+      return ok({ id: 31, default_branch: world.defaultBranch, merge_trains_enabled: true });
     case "GET /api/v4/user":
       return ok(user("hail-bot", { bot: true }));
     case "GET /merge_requests": {
@@ -205,6 +205,7 @@ function subject(): ConformanceSubject {
 }
 
 describeCodeHostConformance({
+  repoId: "31",
   name: "GitLab adapter over a stub transport",
   capabilities: gitlabCapabilities(config),
   create: subject,

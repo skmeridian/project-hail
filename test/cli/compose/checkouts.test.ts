@@ -162,8 +162,10 @@ describe("composeCheckouts", () => {
       assert.match(diff, /\+left behind/u);
       assert.match(diff, /diff --git a\/test\/a\.test\.ts b\/test\/a\.test\.ts/u);
 
+      const head = await checkout.head();
       const outcome = await checkout.push("send");
       assert.equal(outcome.kind, "pushed");
+      assert.equal(outcome.head, head, "the head is known before the push");
       assert.equal(await remoteHead(request.branch), outcome.head);
 
       const good = await checkout.observeClaim({ sha: sha.slice(0, 10), test: "test/a.test.ts" });
