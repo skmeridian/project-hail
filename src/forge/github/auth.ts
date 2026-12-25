@@ -202,7 +202,11 @@ export interface GitHubAppTokensOptions {
    * wider reach if a token leaks.
    */
   readonly scope?: "repository" | "installation";
-  /** The use `token()` serves when no view was chosen with `forUse`. Default `write`. */
+  /**
+   * The use `token()` serves when no view was chosen with `forUse`. Default
+   * `read`: a caller that never said what it needs gets a token that cannot
+   * change anything. Code that writes asks for `forUse("write")` explicitly.
+   */
   readonly defaultUse?: GitHubTokenUse;
   /** Replaces the permission set of a use, for an app that is granted less or needs more. */
   readonly permissions?: Partial<Record<GitHubTokenUse, GitHubTokenPermissions>>;
@@ -243,9 +247,13 @@ export class GitHubAppTokens implements TokenProvider {
 
   constructor(private readonly options: GitHubAppTokensOptions) {}
 
-  /** A token for the configured default use (`write` unless set otherwise). */
+  /**
+   * A token for the configured default use: `read` unless set otherwise, so
+   * the least privilege is what a caller gets without asking. Writes use
+   * `forUse("write")`.
+   */
   token(request: { repo?: RepoRef; identity?: ForgeIdentity }): Promise<AccessToken> {
-    return this.tokenFor(this.options.defaultUse ?? "write", request);
+    return this.tokenFor(this.options.defaultUse ?? "read", request);
   }
 
   /**

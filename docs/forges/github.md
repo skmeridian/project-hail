@@ -28,7 +28,7 @@ Project Hail talks to GitHub through the adapter in `src/forge/github`, built wi
 
 ## Authentication
 
-The adapter takes two transports. `transport` carries a credential that may write. `readTransport`, when given, carries a credential that can only read, and every GET and every GraphQL query goes through it. With a GitHub App, build them from the `write` and `read` uses of the App token provider so a read never carries a token that could change anything.
+The adapter takes two transports. `transport` carries a credential that may write. `readTransport`, when given, carries a credential that can only read, and every GET and every GraphQL query goes through it. With a GitHub App, build them from the `write` and `read` uses of the App token provider so a read never carries a token that could change anything. The App token provider itself hands out a read-only token unless a caller asks for `forUse("write")`.
 
 Credential sources:
 
