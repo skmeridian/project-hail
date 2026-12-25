@@ -51,10 +51,12 @@ The manifests under `deploy/` still show the target command lines (`--loop`, `--
 
 Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`.
 
-| Capability | Jobs                                                                  | Needs                                                                                 | Time                                                                                      |
-| ---------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `short`    | Routing events, the merge gate, merging, notices, reconciliation      | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
-| `agent`    | AI review, AI fix, conflict resolution, branch updates in a workspace | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+| Capability | Jobs                                                                       | Needs                                                                                 | Time                                                                                      |
+| ---------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `short`    | Routing events, the merge gate, merging, notices, reconciliation           | Postgres and the code host API. No file system, no agent CLI                          | Seconds; designed to fit a serverless limit (target under 60 s, hard design limit 10 min) |
+| `agent`    | AI review, AI fix, conflict resolution, branch updates, measuring a change | A writable scratch directory, `git`, and the configured agent CLIs or model endpoints | Minutes, at most `agents.*.timeout` (2 h by default); longer than function limits         |
+
+A repository that uses only an external review still needs one worker with `git` and a workspace: it measures each change before the reviewer is asked (`run.measure`). The request to the reviewer itself is a short job.
 
 Where each can run:
 
