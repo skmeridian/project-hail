@@ -50,7 +50,25 @@ describe("cgroupAvailable", () => {
     assert.equal(cgroupAvailable(read), 512 * MIB);
   });
 
-  it("is null without a limit and without version 2 control groups", () => {
+  it("reads version 1 limits, also beside a version 2 mount that has none", () => {
+    const v1 = (dir: string, limit: string, used: number, inactive: number) => ({
+      [`${dir}/memory.limit_in_bytes`]: `${limit}\n`,
+      [`${dir}/memory.usage_in_bytes`]: `${String(used)}\n`,
+      [`${dir}/memory.stat`]: `inactive_file 1\ntotal_inactive_file ${String(inactive)}\n`,
+    });
+    const root = "/sys/fs/cgroup/memory";
+    const unlimited = "9223372036854771712";
+    // Inside a container the path names the host's group; the limit is at the mount's root.
+    const read = files({
+      "/proc/self/cgroup": "9:cpu,cpuacct:/docker/abc\n4:memory:/docker/abc\n0::/docker/abc\n",
+      ...v1(root, String(2048 * MIB), 1600 * MIB, 1500 * MIB),
+    });
+    assert.equal(cgroupAvailable(read), 1948 * MIB);
+    const none = files({ "/proc/self/cgroup": "4:memory:/\n", ...v1(root, unlimited, MIB, 0) });
+    assert.equal(cgroupAvailable(none), null);
+  });
+
+  it("is null without a limit and without readable limit files", () => {
     const unlimited = files({
       "/proc/self/cgroup": "0::/user\n",
       ...group("/sys/fs/cgroup/user", "max", MIB, 0),
