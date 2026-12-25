@@ -6,6 +6,11 @@ import {
   type CommentSummonedSpec,
 } from "../../src/reviewers/commentSummoned.js";
 import { ReviewerSpecError } from "../../src/reviewers/shared.js";
+import {
+  mayRepostSummon,
+  SUMMON_READBACK_GAP_SECONDS,
+  SummonUnsettledError,
+} from "../../src/reviewers/summonReadback.js";
 import type { ExternalVerdict, PrActivity, SummonReceipt } from "../../src/reviewers/types.js";
 import {
   account,
@@ -473,17 +478,65 @@ describe("comment-summoned reviewer: definition checks", () => {
         // Recent, but not the summon text.
         { ...comment("hail-bot[bot]", `${TEXT} now`, 0), id: "other-text" },
       ];
-      const { context, calls, record } = recordingContext(2, others);
+      const { context, calls, record, later } = recordingContext(2, others);
       record.state = { state: "attempted", since: at(0), taken: [] };
-      await free().summon(context);
+      // One read-back that finds nothing proves nothing: the forge's list may lag.
+      await assert.rejects(free().summon(context), SummonUnsettledError);
+      assert.deepEqual(calls, []);
+      assert.deepEqual(record.state, {
+        state: "attempted",
+        since: at(0),
+        taken: [],
+        absentSince: at(0),
+      });
+      // A second read-back too soon after the first is still the same lagging answer.
+      await assert.rejects(
+        free().summon(later(SUMMON_READBACK_GAP_SECONDS - 1)),
+        SummonUnsettledError,
+      );
+      assert.deepEqual(calls, []);
+      // Two absent read-backs, spaced by the clock: the post was lost, so post.
+      await free().summon(later(SUMMON_READBACK_GAP_SECONDS));
       assert.equal(calls.length, 1);
       assert.deepEqual(record.state, { state: "posted", commentId: "posted-1" });
+    });
+
+    it("adopts a summon that a lagging read-back missed instead of posting a second", async () => {
+      const landed = { ...comment("hail-bot[bot]", TEXT, 0), id: "c-88" };
+      const visible: (typeof landed)[] = [];
+      const { context, calls, record, later } = recordingContext(1, visible);
+      record.state = { state: "attempted", since: at(0), taken: [] };
+      await assert.rejects(free().summon(context), SummonUnsettledError);
+      // The forge's list catches up before the second read-back.
+      visible.push(landed);
+      await free().summon(later(SUMMON_READBACK_GAP_SECONDS));
+      assert.deepEqual(calls, [], "the comment was there all along; nothing is posted again");
+      assert.deepEqual(record.state, { state: "posted", commentId: "c-88" });
+    });
+
+    it("gives a re-posted summon its own two read-backs, and tells the worker to retry", async () => {
+      const { context, calls, record } = recordingContext(1);
+      record.state = { state: "attempted", since: at(0), taken: [], absentSince: at(-5) };
+      record.failOn = "confirm";
+      await assert.rejects(free().summon(context), /confirm failed/u);
+      assert.equal(calls.length, 1);
+      // The re-post's id was lost too. The old absence must not license a third post at once.
+      assert.deepEqual(record.state, { state: "attempted", since: at(0), taken: [] });
+      await assert.rejects(free().summon(context), SummonUnsettledError);
+      assert.equal(calls.length, 1);
+      assert.equal(new SummonUnsettledError().retryClass, "transient");
+      assert.equal(mayRepostSummon("not a time", context.now), false);
     });
 
     it("never counts a comment recorded for another summon as this one", async () => {
       const first = { ...comment("hail-bot[bot]", TEXT, 0), id: "c-first" };
       const { context, calls, record } = recordingContext(2, [first]);
-      record.state = { state: "attempted", since: at(0), taken: ["c-first"] };
+      record.state = {
+        state: "attempted",
+        since: at(0),
+        taken: ["c-first"],
+        absentSince: at(-1),
+      };
       await free().summon(context);
       assert.equal(calls.length, 1);
     });

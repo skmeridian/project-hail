@@ -11,7 +11,7 @@ import type {
   SizeLimitsConfig,
 } from "../../../src/pipeline/limits/sizeTypes.js";
 
-const TREE = { baseGeneratedPaths: [], manifestPaths: [] };
+const TREE = { baseGeneratedPaths: [], manifestPaths: [], baseManifestPaths: [] };
 const CONFIG: SizeLimitsConfig = {
   lockfiles: [],
   excludedPaths: ["*.lock"],

@@ -8,6 +8,7 @@ import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
 import { ignore, isOutcome } from "./common.js";
 import type { LoopState } from "./deps.js";
+import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { postOnce } from "./post.js";
@@ -61,26 +62,40 @@ function triggersFor(reason: string): WaitTrigger[] {
  *
  * Invariant: the answer never moves, so evaluating the gate again cannot
  * push a wait's expiry out. The record is bound to the head, so a trusted
- * retry (`clearHead`) starts the wait afresh and a new head has its own.
+ * retry (`clearHead`) starts the wait afresh and a new head has its own. A
+ * wait seen in shadow mode is flagged and does not count once live.
  */
 async function waitSince(
   deps: GateDeps,
+  target: StageTarget,
   threadKey: string,
   head: string,
   reason: string,
   now: Date,
 ): Promise<Date> {
-  const key = `${head}:${reason}`;
+  const key = { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${reason}`, head };
   const stored = async (): Promise<Date | null> => {
-    const since = (await deps.effects.get(threadKey, GATE_WAIT_EFFECT, key))?.detail?.["since"];
+    const since = (await standingRow(deps, target, key))?.detail?.["since"];
     const ms = typeof since === "string" ? Date.parse(since) : Number.NaN;
     return Number.isNaN(ms) ? null : new Date(ms);
   };
   const known = await stored();
   if (known !== null) return known;
-  await deps.effects.reserve(threadKey, GATE_WAIT_EFFECT, key, head);
-  await deps.effects.confirm(threadKey, GATE_WAIT_EFFECT, key, { since: now.toISOString() });
+  await recordFact(deps, target, key, { since: now.toISOString() });
   return (await stored()) ?? now;
+}
+
+/**
+ * The decision with the earlier of two expiries for the same quiet stop: one
+ * counted from the head's first sighting, one from the stop's own start.
+ * Pure. Invariant: knowing more about when a wait began never extends it.
+ */
+function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecision {
+  if (decision.kind !== "park" && decision.kind !== "wait") return decision;
+  const { blocker } = decision;
+  if (blocker.reason !== bound.reason || bound.expiresAt === undefined) return decision;
+  if (blocker.expiresAt !== undefined && blocker.expiresAt <= bound.expiresAt) return decision;
+  return { ...decision, blocker: { ...blocker, expiresAt: bound.expiresAt } };
 }
 
 /**
@@ -128,10 +143,11 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       decision.blocker.retryAt === undefined
     ) {
       // Evaluate again with the time this stop began, so its expiry is the first one, not a new one.
-      const reason = decision.blocker.reason;
-      const since = await waitSince(deps, threadKey, head, reason, facts.snapshot.takenAt);
+      const bound = decision.blocker;
+      const { reason } = bound;
+      const since = await waitSince(deps, target, threadKey, head, reason, facts.snapshot.takenAt);
       const inputs = { ...facts.inputs, waitingSince: { reason, since } };
-      decision = decideStop(setup.gate.evaluate(facts.snapshot, inputs));
+      decision = withEarliestExpiry(decideStop(setup.gate.evaluate(facts.snapshot, inputs)), bound);
     }
     if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
     return act(deps, ctx, decision, {
@@ -204,7 +220,6 @@ async function act(
   if (!quiet && decision.kind !== "retry" && !limited) await deps.waits.clear(threadKey);
   if (decision.kind === "merge") {
     ctx.log.event("gate.passed", { head: decision.head });
-    deps.metrics.inc("hail_gate_results_total", { result: "pass" });
     return {
       kind: "done",
       reason: "gate-pass",
@@ -214,7 +229,7 @@ async function act(
   }
   const { blocker } = decision;
   ctx.log.event("gate.blocked", { head, reason: blocker.reason, stop: decision.kind });
-  deps.metrics.inc("hail_gate_blocks_total", { stop: decision.kind });
+  deps.metrics.inc("hail_gate_blocks_total", { reason: blocker.reason });
   const done = (summary: string, followUps: readonly NewJob[] = []): StageOutcome => ({
     kind: "done",
     reason: blocker.reason,

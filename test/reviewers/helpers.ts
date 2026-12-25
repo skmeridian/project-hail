@@ -29,11 +29,11 @@ import type {
 export class MemorySummonRecord implements SummonRecord {
   state: SummonRecordState | null = null;
   readonly calls: string[] = [];
-  failOn: "read" | "begin" | "confirm" | null = null;
+  failOn: "read" | "begin" | "noteAbsent" | "confirm" | null = null;
 
   constructor(private readonly taken: readonly string[] = []) {}
 
-  private step(name: "read" | "begin" | "confirm"): void {
+  private step(name: "read" | "begin" | "noteAbsent" | "confirm"): void {
     this.calls.push(name);
     if (this.failOn === name) {
       this.failOn = null;
@@ -58,6 +58,25 @@ export class MemorySummonRecord implements SummonRecord {
     }
     if (this.state === null) {
       this.state = { state: "attempted", since: at.toISOString(), taken: this.taken };
+    }
+    return Promise.resolve();
+  }
+
+  noteAbsent(at: Date | null): Promise<void> {
+    try {
+      this.step("noteAbsent");
+    } catch (err) {
+      return Promise.reject(err as Error);
+    }
+    if (this.state?.state === "attempted") {
+      const { since, taken, absentSince } = this.state;
+      const kept = at === null ? undefined : (absentSince ?? at.toISOString());
+      this.state = {
+        state: "attempted",
+        since,
+        taken,
+        ...(kept === undefined ? {} : { absentSince: kept }),
+      };
     }
     return Promise.resolve();
   }
@@ -205,6 +224,8 @@ export function recordingContext(
   calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[];
   record: MemorySummonRecord;
   log: MemoryLogger;
+  /** The context of the same summon run again `seconds` later. A copied context would be refused. */
+  later: (seconds: number) => SummonContext;
 } {
   const record = new MemorySummonRecord();
   const calls: { kind: "comment" | "request"; value: string; as?: ForgeIdentity }[] = [];
@@ -238,15 +259,16 @@ export function recordingContext(
   } as unknown as CodeHost;
   const log = new MemoryLogger();
   const host = guardWrites(stub, () => options.mode ?? "live", { log });
-  const context = createSummonContext(host, {
-    pr: { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 },
-    head: options.head ?? HEAD,
-    attempt,
-    now: new Date(at(0)),
-    markerNamespace: "hail",
-    listOwnComments: options.listOwnComments ?? (() => Promise.resolve(own)),
-    summonRecord: record,
-    outbound: (body) => body,
-  });
-  return { context, calls, record, log };
+  const later = (seconds: number): SummonContext =>
+    createSummonContext(host, {
+      pr: { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 },
+      head: options.head ?? HEAD,
+      attempt,
+      now: new Date(Date.parse(at(0)) + seconds * 1000),
+      markerNamespace: "hail",
+      listOwnComments: options.listOwnComments ?? (() => Promise.resolve(own)),
+      summonRecord: record,
+      outbound: (body) => body,
+    });
+  return { context: later(0), calls, record, log, later };
 }

@@ -3,16 +3,24 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
 import type { PullRequest, Target } from "../../../src/forge/types.js";
-import { SUMMON_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
+import {
+  SUMMON_COMMENT_EFFECT,
+  SUMMON_EFFECT,
+} from "../../../src/pipeline/handlers/externalChain.js";
 import { EXTERNAL_PENDING } from "../../../src/pipeline/handlers/externalReview.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import { sameFinding } from "../../../src/pipeline/types.js";
 import type { FindingFingerprint } from "../../../src/pipeline/types.js";
+import { createAgentReviewer } from "../../../src/reviewers/agent.js";
 import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
 import { createNativeReviewReviewer } from "../../../src/reviewers/nativeReview.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
+import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js";
 import type { ExternalReviewer, ReviewerPolicy } from "../../../src/reviewers/types.js";
+import { FakeAgentReviewLauncher } from "../../fakes/agentReviewLauncher.js";
 import { BOT } from "./harness.js";
+import type { RunReport } from "./harness.js";
+import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
@@ -20,13 +28,24 @@ const HELPER = { login: "review-helper[bot]", id: "9001", isBot: true };
 const CAROL = { login: "carol", id: "7007" };
 const SUMMON_TEXT = "/review-helper review";
 const MINUTE = 60_000;
+const QUIET: ReviewerPolicy = {
+  maxSummonsPerHead: 1,
+  silenceMinutes: 0,
+  summonIdentity: "bot",
+  autoReviewsOnPush: false,
+  allowTimeBoundApproval: false,
+};
 
-function helper(policy: Partial<ReviewerPolicy> = {}, id = "helper"): ExternalReviewer {
+function helper(
+  policy: Partial<ReviewerPolicy> = {},
+  id = "helper",
+  marker: "hidden" | "none" = "hidden",
+): ExternalReviewer {
   return createCommentSummonedReviewer({
     kind: "comment-summoned",
     id,
     actors: [{ id: HELPER.id, login: HELPER.login, bot: true }],
-    summon: { comment: SUMMON_TEXT },
+    summon: { comment: SUMMON_TEXT, marker },
     approved: { in: ["comment"], match: "looks good", commit: "commit ([0-9a-f]{7,40})" },
     changes: { unresolvedThreads: true, changesRequestedReviews: true },
     declined: [],
@@ -46,7 +65,7 @@ interface Scene {
   readonly pr: PullRequest;
   readonly target: Target;
   readonly key: string;
-  run(): Promise<{ job: Job; queued: readonly Job[] }>;
+  run(): Promise<RunReport>;
   summons(): string[];
 }
 
@@ -212,6 +231,22 @@ describe("run.external-review handler", () => {
     assert.equal(s.summons().length, 1);
   });
 
+  it("posts a lost marker-free summon again only after two spaced read-backs found nothing", async () => {
+    const s = scene("required", [helper({}, "helper", "none")]);
+    const key = `helper:${s.pr.headSha}:1`;
+    s.h.effects.seed(s.key, SUMMON_EFFECT, key, "attempted", s.pr.headSha);
+    s.h.effects.seed(s.key, SUMMON_COMMENT_EFFECT, key, "reserved", s.pr.headSha);
+    assert.equal((await s.run()).result, "retry");
+    assert.deepEqual(s.summons(), [], "one empty read-back is not proof of a lost post");
+    s.h.clock.advance(5 * MINUTE);
+    await s.run();
+    assert.deepEqual(s.summons(), [SUMMON_TEXT]);
+    const row = await s.h.effects.get(s.key, SUMMON_COMMENT_EFFECT, key);
+    assert.equal(row?.state, "confirmed");
+    await s.run();
+    assert.equal(s.summons().length, 1);
+  });
+
   it("settles an unknown review request by reading the reviewer's activity back", async () => {
     const people = createNativeReviewReviewer({
       kind: "native-review",
@@ -246,6 +281,111 @@ describe("run.external-review handler", () => {
     lost.h.effects.seed(lost.key, SUMMON_EFFECT, `people:${other}:1`, "attempted", other);
     await lost.run();
     assert.equal(requests(lost), 1, "nothing was found, so the request is sent once");
+  });
+
+  it("settles an unknown review request that is standing on the pull request", async () => {
+    const people = createNativeReviewReviewer({
+      kind: "native-review",
+      id: "people",
+      users: [{ id: CAROL.id, login: CAROL.login, bot: false }],
+      requestReview: [CAROL.login],
+      policy: QUIET,
+    });
+    const s = scene("required", [people]);
+    s.h.host.editPr(s.pr.ref, { requestedReviewers: [CAROL] });
+    s.h.effects.seed(s.key, SUMMON_EFFECT, `people:${s.pr.headSha}:1`, "attempted", s.pr.headSha);
+    await s.run();
+    assert.deepEqual(s.h.host.writes(), []);
+
+    // A plain comment review removes the request and is no verdict: it still arrived.
+    const seen = scene("required", [people]);
+    const head = seen.pr.headSha;
+    seen.h.host.addReview(seen.pr.ref, { author: CAROL, state: "commented" });
+    seen.h.effects.seed(seen.key, SUMMON_EFFECT, `people:${head}:1`, "attempted", head);
+    await seen.run();
+    assert.deepEqual(seen.h.host.writes(), []);
+  });
+
+  it("settles an unknown agent review by its recorded result, and an earlier result does not settle a later one", async () => {
+    const reviewOf = (s: Scene, launcher: FakeAgentReviewLauncher): ExternalReviewer => {
+      const agent = createAgentReviewer(
+        {
+          kind: "agent",
+          id: "second",
+          independence: "allow",
+          policy: { ...QUIET, maxSummonsPerHead: 2 },
+        },
+        launcher,
+      );
+      s.h.setup = {
+        chain: { mode: "all", reviewers: [agent.id] },
+        reviewers: createReviewerRegistry([agent]),
+        waitMs: 120 * MINUTE,
+      };
+      return agent;
+    };
+    for (const [attempt, launches] of [
+      [1, 0],
+      [2, 1],
+    ] as const) {
+      const launcher = new FakeAgentReviewLauncher();
+      const s = scene();
+      reviewOf(s, launcher);
+      const head = s.pr.headSha;
+      const answered = s.h.clock.now().toISOString();
+      s.h.reviewsByAgents = [
+        {
+          reviewerId: "second",
+          head,
+          at: answered,
+          id: "run-1",
+          runner: "runner-b",
+          author: { kind: "human" },
+          result: { kind: "declined", reason: "busy", retryable: true },
+        },
+      ];
+      if (attempt === 2) {
+        await s.h.effects.confirm(s.key, SUMMON_EFFECT, `second:${head}:1`, { at: answered });
+      }
+      s.h.clock.advance(MINUTE);
+      s.h.effects.seed(
+        s.key,
+        SUMMON_EFFECT,
+        `second:${head}:${String(attempt)}`,
+        "attempted",
+        head,
+      );
+      await s.run();
+      assert.equal(launcher.launched.length, launches, `attempt ${String(attempt)}`);
+      const row = await s.h.effects.get(s.key, SUMMON_EFFECT, `second:${head}:${String(attempt)}`);
+      assert.equal(row?.state, "confirmed");
+    }
+  });
+
+  it("settles an unknown summon of a status reviewer from the check at the head", async () => {
+    const s = scene("required", [
+      createStatusCheckReviewer({
+        kind: "status-check",
+        id: "scan",
+        check: "deep-scan",
+        source: "app-77",
+        policy: QUIET,
+      }),
+    ]);
+    const head = s.pr.headSha;
+    s.h.host.setCheck(s.pr.ref.repo, head, {
+      name: "deep-scan",
+      sourceId: "app-77",
+      headSha: head,
+      status: "completed",
+      conclusion: "success",
+    });
+    s.h.effects.seed(s.key, SUMMON_EFFECT, `scan:${head}:1`, "attempted", head);
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "external-approved");
+    assert.deepEqual(s.h.host.writes(), []);
+    const row = await s.h.effects.get(s.key, SUMMON_EFFECT, `scan:${head}:1`);
+    assert.equal(row?.state, "confirmed");
   });
 
   it("records a second set of findings from the same reviewer at the same head", async () => {
@@ -330,22 +470,47 @@ describe("run.external-review handler", () => {
     assert.deepEqual(s.summons(), []);
   });
 
-  it("in shadow mode logs the summon it would send, sends nothing and records no summon", async () => {
+  it("in shadow mode sends nothing and records the summon flagged; live asks for real", async () => {
     const s = scene();
     s.h.mode = "shadow";
     const { job } = await s.run();
     assert.equal(job.outcome?.reason, "external-waiting");
     assert.deepEqual(s.h.host.writes(), []);
     assert.ok(s.h.events().includes("effect.would"));
-    assert.deepEqual(
-      s.h.effects.all().filter((row) => row.kind.startsWith("external-summon")),
-      [],
-    );
+    const key = `helper:${s.pr.headSha}:1`;
+    const row = await s.h.effects.get(s.key, SUMMON_EFFECT, key);
+    assert.equal(row?.state, "confirmed");
+    assert.equal(row.detail?.["shadow"], true);
     assert.equal((await s.h.waits.list(s.key)).length, 1);
 
+    // Time spent in shadow counts neither as silence nor against the overall limit.
+    s.h.clock.advance(300 * MINUTE);
     s.h.mode = "live";
-    await s.run();
+    const after = await s.run();
+    assert.equal(after.job.outcome?.reason, "external-waiting");
     assert.equal(s.summons().length, 1, "the summon happens for real once the repository is live");
+    const real = await s.h.effects.get(s.key, SUMMON_EFFECT, `${key}:live`);
+    assert.equal(real?.state, "confirmed");
+    assert.equal(real.detail?.["shadow"], undefined);
+    await s.run();
+    assert.equal(s.summons().length, 1, "and only once");
+  });
+
+  it("moves through the same states in shadow as live, to the stall", async () => {
+    const states: unknown[] = [];
+    for (const mode of ["live", "shadow"] as const) {
+      const s = scene();
+      s.h.mode = mode;
+      await s.run();
+      s.h.clock.advance(20 * MINUTE);
+      await s.run();
+      s.h.clock.advance(20 * MINUTE);
+      const { job } = await s.run();
+      assert.equal(job.outcome?.reason, "external-stalled", mode);
+      states.push(await storeState(s.h));
+      if (mode === "shadow") assert.deepEqual(s.h.host.writes(), []);
+    }
+    assert.deepEqual(states[1], states[0]);
   });
 
   it("leaves a repository alone when its writes are off", async () => {

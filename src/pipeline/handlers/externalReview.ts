@@ -110,10 +110,12 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     const head = pr.headSha;
     const mode = deps.stages(ref.repo).external;
     const toGate: NewJob[] = [stepJob("run.merge", threadKey, head)];
-    const stop = (notice: Notice, summary: string): StageOutcome => {
-      deps.metrics.inc("hail_external_reviews_total", { result: notice.reason });
-      return { kind: "done", reason: notice.reason, summary, followUps: [stopJob(notice)] };
-    };
+    const stop = (notice: Notice, summary: string): StageOutcome => ({
+      kind: "done",
+      reason: notice.reason,
+      summary,
+      followUps: [stopJob(notice)],
+    });
     const context = { threadKey, head, retryTag: settings.tags.retry };
 
     if (mode === "off") {
@@ -138,7 +140,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
 
     const [activity, since, thread] = await Promise.all([
       readActivity(deps, host, pr, threadKey),
-      headSince(deps, threadKey, head),
+      headSince(deps, target, threadKey, head),
       deps.threads.ensure(threadKey, ref.repo.slug, ref.number, ref.repo.id),
     ]);
     // Consent is the last read before the first write.
@@ -162,10 +164,12 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       summoned: [...reading.summoned],
       mode,
     });
-    const done = (summary: string, followUps: readonly NewJob[]): StageOutcome => {
-      deps.metrics.inc("hail_external_reviews_total", { result: verdict.kind });
-      return { kind: "done", reason: `external-${verdict.kind}`, summary, followUps };
-    };
+    const done = (summary: string, followUps: readonly NewJob[]): StageOutcome => ({
+      kind: "done",
+      reason: `external-${verdict.kind}`,
+      summary,
+      followUps,
+    });
 
     switch (verdict.kind) {
       case "approved":

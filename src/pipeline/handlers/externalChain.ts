@@ -11,14 +11,16 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
-import { effect } from "./effect.js";
 import type { Scope } from "./common.js";
+import { describeEffect, effect, standingRow } from "./effect.js";
 import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
 /** Effect kind of one summon: key `<reviewer>:<head>:<attempt>`, detail `{ at }`. */
 export const SUMMON_EFFECT = "external-summon";
 /** Effect kind of the comment that is a marker-free summon: same key, detail `{ commentId }`. */
 export const SUMMON_COMMENT_EFFECT = "external-summon-comment";
+/** Effect kind noting that a read-back did not find that comment: same key, detail `{ at }` (null: forgotten). */
+export const SUMMON_ABSENT_EFFECT = "external-summon-absent";
 
 const summonKey = (reviewerId: string, head: string, attempt: number): string =>
   `${reviewerId}:${head}:${String(attempt)}`;
@@ -70,7 +72,8 @@ interface Summons {
 }
 
 async function readSummons(
-  effects: EffectLedger,
+  deps: StageDeps,
+  target: Scope,
   threadKey: string,
   reviewer: ExternalReviewer,
   head: string,
@@ -78,7 +81,8 @@ async function readSummons(
   const receipts: SummonReceipt[] = [];
   let unsettled: Summons["unsettled"] = null;
   for (let attempt = 1; attempt <= reviewer.policy.maxSummonsPerHead; attempt += 1) {
-    const row = await effects.get(threadKey, SUMMON_EFFECT, summonKey(reviewer.id, head, attempt));
+    const key = summonKey(reviewer.id, head, attempt);
+    const row = await standingRow(deps, target, { threadKey, kind: SUMMON_EFFECT, key });
     if (row === null) break;
     if (row.state === "confirmed") {
       const at = row.detail?.["at"];
@@ -106,6 +110,10 @@ function summonRecord(
   taken: () => Promise<readonly string[]>,
   live: boolean,
 ): SummonRecord {
+  const absentSince = async (): Promise<string | null> => {
+    const at = (await effects.get(threadKey, SUMMON_ABSENT_EFFECT, key))?.detail?.["at"];
+    return typeof at === "string" ? at : null;
+  };
   return {
     async read() {
       const row = await effects.get(threadKey, SUMMON_COMMENT_EFFECT, key);
@@ -113,10 +121,24 @@ function summonRecord(
       const id = row.detail?.["commentId"];
       if (row.state === "confirmed" && typeof id === "string")
         return { state: "posted", commentId: id };
-      return { state: "attempted", since: row.updatedAt.toISOString(), taken: await taken() };
+      const absent = await absentSince();
+      return {
+        state: "attempted",
+        since: row.updatedAt.toISOString(),
+        taken: await taken(),
+        ...(absent === null ? {} : { absentSince: absent }),
+      };
     },
     async begin() {
       if (live) await effects.reserve(threadKey, SUMMON_COMMENT_EFFECT, key);
+    },
+    async noteAbsent(at) {
+      if (!live) return;
+      // The earliest failed read-back is kept; null forgets it before a new post.
+      if (at !== null && (await absentSince()) !== null) return;
+      await effects.confirm(threadKey, SUMMON_ABSENT_EFFECT, key, {
+        at: at === null ? null : at.toISOString(),
+      });
     },
     async confirm(commentId) {
       // A stand-in id from shadow mode is not the id of anything and is never stored.
@@ -164,11 +186,13 @@ export interface ChainReading {
  *   again only because the reviewer reads its own summon back before
  *   posting, so it is settled by a read and never sent twice.
  * - A reviewer is asked at most `maxSummonsPerHead` times per head.
- * - In shadow mode the reviewer's writes are held back by the guard and no
- *   summon is recorded, so it happens for real once the repository is live.
+ * - In shadow mode the reviewer's writes are held back by the guard and the
+ *   summon is recorded flagged, so the thread waits, asks again and stalls
+ *   exactly as it would live. A flagged summon is no receipt once the
+ *   repository is live: the reviewer is then asked for real.
  */
 export async function readChain(run: ChainRun): Promise<ChainReading> {
-  const { deps, setup, threadKey, activity, ctx } = run;
+  const { deps, target, setup, threadKey, activity, ctx } = run;
   const head = activity.head;
   const now = deps.clock.now();
   const members: MemberState[] = [];
@@ -179,7 +203,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   for (const id of setup.chain.reviewers) {
     const reviewer = setup.reviewers.get(id);
     if (reviewer === undefined) continue; // evaluateChain reports the missing member as stalled.
-    const summons = await readSummons(deps.effects, threadKey, reviewer, head);
+    const summons = await readSummons(deps, target, threadKey, reviewer, head);
     let receipts = summons.receipts;
     // A reviewer that reviews every push by itself is timed from the first sighting of the head.
     const implicit: SummonReceipt = { head, attempt: 0, at: run.headSince.toISOString() };
@@ -200,8 +224,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     if (ctx !== undefined && next.action === "summon") {
       const receipt = await summon(run, reviewer, next.attempt, summons.unsettled, ctx);
       summoned.push(id);
-      if (receipt !== null) receipts = [...receipts, receipt];
-      state = receipt === null ? { ...state, silent: false } : judge();
+      receipts = [...receipts, receipt];
+      state = judge();
     }
     members.push({ id, ...state, canSummonAgain: canSummonAgain(reviewer.policy, receipts, head) });
 
@@ -222,14 +246,14 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   };
 }
 
-/** Sends one summon through the effect ledger. Returns its receipt, or null when shadow mode held it back. */
+/** Sends one summon through the effect ledger, or records what would be sent in shadow mode. Returns its receipt. */
 async function summon(
   run: ChainRun,
   reviewer: ExternalReviewer,
   attempt: number,
   prior: Unsettled | null,
   ctx: Pick<HandlerContext, "lease">,
-): Promise<SummonReceipt | null> {
+): Promise<SummonReceipt> {
   const { deps, target, threadKey, setup } = run;
   const { host, pr: ref, settings } = target;
   const head = run.activity.head;
@@ -286,22 +310,27 @@ async function summon(
     if (pull.headSha !== head) return { happened: false };
     if (pull.requestedReviewers.some((actor) => reviewer.isMine(actor))) return { happened: true };
     const fresh = await readActivity(deps, host, pull, threadKey);
-    return { happened: reviewer.verdictAt(fresh, head, null).kind !== "none" };
+    // A plain "commented" review is no verdict, but it does prove the request arrived.
+    const reviewed = fresh.reviews.some(
+      (review) => reviewer.isMine(review.author) && review.commit === head,
+    );
+    // An answer to an earlier summon proves nothing about a later one.
+    const since =
+      attempt > 1 && prior !== null ? { head, attempt, at: prior.since.toISOString() } : null;
+    return {
+      happened:
+        (attempt === 1 && reviewed) || reviewer.verdictAt(fresh, head, since).kind !== "none",
+    };
   };
 
-  const result = await effect(
-    deps,
-    ctx,
-    target,
-    { threadKey, kind: SUMMON_EFFECT, key, head },
-    () => reviewer.summon(context),
-    probe,
-  );
-  if (result.status === "shadowed") return null;
+  const named = { threadKey, kind: SUMMON_EFFECT, key, head };
+  const result = await effect(deps, ctx, target, named, () => reviewer.summon(context), probe);
   if (result.status === "not-owned") throw new SupersededError("the repository changed owner");
   // Answers that arrived after an earlier attempt count: the receipt keeps the earliest time.
   const at =
-    prior?.sent === true || result.status !== "done" ? (prior?.since ?? context.now) : context.now;
-  await deps.effects.confirm(threadKey, SUMMON_EFFECT, key, { at: at.toISOString() });
+    prior?.sent === true || result.status === "already"
+      ? (prior?.since ?? context.now)
+      : context.now;
+  await describeEffect(deps, target, named, { at: at.toISOString() });
   return { head, attempt, at: at.toISOString() };
 }

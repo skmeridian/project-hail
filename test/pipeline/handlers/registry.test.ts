@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { JOB_KINDS } from "../../../src/core/types.js";
 import type { JobKind } from "../../../src/core/types.js";
+import { effect, markDone } from "../../../src/pipeline/handlers/effect.js";
 import { HANDLER_FACTORIES, UNHANDLED_REASON } from "../../../src/pipeline/handlers/registry.js";
 import { notImplemented, registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import { firstStage, stageAfter, stepJob } from "../../../src/pipeline/handlers/stages.js";
@@ -159,15 +160,71 @@ describe("effect and scope helpers", () => {
     assert.deepEqual(harness.host.writes(), []);
   });
 
-  it("in shadow mode logs effect.would, sends nothing and records nothing", async () => {
+  it("in shadow mode logs effect.would, sends nothing and records the effect flagged as shadow", async () => {
     const { harness, post } = setup();
     harness.mode = "shadow";
     assert.equal(await post(), "shadowed");
+    assert.equal(await post(), "already", "a repeat behaves as it does live");
     assert.deepEqual(harness.host.writes(), []);
-    assert.deepEqual(harness.effects.all(), []);
+    assert.deepEqual(
+      harness.effects.all().map((row) => [row.key, row.state, row.detail]),
+      [["k1", "confirmed", { shadow: true }]],
+    );
     assert.ok(harness.log.names().includes("effect.would"));
     harness.mode = "live";
-    assert.equal(await post(), "posted", "the effect happens for real once the repository is live");
+    assert.equal(await post(), "posted", "a shadow row never stands for a real write");
+    assert.equal(await post(), "already");
+    assert.equal(harness.host.writes().length, 1);
+  });
+
+  it("settles a live attempt by reading the forge when the mode flipped to shadow, and never sends it twice", async () => {
+    const { harness, pr, post, threadKey, scope } = setup();
+    const target = { kind: "pr" as const, ...pr.ref };
+    const rows = () => harness.effects.all().map((row) => [row.key, row.state, row.detail]);
+    // Sent while live, then the process died before recording it; an operator switches to shadow.
+    harness.effects.seed(threadKey, "test.post", "k1", "attempted");
+    await harness.host.comments.post(target, "Hello from the host.");
+    harness.mode = "shadow";
+    const key = { threadKey, kind: "test.post", key: "k1" };
+    await assert.rejects(markDone(harness.deps, scope, key), { name: "TransientError" });
+    assert.deepEqual(rows(), [["k1", "attempted", null]], "an open attempt is not overwritten");
+    assert.equal(await post(), "already");
+    assert.deepEqual(rows(), [["k1", "confirmed", null]], "proved by a read, so not a shadow row");
+    harness.mode = "live";
+    assert.equal(await post(), "already");
+    assert.equal(harness.host.callsTo("comments.post").length, 1, "one comment in all");
+  });
+
+  it("settles a write the mode changed under, in both directions", async () => {
+    for (const from of ["live", "shadow"] as const) {
+      const { harness, pr, threadKey, scope } = setup();
+      const target = { kind: "pr" as const, ...pr.ref };
+      const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+      const sent = () => harness.host.callsTo("comments.post").length;
+      const run = (fn: () => Promise<void>) =>
+        effect(
+          harness.deps,
+          { lease },
+          scope,
+          { threadKey, kind: "test.void", key: "k1" },
+          fn,
+          () => Promise.resolve({ happened: sent() > 0 }),
+        );
+      // Returns nothing, so the result itself cannot say whether it was held back.
+      const post = async () => void (await scope.host.comments.post(target, "Hello."));
+      harness.mode = from;
+      const flipped = run(async () => {
+        if (from === "shadow") harness.mode = "live";
+        await post();
+        harness.mode = from === "live" ? "shadow" : "live";
+      });
+      await assert.rejects(flipped, { name: "TransientError" }, from);
+      assert.equal(sent(), 1);
+      assert.deepEqual(await run(post), { status: "already" });
+      harness.mode = "live";
+      assert.deepEqual(await run(post), { status: "already" });
+      assert.equal(sent(), 1, `${from}: sent once in all`);
+    }
   });
 
   it("refuses to write when ownership is lost or the lease is gone", async () => {

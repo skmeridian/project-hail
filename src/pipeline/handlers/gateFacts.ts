@@ -203,7 +203,7 @@ export async function readGateFacts(
   const head = pull.headSha;
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
-  const since = await headSince(deps, threadKey, head);
+  const since = await headSince(deps, scope, threadKey, head);
   const [approval, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),

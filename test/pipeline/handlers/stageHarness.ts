@@ -8,7 +8,7 @@ import type {
   GateFactSources,
   GateRuleFacts,
 } from "../../../src/pipeline/handlers/gateFacts.js";
-import type { Notice } from "../../../src/pipeline/types.js";
+import type { Notice, PrSnapshot } from "../../../src/pipeline/types.js";
 import { DEFAULT_GATE_CONFIG } from "../../../src/pipeline/gate/index.js";
 import type { ChecksInput, GateConfig, ScanInput } from "../../../src/pipeline/gate/index.js";
 import { gateForMerge } from "../../../src/pipeline/merge/index.js";
@@ -16,9 +16,17 @@ import type { MergeCapabilities, MergeConfig } from "../../../src/pipeline/merge
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import { CAPS, CONFIG } from "../merge/fixtures.js";
+import type { AgentReviewRecord } from "../../../src/reviewers/types.js";
 import { MemoryVerdictLog } from "../../fakes/memoryVerdictLog.js";
 import { createHarness } from "./harness.js";
 import type { Harness, HarnessOptions } from "./harness.js";
+
+/** What composition builds from the optional rules for one decision. */
+export interface ComposedRules {
+  readonly predicates: readonly AnyPredicate[];
+  advisories(snapshot: PrSnapshot): readonly GateAdvisory[];
+  notice(notice: Notice): Notice;
+}
 
 /** The handler harness with the stage handlers registered on the stage bundle. */
 export interface StageHarness extends Harness {
@@ -42,12 +50,19 @@ export interface StageHarness extends Harness {
   mergeConfig: MergeConfig;
   capabilities: MergeCapabilities;
   predicates: readonly AnyPredicate[];
+  /**
+   * Composes the gate from the rule facts of one decision, as composition code
+   * does with the optional rules. Null: `predicates`, `advisories`, `template`.
+   */
+  composeRules: ((facts: GateRuleFacts) => ComposedRules) | null;
   /** The rule facts each gate was built from, in order. */
   ruleFacts: GateRuleFacts[];
   /** What the advisory rules say for the facts of one decision. */
   advisories: (rules: GateRuleFacts) => readonly GateAdvisory[];
   /** The notice templates composition would apply. */
   template: (notice: Notice) => Notice;
+  /** What the host recorded for `agent` reviewers, in any head. */
+  reviewsByAgents: readonly AgentReviewRecord[];
   /** Names of the logged events, in order. */
   events(): string[];
 }
@@ -99,9 +114,11 @@ export function createStageHarness(
     mergeConfig: CONFIG,
     capabilities: CAPS,
     predicates: UNIVERSAL_PREDICATES,
+    composeRules: null,
     ruleFacts: [],
     advisories: () => [],
     template: (notice) => notice,
+    reviewsByAgents: [],
     events: () => base.log.events.map((entry) => entry.name),
     stage: undefined as unknown as GateDeps,
   };
@@ -130,15 +147,18 @@ export function createStageHarness(
     externalReview: () => harness.setup,
     gateFor: (_repo, rules) => {
       harness.ruleFacts.push(rules);
+      const composed = harness.composeRules?.(rules);
+      const predicates = composed?.predicates ?? harness.predicates;
       return {
-        gate: gateForMerge(harness.mergeConfig, harness.gateConfig, harness.predicates),
+        gate: gateForMerge(harness.mergeConfig, harness.gateConfig, predicates),
         merge: harness.mergeConfig,
         capabilities: harness.capabilities,
-        advisories: () => harness.advisories(rules),
-        notice: (notice) => harness.template(notice),
+        advisories: (snapshot) => composed?.advisories(snapshot) ?? harness.advisories(rules),
+        notice: (notice) => composed?.notice(notice) ?? harness.template(notice),
       };
     },
     facts,
+    agentReviews: () => Promise.resolve(harness.reviewsByAgents),
     ...extra(harness),
   };
   Object.assign(harness, { stage });

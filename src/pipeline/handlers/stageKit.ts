@@ -8,6 +8,7 @@ import type { Notice } from "../types.js";
 import { ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { recordFact, standingRow } from "./effect.js";
 import { readConsentOrRetry } from "./post.js";
 
 /** The external reviewer set-up of one repository, built by composition from the base branch's configuration. */
@@ -47,22 +48,25 @@ export const HEAD_SEEN_EFFECT = "head-seen";
  * "now". Waits about a head are measured from here.
  *
  * Invariant: the answer for one head never moves, however often the head is
- * evaluated, so re-evaluating cannot extend a wait.
+ * evaluated, so re-evaluating cannot extend a wait. A sighting in shadow mode
+ * is flagged and does not count once the repository is live.
  */
 export async function headSince(
-  deps: Pick<HandlerDeps, "effects" | "clock">,
+  deps: HandlerDeps,
+  target: Pick<StageTarget, "host" | "repo">,
   threadKey: string,
   head: string,
 ): Promise<Date> {
+  const key = { threadKey, kind: HEAD_SEEN_EFFECT, key: head, head };
   const read = async (): Promise<Date | null> => {
-    const at = (await deps.effects.get(threadKey, HEAD_SEEN_EFFECT, head))?.detail?.["at"];
+    const at = (await standingRow(deps, target, key))?.detail?.["at"];
     const ms = typeof at === "string" ? Date.parse(at) : Number.NaN;
     return Number.isNaN(ms) ? null : new Date(ms);
   };
   const known = await read();
   if (known !== null) return known;
   const now = deps.clock.now();
-  await deps.effects.record(threadKey, HEAD_SEEN_EFFECT, head, { at: now.toISOString() });
+  await recordFact(deps, target, key, { at: now.toISOString() });
   // Another job may have recorded it first; the stored time wins.
   return (await read()) ?? now;
 }
@@ -85,7 +89,7 @@ export function stopJob(notice: Notice): NewJob {
 /** The pull request a stage job is about, read fresh, with everything a stage decides from. */
 export interface StageTarget extends Scope {
   readonly pull: PullRequest;
-  /** `live`, or `shadow`: writes are held back by the guard and nothing may be recorded as sent. */
+  /** `live`, or `shadow`: writes are held back by the guard and every record is flagged. */
   readonly mode: Exclude<WriteMode, "off">;
 }
 
