@@ -9,15 +9,14 @@ import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifac
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
-import type { BudgetLedger, Clock, Logger } from "../../core/types.js";
-import type { TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
+import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
 import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
-import type { FixCheckoutPort } from "../../pipeline/handlers/fixPorts.js";
+import type { FixCheckoutPort, FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
@@ -42,6 +41,7 @@ import { composeCheckouts } from "./checkouts.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toPushPolicy } from "./pushPolicy.js";
+import { failingChecksAt } from "./requiredChecks.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
 
 const HOUR_MS = 3_600_000;
@@ -162,42 +162,25 @@ export function instructionsOf(
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
-/** The budget ledger with the ownership fence in the reservation's own transaction. */
-function fencedBudget(
-  input: AgentStepInput,
-  ttlMs: number,
-): { readonly ports: AgentStepPorts["budget"]; readonly status: HailBudgetLedger["status"] } {
+/** The budget ledger. A reservation asks the ownership fence in its own transaction. */
+function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
   const { config, db, clock, log, fence } = input;
-  const ledgerFor = (threadKey: string): HailBudgetLedger =>
-    createBudgetLedger({
-      rules: toBudgetRules(config),
-      ledger: createUsageLedger(db),
-      exclusive: exclusiveLedger({
+  return createBudgetLedger({
+    rules: toBudgetRules(config),
+    ledger: createUsageLedger(db),
+    exclusive: exclusiveLedger(
+      {
         // The ledger only ever passes text, numbers, dates and null, which is what the driver accepts.
-        ...{ query: (text, values) => db.query(text, values as readonly SqlParam[]) },
-        transaction: (fn) =>
-          db.transaction(async (tx) => {
-            await fence(tx, threadKey);
-            return fn(tx);
-          }),
-      }),
-      now: () => clock.now(),
-      reservationTtlMs: ttlMs,
-      unpricedCostUsd: config.budgets.unpriced_reservation_usd,
-      log,
-    });
-  // Settling, releasing and reading are not fenced: the money was spent, or not, whoever owns the repository now.
-  const plain = ledgerFor("");
-  const reserve: BudgetLedger["reserve"] = (subject, estimate) =>
-    ledgerFor(subject.threadKey).reserve(subject, estimate);
-  return {
-    ports: {
-      reserve,
-      settle: (id, usage) => plain.settle(id, usage),
-      release: (id) => plain.release(id),
-    },
-    status: (subject) => plain.status(subject),
-  };
+        query: (text, values) => db.query(text, values as readonly SqlParam[]),
+        transaction: (fn) => db.transaction(fn),
+      },
+      { fence },
+    ),
+    now: () => clock.now(),
+    reservationTtlMs: ttlMs,
+    unpricedCostUsd: config.budgets.unpriced_reservation_usd,
+    log,
+  });
 }
 
 /**
@@ -261,20 +244,24 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       );
     }
   };
+  const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
+    toFixSettings(config, repo, fixer, {
+      failingChecks: (pull) => failingChecksAt(forges.get(repo.forge), repo, pull),
+    });
   const fixSettingsFor: AgentStepPorts["fixSettingsFor"] = (repo) => {
     const found = repoOf(repo);
-    const settings = found === null ? null : toFixSettings(config, found, fixer);
+    const settings = found === null ? null : fixSettingsOf(found);
     if (settings !== null) assertShadow(repo);
     return settings;
   };
   // Settings that cannot be honoured stop the worker here, not the first fix job.
-  for (const repo of Object.values(config.repos)) toFixSettings(config, repo, fixer);
+  for (const repo of Object.values(config.repos)) fixSettingsOf(repo);
   const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
     const found = repoOf(repo);
     if (found === null) return undefined;
     return [
-      toAgentRepoSettings(config, found, reviewer)?.review.assignment,
-      toFixSettings(config, found, fixer)?.fix.assignment,
+      toAgentRepoSettings(config, found, reviewer).review?.assignment,
+      fixSettingsOf(found)?.fix.assignment,
     ].find((assignment) => assignment?.role === role);
   };
 
@@ -346,7 +333,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     steps: stores.steps,
     verdicts: stores.verdicts,
     runs: stores.runs,
-    budget: budget.ports,
+    budget,
     breakers,
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),

@@ -1,7 +1,9 @@
 import type { JobKind } from "../../../src/core/types.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKit.js";
-import { stageFactories } from "../../../src/pipeline/handlers/stageRegistry.js";
+import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
+import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
 import type {
   GateAdvisory,
   GateDeps,
@@ -69,17 +71,10 @@ export interface StageHarness extends Harness {
 
 /** Every stage handler, each built from the stage bundle when the job runs. */
 function lazy(stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> {
-  const kinds: JobKind[] = ["run.external-review", "run.merge"];
-  return Object.fromEntries(
-    kinds.map((kind) => [
-      kind,
-      (): ReturnType<HandlerFactory> => {
-        const factory = stageFactories(stage())[kind];
-        if (factory === undefined) throw new Error(`no stage handler for ${kind}`);
-        return factory(stage());
-      },
-    ]),
-  );
+  return {
+    "run.external-review": () => externalReviewHandler(stage()),
+    "run.merge": () => gateHandler(stage(), mergeHandler(stage())),
+  };
 }
 
 /** Builds the stage harness. Extra members of the stage bundle come from `extra`. */

@@ -46,6 +46,20 @@ describe("handler registry", () => {
     );
   });
 
+  it("handles external review, the gate and the merge without any override", async () => {
+    for (const kind of ["run.external-review", "run.merge"] as const) {
+      const harness = createHarness({ stages: { internal: "off", external: "required" } });
+      const pr = harness.addOptedInPr();
+      const report = await harness.run(harness.jobFor(kind, pr.ref, { headSha: pr.headSha }));
+      const reason = kind === "run.merge" ? "gate-not-configured" : "external-not-configured";
+      assert.equal(report.job.outcome?.reason, reason);
+      assert.deepEqual(
+        report.queued.map((job) => [job.kind, job.payload["reason"]]),
+        [["run.notice", reason]],
+      );
+    }
+  });
+
   it("runs a replaced handler through the real job runner and stores its follow-ups with the ending", async () => {
     const harness = createHarness({
       factories: {

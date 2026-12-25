@@ -1,0 +1,1 @@
+Fixed: a required check written as `{ name, source }` was never matched to its producer, so it could never be satisfied. The configuration page now also says that a required check written as a name alone is never satisfied.

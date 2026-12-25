@@ -62,8 +62,8 @@ export function toRoleSettings(
 }
 
 /**
- * The review settings of a repository, or null when it names no reviewing
- * agent (nothing is run).
+ * The agent settings of a repository. `review` is null when it names no
+ * reviewing agent: no review is run, and its fixer still may.
  *
  * The configuration has no key for what happens to advisory findings, so
  * they are handed to the fixer, whose severities (`fixSeverities`) bound
@@ -73,22 +73,27 @@ export function toAgentRepoSettings(
   config: HailConfig,
   repo: RepoConfig,
   reviewerTemplate: string,
-): AgentRepoSettings | null {
+): AgentRepoSettings {
   const role = repo.roles.review;
-  if (role === undefined) return null;
   return {
-    review: toRoleSettings(
-      config,
-      toRoleAssignment("review", "read-only", role),
-      reviewerTemplate,
-      bytes(repo.review.max_diff_size),
-    ),
+    review:
+      role === undefined
+        ? null
+        : toRoleSettings(
+            config,
+            toRoleAssignment("review", "read-only", role),
+            reviewerTemplate,
+            bytes(repo.review.max_diff_size),
+          ),
     advisoryFindings: "fix",
     fixSeverities: repo.review.blocking_severities,
     distinctFromFixer: repo.review.distinct_from_fixer,
     maxAutoRetries: repo.review.max_unusable_results,
   };
 }
+
+/** What the fix settings read at run time. */
+export type FixReads = Pick<FixSettings, "failingChecks">;
 
 /**
  * The fix settings of a repository, or null when it wants no fixer.
@@ -105,6 +110,7 @@ export function toFixSettings(
   config: HailConfig,
   repo: RepoConfig,
   fixerTemplate: string,
+  reads: FixReads,
 ): FixSettings | null {
   const role = repo.roles.fix;
   if (!repo.fix.enabled || role === undefined) return null;
@@ -120,6 +126,7 @@ export function toFixSettings(
     scanPush: (diff) => decidePush(scanDiff(diff, secrets)),
     // The configuration has no key for either. Nothing runs a claimed test yet, so no claim is verified.
     claimPolicy: { requireTest: false, requireFailFirst: false },
+    failingChecks: reads.failingChecks,
     mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
   };
 }

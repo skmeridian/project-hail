@@ -309,6 +309,19 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("gives the fixer the failing required checks of the pull request's own code host", async () => {
+    const w = await realWorld();
+    const ports = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    const settings = ports.fixSettingsFor(w.pr.repo);
+    assert.ok(settings !== null);
+    assert.deepEqual(await settings.failingChecks(w.pull()), []);
+    w.host.setCheck(w.pr.repo, w.head(), {
+      ...{ name: "unit", status: "completed", conclusion: "failure", required: true },
+      sourceId: "app:4242",
+    });
+    assert.deepEqual(await settings.failingChecks(w.pull()), [{ name: "unit" }]);
+  });
+
   it("refuses the fix role for a repository that is not in shadow mode", async () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });

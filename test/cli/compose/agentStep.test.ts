@@ -125,26 +125,28 @@ describe("the exhaustion policy's breaker", () => {
 });
 
 describe("settings and instructions", () => {
-  it("maps the review role, and gives a repository without one no settings", () => {
+  it("maps the review role, and a repository without one keeps the settings its fixer needs", () => {
     const config = parseConfig(minimal());
     const repo = widgets(minimal());
     const settings = toAgentRepoSettings(config, repo, "template");
-    assert.equal(settings?.review.assignment.profile, "read-only");
+    assert.equal(settings.review?.assignment.profile, "read-only");
     assert.deepEqual(settings.fixSeverities, ["BLOCKER", "MAJOR"]);
+    const without = toAgentRepoSettings(config, { ...repo, roles: {} }, "template");
+    assert.deepEqual(without, { ...settings, review: null });
     assert.equal(settings.distinctFromFixer, "require");
     const review = { ...repo.review, distinct_from_fixer: "prefer" } as const;
     const prefer = toAgentRepoSettings(config, { ...repo, review }, "template");
-    assert.equal(prefer?.distinctFromFixer, "prefer");
-    assert.equal(toAgentRepoSettings(config, { ...repo, roles: {} }, "template"), null);
+    assert.equal(prefer.distinctFromFixer, "prefer");
   });
 
   it("maps the fix role, and gives a repository that wants no fixer no settings", () => {
     const config = parseConfig(minimal());
     const repo = widgets(minimal());
-    const settings = toFixSettings(config, repo, "template");
+    const reads = { failingChecks: () => Promise.resolve([]) };
+    const settings = toFixSettings(config, repo, "template", reads);
     assert.equal(settings?.fix.assignment.profile, "workspace-write");
     const off = { ...repo, fix: { ...repo.fix, enabled: false } };
-    assert.equal(toFixSettings(config, off, "template"), null);
+    assert.equal(toFixSettings(config, off, "template", reads), null);
 
     const thread = (id: string | null) =>
       settings.mayResolveThread({

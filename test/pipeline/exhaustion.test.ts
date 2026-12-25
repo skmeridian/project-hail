@@ -49,6 +49,7 @@ const runner = (id: string, over: Partial<RunnerAvailability> = {}): RunnerAvail
 function state(over: Partial<ExhaustionState> = {}): ExhaustionState {
   return {
     now: NOW,
+    threadKey: "octo-org/widgets#7",
     runner: "hosted",
     roleFailover: [],
     runners: [runner("hosted"), runner("local"), runner("spare")],
@@ -478,6 +479,7 @@ describe("decideExhaustion: budget defaults", () => {
       [breaker?.scope, breaker?.scopeId, breaker?.until?.toISOString()],
       ["repo", "octo-org/widgets", "2026-04-01T00:00:00.000Z"],
     );
+    assert.equal(breaker?.scope === "repo" && breaker.threadKey, "octo-org/widgets#7");
   });
 
   it("runner budget: fail over, else pause until reset", () => {
