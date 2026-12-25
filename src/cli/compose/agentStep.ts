@@ -355,6 +355,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     breakers,
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
+    accountOf: (id) => runners.accountOf(id),
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates },
       policy: toExhaustionConfig(config),
