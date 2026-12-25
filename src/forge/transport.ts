@@ -65,8 +65,8 @@ const MESSAGE_LIMIT = 300;
 
 /**
  * A write whose request was sent but whose outcome is not known: the
- * connection failed, the try timed out, or the forge answered with a server
- * error or an unreadable body. The forge may or may not have applied it.
+ * connection failed, the try timed out, the caller aborted it in flight, or
+ * the forge answered with a server error or an unreadable body. The forge may or may not have applied it.
  *
  * The caller must find out by reading (is the comment there, is the pull
  * request merged, where is the branch head) before it sends the write
@@ -221,6 +221,7 @@ export class FetchTransport implements HttpTransport {
         return await this.once(request, url, token);
       } catch (err) {
         // Everything transient that `once` throws happened at or after the send.
+        if (err instanceof WriteOutcomeUnknown) throw err;
         if (request.method !== "GET" && err instanceof HostError && err.kind === "transient") {
           throw new WriteOutcomeUnknown(err.message, err.status, { cause: err });
         }
@@ -321,6 +322,13 @@ export class FetchTransport implements HttpTransport {
         ? timeout.signal
         : AbortSignal.any([request.signal, timeout.signal]);
     try {
+      // Aborted before anything left the host: nothing was sent, so the caller's reason stands.
+      request.signal?.throwIfAborted();
+    } catch (reason) {
+      timer?.cancel();
+      throw reason;
+    }
+    try {
       const response = await this.options.fetch(url.href, {
         method: request.method,
         headers,
@@ -335,8 +343,16 @@ export class FetchTransport implements HttpTransport {
       });
       return { status: response.status, headers: responseHeaders, text };
     } catch (cause) {
-      // The caller gave up: hand back its own reason untouched.
-      if (request.signal?.aborted === true) throw cause;
+      if (request.signal?.aborted === true) {
+        // The caller gave up on a read: hand back its own reason untouched.
+        if (request.method === "GET") throw cause;
+        // A write was already on its way. Stopping to listen does not undo it.
+        throw new WriteOutcomeUnknown(
+          `${request.method} ${url.pathname} was aborted after it was sent`,
+          undefined,
+          { cause },
+        );
+      }
       const why = timeout.signal.aborted ? "timed out" : "failed before a complete answer arrived";
       throw new HostError("transient", `${request.method} ${url.pathname} ${why}`, undefined, {
         cause,

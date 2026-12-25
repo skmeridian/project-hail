@@ -33,27 +33,33 @@ export function fakePullRequests(world: World): PullRequests {
   return settled<PullRequests>({
     get: (ref) => {
       world.enter("prs.get", ref);
-      return Promise.resolve(copy(world.pr(ref).pr));
+      return Promise.resolve(world.prView(world.pr(ref)));
     },
     list: (repo, filter) => {
       world.enter("prs.list", repo, filter);
       const state = filter?.state ?? "open";
       const matches = [...world.repo(repo).prs.values()]
-        .map((record) => record.pr)
-        .filter((pr) => state === "all" || pr.state === state)
-        .filter((pr) => filter?.headBranch === undefined || pr.headBranch === filter.headBranch)
-        .filter((pr) => filter?.baseBranch === undefined || pr.baseBranch === filter.baseBranch)
-        .filter((pr) => filter?.label === undefined || pr.labels.includes(filter.label))
+        .filter(({ pr }) => state === "all" || pr.state === state)
+        .filter(({ pr }) => filter?.headBranch === undefined || pr.headBranch === filter.headBranch)
+        .filter(({ pr }) => filter?.baseBranch === undefined || pr.baseBranch === filter.baseBranch)
+        .filter(({ pr }) => filter?.label === undefined || pr.labels.includes(filter.label))
         .filter(
-          (pr) =>
+          ({ pr }) =>
             filter?.updatedSince === undefined ||
             Date.parse(pr.updatedAt) >= Date.parse(filter.updatedSince),
         );
-      return Promise.resolve(copy(matches));
+      return Promise.resolve(matches.map((record) => world.prView(record)));
     },
     mergeability: (ref) => {
       world.enter("prs.mergeability", ref);
-      return Promise.resolve(copy(world.pr(ref).mergeability));
+      const record = world.pr(ref);
+      return Promise.resolve(
+        copy({
+          draft: record.pr.draft,
+          ...(world.config.capabilities.mergeQueue ? { inMergeQueue: record.queue !== null } : {}),
+          ...record.mergeability,
+        }),
+      );
     },
     size: (ref) => {
       world.enter("prs.size", ref);
@@ -118,7 +124,7 @@ export function fakePullRequests(world: World): PullRequests {
         url: `${world.config.instance}/${repo.slug}/pulls/${String(number)}`,
       };
       record.prs.set(number, newPrRecord(pr, pr.updatedAt));
-      return Promise.resolve(copy(pr));
+      return Promise.resolve(world.prView(world.pr(pr.ref)));
     },
     update: (ref, patch) => {
       world.enter("prs.update", ref, patch);
@@ -127,7 +133,10 @@ export function fakePullRequests(world: World): PullRequests {
         throw new HostError("validation", `no branch ${patch.baseBranch}`, 422);
       }
       if (patch.title !== undefined) record.titleEditor = world.config.bot;
-      if (patch.body !== undefined) record.bodyEditor = world.config.bot;
+      if (patch.body !== undefined) {
+        record.bodyEditor = world.config.bot;
+        record.bodyEdited = true;
+      }
       record.pr = {
         ...record.pr,
         title: patch.title ?? record.pr.title,

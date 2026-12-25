@@ -4,10 +4,12 @@ import { describe, it } from "node:test";
 import { formatResultBlock, parseReviewResult } from "../../../src/pipeline/protocol/index.js";
 import type { Finding, ParsedResult, ReviewResult } from "../../../src/pipeline/types.js";
 import {
-  FULL_COVERAGE,
+  coverageOf,
+  coverageSummary,
   decideVerdict as decide,
   isBlocking,
 } from "../../../src/pipeline/verdict.js";
+import type { ReviewContext } from "../../../src/pipeline/verdict.js";
 
 const head = "a".repeat(40);
 const other = "b".repeat(40);
@@ -18,7 +20,7 @@ const finding = (id: string, severity: Finding["severity"]): Finding => ({
   body: "b",
 });
 const decideVerdict = (parsed: ParsedResult<ReviewResult>, expected: string) =>
-  decide(parsed, expected, FULL_COVERAGE);
+  decide(parsed, expected, { changedFiles: [], suppliedInFull: [], filesRead: null });
 const ok = (value: ReviewResult): ParsedResult<ReviewResult> => ({ ok: true, value });
 const result = (verdict: ReviewResult["verdict"], findings: Finding[]): ReviewResult => ({
   verdict,
@@ -101,45 +103,75 @@ describe("decideVerdict", () => {
   });
 });
 
-describe("decideVerdict with partial context", () => {
+describe("decideVerdict: a pass must cover every changed file", () => {
   const clean = ok(result("pass", [finding("F1", "MINOR")]));
-  const omitted = ["src/widgets/a.ts", "src/widgets/b.ts"];
+  const changedFiles = ["src/widgets/a.ts", "src/widgets/b.ts", "src/widgets/c.ts"];
+  const context = (
+    suppliedInFull: readonly string[],
+    filesRead: readonly string[] | null,
+  ): ReviewContext => ({ changedFiles, suppliedInFull, filesRead });
 
-  it("does not pass on truncated context the reviewer did not read", () => {
-    for (const filesRead of [null, [], ["src/widgets/a.ts"]]) {
-      const decision = decide(clean, head, { supplied: "truncated", omitted, filesRead });
-      assert.equal(decision.verdict, "unparseable");
-      assert.equal(decision.reason, "truncated-context");
-    }
+  it("passes when the prompt held every changed file whole", () => {
+    assert.equal(decide(clean, head, context(changedFiles, null)).verdict, "pass");
   });
 
-  it("passes on truncated context once every omitted file was read", () => {
-    const filesRead = ["./src/widgets/a.ts", "src\\widgets\\b.ts", "README.md"];
-    const decision = decide(clean, head, { supplied: "truncated", omitted, filesRead });
+  it("passes when supplied context and reads together cover every changed file", () => {
+    const decision = decide(
+      clean,
+      head,
+      context(["src/widgets/a.ts"], ["./src/widgets/b.ts", "src\\widgets\\c.ts", "README.md"]),
+    );
     assert.equal(decision.verdict, "pass");
   });
 
-  it("does not pass when truncation is reported without saying what was cut", () => {
-    const decision = decide(clean, head, { supplied: "truncated", omitted: [], filesRead: ["x"] });
-    assert.equal(decision.verdict, "unparseable");
+  it("does not pass after reading only some of the changed files", () => {
+    for (const filesRead of [null, [], ["src/widgets/b.ts"]]) {
+      const decision = decide(clean, head, context(["src/widgets/a.ts"], filesRead));
+      assert.equal(decision.verdict, "unparseable");
+      assert.equal(decision.reason, "uncovered-files");
+    }
   });
 
-  it("does not pass a review that was given nothing and read nothing", () => {
-    for (const filesRead of [null, []]) {
-      const decision = decide(clean, head, { supplied: "none", omitted: [], filesRead });
-      assert.equal(decision.verdict, "unparseable");
-      assert.equal(decision.reason, "no-reads");
-    }
-    assert.equal(
-      decide(clean, head, { supplied: "none", omitted: [], filesRead: ["a.ts"] }).verdict,
-      "pass",
-    );
+  it("does not pass after reading a file that is not part of the change", () => {
+    const decision = decide(clean, head, context([], ["README.md"]));
+    assert.equal(decision.verdict, "unparseable");
+    assert.equal(decision.reason, "uncovered-files");
+  });
+
+  it("does not pass when the changed files are not known", () => {
+    const decision = decide(clean, head, {
+      changedFiles: null,
+      suppliedInFull: ["src/widgets/a.ts"],
+      filesRead: ["src/widgets/a.ts"],
+    });
+    assert.equal(decision.verdict, "unparseable");
+    assert.equal(decision.reason, "unknown-scope");
   });
 
   it("keeps blocking findings whatever the coverage", () => {
     const blocked = ok(result("changes", [finding("F1", "BLOCKER")]));
-    const decision = decide(blocked, head, { supplied: "truncated", omitted, filesRead: null });
-    assert.equal(decision.verdict, "changes");
+    assert.equal(decide(blocked, head, context([], null)).verdict, "changes");
+  });
+
+  it("summarises coverage for the verdict record", () => {
+    assert.deepEqual(coverageSummary(context(["src/widgets/a.ts"], ["src/widgets/b.ts"])), {
+      filesInDiff: 3,
+      filesRead: 2,
+      truncated: true,
+    });
+    assert.deepEqual(coverageSummary(context(changedFiles, null)), {
+      filesInDiff: 3,
+      filesRead: 3,
+      truncated: false,
+    });
+    assert.deepEqual(coverageOf(context(["src/widgets/a.ts"], null)).uncovered, [
+      "src/widgets/b.ts",
+      "src/widgets/c.ts",
+    ]);
+    assert.equal(
+      coverageSummary({ changedFiles: null, suppliedInFull: [], filesRead: null }).truncated,
+      true,
+    );
   });
 });
 

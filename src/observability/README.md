@@ -2,7 +2,7 @@
 
 **Responsibility:** how Hail reports what it is doing, without tying an installation to a monitoring product: the metric catalogue, the in-process metrics registry and its label guard, and exporters written by hand against open formats.
 
-**Allowed dependencies:** `src/util` and the types of `src/core` (`Logger`, `Clock`). No third-party libraries and no vendor SDKs. Node built-ins only (`node:http`, `fetch`, `node:dgram`) and only behind an interface.
+**Allowed dependencies:** `src/util`, the types of `src/core` (`Logger`, `Clock`, `LogSink`) and the core log sanitiser (`src/core/log.ts`), so logs and traces share one set of redaction rules. No third-party libraries and no vendor SDKs. Node built-ins only (`node:http`, `fetch`, `node:dgram`) and only behind an interface.
 
 **Rules:**
 
@@ -12,13 +12,22 @@
 - Values that must be right across many workers come from the database, not from process memory.
 - Exporters are pure encoders plus a thin sender behind an interface, so each format is tested without a network.
 
-| File                | What it provides                                                            |
-| ------------------- | --------------------------------------------------------------------------- |
-| `types.ts`          | `Metrics`, `MetricsReader`, `MetricDefinition`, snapshot and exporter types |
-| `catalogue.ts`      | `METRIC_CATALOGUE`: every `hail_*` metric with type, help, unit and labels  |
-| `labelGuard.ts`     | Label value shape check, label fitting, definition validation               |
-| `registry.ts`       | `MetricRegistry`: counters, gauges, fixed-bucket histograms, series cap     |
-| `prometheus.ts`     | Prometheus text exposition format 0.0.4 renderer                            |
-| `metricsHandler.ts` | Framework-free `GET /metrics` handler                                       |
+| File                | What it provides                                                              |
+| ------------------- | ----------------------------------------------------------------------------- |
+| `types.ts`          | `Metrics`, `MetricsReader`, `MetricDefinition`, snapshot and exporter types   |
+| `catalogue.ts`      | `METRIC_CATALOGUE`: every `hail_*` metric with type, help, unit and labels    |
+| `labelGuard.ts`     | Label value shape check, label fitting, definition validation                 |
+| `registry.ts`       | `MetricRegistry`: counters, gauges, fixed-bucket histograms, series cap       |
+| `prometheus.ts`     | Prometheus text exposition format 0.0.4 renderer                              |
+| `metricsHandler.ts` | Framework-free `GET /metrics` handler                                         |
+| `statsd.ts`         | StatsD and DogStatsD line format, datagram packing                            |
+| `otlp.ts`           | OTLP/HTTP JSON: value encoding, the send-and-retry rules, a bounded buffer    |
+| `otlpMetrics.ts`    | OTLP metrics encoder and push exporter                                        |
+| `otlpLogs.ts`       | OTLP logs encoder and a sink for the core logger                              |
+| `otlpTraces.ts`     | OTLP traces encoder and span sink                                             |
+| `logFile.ts`        | A sink for the core logger: file with rotation by size                        |
+| `tracing.ts`        | Minimal tracer, W3C `traceparent` parse and format, `noopTracer`              |
+| `noop.ts`           | The `none` backend and `combineExporters`                                     |
+| `node.ts`           | The only IO in the module: file system, UDP socket and random source adapters |
 
-Status: the registry, the catalogue and the Prometheus endpoint exist and are tested. Nothing in Hail records into them yet; the modules that do the work are still being built.
+Status: everything in the table exists and is tested against in-memory fakes (the UDP adapter against the loopback interface). No exporter has been run against a real collector or agent yet. Nothing in Hail records into the registry or starts a span yet; the modules that do the work are still being built, and the configuration keys that select an exporter do not exist yet.
