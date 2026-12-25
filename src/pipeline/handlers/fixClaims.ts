@@ -1,3 +1,8 @@
+import { ROUND_STEPS } from "../limits/roundSteps.js";
+import type { Scope } from "./common.js";
+import { isDone } from "./effect.js";
+import type { AgentStepDeps } from "./ports.js";
+
 /**
  * The record of what the host judged of the fixer's answers, one row per fix
  * round: `{ claims: [{ fingerprint, claimed, judged }] }`, host-computed
@@ -21,4 +26,25 @@ export function fixClaimsKey(headSha: string, round: number): string {
 /** The keys of every round that ran at a head. */
 export function fixClaimsKeys(headSha: string, rounds: number): string[] {
   return Array.from({ length: rounds }, (_, index) => fixClaimsKey(headSha, index + 1));
+}
+
+/**
+ * Whether a round of the fixer was judged at a commit: a head, or a commit
+ * that shadow mode stored.
+ *
+ * Invariant: every round there is asked for in the repository's current mode,
+ * so a round of shadow mode never stands for a live one.
+ */
+export async function answeredAt(
+  deps: Pick<AgentStepDeps, "kit" | "steps">,
+  scope: Pick<Scope, "host" | "repo">,
+  threadKey: string,
+  commit: string,
+): Promise<boolean> {
+  const rounds = await deps.steps.read({ threadKey, headSha: commit, step: ROUND_STEPS.fix });
+  for (const key of fixClaimsKeys(commit, rounds)) {
+    const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key, head: commit };
+    if (await isDone(deps.kit, scope, record)) return true;
+  }
+  return false;
 }

@@ -5,18 +5,7 @@
  * contracts and then removed from here.
  */
 import type { Job, JobKind, JobStore, Lease, NewJob, Outcome, PayloadMergers } from "./types.js";
-import type { ReapResult, RequeueOptions } from "./types.js";
-
-/**
- * How a "not now" re-queue ended.
- *
- * - `requeued`: back in the queue, attempt refunded.
- * - `exhausted`: the job was deferred too many times and was ended as failed
- *   (reason `requeue-limit`) instead; a human should be told once.
- * - `superseded`: a queued twin already carries the work; this row ended quietly.
- * - `lease-lost`: nothing was written; the caller stops.
- */
-export type RequeueResult = "requeued" | "exhausted" | "superseded" | "lease-lost";
+import type { ReapResult, RequeueOptions, RequeueResult } from "./types.js";
 
 /** {@link JobStore} plus the behaviour the contracts are about to gain. */
 export interface JobStoreExt extends JobStore {
@@ -38,7 +27,7 @@ export interface JobStoreExt extends JobStore {
   ): Promise<boolean>;
 
   /**
-   * Like the contract's `requeueWithoutAttempt`, reporting what happened.
+   * The contract's `requeueWithoutAttempt`, under the name that says it is bounded.
    * Refunded re-queues are counted per job and bounded, so a condition that
    * never clears cannot keep a job circulating for ever.
    */
@@ -55,10 +44,13 @@ export interface JobStoreExt extends JobStore {
 }
 
 /** Why a claim stopped a job instead of handing it to the worker. */
-export type ExhaustedReason = "attempts-exhausted" | "claims-abandoned";
+export type ClaimStopReason = "attempts-exhausted" | "claims-abandoned";
+
+/** Why the store itself stopped a job for good: at a claim, or at one deferral too many. */
+export type ExhaustedReason = ClaimStopReason | "requeue-limit";
 
 /**
- * Builds the jobs to enqueue when a claim stops a job for good, typically
+ * Builds the jobs to enqueue when the store stops a job for good, typically
  * one job that posts the stop notice. They are enqueued in the transaction
  * that ends the job, so a stopped job without its notice cannot exist.
  */
@@ -68,7 +60,11 @@ export type OnExhausted = (job: Job, reason: ExhaustedReason) => readonly NewJob
 export interface JobStoreOptions {
   /** Per-kind payload merges for enqueueing onto a queued twin. */
   readonly payloadMerge?: PayloadMergers;
-  /** How many refunded re-queues one job may have before it is stopped. */
+  /**
+   * How many refunded re-queues one job may have before the next one ends it
+   * as failed (reason `requeue-limit`). Composition code passes the configured
+   * `jobs.max_deferrals`, the same number the retry policy is bounded by.
+   */
   readonly maxRequeues?: number;
   /**
    * How many times one job may be claimed. A claim that finds the attempts
@@ -85,7 +81,7 @@ export interface JobStoreOptions {
    * commit cannot start the loop again.
    */
   readonly maxAbandonedClaims?: number;
-  /** Jobs to enqueue, atomically, when a claim stops a job. */
+  /** Jobs to enqueue, atomically, when the store stops a job. */
   readonly onExhausted?: OnExhausted;
 }
 
@@ -95,5 +91,5 @@ export const DEFAULT_MAX_ATTEMPTS = 6;
 /** Default bound on claims of one step at one commit that ended without a word from the holder. */
 export const DEFAULT_MAX_ABANDONED_CLAIMS = 3;
 
-/** Default bound on refunded re-queues per job. */
-export const DEFAULT_MAX_REQUEUES = 48;
+/** Default bound on refunded re-queues per job; the default of `jobs.max_deferrals`. */
+export const DEFAULT_MAX_REQUEUES = 200;

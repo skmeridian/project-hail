@@ -76,7 +76,7 @@ function grantedLimit(
  */
 async function fixedHeads(
   effects: StoreGovernorDeps["effects"],
-  { threadKey, headSha }: LoopQuestion,
+  { threadKey, headSha }: Pick<LoopQuestion, "threadKey" | "headSha">,
   grants: readonly StoredLimitGrant[],
   rounds: { readonly review: ByHead; readonly external: ByHead },
 ): Promise<FixedHead[]> {
@@ -216,6 +216,7 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
+    const spentAt = question.unpushedSha ?? headSha;
     const files = conflictFilesOf(question);
     const { limits, blockingSeverities, stages, checksConfigured } = deps.limitsFor(threadKey);
     const [log, reviews, fixes, externals, tries, clean, unanswered, optIn, work, grants, size] =
@@ -234,9 +235,9 @@ export function storeGovernor(
       ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
-      review: roundCount(reviews, headSha),
-      fix: roundCount(fixes, headSha),
-      external: roundCount(externals, headSha),
+      review: roundCount(reviews, spentAt),
+      fix: roundCount(fixes, spentAt),
+      external: roundCount(externals, spentAt),
       // An update makes a new head, so there is no count at one commit.
       update: {
         atHead: 0,
@@ -248,7 +249,7 @@ export function storeGovernor(
     if (unknown > 0) {
       deps.log.event("limit.unknown-judgement", { threadKey, head: headSha, count: unknown });
     }
-    const fixed = await fixedHeads(deps.effects, question, grants, {
+    const fixed = await fixedHeads(deps.effects, { threadKey, headSha: spentAt }, grants, {
       review: reviews,
       external: externals,
     });
@@ -267,7 +268,7 @@ export function storeGovernor(
         review: stages.internal === "off" ? null : rounds.review.forPr,
         external: stages.external === "required" ? rounds.external.forPr : null,
       },
-      unanswered: roundCount(unanswered, headSha),
+      unanswered: roundCount(unanswered, spentAt),
       conflict: counts === null ? null : { files: counts, extensions },
       fixedHeads: fixed,
       history: reviewHistory(log, answers, blockingSeverities, checksConfigured),
