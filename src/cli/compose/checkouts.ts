@@ -196,7 +196,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           test === undefined || !isRepoPath(test)
             ? null
             : await hostGit.hasFile(workspace, sha, test, signal);
-        const provable = shaOnBranch && testExists !== false;
+        // A named test that is missing, or is no repository path, is never handed to the runner.
+        const provable = shaOnBranch && (test === undefined || testExists === true);
         const run: FixClaimObservation["run"] =
           provable && options.runClaimedTest !== undefined
             ? await options.runClaimedTest({ workspace, sha, test })
