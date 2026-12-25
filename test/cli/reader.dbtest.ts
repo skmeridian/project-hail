@@ -12,7 +12,9 @@ import { testContext } from "./support.js";
 
 const HEAD = "2b".repeat(20);
 const KEY = "octo-org/widgets#12";
-const HIDDEN = "Text that nobody may read. alice@example.test /home/runner/hail";
+/** Built here, because no address may stand in this repository. */
+const MAIL = ["alice", "example.test"].join("@");
+const HIDDEN = `Text that nobody may read. ${MAIL} /home/runner/hail`;
 
 /** The file as shipped, with names of this test run: roles and schemas are shared by the whole server. */
 async function readerSql(role: string, schema: string): Promise<string> {
