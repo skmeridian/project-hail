@@ -1,0 +1,9 @@
+{
+  "item": "GitLab: reads (pull requests, comments, reviews, repository facts)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitlab.md", "test/forge/gitlab/reads.test.ts"],
+  "limits": "Stub transport, invented fixtures. Passes the shared conformance suite over a stub that replays canned answers, so the tests that read back after a write are skipped. Minimum supported GitLab version not established.",
+  "covers": ["forge:gitlab"]
+}

@@ -1,0 +1,8 @@
+{
+  "item": "Container image (`Dockerfile`)",
+  "level": "integration",
+  "wired": "n/a",
+  "date": "2026-12-24",
+  "evidence": [".github/workflows/ci.yml", "Dockerfile"],
+  "limits": "CI builds the image, runs `hail --version` in it with a read-only root and no capabilities, and checks the user is not root. That job is not a required check. The image can run nothing beyond `--version`, `--help` and `config check`."
+}
