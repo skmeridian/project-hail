@@ -1,4 +1,6 @@
 import type { ConfigEnv, ConfigFiles } from "../config/load.js";
+import type { ConnectOptions, Db } from "../core/db.js";
+import type { Migration } from "../core/migrate.js";
 import type { ArgSpec, ParsedArgs } from "./args.js";
 
 /** Exit code for a successful run. */
@@ -21,6 +23,10 @@ export interface CliContext {
   readonly stderr: (text: string) => void;
   readonly env: ConfigEnv;
   readonly files: ConfigFiles;
+  /** Opens a database pool. Lazy: nothing connects until the first statement. */
+  readonly connectDb: (options: ConnectOptions) => Db;
+  /** Reads the migrations shipped with this build. */
+  readonly readMigrations: () => Promise<Migration[]>;
   /** The version string to report. */
   readonly version: string;
 }
