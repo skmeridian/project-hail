@@ -148,7 +148,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 15. **An unknown outcome is not a failure.** Effects move `reserved` → `attempted` → `confirmed`, fenced by the job lease; an `attempted` effect is settled by a read before any retry.
 16. **A fix claim is verified by running it,** with "at least one test ran" as part of a pass and an infrastructure error as a third outcome.
 17. **The host applies a diff policy before every push:** ancestry from the run's starting head, no rewrite, and a list of changes that are refused or routed to a human (`PushRefusal`).
-18. **Budgets for retries and rounds are per (thread, head, step).** Rounds are derived from the verdict log and the fixer runs that handed back at each head (`fixRounds`), so a failed or hung run is not a round and a fixer that never moves the head still uses rounds up.
+18. **Budgets for retries and rounds are per (thread, head, step).** Only the loop governor (`src/pipeline/limits/`) counts rounds, from the runs that gave a final answer at each head, so a failed or hung run is not a round and a fixer that never moves the head still uses rounds up.
 19. **An opted-in open pull request is always in a job, a wait with an expiry, or a terminal notice** (`ThreadStanding`). Follow-up jobs are enqueued in the same transaction as the finish, resume or expiry.
 20. **Trust follows provenance, not login.** Bot-authored text is never a command; a command needs a trusted author and a trusted last editor (`commandAuthors`).
 21. **Hail's own writes never trigger work by themselves.**
