@@ -287,6 +287,15 @@ export class MemoryThreadStore implements ThreadStore {
     return Promise.resolve(matches);
   }
 
+  /** Threads recorded as closed. */
+  readonly closed = new Set<string>();
+
+  setClosed(threadKey: string, closed: boolean): Promise<void> {
+    if (closed && this.rows.has(threadKey)) this.closed.add(threadKey);
+    if (!closed) this.closed.delete(threadKey);
+    return Promise.resolve();
+  }
+
   setHead(threadKey: string, headSha: string, expectedPrevious: string | null): Promise<boolean> {
     const row = this.rows.get(threadKey);
     if (row === undefined || row.headSha !== expectedPrevious) return Promise.resolve(false);
