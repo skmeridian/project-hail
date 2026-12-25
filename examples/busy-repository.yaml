@@ -46,7 +46,7 @@ reviewers:
 
 budgets:
   limits:
-    - { scope: thread, window: per_pr, unit: agent_runs, limit: 12 }
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
     - { scope: global, window: per_day, unit: agent_runs, limit: 200 }
 
 jobs:

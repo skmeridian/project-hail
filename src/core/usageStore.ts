@@ -11,6 +11,7 @@
  * connection cannot double-count.
  */
 import type { Queryable as DbQueryable } from "./db.js";
+import { currentThread } from "./threadNames.js";
 import { reservedCost } from "./usage.js";
 import type {
   LedgerEntry,
@@ -125,9 +126,13 @@ export interface TransactionalDb extends Queryable {
   transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>;
 }
 
-/** Builds the usage ledger over a database connection. Requires `migrations/110_usage.sql`. */
+/** Builds the usage ledger over a database connection. Requires `migrations/110_usage.sql` and the `thread` table. */
 export function createUsageLedger(db: Queryable): UsageLedger {
   return {
+    async currentNames(threadKey: string, repo: string) {
+      return (await currentThread(db, threadKey)) ?? { threadKey, repo };
+    },
+
     async reserve(r: UsageReservation): Promise<boolean> {
       const result = await db.query(
         `INSERT INTO usage_ledger
