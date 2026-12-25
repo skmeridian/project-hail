@@ -218,7 +218,7 @@ test("a failed check of a stored fix is corrected in the same round code, and on
   const { reasons } = await loop(w, DEFAULT_LOOP_LIMITS);
   assert.deepEqual(reasons, [
     ...["review-changes", "fix-shadowed", "shadow-review-changes", "fix-shadowed"],
-    "shadow-loop-ended",
+    "shadow-to-gate",
   ]);
   const [failed, corrected] = w.agents.calls.slice(3, 5).map(({ request }) => request);
   assert.doesNotMatch(failed?.prompt ?? "", /unit-tests/u);
