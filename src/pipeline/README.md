@@ -14,7 +14,7 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 
 ## Handlers
 
-`handlers/` holds the job handlers: thin IO shells the worker's job runner calls with a job. The kit and the router are in place; the other handlers arrive one pull request at a time.
+`handlers/` holds the job handlers: thin IO shells the worker's job runner calls with a job. The kit, the router and the notice handler are in place; the other handlers arrive one pull request at a time.
 
 | File                   | What it provides                                                                                                                                                                                                                           |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -22,6 +22,7 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 | `handlers/registry.ts` | `HANDLER_FACTORIES`, exhaustive over the job kinds so a kind without a handler fails the type check; `registerHandlers(deps)`; `notImplemented`, which ends a job `ignored` / `unhandled`                                                  |
 | `handlers/stages.ts`   | The stage order (internal review, external review, gate) under the per-repository stage policy, and the step job builder                                                                                                                   |
 | `handlers/route.ts`    | The router: ownership, self-event drop by account id, consent re-read (fail closed), then the next step at the head the forge reports; asserts every opted-in pull request is carried by a job, a wait with an expiry or a terminal notice |
+| `handlers/notice.ts`   | The notice handler (`run.notice`): exactly one notice per `(kind, reason, head)`, consent re-read before posting, everything through the outbound guard, an unknown outcome settled by reading the marker back from the bot's own comment  |
 | `handlers/common.ts`   | `scopeOf`, the first thing every handler does (ownership, then configuration, before any forge call), the notice job builder and the effect kinds handlers share                                                                           |
 | `handlers/effect.ts`   | `effect()`, the one path for a forge write: ownership re-asked, once per key, fenced by the lease, held back and unrecorded in shadow mode                                                                                                 |
 | `handlers/post.ts`     | `postOnce` (consent re-read, then `effect()`, an unknown outcome settled by reading the bot's own comment back) and `readConsentOrRetry`                                                                                                   |
