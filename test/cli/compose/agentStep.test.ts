@@ -125,17 +125,18 @@ describe("the exhaustion policy's breaker", () => {
 });
 
 describe("settings and instructions", () => {
-  it("maps the review role, and gives a repository without one no settings", () => {
+  it("maps the review role, and a repository without one keeps the settings its fixer needs", () => {
     const config = parseConfig(minimal());
     const repo = widgets(minimal());
     const settings = toAgentRepoSettings(config, repo, "template");
-    assert.equal(settings?.review.assignment.profile, "read-only");
+    assert.equal(settings.review?.assignment.profile, "read-only");
     assert.deepEqual(settings.fixSeverities, ["BLOCKER", "MAJOR"]);
+    const without = toAgentRepoSettings(config, { ...repo, roles: {} }, "template");
+    assert.deepEqual(without, { ...settings, review: null });
     assert.equal(settings.distinctFromFixer, "require");
     const review = { ...repo.review, distinct_from_fixer: "prefer" } as const;
     const prefer = toAgentRepoSettings(config, { ...repo, review }, "template");
-    assert.equal(prefer?.distinctFromFixer, "prefer");
-    assert.equal(toAgentRepoSettings(config, { ...repo, roles: {} }, "template"), null);
+    assert.equal(prefer.distinctFromFixer, "prefer");
   });
 
   it("takes Spec lines only from a body whose last editor may instruct", () => {
