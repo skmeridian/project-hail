@@ -1,0 +1,155 @@
+import { LIMIT_BOUNDS } from "../../util/limitBounds.js";
+import type { LimitBoundKey } from "../../util/limitBounds.js";
+import { DEFAULT_NO_PROGRESS } from "./progress.js";
+import type { NoProgressConfig, Progress, ReviewRound } from "./progress.js";
+import { DEFAULT_SIZE_LIMITS } from "./sizeTypes.js";
+import type { SizeFacts, SizeFinding, SizeLimitId, SizeLimitsConfig } from "./sizeTypes.js";
+
+/** The rounds the loop runs: an internal review, a fix, an external review. */
+export type LoopStep = "review" | "fix" | "external";
+
+/**
+ * What a loop bound does when reached. There is no `warn`: a bound that only
+ * warned would not bound anything.
+ */
+export type BoundAction = "stop" | "park";
+
+/** A loop bound with its action. A count equal to `max` means the bound is reached. */
+export interface LoopBound {
+  readonly max: number;
+  readonly action: BoundAction;
+}
+
+/** Everything that bounds the loop of one repository. */
+export interface LoopLimitsConfig {
+  readonly size: SizeLimitsConfig;
+  /** Rounds of each step: at one head, and over the whole life of the pull request. */
+  readonly rounds: Readonly<
+    Record<LoopStep, { readonly perHead: LoopBound; readonly perPr: LoopBound }>
+  >;
+  /** Wall-clock time since the loop started, in milliseconds. */
+  readonly maxElapsedMs: LoopBound;
+  readonly noProgress: NoProgressConfig & { readonly action: BoundAction };
+  /** The command word that grants an extension, as configured; shown in notices. */
+  readonly extendCommand: string;
+}
+
+const bound = (key: LimitBoundKey, action: BoundAction = "stop"): LoopBound => ({
+  max: LIMIT_BOUNDS[key].default,
+  action,
+});
+
+/** The limits in force when a repository configures none. */
+export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
+  size: DEFAULT_SIZE_LIMITS,
+  rounds: {
+    review: {
+      perHead: bound("review.max_rounds_per_head"),
+      perPr: bound("review.max_rounds_per_pr"),
+    },
+    fix: { perHead: bound("fix.max_rounds_per_head"), perPr: bound("fix.max_rounds_per_pr") },
+    external: {
+      perHead: bound("external.max_rounds_per_head"),
+      perPr: bound("external.max_rounds_per_pr"),
+    },
+  },
+  maxElapsedMs: bound("max_elapsed", "park"),
+  noProgress: { ...DEFAULT_NO_PROGRESS, action: "park" },
+  extendCommand: "bot:extend",
+};
+
+/** Every limit the governor enforces, by configuration path under `limits`. */
+export type LimitId =
+  | SizeLimitId
+  | `${LoopStep}.max_rounds_per_head`
+  | `${LoopStep}.max_rounds_per_pr`
+  | "max_elapsed"
+  | "no_progress";
+
+/**
+ * A one-off extension of one limit on one pull request, written by an
+ * authorised `extend` command and audited by whoever stores it. The governor
+ * only reads grants; the handler records the use it returns.
+ *
+ * `amount` is in the limit's unit: rounds for round limits and `no_progress`,
+ * lines or files for size limits, minutes for `max_elapsed`. Round limits and
+ * `no_progress` use one unit per round; the others use the whole grant the
+ * first time it is needed. A used unit stays in force; an unused one is void
+ * after `expiresAt`. A grant never lifts a limit past its hard ceiling.
+ */
+export interface ExtendGrant {
+  readonly id: string;
+  readonly limit: LimitId;
+  readonly amount: number;
+  /** Units already used, as recorded from earlier decisions. */
+  readonly used: number;
+  readonly expiresAt: Date;
+  /** Required for a per-head limit: the head the grant was given at. It applies to no other head. */
+  readonly headSha?: string;
+  /** Stable account id of the human who granted it. For the audit record; never compared here. */
+  readonly grantedBy: string;
+}
+
+/** Units of a grant that a `continue` decision used. The handler records them before the round starts. */
+export interface GrantUse {
+  readonly grantId: string;
+  readonly units: number;
+}
+
+/** The facts the governor decides on. All are read by the handler; the governor reads nothing itself. */
+export interface LoopState {
+  /** The round about to run. */
+  readonly step: LoopStep;
+  readonly headSha: string;
+  /** Completed rounds of this step at this head, and over the pull request's life. A new head resets only the first. */
+  readonly roundsAtHead: number;
+  readonly roundsForPr: number;
+  /** Recorded reviews and fix claims, oldest first. */
+  readonly history: readonly ReviewRound[];
+  /** The measured change, or null when it could not be measured. */
+  readonly size: SizeFacts | null;
+  /** When the loop started: opt-in, or the last command that restarted it. */
+  readonly loopStartedAt: Date;
+  readonly now: Date;
+  readonly grants: readonly ExtendGrant[];
+}
+
+/** A limit that was passed but only warns. Post once per `(key, head)`. */
+export interface LoopWarning {
+  /** Stable code, for example `limit.file.max_lines` or `size.unmeasured`. */
+  readonly key: string;
+  readonly finding?: SizeFinding;
+}
+
+/** The text of the one notice a stop or park posts. Host-authored; paths appear only in `detail`. */
+export interface LoopNotice {
+  /** Stable lowercase code; with the head it is the notice's idempotency key. */
+  readonly reason: string;
+  readonly what: string;
+  readonly why: string;
+  /** What a human can do. Never empty. */
+  readonly actions: readonly string[];
+}
+
+/** The governor's answer. */
+export type LoopDecision =
+  | {
+      readonly kind: "continue";
+      readonly warnings: readonly LoopWarning[];
+      /** Grant units this round uses. Record them, then run the round. */
+      readonly consume: readonly GrantUse[];
+    }
+  | {
+      /** `stop`: the loop ends. `park`: the thread waits for a command. Either way: exactly one notice. */
+      readonly kind: BoundAction;
+      /** The limit the notice is about. */
+      readonly limit: LimitId;
+      /** Every limit that was reached, the decisive one first. */
+      readonly reached: readonly LimitId[];
+      readonly notice: LoopNotice;
+      /** Set when the limit is `no_progress`. */
+      readonly progress?: Progress;
+      /** Set when the limit is a size limit. Never fixable. */
+      readonly finding?: SizeFinding;
+      readonly warnings: readonly LoopWarning[];
+    };

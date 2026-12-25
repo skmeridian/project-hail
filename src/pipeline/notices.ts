@@ -91,6 +91,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "External review stalled",
   "budget-warning": "Budget warning",
   "budget-exhausted": "Budget exhausted",
+  "limit-reached": "Limit reached",
   "runner-unavailable": "No agent runner available",
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",

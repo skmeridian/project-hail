@@ -1,0 +1,252 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { decideLoop } from "../../../src/pipeline/limits/governor.js";
+import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
+import type {
+  ExtendGrant,
+  LoopLimitsConfig,
+  LoopState,
+} from "../../../src/pipeline/limits/loopTypes.js";
+import { measureChange } from "../../../src/pipeline/limits/measure.js";
+import type { ReviewRound } from "../../../src/pipeline/limits/progress.js";
+import { LIMIT_BOUNDS } from "../../../src/util/limitBounds.js";
+
+const T0 = new Date("2026-03-01T00:00:00Z");
+const after = (minutes: number): Date => new Date(T0.getTime() + minutes * 60_000);
+const lines = (count: number) =>
+  measureChange([{ path: "src/a.ts", addedLines: count, deletedLines: 0 }], []);
+
+const state = (over: Partial<LoopState> = {}): LoopState => ({
+  step: "fix",
+  headSha: "h1",
+  roundsAtHead: 0,
+  roundsForPr: 0,
+  history: [],
+  size: { pr: lines(10) },
+  loopStartedAt: T0,
+  now: after(5),
+  grants: [],
+  ...over,
+});
+
+const grant = (over: Partial<ExtendGrant>): ExtendGrant => ({
+  id: "g1",
+  limit: "fix.max_rounds_per_pr",
+  amount: 1,
+  used: 0,
+  expiresAt: after(60),
+  grantedBy: "1001",
+  ...over,
+});
+
+const CONFIG = DEFAULT_LOOP_LIMITS;
+const CONTINUE = { kind: "continue", warnings: [], consume: [] };
+const stuck: ReviewRound[] = [1, 2, 3].map((n) => ({
+  headSha: `h${n}`,
+  source: "internal",
+  findings: [{ source: "internal", fingerprint: "fp1:a" }],
+  claimedFixed: ["fp1:a"],
+}));
+
+describe("decideLoop", () => {
+  it("continues when nothing is reached", () => {
+    assert.deepEqual(decideLoop(state(), CONFIG), CONTINUE);
+  });
+
+  it("stops at the per-head round limit with one notice, and a new head starts again", () => {
+    const max = CONFIG.rounds.fix.perHead.max;
+    assert.equal(
+      decideLoop(state({ roundsAtHead: max - 1, roundsForPr: max - 1 }), CONFIG).kind,
+      "continue",
+    );
+    const decision = decideLoop(state({ roundsAtHead: max, roundsForPr: max }), CONFIG);
+    assert.equal(decision.kind, "stop");
+    assert.equal(decision.limit, "fix.max_rounds_per_head");
+    assert.equal(decision.notice.reason, "limit.fix.max_rounds_per_head");
+    assert.ok(decision.notice.actions.length >= 2);
+    const moved = state({ headSha: "h2", roundsAtHead: 0, roundsForPr: max });
+    assert.equal(decideLoop(moved, CONFIG).kind, "continue");
+  });
+
+  it("a new head cannot reset the life-time count", () => {
+    const max = CONFIG.rounds.fix.perPr.max;
+    const decision = decideLoop(
+      state({ headSha: "h9", roundsAtHead: 0, roundsForPr: max }),
+      CONFIG,
+    );
+    assert.ok(decision.kind !== "continue");
+    assert.equal(decision.limit, "fix.max_rounds_per_pr");
+  });
+
+  it("uses the limits of the step that is about to run", () => {
+    const review = CONFIG.rounds.review.perPr.max;
+    assert.equal(decideLoop(state({ step: "fix", roundsForPr: review - 1 }), CONFIG).kind, "stop");
+    const decision = decideLoop(state({ step: "external", roundsAtHead: 3 }), CONFIG);
+    assert.ok(decision.kind !== "continue");
+    assert.equal(decision.limit, "external.max_rounds_per_head");
+  });
+
+  it("parks when the time limit has passed, and fails closed on an unreadable clock", () => {
+    const late = decideLoop(state({ now: after(2 * 24 * 60 + 1) }), CONFIG);
+    assert.equal(late.kind, "park");
+    assert.equal(late.limit, "max_elapsed");
+    assert.equal(decideLoop(state({ now: after(2 * 24 * 60) }), CONFIG).kind, "continue");
+    assert.equal(decideLoop(state({ loopStartedAt: new Date(Number.NaN) }), CONFIG).kind, "park");
+  });
+
+  it("a size limit stops the loop with a finding that is never fixable", () => {
+    const decision = decideLoop(state({ size: { pr: lines(1501) } }), CONFIG);
+    assert.equal(decision.kind, "stop");
+    assert.equal(decision.limit, "pr.max_changed_lines");
+    assert.equal(decision.finding?.fixable, false);
+    assert.match(decision.notice.what, /cannot make a change smaller/u);
+    assert.match(decision.notice.actions.join(" "), /Split the change/u);
+  });
+
+  it("a warn-only size limit and an unmeasured change continue with a warning", () => {
+    const big = measureChange(
+      [{ path: "src/a.ts", addedLines: 5, deletedLines: 0, linesBefore: 900, linesAfter: 1001 }],
+      [],
+    );
+    const warned = decideLoop(state({ size: { pr: big } }), CONFIG);
+    assert.equal(warned.kind, "continue");
+    assert.deepEqual(
+      warned.warnings.map((warning) => warning.key),
+      ["limit.file.max_lines"],
+    );
+    assert.deepEqual(decideLoop(state({ size: null }), CONFIG).warnings, [
+      { key: "size.unmeasured" },
+    ]);
+  });
+
+  it("parks when the loop is not converging", () => {
+    const decision = decideLoop(state({ step: "review", history: stuck }), CONFIG);
+    assert.equal(decision.kind, "park");
+    assert.equal(decision.limit, "no_progress");
+    assert.equal(decision.notice.reason, "no-progress.repeated-finding");
+    assert.equal(decision.progress?.kind, "no-progress");
+  });
+
+  it("posts one notice about the first stop even when several limits are reached", () => {
+    const decision = decideLoop(
+      state({ roundsAtHead: 9, roundsForPr: 9, now: after(10 ** 6), history: stuck }),
+      CONFIG,
+    );
+    assert.equal(decision.kind, "stop");
+    assert.deepEqual(decision.reached, [
+      "fix.max_rounds_per_pr",
+      "fix.max_rounds_per_head",
+      "max_elapsed",
+      "no_progress",
+    ]);
+    const parkFirst: LoopLimitsConfig = {
+      ...CONFIG,
+      rounds: {
+        ...CONFIG.rounds,
+        fix: { ...CONFIG.rounds.fix, perPr: { max: 5, action: "park" } },
+      },
+    };
+    const mixed = decideLoop(state({ roundsAtHead: 9, roundsForPr: 9 }), parkFirst);
+    assert.ok(mixed.kind !== "continue");
+    assert.equal(mixed.limit, "fix.max_rounds_per_head", "a stop outranks an earlier park");
+  });
+
+  describe("extend grants", () => {
+    const atLimit = { roundsForPr: CONFIG.rounds.fix.perPr.max };
+
+    it("a grant buys one round per unit and is consumed", () => {
+      const first = decideLoop(state({ ...atLimit, grants: [grant({ amount: 2 })] }), CONFIG);
+      assert.deepEqual(first, { ...CONTINUE, consume: [{ grantId: "g1", units: 1 }] });
+      const next = { roundsForPr: atLimit.roundsForPr + 1 };
+      const second = decideLoop(
+        state({ ...next, grants: [grant({ amount: 2, used: 1 })] }),
+        CONFIG,
+      );
+      assert.deepEqual(second.kind === "continue" && second.consume, [{ grantId: "g1", units: 1 }]);
+      const spent = { roundsForPr: atLimit.roundsForPr + 2 };
+      assert.equal(
+        decideLoop(state({ ...spent, grants: [grant({ amount: 2, used: 2 })] }), CONFIG).kind,
+        "stop",
+      );
+    });
+
+    it("a used unit stays in force and is not charged twice", () => {
+      const decision = decideLoop(state({ ...atLimit, grants: [grant({ used: 1 })] }), CONFIG);
+      assert.deepEqual(decision, CONTINUE);
+    });
+
+    it("an expired or foreign grant buys nothing", () => {
+      const expired = grant({ expiresAt: after(5) });
+      assert.equal(decideLoop(state({ ...atLimit, grants: [expired] }), CONFIG).kind, "stop");
+      const other = grant({ limit: "review.max_rounds_per_pr" });
+      assert.equal(decideLoop(state({ ...atLimit, grants: [other] }), CONFIG).kind, "stop");
+    });
+
+    it("a per-head grant applies only at the head it names", () => {
+      const rounds = { roundsAtHead: CONFIG.rounds.fix.perHead.max };
+      const perHead = grant({ limit: "fix.max_rounds_per_head", headSha: "h1" });
+      assert.equal(decideLoop(state({ ...rounds, grants: [perHead] }), CONFIG).kind, "continue");
+      const elsewhere = state({ ...rounds, headSha: "h2", grants: [perHead] });
+      assert.equal(decideLoop(elsewhere, CONFIG).kind, "stop");
+      const unbound = grant({ limit: "fix.max_rounds_per_head" });
+      assert.equal(decideLoop(state({ ...rounds, grants: [unbound] }), CONFIG).kind, "stop");
+    });
+
+    it("no grant lifts a limit past its hard ceiling", () => {
+      const ceiling = LIMIT_BOUNDS["fix.max_rounds_per_pr"].ceiling;
+      const huge = grant({ amount: 10 ** 6, used: 10 ** 6 });
+      const decision = decideLoop(
+        state({ roundsForPr: ceiling, grants: [huge, grant({ id: "g2" })] }),
+        CONFIG,
+      );
+      assert.equal(decision.kind, "stop");
+      assert.match(decision.notice.actions.join(" "), /hard ceiling and cannot be extended/u);
+      const config: LoopLimitsConfig = {
+        ...CONFIG,
+        rounds: {
+          ...CONFIG.rounds,
+          fix: { ...CONFIG.rounds.fix, perPr: { max: Infinity, action: "stop" } },
+        },
+      };
+      assert.equal(decideLoop(state({ roundsForPr: 10 ** 9 }), config).kind, "stop");
+      assert.equal(decideLoop(state({ roundsForPr: Number.NaN }), CONFIG).kind, "stop");
+    });
+
+    it("a size grant is used whole, and a time grant is in minutes", () => {
+      const size = grant({ limit: "pr.max_changed_lines", amount: 500 });
+      const decision = decideLoop(state({ size: { pr: lines(1600) }, grants: [size] }), CONFIG);
+      assert.deepEqual(decision, { ...CONTINUE, consume: [{ grantId: "g1", units: 500 }] });
+      assert.equal(
+        decideLoop(state({ size: { pr: lines(2001) }, grants: [size] }), CONFIG).kind,
+        "stop",
+      );
+      const time = grant({ limit: "max_elapsed", amount: 60, expiresAt: after(10 ** 5) });
+      const late = { now: after(2 * 24 * 60 + 30) };
+      assert.equal(decideLoop(state({ ...late, grants: [time] }), CONFIG).kind, "continue");
+    });
+
+    it("a no-progress grant allows one more round, and a halt uses no grant", () => {
+      const one = grant({ limit: "no_progress" });
+      const decision = decideLoop(state({ step: "review", history: stuck, grants: [one] }), CONFIG);
+      assert.deepEqual(decision, { ...CONTINUE, consume: [{ grantId: "g1", units: 1 }] });
+      const halted = decideLoop(state({ history: stuck, roundsForPr: 99, grants: [one] }), CONFIG);
+      assert.equal(halted.kind, "stop");
+      assert.ok(!("consume" in halted));
+    });
+  });
+
+  it("terminates: with any grants, rounds end at or before the hard ceiling", () => {
+    let roundsForPr = 0;
+    const endless = grant({ amount: 10 ** 9, expiresAt: after(10 ** 9) });
+    let used = 0;
+    for (;;) {
+      const decision = decideLoop(state({ roundsForPr, grants: [{ ...endless, used }] }), CONFIG);
+      if (decision.kind !== "continue") break;
+      used += decision.consume.reduce((sum, use) => sum + use.units, 0);
+      roundsForPr += 1;
+      assert.ok(roundsForPr <= LIMIT_BOUNDS["fix.max_rounds_per_pr"].ceiling);
+    }
+    assert.equal(roundsForPr, LIMIT_BOUNDS["fix.max_rounds_per_pr"].ceiling);
+  });
+});

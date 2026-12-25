@@ -11,6 +11,7 @@ export type NoticeKind =
   | "external-review-stalled"
   | "budget-warning"
   | "budget-exhausted"
+  | "limit-reached"
   | "runner-unavailable"
   | "config-invalid"
   | "job-failed"
