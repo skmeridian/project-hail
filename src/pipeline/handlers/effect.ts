@@ -127,7 +127,7 @@ export async function effect<T>(
 /** The flag on an effect row that was recorded in shadow mode: the write guard's, so there is one rule. */
 export const SHADOW_FLAG = SHADOW_EFFECT_FLAG;
 
-function isShadowRow(row: EffectRecord | null): boolean {
+export function isShadowRow(row: EffectRecord | null): boolean {
   return row?.detail?.[SHADOW_FLAG] === true;
 }
 

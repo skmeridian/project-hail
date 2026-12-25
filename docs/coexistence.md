@@ -55,6 +55,21 @@ Credentials are held back as well, so that no code Hail runs through the guard i
 
 What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
 
+### Shadow mode beside another live bot
+
+The other bot does its work, and Hail watches the same pull requests. When both use the same external reviewer, the other bot asks and Hail reads the answer:
+
+| What happens                                                     | What Hail does                                                                        |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| The reviewer answered before Hail looked                         | Uses the answer                                                                       |
+| The reviewer answers while Hail waits                            | Uses the answer when it looks again                                                   |
+| The answer names another commit, or comes from another account   | It does not count                                                                     |
+| The reviewer refuses the other bot, for example at a usage limit | Goes on waiting. It was not Hail's request and does not use up Hail's own limits      |
+| An approval, and then findings for the same commit               | The findings count                                                                    |
+| Nobody asks, or nobody answers, for a day                        | Records one notice and goes on listening. A later answer for this commit still counts |
+
+Hail cannot know who asked. Its record says that Hail did not, and that somebody else did or nobody. With several reviewers, `any` takes an answer of any of them; `all` and `quorum` need as many as they do live.
+
 ## Moving a repository to Hail
 
 1. **Name the old system.** Add its accounts to `foreign_bots`. Give Hail its own consent label and command words.
