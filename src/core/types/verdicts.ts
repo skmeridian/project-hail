@@ -16,7 +16,11 @@ export interface VerdictRecord {
   readonly recordedAt: Date;
   /** Structured findings or evidence, already validated by the pipeline. */
   readonly detail: JsonObject;
-  /** Position in the thread's append-only verdict log, assigned by the store; grows by one per record. */
+  /**
+   * Position in the thread's append-only verdict log, assigned by the store;
+   * grows by one per record. Counted per thread (and apart in shadow mode),
+   * so it orders records of one thread and says nothing across threads.
+   */
   readonly seq?: number;
   /**
    * Set when this verdict was not produced by a review of `headSha` but

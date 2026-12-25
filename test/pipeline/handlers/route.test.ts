@@ -61,7 +61,7 @@ describe("router", () => {
 
   it("does nothing for a repository the ownership seam denies, throws on, or that is not configured", async () => {
     for (const mayAct of [
-      () => Promise.resolve({ allowed: false } as const),
+      () => Promise.resolve({ allowed: false as const }),
       () => Promise.reject(new Error("lease table unreadable")),
     ]) {
       const harness = createHarness({ overrides: { mayAct } });
@@ -144,7 +144,9 @@ describe("router", () => {
     await harness.run(harness.jobFor("pr.opened", pr.ref));
     await harness.store.supersedeQueued(threadKey, "test");
     const later = new Date(harness.clock.now().getTime() + 3_600_000);
-    await harness.waits.wait(threadKey, pr.headSha, "checks-pending", ["checks"], later);
+    await harness.waits.wait(threadKey, pr.headSha, "checks-pending", ["checks"], later, {
+      onExpiry: "notice",
+    });
     assert.equal(await stateOf(harness, pr.ref), "wait");
     const head = harness.host.pushHead(pr.ref);
     const report = await harness.run(harness.jobFor("pr.synchronize", pr.ref));

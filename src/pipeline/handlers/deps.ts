@@ -75,8 +75,12 @@ export type OwnershipGrant =
 export interface OptInStore {
   /** The opt-in in force, or null when the pull request is not opted in. Throws when unreadable. */
   get(threadKey: string): Promise<{ readonly at: IsoTime } | null>;
-  /** Records an opt-in. Idempotent: an opt-in already in force keeps its time. */
-  open(threadKey: string, at: IsoTime): Promise<{ readonly at: IsoTime }>;
+  /**
+   * Records an opt-in. Idempotent: an opt-in already in force keeps its time
+   * and its actor. `byId` is the stable account id of who opted the pull
+   * request in, for the record only; pass it whenever the forge named one.
+   */
+  open(threadKey: string, at: IsoTime, byId?: string): Promise<{ readonly at: IsoTime }>;
   /** Ends the opt-in in force. A later `open` starts a new one. */
   close(threadKey: string): Promise<void>;
 }

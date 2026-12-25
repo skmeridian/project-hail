@@ -1,5 +1,5 @@
-import type { Actor, ForgeIdentity, GitCredentials, Identity } from "../types.js";
-import type { RateBudget, RepoRef, TokenProvider } from "../types.js";
+import type { Actor, ForgeIdentity, GitCredentials, Identity, PushCredentials } from "../types.js";
+import type { AccessToken, RateBudget, RepoRef, TokenProvider } from "../types.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optInt, reqInt, reqRecord, reqString } from "./json.js";
 import { canonicalLogin } from "./types.js";
@@ -7,10 +7,29 @@ import { canonicalLogin } from "./types.js";
 /** Configuration of the GitHub {@link Identity}. */
 export interface GitHubIdentityOptions {
   readonly api: GitHubApi;
-  /** Source of the credentials `gitCredentials` hands to host-side `git`. */
+  /** Source of the credentials handed to host-side `git` when no narrower source is given. */
   readonly tokens: TokenProvider;
+  /**
+   * A source whose bot tokens can only READ repository contents
+   * (`GitHubAppTokens.forUse("git-fetch")`). When given, `gitCredentials`
+   * uses it and marks the bot's credential `access: "read"`, which is what
+   * lets a repository in shadow mode clone at all. Composition must pass a
+   * provider that really is read-only: the mark is believed.
+   */
+  readonly fetchTokens?: TokenProvider;
+  /** A source narrowed to pushing (`GitHubAppTokens.forUse("git-push")`). Defaults to `tokens`. */
+  readonly pushTokens?: TokenProvider;
   /** Logins known to be the bot's own, in any spelling. `whoami` adds what it learns. */
   readonly selfLogins?: readonly string[];
+}
+
+/** GitHub accepts a token as the password with this fixed user name. */
+function gitLogin(token: AccessToken): GitCredentials {
+  return {
+    username: "x-access-token",
+    password: token.value,
+    ...(token.expiresAt === undefined ? {} : { expiresAt: token.expiresAt }),
+  };
 }
 
 const VIEWER_QUERY = `query { viewer { __typename login databaseId } }`;
@@ -53,13 +72,16 @@ export function createIdentity(options: GitHubIdentityOptions): Identity {
     },
 
     async gitCredentials(repo: RepoRef, as: ForgeIdentity = "bot"): Promise<GitCredentials> {
-      const token = await tokens.token({ repo, identity: as });
-      // GitHub accepts a token as the password with this fixed user name.
-      return {
-        username: "x-access-token",
-        password: token.value,
-        ...(token.expiresAt === undefined ? {} : { expiresAt: token.expiresAt }),
-      };
+      // Only the app's own token is narrowed; the operator's personal token is whatever it is.
+      const readOnly = as === "bot" && options.fetchTokens !== undefined;
+      const token = await (readOnly ? options.fetchTokens : tokens).token({ repo, identity: as });
+      return { ...gitLogin(token), ...(readOnly ? { access: "read" as const } : {}) };
+    },
+
+    // The guard releases this only in live; on GitHub it is also a differently scoped token.
+    async pushCredentials(repo: RepoRef, as: ForgeIdentity = "bot"): Promise<PushCredentials> {
+      const token = await (options.pushTokens ?? tokens).token({ repo, identity: as });
+      return { ...gitLogin(token), use: "push" };
     },
 
     async rateBudget(repo?: RepoRef): Promise<RateBudget[]> {

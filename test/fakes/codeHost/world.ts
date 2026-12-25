@@ -32,7 +32,7 @@ export type FakeOp =
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | `repo.${"defaultBranch" | "branchHead" | "deleteBranch"}`
-  | `identity.${"whoami" | "gitCredentials" | "rateBudget"}`
+  | `identity.${"whoami" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
@@ -56,6 +56,7 @@ export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
   "threads.reply",
   "threads.setResolved",
   "repo.deleteBranch",
+  "identity.pushCredentials",
   "issues.create",
   "issues.update",
   "branchSync.updateFromBase",

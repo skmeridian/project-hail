@@ -97,7 +97,7 @@ describe("createConsentReader", () => {
   it("command: grants from the stored record", async () => {
     const { store, read } = reader(command, pull());
     assert.equal((await read(ref)).reason, "not-opted-in");
-    await store.set(THREAD, onRecord);
+    await store.set(THREAD, onRecord, await store.markStale(THREAD));
     assert.equal((await read(ref)).granted, true);
   });
 
@@ -105,7 +105,7 @@ describe("createConsentReader", () => {
     // The allowlisted login, but the forge reported no account id, or another account's.
     for (const author of [{ login: "alice" }, { login: "alice", id: "9999" }]) {
       const viaCommand = reader(command, pull({ author }));
-      await viaCommand.store.set(THREAD, onRecord);
+      await viaCommand.store.set(THREAD, onRecord, await viaCommand.store.markStale(THREAD));
       viaCommand.store.calls.length = 0;
       assert.equal((await viaCommand.read(ref)).reason, "author-untrusted");
       assert.deepEqual(viaCommand.store.calls, []);
@@ -117,7 +117,7 @@ describe("createConsentReader", () => {
 
   it("command: does not consult the store for an untrusted author", async () => {
     const { store, read } = reader(command, pull({ author: actor("mallory") }));
-    await store.set(THREAD, onRecord);
+    await store.set(THREAD, onRecord, await store.markStale(THREAD));
     store.calls.length = 0;
     assert.equal((await read(ref)).reason, "author-untrusted");
     assert.deepEqual(store.calls, []);
@@ -125,7 +125,7 @@ describe("createConsentReader", () => {
 
   it("command: fails closed on a store error, a stale entry and a missing store", async () => {
     const { store, read } = reader(command, pull());
-    await store.set(THREAD, onRecord);
+    await store.set(THREAD, onRecord, await store.markStale(THREAD));
     store.failNext();
     assert.equal((await read(ref)).reason, "unreadable");
     await store.markStale(THREAD);
@@ -239,7 +239,7 @@ describe("refreshCommandConsent", () => {
 
   it("leaves consent closed when the comments cannot be read", async () => {
     const { store, deps } = setup(() => Promise.reject(new HostError("truncated", "too many")));
-    await store.set(THREAD, onRecord);
+    await store.set(THREAD, onRecord, await store.markStale(THREAD));
     await assert.rejects(refreshCommandConsent(deps, ref), HostError);
     assert.equal((await store.get(THREAD)).stale, true);
 
@@ -252,6 +252,20 @@ describe("refreshCommandConsent", () => {
       commandStore: store,
     });
     assert.equal((await read(ref)).granted, false);
+  });
+
+  it("stores nothing and asks for a retry when a newer refresh began while it read", async () => {
+    let overtake: () => Promise<void> = () => Promise.resolve();
+    const { store, deps } = setup(async () => {
+      await overtake();
+      return [comment("alice", "bot:on")];
+    });
+    overtake = async () => {
+      overtake = () => Promise.resolve();
+      await store.set(THREAD, null, await store.markStale(THREAD));
+    };
+    await assert.rejects(refreshCommandConsent(deps, ref), { retryClass: "transient" });
+    assert.deepEqual(await store.get(THREAD), { record: null, stale: false });
   });
 
   it("does nothing under another policy", async () => {
