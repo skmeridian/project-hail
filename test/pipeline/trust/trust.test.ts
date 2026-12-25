@@ -142,6 +142,24 @@ describe("assessBody: trust", () => {
     assert.deepEqual(trust.specLines, []);
   });
 
+  it("says how many `Spec:` lines it did not use, and why", () => {
+    const spec = "Spec: docs/widget.md\n> Spec: quoted\n";
+    const ignored = (over: Parameters<typeof body>[1]) =>
+      assessBody(body(spec, over), policy).ignoredSpecLines;
+    assert.deepEqual(ignored({ editHistoryKnown: false }), {
+      count: 1,
+      reason: "last-editor-unknown",
+    });
+    assert.deepEqual(ignored({ lastEditor: bob }), {
+      count: 1,
+      reason: "last-editor-not-trusted",
+    });
+    assert.deepEqual(ignored({ lastEditor: self }), { count: 1, reason: "edited-by-hail" });
+    assert.equal(ignored({}), undefined, "a trusted body has nothing ignored");
+    const none = assessBody(body("No such line.", { editHistoryKnown: false }), policy);
+    assert.equal("ignoredSpecLines" in none, false);
+  });
+
   it("does not trust a body with no known author", () => {
     assert.equal(assessBody(body(text, { author: null }), policy).trusted, false);
   });
