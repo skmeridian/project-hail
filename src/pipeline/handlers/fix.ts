@@ -33,6 +33,7 @@ import { repairPrompt } from "./reviewPrompt.js";
 import {
   enterStep,
   governRound,
+  heldStop,
   internalAt,
   nextStageKind,
   refusalStop,
@@ -73,6 +74,8 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   with one notice, never answered for ever.
  * - Hail never pushes to a fork, and the round governor is asked before
  *   every round.
+ * - A pull request on hold is not worked on: the holds are read before the
+ *   round and again before the push.
  * - The agent never pushes. The host commits leftovers, scans the diff for
  *   secrets, applies its push policy and pushes with a head guard.
  * - Threads are answered by the host and resolved only on verified claims.
@@ -243,6 +246,11 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       );
     }
 
+    const held = await heldStop(kit, scope, at, log, "start");
+    if (held !== null) {
+      skipped("hold");
+      return held;
+    }
     const files = await host.prs.files(pr);
     const diff = await host.prs.diff(pr);
     const fixRuns = await deps.steps.byHead(threadKey, ROUND_STEPS.fix);
