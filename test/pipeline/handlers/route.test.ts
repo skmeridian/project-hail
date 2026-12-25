@@ -61,7 +61,7 @@ describe("router", () => {
 
   it("does nothing for a repository the ownership seam denies, throws on, or that is not configured", async () => {
     for (const mayAct of [
-      () => Promise.resolve({ allowed: false, epoch: null }),
+      () => Promise.resolve({ allowed: false as const }),
       () => Promise.reject(new Error("lease table unreadable")),
     ]) {
       const harness = createHarness({ overrides: { mayAct } });
