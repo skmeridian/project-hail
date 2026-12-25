@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { StoredShadowDecision } from "../../../src/core/shadowDecisions.js";
-import type { PullRequest } from "../../../src/forge/types.js";
+import type { MergeTerms, PullRequest, RulesLeftToHost } from "../../../src/forge/types.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
@@ -14,8 +14,11 @@ import {
   standing,
   undecidedConditions,
 } from "../../../src/pipeline/handlers/shadowGate.js";
-import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
+import { NO_HOST_RULES, UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
+import type { HostRules } from "../../../src/pipeline/gate/index.js";
+import { rateLimited, readable, unreadable } from "../../../src/pipeline/types.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
+import { BOT } from "./harness.js";
 import { answer } from "./support.js";
 import type { ScriptedStep } from "./support.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -81,6 +84,22 @@ async function scene(
       return { reason: job.outcome?.reason, queued: queued.map(({ kind }) => kind) };
     },
     row: () => h.shadowDecisions.read(key, pr.headSha),
+  };
+}
+
+/** The code host's rules about the merge, read whole; Hail pushed the head. */
+function rules(
+  over: Partial<RulesLeftToHost>,
+  approvals = 0,
+  asked: Partial<MergeTerms> = {},
+): HostRules {
+  const terms = {
+    ...{ approvals, extraForBotAuthor: false, codeOwners: false },
+    ...{ methods: null, queue: false, signed: false, ...asked },
+  };
+  return {
+    ...{ state: "read", hidden: null, lastPusher: { ok: true, value: BOT }, unsigned: null },
+    sources: [{ ...{ rules: [], terms, mayBypass: null, confirmable: true }, ...over }],
   };
 }
 
@@ -326,6 +345,7 @@ describe("the gate at a commit that was not pushed", () => {
         return s;
       },
       budget: () => scene((h) => (h.world.budgetStopped = true)),
+      "host-rules": () => scene((h) => (h.world.hostRules = rules({ rules: ["merge_queue"] }))),
     };
     for (const condition of DECIDED_CONDITIONS) {
       const make = unmet[condition];
@@ -341,6 +361,99 @@ describe("the gate at a commit that was not pushed", () => {
       const named = [...(row?.because ?? []), ...(row?.onlyIf ?? [])].map((o) => o.condition);
       assert.ok(named.includes(condition), `${condition}: ${named.join(", ")}`);
     }
+  });
+
+  describe("the code host's rules about the merge", () => {
+    /** The pushed head has its approval; both ways in which the facts of the checks reach the gate. */
+    const approved = async (
+      hostRules: HostRules,
+      checksReason: string | null,
+    ): Promise<StoredShadowDecision | null> => {
+      const s = await scene((h) => {
+        Object.assign(h.world, { hostRules, checksReason });
+        h.world.checks = checksReason === null ? "green" : "missing";
+      });
+      const author = { login: "carol", id: "u-carol", isBot: false };
+      s.h.host.addReview(s.pr.ref, { author, state: "approved", commit: s.pr.headSha });
+      await s.run();
+      assert.deepEqual(s.h.host.writes(), []);
+      return s.row();
+    };
+    const ways = [null, "no-checks-configured"] as const;
+
+    it("needs its approvals after the push, whoever approved the pushed head", async () => {
+      for (const reason of ways) {
+        for (const mayBypass of [false, null]) {
+          const row = await approved(rules({ mayBypass }, 1), reason);
+          const found = row?.onlyIf.filter(({ condition }) => condition === "host-rules");
+          assert.deepEqual(
+            found,
+            [{ condition: "host-rules", reason: "approvals-after-push" }],
+            `${String(reason)}, may bypass: ${String(mayBypass)}`,
+          );
+          if (reason === null) assert.equal(row?.outcome, "would-merge-if");
+        }
+      }
+    });
+
+    it("refuses what a live gate refuses, and says nothing without rules", async () => {
+      for (const reason of ways) {
+        const row = await approved(rules({ rules: ["merge_queue"] }, 1), reason);
+        assert.equal(row?.outcome, "would-not-merge");
+        assert.ok(row.because.some((found) => found.reason === "host-rules-bypass"));
+        assert.ok(!row.onlyIf.some(({ condition }) => condition === "host-rules"));
+        const free = await approved(NO_HOST_RULES, reason);
+        const all = [...(free?.because ?? []), ...(free?.onlyIf ?? [])];
+        assert.ok(!all.some(({ condition }) => condition === "host-rules"));
+      }
+    });
+
+    it("count the stored commit as unsigned, whatever is known of the pushed ones", async () => {
+      for (const mayBypass of [false, null]) {
+        const asked = rules({ mayBypass }, 1, { signed: true });
+        assert.equal(asked.state, "read");
+        for (const unsigned of [readable([]), unreadable()]) {
+          const row = await approved({ ...asked, unsigned }, null);
+          assert.equal(row?.outcome, "would-not-merge");
+          const [found] = row.because;
+          assert.deepEqual(found, { condition: "host-rules", reason: "commits-not-signed" });
+          assert.match(row.notice?.why ?? "", /c1c1c1c\./u, "the stored commit is named");
+        }
+      }
+    });
+
+    it("refuse a merge method and a missing queue as they do live", async () => {
+      for (const [asked, reason] of [
+        [{ methods: ["rebase"] }, "merge-method-not-allowed"],
+        [{ queue: true }, "merge-queue-required"],
+      ] as const) {
+        const row = await approved(rules({ mayBypass: false }, 1, asked), null);
+        assert.deepEqual(row?.because, [{ condition: "host-rules", reason }]);
+      }
+    });
+
+    it("that stay hidden refuse, also when the pushed head has a failed check", async () => {
+      const hidden = [{ rules: "rulesets", permission: "Metadata: read" }];
+      const s = await scene((h) => {
+        Object.assign(h.world, { checks: "red", hostRules: { ...NO_HOST_RULES, hidden } });
+      });
+      await s.run();
+      const row = await s.row();
+      assert.deepEqual(row?.because, [{ condition: "host-rules", reason: "required-unread" }]);
+    });
+
+    it("that could not be read are no decision", async () => {
+      const s = await scene((h) => (h.world.hostRules = { state: "unread", cause: unreadable() }));
+      assert.deepEqual((await s.run()).queued, ["run.merge"], "the job comes back");
+      const row = await s.row();
+      assert.equal(row?.outcome, "undecided");
+      assert.deepEqual(row.because, [{ condition: "host-rules", reason: "unreadable" }]);
+      const cause = rateLimited(new Date(s.h.clock.now().getTime() + 60_000));
+      s.h.world.hostRules = { state: "unread", cause };
+      assert.deepEqual((await s.run()).queued, ["run.merge"]);
+      const limited = [{ condition: "facts", reason: "rate-limited" }];
+      assert.deepEqual((await s.row())?.because, limited, "it comes back when the limit ends");
+    });
   });
 
   it("a refusal that rests on a rule and not on the commit is never shown as an open condition", async () => {

@@ -80,6 +80,8 @@ const COMMON_NAMES = new Set([
   ...["enabled", "webhook", "lookback", "max_size", "level", "sinks", "exporter", "endpoint"],
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
   ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
+  // Also a type of rule in a GitHub ruleset, which the host's rules are read by.
+  "max_file_size",
 ]);
 
 /**

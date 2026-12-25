@@ -35,6 +35,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "limit-reached": "The loop stopped at a size limit or a loop bound.",
   "limit-parked": "The loop is parked at a limit and waits for a command.",
   "runner-unavailable": "No agent runner was available for this step.",
+  "runner-paused": "The agents for the next step are paused.",
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",

@@ -7,6 +7,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -190,7 +191,9 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   the host's diff policy runs inside `push`. A hit refuses the push.
  * - The holds are read again before the push. A hold, or holds that cannot
  *   be read, mean no push; the work is preserved. The ownership is read once
- *   more after them, as the last thing before anything is written.
+ *   more after them, before anything is written, and again inside the send
+ *   itself. That holds for every push: a fix, a merged base branch and a
+ *   resolved conflict all leave through here.
  * - A pull request in a merge queue is taken out of it before the push. When
  *   that fails or cannot be confirmed, nothing is pushed.
  * - A push is sent only when the repository's write mode is `live`. In
@@ -340,7 +343,10 @@ export async function finishInCheckout(
       await keepAnswer(deps, scope, threadKey, commit, kept);
     }
   }
-  const push = await checkout.push(live ? "send" : "dry-run", commit);
+  // The ownership is asked again inside the send, after the lease and right before the commits leave.
+  const push = await withFurtherSendCheck(stillOwned, () =>
+    checkout.push(live ? "send" : "dry-run", commit),
+  );
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
   switch (push.kind) {
     case "would-push": {

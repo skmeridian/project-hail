@@ -27,6 +27,8 @@ export interface WorldOptions extends AgentFakeOptions {
   readonly body?: string;
   readonly files?: readonly { readonly path: string; readonly patch: string }[];
   readonly markerNamespace?: string | null;
+  /** Whom a notice mentions; nobody unless stated. */
+  readonly mentions?: { readonly people: readonly string[]; readonly teams: readonly string[] };
 }
 
 /** Builds the harness with pull request 7 by a trusted author, opted in by a maintainer. */
@@ -35,9 +37,12 @@ export function world(options: WorldOptions = {}) {
     stages: { internal: "required", external: "required", ...options.stages },
     agent: options,
     ...(options.head === undefined ? {} : { host: { cloneUrl: options.head.cloneUrl } }),
-    ...(options.markerNamespace === undefined
-      ? {}
-      : { settings: { markerNamespace: options.markerNamespace } }),
+    settings: {
+      ...(options.markerNamespace === undefined
+        ? {}
+        : { markerNamespace: options.markerNamespace }),
+      ...(options.mentions === undefined ? {} : { mentions: options.mentions }),
+    },
   });
   const { host, clock, log, agent } = harness;
   const files = options.files ?? [
