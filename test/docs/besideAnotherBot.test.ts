@@ -10,6 +10,7 @@ import { composeHandlerDeps } from "../../src/cli/compose/handlerDeps.js";
 import { checkConfig } from "../../src/config/check.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { configFor } from "../../src/config/resolve.js";
+import { commands as commandWords } from "../../src/config/schema/policy.js";
 import { createHarness } from "../pipeline/handlers/harness.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -33,14 +34,22 @@ const SLUG = "octo-org/widgets";
 const OTHER = "5151";
 
 describe("docs/coexistence.md, beside another bot", () => {
-  const combined = async (): Promise<Tree> => {
+  /** The lines the section shows: the main ones, then the ones for a reviewer that answers in comments. */
+  const blocks = async (): Promise<Tree[]> => {
     const page = await read("docs", "coexistence.md");
-    const [, section] = page.split("\n## Beside another bot\n");
-    const lines = /^```yaml\n([\s\S]*?)^```$/mu.exec(section ?? "")?.[1];
-    assert.ok(lines !== undefined, "the section shows its lines");
+    const [, rest] = page.split("\n## Beside another bot\n");
+    const [section] = (rest ?? "").split("\n## ");
+    const found = [...(section ?? "").matchAll(/^```yaml\n([\s\S]*?)^```$/gmu)];
+    return found.map(([, lines]) => {
+      const block: unknown = parse(lines ?? "");
+      assert.ok(isTree(block));
+      return block;
+    });
+  };
+  const combined = async (): Promise<Tree> => {
+    const [added] = await blocks();
     const trial: unknown = parse(await read("examples", "try-shadow-mode.yaml"));
-    const added: unknown = parse(lines);
-    assert.ok(isTree(trial) && isTree(added));
+    assert.ok(added !== undefined && isTree(trial), "the section shows its lines");
     return under(trial, added);
   };
 
@@ -48,6 +57,24 @@ describe("docs/coexistence.md, beside another bot", () => {
     const check = checkConfig(JSON.stringify(await combined()));
     assert.equal(check.ok, true);
     assert.deepEqual(check.warnings, []);
+  });
+
+  it("shows a reviewer that answers in comments, which fits as well and can approve", async () => {
+    const [, variant, ...more] = await blocks();
+    assert.ok(variant !== undefined && more.length === 0);
+    const check = checkConfig(JSON.stringify({ ...(await combined()), ...variant }));
+    assert.deepEqual([check.ok, check.warnings], [true, []]);
+  });
+
+  it("renames every command word there is, and names every default", async () => {
+    const page = await read("docs", "coexistence.md");
+    const { commands } = (await combined())["defaults"] as { commands: Tree };
+    const usual = commandWords.parse({});
+    assert.deepEqual(Object.keys(commands).sort(), Object.keys(usual).sort());
+    for (const [name, word] of Object.entries(usual)) {
+      assert.notEqual(commands[name], word);
+      assert.ok(page.includes(`\`${word}\``), word);
+    }
   });
 
   it("gives the worker its own label and words, the other bot's account and the reviewer", async () => {

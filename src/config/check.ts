@@ -9,6 +9,7 @@ import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
 import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
+import { sharedWordWarnings } from "./checks/sharedWords.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
 import { workerStartProblems } from "./checks/workerStart.js";
 import { ConfigError, formatPath, issueLines } from "./errors.js";
@@ -285,6 +286,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ...checkFindings.warnings,
     ...unboundCheckWarnings(config),
     ...uncheckedFixWarnings(config),
+    ...sharedWordWarnings(config),
     ...noEffectWarnings(config),
   ];
   for (const repo of Object.values(repos)) {

@@ -172,8 +172,17 @@ defaults:
       per_actor: { max: 6, window: 1h }
     denial_notice: once
 
+  # Words of Hail's own, because another bot works here too (foreign_bots). It must not know them.
   commands:
-    retry: bot:retry
+    fix: hail:fix
+    review: hail:review
+    retry: hail:retry
+    extend: hail:extend
+    hold: hail:hold-merge
+    unhold: hail:unhold
+    approve: hail:approve
+    waive: hail:waive
+    require_evidence: hail:require-evidence
 
   # Optional rules: host-computed, no model call, each off unless named. See docs/rules.md.
   rules:
@@ -200,7 +209,7 @@ defaults:
 
   consent:
     mode: label
-    label: bot
+    label: hail
 
   roles:
     # Reviewers rotate every round; the reviewer is never the agent that wrote the fix.

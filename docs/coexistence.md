@@ -55,19 +55,49 @@ defaults:
     extend: "hail:extend"
     hold: "hail:hold-merge"
     unhold: "hail:unhold"
+    approve: "hail:approve"
+    waive: "hail:waive"
+    require_evidence: "hail:require-evidence"
   # Hail reads this reviewer's answers. In shadow mode it asks nobody.
   external_review:
     reviewers: [second-opinion]
 ```
 
-- **The label and the command words must be Hail's own.** The defaults (the label `bot`, `bot:fix`, `bot:review`, `bot:retry`, `bot:hold-merge`) are common words. If both bots know them, one label opts a pull request into both, and one comment commands both. Create the label `hail` and use it wherever a page here says `bot`.
+- **The label and the command words must be Hail's own.** The defaults are common words: the label `bot`, and `bot:fix`, `bot:review`, `bot:retry`, `bot:extend`, `bot:hold-merge`, `bot:unhold`, `bot:approve`, `bot:waive` and `bot:require-evidence`. If both bots know them, one label opts a pull request into both, and one comment commands both. Hail also reads `require_evidence` in descriptions, so it would obey one that was written for the other bot. `hail config check` warns about every word that is still a default while `foreign_bots` names a bot. Create the label `hail` and use it wherever a page here says `bot`.
 - **One hold stops both bots, and that is wanted.** `bot:hold` in a comment, and `bot:hold-merge` in a comment or the description, always hold for Hail as well. Only `hail:unhold` lifts a hold that a comment placed for Hail.
 - **The other bot needs an account of its own.** An account in `foreign_bots` counts as a bot, also when it is one of your maintainers. If the other bot works from **your** account, you can no longer opt in, approve or give commands from it. Give the bot its own account, or act from another account that is listed under `maintainers`.
+- **Enter the user id of the other bot, not its App ID.** Open `https://api.github.com/users/OTHER-BOT%5Bbot%5D` in a browser, with the bot's name in small letters, and take `id`. Or read it from something that the bot wrote:
+
+  ```sh
+  gh api repos/OWNER/REPO/issues/NUMBER/comments --jq '.[].user | {id, login, type}'
+  ```
+
+  The App ID on an app's own page is another number. With it, Hail does not know the bot, and nothing says so.
+
 - **Name the reviewer that the other bot asks,** if you have one; otherwise leave `reviewers` and `external_review` out. Hail waits for its answer to the current commit and uses it, whoever asked. [reviewers.md](reviewers.md) describes the other types of reviewer.
+- **Hail does not recognise the requests that the other bot posts, only the reviewer's answers.** A comment such as `@reviewer review` by an account in `foreign_bots` is no command, no request of Hail's and no answer. In shadow mode nothing more is needed. In live mode Hail first looks whether the reviewer has already judged the current commit, and asks only if not. So while an answer is still on its way, both bots can ask, and you pay for two reviews.
 - **A push of the other bot is a new commit, and Hail reviews it** like any other. That costs tokens. A decision about the commit before is then `outdated`.
 - **Open review threads of the other bot count.** A merge needs every thread resolved, whoever opened it.
 
-**Not possible yet:** a setting that only reads a reviewer in live mode. `auto_reviews_on_push: true` comes close: Hail then never posts a request.
+**If the reviewer gives its all-clear in a comment** and not in a review, describe it by its wording. Replace the reviewer above by this:
+
+```yaml
+reviewers:
+  second-opinion:
+    type: comment-pattern
+    accounts:
+      - { id: "5150", login: "review-service[bot]" } # CHANGE: the reviewer's account
+    # CHANGE all three: copy the words from a real answer, from the start of a line.
+    approve_pattern: "^No issues found"
+    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,40})"
+    changes_pattern: "^Found [0-9]+ issues?"
+```
+
+An all-clear in a comment counts only if the comment names the commit. If this reviewer never does, leave `reviewers` and `external_review` out. [reviewers.md](reviewers.md#2-describe-the-reviewer) explains each pattern and how to check it against a real answer.
+
+**Hail's key.** Agents run as the same user as Hail and can read what Hail reads, also the private key of its GitHub App. That is so whether the key comes from a file, a variable or a command. Hail has no setting yet that runs agents as another user. So give the app of a trial **read access only, and to one repository only**, and keep the key out of the directory in which the agents work. Running Hail as a user of its own protects your other files and sign-ins, and the other bot's key if it lies there. It does not protect Hail's own key.
+
+**Not possible yet:** a setting that only reads a reviewer in live mode. `auto_reviews_on_push: true` comes close: Hail then never posts a request, and waits for the answer to the one that the other bot posted.
 
 [Comparing Hail with another bot](#comparing-hail-with-another-bot) says how to read the results.
 
