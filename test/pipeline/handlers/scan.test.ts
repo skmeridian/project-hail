@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
-import { SCAN_ENDED_EFFECT } from "../../../src/pipeline/handlers/scan.js";
+import { readScans, SCAN_ENDED_EFFECT } from "../../../src/pipeline/handlers/scan.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -76,6 +76,21 @@ describe("run.scan: the scans as a job of their own", () => {
     const after = await s.gate();
     assert.equal(after.job.outcome?.reason, "gate-pass");
     assert.deepEqual(reasons(after.queued), []);
+  });
+
+  it("asks for no second scan while one runs", async () => {
+    const s = scene();
+    const key = s.h.threadKey(s.pr.ref);
+    const { repo } = s.pr.ref;
+    const ask = async () =>
+      (await readScans(s.h.stage, { host: s.h.deps.forges.get(repo.forgeId), repo }, key, s.pr))
+        .ask;
+    assert.equal((await ask())?.kind, "run.scan");
+    await s.gate();
+    await s.h.store.supersedeQueued(key, "test", ["run.merge"]);
+    const claimed = await s.h.store.claim({ workerId: "host-a:1:g1", includeKinds: ["run.scan"] });
+    assert.equal(claimed?.job.state, "claimed");
+    assert.equal(await ask(), null);
   });
 
   it("when nothing scans, the wait ends in exactly one notice that says what to start", async () => {
