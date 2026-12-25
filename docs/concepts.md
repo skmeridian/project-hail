@@ -117,4 +117,4 @@ A configured limit on what Hail may spend: tokens, cost, agent runs, rounds or t
 
 ### Tick
 
-`hail tick`. Periodic work (reconciling after lost webhooks, reaping expired leases, running the janitor) is an idempotent job that any external scheduler can trigger. It is safe to run late, twice or concurrently.
+`hail tick`. Periodic work (reconciling after lost webhooks, reaping expired leases, running the janitor) is an idempotent job that any external scheduler can trigger. It is safe to run late, twice or concurrently. Today it polls, reaps and applies database retention; reconciling and the janitor are not built yet.

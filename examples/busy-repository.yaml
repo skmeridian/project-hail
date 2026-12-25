@@ -88,6 +88,12 @@ defaults:
     require_up_to_date: false
     lockfiles:
       - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   octo-org/widgets: {}
