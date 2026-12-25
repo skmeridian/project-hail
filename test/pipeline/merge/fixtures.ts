@@ -76,7 +76,14 @@ export const CONFIG: MergeConfig = {
   freezes: [],
   mergeabilityWaitMs: 10 * 60_000,
   queueStuckAfterMs: 60 * 60_000,
+  checksWaitMs: 30 * 60_000,
+  externalWaitMs: 2 * 60 * 60_000,
+  externalReviewRequired: false,
 };
+
+/** {@link CONFIG} for a repository with an external reviewer chain. */
+export const WITH_EXTERNAL: Partial<MergeConfig> = { externalReviewRequired: true };
+export const TRANSIENT = { ok: false, why: "transient" } as const;
 
 export const CAPS: MergeCapabilities = {
   strategies: ["squash", "merge", "rebase"],

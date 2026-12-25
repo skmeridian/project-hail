@@ -9,3 +9,7 @@ export * from "./types/snapshot.js";
 export * from "./types/gate.js";
 export * from "./types/results.js";
 export * from "./types/notices.js";
+// THE merge-eligibility rule. It lives with the merge engine and is part of the
+// pipeline contract: gate, merge, reconcile and re-drive all import it from here.
+export { MERGE_PRECONDITIONS, mergeEligibility } from "./merge/preconditions.js";
+export type { MergePrecondition, PreconditionContext } from "./merge/preconditions.js";
