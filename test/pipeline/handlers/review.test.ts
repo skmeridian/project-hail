@@ -567,7 +567,7 @@ test("a repository on a forge this installation does not serve is ignored before
 
 test("a repository this installation does not own is left alone", async () => {
   const w = world();
-  const deps = { ...w.deps, mayAct: () => Promise.resolve({ allowed: false, epoch: null }) };
+  const deps = { ...w.deps, mayAct: () => Promise.resolve({ allowed: false as const }) };
   const outcome = await createReviewHandler(deps)(w.context(KIND));
   assert.equal(outcome.reason, "not-owned");
   assert.equal(w.agents.calls.length, 0);
