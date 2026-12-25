@@ -1,6 +1,6 @@
-# STATUS: target shape; `hail tick` is not implemented yet. See README.md.
-# One idempotent scheduler tick: reconcile after lost webhooks, reap stale
-# leases, run the janitor's database retention. Safe to run late or twice.
+# STATUS: never run on a cluster. See README.md.
+# One idempotent scheduler tick: poll where enabled, reap stale leases, apply
+# database retention. Safe to run late or twice.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
