@@ -23,6 +23,7 @@ import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
+import { finishLostRound } from "./fixRecovery.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
@@ -139,6 +140,11 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       return { kind: "ignored", reason: answer, summary: "consent is absent; nothing was queued" };
     };
 
+    // A round that pushed this head and died before it posted its answer is finished first.
+    await finishLostRound(deps, {
+      ...{ ctx, scope, threadKey, head: headSha, settings },
+      specLines: async () => (await deps.instructionsFor(pull)).specLines,
+    });
     const history = await deps.verdicts.history(threadKey);
     const recorded = internalAt(history, headSha).at(-1);
     if (recorded === undefined && settings.stages.internal !== "off") {
@@ -368,6 +374,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const scene: FixScene = {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings },
       specLines: instructions.specLines,
+      internalIds: work.internalIds,
       threadIds: readable.map((thread) => thread.id),
       lineAllowance: governed.lineAllowance,
     };
@@ -427,7 +434,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode } = ended;
+    const { newHead, result, judged, mode, kept } = ended;
     const coverage = dispositionCoverage(answerable(scene), result);
     log.event("fix.claims", {
       head: newHead,
@@ -473,6 +480,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       // The round has a record of its own: another notice may already stand at this head.
       await markDone(kit, scope, { ...terminal, kind: FIX_SHADOWED_EFFECT });
       await markDone(kit, scope, terminal, { reason: SHADOWED });
+      if (kept === "too-large") {
+        const notice = stopNotice("fix-failed", at, {
+          reason: "shadow-commit-too-large",
+          what: "The fix of this shadow run is too large to keep.",
+          why: "In shadow mode a fix is stored in place of a push. This one exceeds the size limit, so nothing was stored and no later step can look at it.",
+        });
+        return stopWith(notice, "shadow mode: the fix is too large to store");
+      }
       return {
         kind: "done",
         reason: SHADOWED,
