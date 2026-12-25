@@ -1,0 +1,9 @@
+{
+  "item": "Gitea and Forgejo: reads (pull requests, comments, reviews, repository facts)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitea.md", "test/forge/gitea/readPulls.test.ts"],
+  "limits": "Passes the shared conformance suite for both flavours over an in-memory stand-in that speaks the documented wire format. Forgejo webhook payloads were checked only for the push example. Review threads are emulated (same file and line).",
+  "covers": ["forge:gitea"]
+}

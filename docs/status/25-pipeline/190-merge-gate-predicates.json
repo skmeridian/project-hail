@@ -1,0 +1,8 @@
+{
+  "item": "Merge gate predicates",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/pipeline/gate/gate.test.ts", "test/e2e/workerReview.dbtest.ts"],
+  "limits": ""
+}

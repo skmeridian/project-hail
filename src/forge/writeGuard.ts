@@ -9,6 +9,7 @@ import type {
 } from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
+import { assertMaySend } from "../util/sendCheck.js";
 import { prRefFromThreadKey } from "./types.js";
 import type { CodeHost, PrRef, RepoRef } from "./types.js";
 import { FORGE_METHOD_ACCESS, WRITE_SPECS } from "./writeOps.js";
@@ -158,6 +159,8 @@ export type SendResult<T> =
  * the same decider that guards the host's own writes.
  *
  * - `live`: `send` runs and its value is returned.
+ *   The job's lease is checked first (`assertMaySend`): a job that was taken
+ *   back sends nothing.
  * - `shadow`: `send` does not run; `effect.would` is logged (and passed to the
  *   sink) exactly as for a guarded forge write.
  * - `off`, an undecidable mode, or a host that was never wrapped by
@@ -169,7 +172,7 @@ export async function sendWhenLive<T>(
   write: OutboundWrite,
   send: () => Promise<T>,
 ): Promise<SendResult<T>> {
-  const mode = assertWritable(host, repo, write.op);
+  const mode = await modeToSendIn(() => assertWritable(host, repo, write.op));
   if (mode === "live") return { sent: true, value: await send() };
   const state = guards.get(host);
   if (state !== undefined) {
@@ -401,6 +404,18 @@ function decideOrRefuse(op: string, repo: RepoRef, state: GuardState): "live" | 
   throw new WriteRefusedError(op, repo.slug, "writes are off for this repository");
 }
 
+/**
+ * The mode a write goes out in. `live` is answered only after the job's lease
+ * was read and still held, and the mode is asked again after that read, which
+ * takes a moment. A mode that is `shadow` first stays so for this write: it
+ * can never go out without the lease being read.
+ */
+async function modeToSendIn(decide: () => "live" | "shadow"): Promise<"live" | "shadow"> {
+  if (decide() === "shadow") return "shadow";
+  await assertMaySend();
+  return decide();
+}
+
 /** Logs a write that shadow mode did not send, and tells the sink. */
 async function holdBack(
   op: string,
@@ -419,7 +434,7 @@ async function holdBack(
 function guardedWrite(op: string, send: Method, spec: Spec, state: GuardState): Method {
   return async (...args) => {
     const would = spec(...args);
-    if (decideOrRefuse(op, would.repo, state) === "live") {
+    if ((await modeToSendIn(() => decideOrRefuse(op, would.repo, state))) === "live") {
       const sent: unknown = await send(...args);
       if (op === PUSH_CREDENTIALS_OP && typeof sent === "object" && sent !== null) {
         // Frozen, so the issued object cannot be given another secret afterwards.
