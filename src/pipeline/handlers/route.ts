@@ -6,6 +6,7 @@ import type { PullRequest } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { bodyHolds } from "../trust.js";
 
 import {
   baseTipOf,
@@ -22,6 +23,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
+import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage, loopStepOf, stepJob, updateFacts } from "./stages.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
@@ -279,6 +281,10 @@ async function routeConsented(
     followUps = await planStep(deps, ctx, threadKey, head, stage, allowed, () =>
       baseTipOf(scope, pr),
     );
+  }
+  // A hold written while the pull request sits in the merge queue: take it out now.
+  if (followUps.length === 0 && bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
+    followUps = await lookAtQueueNow(deps, threadKey, head);
   }
   const state = await covered(followUps);
   if (state === "uncovered") {

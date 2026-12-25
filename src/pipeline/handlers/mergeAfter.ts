@@ -13,11 +13,12 @@ import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
+import { leaveQueueWhenHeld } from "./queueHold.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */
 export const BRANCH_DELETE_EFFECT = "merge-branch-delete";
-/** Effect kind of taking a pull request out of the merge queue: key = the enqueued head. */
+/** Effect kind of taking a pull request out of the merge queue: key = the head and when it was enqueued. */
 export const DEQUEUE_EFFECT = "merge-dequeue";
 
 /** How many other open pull requests target the head branch of `pull`. */
@@ -131,7 +132,8 @@ export async function finishShadowed(run: MergeRun, reason: string): Promise<Sta
  * Invariants: the decision is `nextQueueStep`; nothing is enqueued from here;
  * an unreadable or missing entry is looked at again, not taken for an
  * eviction; an eviction is recorded for its head, so that head is not fed
- * back to the queue; a dequeue needs consent like any write.
+ * back to the queue; a dequeue needs consent like any write; a pull request
+ * on hold does not stay in the queue (`leaveQueueWhenHeld`).
  *
  * @param settle Reads what happened when something else merged the pull request.
  */
@@ -146,8 +148,8 @@ export async function trackQueue(
   const absentBefore = countIn(row, "absent");
   const look = () =>
     attempt(async () => {
-      const { state, headSha } = await scope.host.prs.get(scope.pr);
-      return { state, headSha };
+      const { state, headSha, body } = await scope.host.prs.get(scope.pr);
+      return { state, headSha, body };
     });
   const pr = await look();
   const entry = await attempt(async () => {
@@ -170,11 +172,25 @@ export async function trackQueue(
       deps,
       ctx,
       scope,
-      { threadKey, kind: DEQUEUE_EFFECT, key: head, head },
+      // The same head may be queued again after a hold, so the entry is part of the key.
+      { threadKey, kind: DEQUEUE_EFFECT, key: `${head}:${enqueuedAt}`, head },
       () => queue.dequeue(scope.pr),
       async () => ({ happened: (await queue.entry(scope.pr)) === null }),
     );
   };
+  const { mergeQueue } = scope.host;
+  if (mergeQueue !== undefined && pr.ok && pr.value.state === "open" && pr.value.headSha === head) {
+    const held = await leaveQueueWhenHeld(run, scope, {
+      pull: pr.value,
+      dequeue,
+      gone: async () => (await mergeQueue.entry(scope.pr)) === null,
+      unmerged: async () => {
+        const now = await scope.host.prs.get(scope.pr);
+        return now.state === "open" && now.headSha === head;
+      },
+    });
+    if (held !== null) return held;
+  }
   switch (step.kind) {
     case "waiting":
       if (absentBefore > 0) await storeMergeState(run, "queue", "requested", seen(0));
