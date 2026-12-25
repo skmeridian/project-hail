@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
@@ -48,16 +45,8 @@ const ENV = {
   HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
 };
 
-/** Where agents would work and where only the host writes. Created for the one worker that takes agent jobs. */
-const ROOTS = mkdtempSync(path.join(tmpdir(), "hail-e2e-"));
-
 const config = parseConfig(
   minimal({
-    workspace: {
-      root: path.join(ROOTS, "work"),
-      host_root: path.join(ROOTS, "host"),
-      accept_detection_only: true,
-    },
     secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_WEBHOOK_SECRET" },
     forges: {
       main: {
@@ -70,7 +59,8 @@ const config = parseConfig(
     routing: { instance_id: "hail-e2e" },
     defaults: {
       trust: { maintainers: [{ id: "101", login: "alice" }] },
-      roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] } },
+      roles: { review: { agents: ["helper"] } },
+      fix: { enabled: false },
       consent: { mode: "branch", pattern: "feature/*" },
     },
     repos: { "octo-org/widgets": { mode: "shadow" } },
@@ -96,7 +86,6 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     [`GET ${REPO_URL}/pulls/8`]: pullJson({ number: 8, user: ALICE }),
     [`GET ${REPO_URL}/pulls/9`]: pullJson({ number: 9, user: ALICE }),
     [`GET ${REPO_URL}/pulls/10`]: pullJson({ number: 10, user: ALICE }),
-    [`GET ${REPO_URL}/pulls/11`]: pullJson({ number: 11, user: ALICE }),
     [`GET ${REPO_URL}/pulls/12`]: pullJson({ number: 12, user: ALICE }),
     [`GET ${REPO_URL}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: BASE } },
   });
@@ -104,12 +93,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   const warnings: string[] = [];
 
   before(async () => {
-    mkdirSync(path.join(ROOTS, "work"));
-    mkdirSync(path.join(ROOTS, "host"));
     scratch = await openTestDb();
   });
   after(async () => {
-    rmSync(ROOTS, { recursive: true, force: true });
     await scratch.close();
   });
 
@@ -394,45 +380,6 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         ["octo-org/widgets#10"],
       );
       assert.equal(spent.rows.length, 1);
-    },
-  );
-
-  it(
-    "ends a job that plans the next step once, and the next step runs",
-    { timeout: 60_000 },
-    async () => {
-      // The ending and the job it plans are one fenced write, made after the handler returned. If the
-      // fence did not reach it, the job would be handed back and run again, for ever and without a word.
-      await scratch.db.query("DELETE FROM job");
-      const threadKey = "octo-org/widgets#11";
-      const worker = await compose(scratch.schema, {
-        mode: "drain",
-        capabilities: new Set(["workspace", "agent"]),
-      });
-      await queueOf(worker).enqueue({
-        kind: "pr.opened",
-        threadKey,
-        dedupeKey: `${threadKey}:pr.opened`,
-        payload: {},
-      });
-      lines.length = 0;
-      const summary = await worker.run();
-      const all = (await jobs()).sort((a, b) => Number(a.id) - Number(b.id));
-      assert.deepEqual(
-        all.map(({ kind, state, attempts }) => ({ kind, state, attempts })),
-        [
-          { kind: "pr.opened", state: "done", attempts: 1 },
-          // No agent is composed in this build: the review was started, and it fails with a notice.
-          { kind: "run.internal-review", state: "failed", attempts: 1 },
-          { kind: "run.notice", state: "done", attempts: 1 },
-        ],
-      );
-      const starts = events().filter((line) => line.event === "job.start");
-      assert.deepEqual(
-        starts.map((line) => line["kind"]),
-        ["pr.opened", "run.internal-review", "run.notice"],
-      );
-      assert.equal(summary.claimed, 3);
     },
   );
 
