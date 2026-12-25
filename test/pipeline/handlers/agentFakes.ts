@@ -298,6 +298,12 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
+      head: () => {
+        const next = typeof this.pushOutcome === "function" ? null : this.pushOutcome;
+        if (next?.kind === "nothing-to-push") return Promise.resolve(request.headSha);
+        const scripted = next?.kind === "pushed" ? next.head : "";
+        return Promise.resolve(scripted === "" ? String(this.pushes + 1).repeat(40) : scripted);
+      },
       push: (mode) => {
         this.calls.push(`push:${mode}`);
         if (mode === "dry-run") {
@@ -334,6 +340,8 @@ export interface AgentFakeOptions {
   readonly minEnforcement?: Enforcement;
   readonly maxDataChars?: number;
   readonly advisoryFindings?: "fix" | "post-only";
+  /** Default: `require`, as in the configuration. */
+  readonly distinctFromFixer?: AgentRepoSettings["distinctFromFixer"];
 }
 
 /** The agent-step ports of a handler bundle, with the fakes behind them for seeding and assertions. */
@@ -398,6 +406,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       review: role("review", "read-only", REVIEWER_TEMPLATE),
       advisoryFindings: options.advisoryFindings ?? "post-only",
       fixSeverities: ["BLOCKER", "MAJOR"],
+      distinctFromFixer: options.distinctFromFixer ?? "require",
       maxAutoRetries: 1,
     },
     fixSettings: {
