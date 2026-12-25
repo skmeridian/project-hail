@@ -80,6 +80,25 @@ describe("router", () => {
     assert.deepEqual(report.queued, []);
   });
 
+  it("logs and counts each event of an unconfigured repository, whatever the ownership seam says", async () => {
+    const harness = createHarness({
+      overrides: { mayAct: () => Promise.resolve({ allowed: false as const }) },
+    });
+    const pr = harness.addOptedInPr();
+    harness.settings = null;
+    harness.host.clearCalls();
+    const report = await harness.run(harness.jobFor("pr.opened", pr.ref));
+    assert.equal(report.job.outcome?.reason, "repo-not-configured");
+    const logged = harness.log.events.filter((entry) => entry.name === "repo.unconfigured.warn");
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0]?.fields["repo"], "octo-org/widgets");
+    assert.deepEqual(
+      harness.metrics.filter((entry) => entry.includes("unconfigured")),
+      ["hail_unconfigured_repo_events_total{}"],
+    );
+    assert.deepEqual(harness.host.calls, []);
+  });
+
   it("enqueues nothing without consent and stands the thread down when consent is withdrawn", async () => {
     const harness = createHarness();
     const pr = harness.addOptedInPr();

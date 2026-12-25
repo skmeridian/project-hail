@@ -110,6 +110,34 @@ export function needsActivity(cursor: RepoCursor | null, pr: PullRequest): boole
 }
 
 /**
+ * True when the comments and reviews of an unchanged open pull request are to
+ * be read again because the last read is `rereadMs` old. A forge that does
+ * not move the update time for a comment or a review change is caught here.
+ */
+export function rereadDue(
+  cursor: RepoCursor | null,
+  pr: PullRequest,
+  now: Date,
+  rereadMs: number,
+): boolean {
+  const seen = cursor?.prs[String(pr.ref.number)];
+  if (seen === undefined || pr.state !== "open" || needsActivity(cursor, pr)) return false;
+  // Compared with `<` so a missing or unreadable time is due.
+  return !(now.getTime() - ms(seen.activityAt ?? null) < rereadMs);
+}
+
+/** Whether a field the cursor keeps differs, whatever the update time says. */
+function fieldsDiffer(seen: SeenPr, pr: PullRequest, textDigest: string): boolean {
+  return (
+    seen.state !== pr.state ||
+    seen.headSha !== pr.headSha ||
+    seen.textDigest !== textDigest ||
+    seen.labels.length !== pr.labels.length ||
+    pr.labels.some((name) => !seen.labels.includes(name))
+  );
+}
+
+/**
  * Compares what a poll observed with what the previous poll saw and returns
  * the events a webhook would have delivered for the difference, plus the
  * next cursor. Pure.
@@ -120,6 +148,9 @@ export function needsActivity(cursor: RepoCursor | null, pr: PullRequest): boole
  * - A pull request whose activity was needed but unreadable produces no
  *   event and keeps its old cursor entry, and `since` does not move past it:
  *   nothing is marked as seen that was not read.
+ * - The fields are compared even when the update time did not move: not every
+ *   forge has one that moves. Such a change is told apart by a count kept in
+ *   the cursor, so it has one delivery id however often it is replayed.
  * - Existing activity of a pull request first met during the first pass is
  *   not replayed as events.
  */
@@ -147,7 +178,6 @@ export function diffRepo(
       newest = updated;
       newestTime = pr.updatedAt;
     }
-    if (seen?.updatedAt === pr.updatedAt) continue;
     const wantActivity = needsActivity(cursor, pr);
     if (wantActivity && !activity.ok) {
       deferred += 1;
@@ -161,42 +191,52 @@ export function diffRepo(
     const head = { headSha: pr.headSha, headBranch: pr.headBranch, baseBranch: pr.baseBranch };
     const open = pr.state === "open";
     const textDigest = digest(pr);
+    const still = seen?.updatedAt === pr.updatedAt;
+    const turn =
+      (still ? (seen.turn ?? 0) : 0) + (still && fieldsDiffer(seen, pr, textDigest) ? 1 : 0);
+    const stamp = turn === 0 ? pr.updatedAt : `${pr.updatedAt}#${String(turn)}`;
 
     if (seen === undefined) {
       if (open && emitOnFirstSight) {
         // Opening is the one pull request change whose actor a listing shows: the author.
         const payload = { ...head, ...actor(pr.author) };
-        emit({ kind: "pr.opened", action: "opened", pin: pr.updatedAt, payload });
+        emit({ kind: "pr.opened", action: "opened", pin: stamp, payload });
       }
     } else if (seen.state === "open" && !open) {
       const payload = { ...head, merged: pr.state === "merged" };
-      emit({ kind: "pr.closed", action: "closed", pin: pr.updatedAt, payload });
+      emit({ kind: "pr.closed", action: "closed", pin: stamp, payload });
     } else if (open) {
       if (seen.state !== "open") {
-        emit({ kind: "pr.reopened", action: "reopened", pin: pr.updatedAt, payload: head });
+        emit({ kind: "pr.reopened", action: "reopened", pin: stamp, payload: head });
       }
       if (seen.headSha !== pr.headSha) {
-        emit({ kind: "pr.synchronize", action: "synchronize", pin: pr.headSha, payload: head });
+        // With the time: a head that goes back to an earlier commit is a new change.
+        const pin = `${pr.headSha}:${stamp}`;
+        emit({ kind: "pr.synchronize", action: "synchronize", pin, payload: head });
       }
       if (seen.textDigest !== textDigest) {
-        emit({ kind: "pr.edited", action: "edited", pin: pr.updatedAt, payload: head });
+        emit({ kind: "pr.edited", action: "edited", pin: stamp, payload: head });
       }
       for (const label of pr.labels.filter((name) => !seen.labels.includes(name))) {
-        const pin = `${label}:${pr.updatedAt}`;
+        const pin = `${label}:${stamp}`;
         emit({ kind: "pr.labeled", action: "labeled", pin, payload: { ...head, label } });
       }
       for (const label of seen.labels.filter((name) => !pr.labels.includes(name))) {
-        const pin = `${label}:${pr.updatedAt}`;
+        const pin = `${label}:${stamp}`;
         emit({ kind: "pr.unlabeled", action: "unlabeled", pin, payload: { ...head, label } });
       }
     }
 
-    // A pull request first met after the first pass may already have activity newer than the last poll.
-    const start: ActivityMark = { at: cursor?.since ?? pr.updatedAt, ids: null };
+    // A pull request first met after the first pass may already have activity. The poll before
+    // may have missed it (a listing can skip a row while it is paged), so it counts from there.
+    const from = cursor?.sinceBefore ?? cursor?.since ?? pr.updatedAt;
+    const start: ActivityMark = { at: from, ids: null };
     let comments = seen?.comments ?? start;
     let reviews = seen?.reviews ?? start;
     let reviewVersions = seen?.reviewVersions;
-    if (wantActivity && activity.ok) {
+    // Read because it changed, or read again although it did not. Never on the first pass.
+    const useActivity = activity.ok && (wantActivity || (open && seen?.state === "open"));
+    if (useActivity) {
       const body = (text: string): { body?: string } =>
         text.length <= maxBody ? { body: text } : {};
       const timedComments = activity.value.comments.map((comment: Comment) => ({
@@ -259,6 +299,12 @@ export function diffRepo(
       comments,
       reviews,
       ...(reviewVersions === undefined ? {} : { reviewVersions }),
+      ...(useActivity || seen === undefined
+        ? { activityAt: observation.observedAt.toISOString() }
+        : seen.activityAt === undefined
+          ? {}
+          : { activityAt: seen.activityAt }),
+      ...(turn === 0 ? {} : { turn }),
     };
   }
 
@@ -271,7 +317,17 @@ export function diffRepo(
   );
   const next = (since: string | null, baselineAt: string | null): PollDiff => ({
     events,
-    cursor: { version: 1, since, baselineAt, prs: kept },
+    cursor: {
+      version: 1,
+      since,
+      ...(since !== null && cursor?.since != null && cursor.since !== since
+        ? { sinceBefore: cursor.since }
+        : cursor?.sinceBefore === undefined
+          ? {}
+          : { sinceBefore: cursor.sinceBefore }),
+      baselineAt,
+      prs: kept,
+    },
     deferred,
     skipped,
   });
@@ -281,8 +337,7 @@ export function diffRepo(
   // Something is still unread: `since` must not move past it.
   if (deferred > 0) return next(previous, previous === null ? baselineAt : null);
   if (previous === null) {
-    // The first pass is complete. Start listing from when it began, less the
-    // clock margin, so a pull request closed while it ran is still listed.
+    // The first pass is complete. Activity counts from when it began, less the clock margin.
     const skew = options.clockSkewMs ?? 5 * 60_000;
     const started = ms(baselineAt);
     const bound = (Number.isNaN(started) ? now : started) - skew;

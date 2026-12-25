@@ -137,6 +137,9 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
       if (since !== undefined && Number.isNaN(since)) {
         throw new HostError("validation", "updatedSince is not a timestamp");
       }
+      // An unreadable time is kept: dropping it could hide a change.
+      const older = (item: unknown): boolean =>
+        since !== undefined && Date.parse(optString(item, "updated_at", WHAT) ?? "") < since;
       const raw = await api.paginate(
         {
           method: "GET",
@@ -156,12 +159,12 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
           },
         },
         undefined,
-        // Sorted newest first, so the first older item ends the wanted range.
-        since === undefined
-          ? undefined
-          : (item) => Date.parse(optString(item, "updated_at", WHAT) ?? "") < since,
+        // Asked for newest first, but one row out of order must not hide the rest: only a page
+        // with nothing recent on it ends the read.
+        since === undefined ? undefined : (page) => page.length > 0 && page.every(older),
       );
       return raw
+        .filter((item) => !older(item))
         .map((item) => mapPullRequest(item, repo))
         .filter((pull) => state !== "merged" || pull.state === "merged")
         .filter((pull) => filter.label === undefined || pull.labels.includes(filter.label));
