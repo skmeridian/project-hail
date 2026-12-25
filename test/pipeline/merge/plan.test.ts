@@ -12,8 +12,11 @@ import {
   decideBranchDeletion,
   MERGE_PRECONDITIONS,
   mergeEffectKey,
+  mergeEligibility as MERGE_ELIGIBILITY,
   planMerge,
 } from "../../../src/pipeline/merge/index.js";
+import { refusal } from "../../../src/pipeline/merge/refusal.js";
+import * as contract from "../../../src/pipeline/types.js";
 import type { StopKind } from "../../../src/pipeline/types.js";
 import {
   CAPS,
@@ -27,7 +30,9 @@ import {
   PR,
   RATE_LIMITED,
   THREAD,
+  TRANSIENT,
   UNREADABLE,
+  WITH_EXTERNAL,
 } from "./fixtures.js";
 
 function plan(
@@ -35,7 +40,14 @@ function plan(
   config: Partial<MergeConfig> = {},
   caps: Partial<MergeCapabilities> = {},
 ): MergeDecision {
-  return planMerge({ ...GOOD, ...facts }, { ...CONFIG, ...config }, { ...CAPS, ...caps }, NOW);
+  // A case that supplies the external reviewers' answer is about a repository that has a chain.
+  const external = { externalReviewRequired: facts.external !== undefined };
+  return planMerge(
+    { ...GOOD, ...facts },
+    { ...CONFIG, ...external, ...config },
+    { ...CAPS, ...caps },
+    NOW,
+  );
 }
 
 /** Checks the invariants every refusal must satisfy and returns it. */
@@ -46,6 +58,20 @@ function refused(decision: MergeDecision): MergeRefusal {
   if (decision.stop === "refuse") assert.ok(decision.notice, "a refuse stop carries a notice");
   if (decision.stop === "skip") assert.equal(decision.notice, null, "a skip is silent");
   assert.equal(decision.stop === "route", decision.routeTo !== undefined, "route names a job");
+  assert.equal(decision.expiresAt === undefined, decision.onExpiry === undefined);
+  if (decision.stop === "park") {
+    assert.ok(
+      decision.notice !== null || decision.onExpiry !== undefined,
+      "a park tells a person now, or carries an expiry and the notice for it",
+    );
+  }
+  if (decision.onExpiry !== undefined) {
+    assert.equal(decision.stop, "park");
+    assert.equal(decision.onExpiry.threadKey, THREAD);
+    assert.equal(decision.onExpiry.head, HEAD);
+    assert.equal(decision.onExpiry.reason, `${decision.reason}-expired`);
+    assert.ok(decision.onExpiry.actions.length > 0);
+  }
   if (decision.notice !== null) {
     const n = decision.notice;
     assert.equal(n.threadKey, THREAD);
@@ -428,6 +454,7 @@ describe("planMerge: order", () => {
     assert.deepEqual(
       MERGE_PRECONDITIONS.map((p) => p.id),
       [
+        "settled",
         "consent",
         "pull-request",
         "kill-switch",
@@ -657,5 +684,129 @@ describe("decideBranchDeletion", () => {
     const decision = plan({ openPrsTargetingHead: UNREADABLE });
     assert.ok(decision.kind === "plan");
     assert.deepEqual(decision.deleteBranch, { delete: false, reason: "dependents-unreadable" });
+  });
+});
+
+describe("planMerge: a silent park always ends", () => {
+  const parks: readonly (readonly [string, Partial<MergeFacts>, string, number])[] = [
+    ["checks pending", { checks: checks("pending") }, "checks-pending", CONFIG.checksWaitMs],
+    ["checks missing", { checks: checks("missing") }, "checks-missing", CONFIG.checksWaitMs],
+    [
+      "external reviewers waiting",
+      { external: ok({ kind: "waiting" }) },
+      "external-waiting",
+      CONFIG.externalWaitMs,
+    ],
+  ];
+  for (const [title, facts, reason, waitMs] of parks) {
+    it(`${title}: parks with an expiry and the notice for it`, () => {
+      const headSince = new Date(NOW.getTime() - 60_000);
+      const r = refused(plan({ ...facts, headSince }));
+      assert.equal(r.stop, "park");
+      assert.equal(r.reason, reason);
+      assert.equal(r.notice, null, "nothing is posted while the event can still come");
+      // Measured from when the head was first seen: looking again never moves it.
+      assert.equal(r.expiresAt?.getTime(), headSince.getTime() + waitMs);
+      assert.ok(r.onExpiry !== undefined && r.onExpiry.why.length > 0);
+    });
+
+    it(`${title}: past the expiry it stops with that notice instead of parking again`, () => {
+      const headSince = new Date(NOW.getTime() - waitMs);
+      const r = refused(plan({ ...facts, headSince }));
+      assert.equal(r.stop, "refuse");
+      assert.equal(r.reason, `${reason}-expired`);
+      assert.ok(r.notice !== null);
+      assert.equal(r.expiresAt, undefined);
+    });
+
+    it(`${title}: with no known head time the wait runs from now`, () => {
+      const r = refused(plan({ ...facts, headSince: null }));
+      assert.equal(r.stop, "park");
+      assert.equal(r.expiresAt?.getTime(), NOW.getTime() + waitMs);
+    });
+  }
+
+  it("a park cannot be built with neither a notice nor an expiry", () => {
+    const ctx = { facts: GOOD, config: CONFIG, capabilities: CAPS, now: NOW };
+    assert.throws(() => refusal(ctx, "checks", "checks-pending", "park"), /parkUntil/u);
+  });
+
+  it("an unbound required check is a configuration stop, not a wait", () => {
+    const unbound = { ...checks("missing"), reason: "required-unbound" };
+    const r = refused(plan({ checks: unbound }));
+    assert.equal(r.stop, "refuse");
+    assert.equal(r.reason, "required-unbound");
+  });
+});
+
+describe("planMerge: a transient unreadable read is a retry, not a stop with a notice", () => {
+  const fields: readonly (keyof MergeFacts)[] = [
+    "pr",
+    "killSwitch",
+    "holds",
+    "review",
+    "external",
+    "unresolvedThreads",
+    "security",
+    "mergeability",
+    "budget",
+  ];
+  for (const field of fields) {
+    it(`${field} transient`, () => {
+      const r = refused(plan({ [field]: TRANSIENT }));
+      assert.equal(r.stop, "retry");
+      assert.equal(r.notice, null);
+      assert.match(r.reason, /-transient$/u);
+    });
+  }
+
+  it("transient consent is still absent consent", () => {
+    assert.equal(refused(plan({ consent: TRANSIENT })).stop, "skip");
+  });
+
+  it("checks that could not be read for a passing reason are retried; a lasting one stops", () => {
+    const passing = refused(plan({ checks: { ...checks("unreadable"), transient: true } }));
+    assert.equal(passing.stop, "retry");
+    assert.equal(passing.reason, "checks-transient");
+    assert.equal(passing.notice, null);
+    assert.equal(refused(plan({ checks: checks("unreadable") })).stop, "refuse");
+  });
+});
+
+describe("planMerge: external review is required by configuration, not by what was gathered", () => {
+  it("a configured chain with no answer on record routes to the external review", () => {
+    const r = refused(plan({}, WITH_EXTERNAL));
+    assert.equal(r.reason, "external-missing");
+    assert.equal(r.stop, "route");
+    assert.equal(r.routeTo, "run.external-review");
+  });
+
+  it("with no chain configured, gathered external facts decide nothing", () => {
+    const off = { externalReviewRequired: false };
+    assert.equal(plan({ external: ok({ kind: "changes", at: HEAD }) }, off).kind, "plan");
+    assert.equal(plan({ external: UNREADABLE }, off).kind, "plan");
+  });
+});
+
+describe("planMerge: one eligibility rule, and a finished pull request comes first", () => {
+  it("the pipeline contract exports the merge module's rule itself", () => {
+    assert.equal(contract.mergeEligibility, MERGE_ELIGIBILITY);
+    assert.equal(contract.MERGE_PRECONDITIONS, MERGE_PRECONDITIONS);
+    assert.equal("MergeEligibility" in contract, false);
+  });
+
+  it("an already merged or closed pull request is reported as such even without consent", () => {
+    const noConsent = { consent: ok({ granted: false, authorTrusted: false }) };
+    const merged = refused(plan({ ...noConsent, pr: ok({ ...PR, state: "merged" }) }));
+    assert.equal(merged.reason, "already-merged");
+    assert.equal(merged.stop, "skip");
+    assert.equal(
+      refused(plan({ consent: UNREADABLE, pr: ok({ ...PR, state: "closed" }) })).reason,
+      "closed",
+    );
+    // An open pull request without consent is still silent, whatever else is wrong with it.
+    const open = refused(plan({ ...noConsent, checks: checks("red") }));
+    assert.equal(open.reason, "author-not-trusted");
+    assert.equal(open.notice, null);
   });
 });

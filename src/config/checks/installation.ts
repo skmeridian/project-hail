@@ -52,6 +52,42 @@ export function checkInstallation(config: Root, issues: IssueList): void {
     }
   }
 
+  const { azure, google, aws } = config.secrets.providers;
+  const needs = (provider: string, key: string, present: boolean, when: string): void => {
+    if (!present) issues.add(["secrets", "providers", provider, key], `is required ${when}`);
+  };
+  if (azure?.identity === "client-credentials") {
+    for (const key of ["tenant_id", "client_id", "client_secret"] as const) {
+      needs("azure", key, azure[key] !== undefined, "for client-credentials");
+    }
+  }
+  if (google?.identity === "service-account") {
+    for (const key of ["client_email", "private_key"] as const) {
+      needs("google", key, google[key] !== undefined, "for a service account");
+    }
+  }
+  if (
+    aws !== undefined &&
+    (aws.access_key_id === undefined) !== (aws.secret_access_key === undefined)
+  ) {
+    issues.add(
+      ["secrets", "providers", "aws"],
+      "must set access_key_id and secret_access_key together",
+    );
+  }
+  if (config.observability.traces.enabled && config.observability.traces.endpoint === undefined) {
+    issues.add(["observability", "traces", "endpoint"], "is required while traces are enabled");
+  }
+  const listed = new Set(Object.keys(config.repos).map((slug) => slug.toLowerCase()));
+  (config.routing.owned_repos ?? []).forEach((slug, index) => {
+    if (!listed.has(slug.toLowerCase())) {
+      issues.add(
+        ["routing", "owned_repos", index],
+        "names a repository that is not listed under repos",
+      );
+    }
+  });
+
   const agentIds = new Set(Object.keys(config.agents));
   for (const [agentId, agent] of Object.entries(config.agents)) {
     const at = ["agents", agentId];

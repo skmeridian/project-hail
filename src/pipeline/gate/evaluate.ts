@@ -1,12 +1,5 @@
 import type { JobKind } from "../../core/types.js";
-import type {
-  Blocker,
-  GatePredicate,
-  GateResult,
-  MergeEligibility,
-  PrSnapshot,
-  StopKind,
-} from "../types.js";
+import type { Blocker, GatePredicate, GateResult, PrSnapshot, StopKind } from "../types.js";
 import { DEFAULT_GATE_CONFIG } from "./inputs.js";
 import type { GateContext, GateInputs } from "./inputs.js";
 import { UNIVERSAL_PREDICATES } from "./predicates.js";
@@ -116,14 +109,14 @@ export function evaluateGate(
 }
 
 /**
- * Builds the {@link MergeEligibility} function for one decision: the
- * universal predicates (or a composed list that extends them) bound to the
- * other modules' results for the snapshot's head.
+ * Builds the gate function for one decision: the universal predicates (or a
+ * composed list that extends them) bound to the other modules' results for
+ * the snapshot's head.
  *
- * The contract asks for one eligibility rule shared by the gate, reconcile,
- * routing and re-drive. This is the form of that rule over `GatePredicate`s;
- * callers must share one instance per decision and not assemble their own
- * predicate lists.
+ * This is NOT the merge-eligibility rule. There is one of those,
+ * `mergeEligibility` (exported from `src/pipeline/types.ts`), and every
+ * decision to merge asks it on freshly read facts. A gate pass routes a
+ * thread to the merge step; it never stands in for that rule.
  *
  * @param inputs The other modules' results for the head the snapshot will show.
  * @param predicates Defaults to {@link UNIVERSAL_PREDICATES}.
@@ -132,7 +125,7 @@ export function universalGate(
   inputs: GateInputs,
   config: GateContext["config"] = DEFAULT_GATE_CONFIG,
   predicates: readonly AnyPredicate[] = UNIVERSAL_PREDICATES,
-): MergeEligibility {
+): (snapshot: PrSnapshot) => GateResult {
   return (snapshot) => evaluateGate(predicates, snapshot, { config, inputs });
 }
 

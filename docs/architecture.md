@@ -57,7 +57,7 @@ Where a code host cannot send webhooks, a planned polling ingest run by `hail ti
 
 ## Keys
 
-- **Thread key** identifies one pull request: `<slug>#<n>` on the installation's default code host and `<slug>#<n>@<forgeId>` on any other. Slugs are the code host's own path and may have several segments (`group/sub/project`). `src/util/threadKey.ts` formats and parses them; `threadKeyFor` in `src/forge/types.ts` is the only place the default-forge rule is applied.
+- **Thread key** identifies one pull request: `<slug>#<n>` on the installation's default code host and `<slug>#<n>@<forgeId>` on any other. Slugs are the code host's own path and may have several segments (`group/sub/project`). A key is compared byte for byte, so the slug in it is in one canonical spelling: on a code host that compares repository paths without regard to case (every one supported today, `SLUG_CASE` in `src/forge/types.ts`) the adapter folds the slug to lower case with `foldRepoSlug` first. A repository rename changes the slug and so the key; where the code host has an immutable repository id the adapter carries it (`RepoRef.id`) and the thread store re-keys the existing thread instead of starting a second one. `src/util/threadKey.ts` formats and parses them; `threadKeyFor` in `src/forge/types.ts` is the only place the default-forge rule is applied.
 - **Dedupe key** is `<threadKey>:<kind>[:<discriminator>]`. State-shaped events (a new head, a push to a ref) have no discriminator, so the newest replaces the queued one. Discrete events (a comment, a review) include their id.
 - **The job's `threadKey` column** is the concurrency key. It is stored at insert and is never derived by splitting a dedupe key. Repository-level jobs use the repository key.
 
@@ -65,17 +65,18 @@ Where a code host cannot send webhooks, a planned polling ingest run by `hail ti
 
 All state lives in Postgres. Local disk is cache and scratch only. Every store is an interface in `src/core/types.ts`; the Postgres implementations and in-memory fakes are planned.
 
-| Store                | Holds                                                               | Key rule                                                                                  |
-| -------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `JobStore`           | Deliveries and jobs                                                 | One claimed job per thread; one queued job per dedupe key; every write presents the lease |
-| `ThreadStore`        | Round counter, phase, last head per pull request                    | Round changes are compare-and-set; phase is a cache, never the authority for a guard      |
-| `EffectStore`        | Which side effects happened                                         | `once(threadKey, kind, key, fn)` runs `fn` at most once across all workers                |
-| `WaitStore`          | Parked threads and what resumes them                                | A wait is a row, not a sleeping process or a timer                                        |
-| `VerdictStore`       | Accepted verdicts, each bound to a commit                           | Only parsed, validated results are recorded                                               |
-| `RuntimeConfigStore` | The few settings that change at run time (pauses, kill switch)      | Every change writes an audit row: who, when, old value, new value                         |
-| `AgentRunStore`      | One row per agent run (host, process, heartbeat, result path)       | The row is written before the process exists                                              |
-| `ResourceTracker`    | Every workspace, temporary directory, process, transcript or branch | Register before create, release in `finally`                                              |
-| `BreakerStore`       | Open pauses on runners and wider scopes                             | A breaker stops agent work only; ingest and short jobs keep flowing                       |
+| Store                | Holds                                                               | Key rule                                                                                                           |
+| -------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `JobStore`           | Deliveries and jobs                                                 | One claimed job per thread; one queued job per dedupe key; every write presents the lease                          |
+| `ThreadStore`        | Round counter, phase, last head per pull request                    | Round and head changes are compare-and-set; phase is a cache, never the authority for a guard                      |
+| `EffectStore`        | Which side effects happened                                         | `once(threadKey, kind, key, fn)` runs `fn` at most once across all workers; the table, not a marker, is the record |
+| `WaitStore`          | Parked threads and what resumes them                                | A wait is a row, not a sleeping process or a timer; it resumes only at the head it was decided on                  |
+| `HoldStore`          | Merge holds: who placed each, who lifted it                         | A hold outlives the marker that asked for it; only a trusted actor lifts it                                        |
+| `VerdictStore`       | Accepted verdicts, each bound to a commit                           | Only parsed, validated results are recorded                                                                        |
+| `RuntimeConfigStore` | The few settings that change at run time (pauses, kill switch)      | Every change writes an audit row: who, when, old value, new value                                                  |
+| `AgentRunStore`      | One row per agent run (host, process, heartbeat, result path)       | The row is written before the process exists                                                                       |
+| `ResourceTracker`    | Every workspace, temporary directory, process, transcript or branch | Register before create, release in `finally`                                                                       |
+| `BreakerStore`       | Open pauses on runners and wider scopes                             | A breaker stops agent work only; ingest and short jobs keep flowing                                                |
 
 Comments, labels and hidden markers on the pull request are inputs and a human-visible mirror. They are not where state is kept.
 
@@ -145,7 +146,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 20. **Trust follows provenance, not login.** Bot-authored text is never a command; a command needs a trusted author and a trusted last editor (`commandAuthors`).
 21. **Hail's own writes never trigger work by themselves.**
 22. **A branch another open pull request targets is never deleted.**
-23. **One merge-eligibility predicate** (`MergeEligibility`) serves the gate, reconcile, routing and re-drive.
+23. **One merge-eligibility predicate** (`mergeEligibility`, in `src/pipeline/merge` and re-exported from `src/pipeline/types.ts`) serves the gate, reconcile, routing and re-drive.
 
 [`AGENTS.md`](../AGENTS.md) holds the binding list with its own numbering; [design-notes/failure-modes.md](design-notes/failure-modes.md) explains the failure modes behind items 15 to 23.
 

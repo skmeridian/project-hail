@@ -198,13 +198,13 @@ export function gitlabLabels(api: GitLabApi): Labels {
  * Approval and reviewer requests.
  *
  * `approve` is check-then-act: it reads the approvals first and does nothing
- * when the bot has already approved. With `expectedHead` the approval names
- * that commit and GitLab answers 409 when the head differs (`head_moved`).
+ * when the bot has already approved. The approval always names the expected
+ * head, and GitLab answers 409 when the head differs (`head_moved`).
  * `requestReview` adds to the current reviewers; it never replaces them.
  */
 export function gitlabReviewWrites(api: GitLabApi, comments: Pick<Comments, "post">): ReviewWrites {
   return {
-    approve: async (pr, body, options = {}) => {
+    approve: async (pr, body, options) => {
       const state = asObject(
         await api.json({ path: mergeRequestPath(api, pr, "/approvals"), repo: pr.repo }),
         "approvals",
@@ -216,7 +216,7 @@ export function gitlabReviewWrites(api: GitLabApi, comments: Pick<Comments, "pos
               method: "POST",
               path: mergeRequestPath(api, pr, "/approve"),
               repo: pr.repo,
-              body: options.expectedHead === undefined ? {} : { sha: options.expectedHead },
+              body: { sha: options.expectedHead },
             }),
           {
             401: ["forbidden", "the bot account may not approve this merge request"],

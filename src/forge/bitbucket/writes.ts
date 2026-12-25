@@ -199,7 +199,7 @@ export function createReviewWrites(
     client.send({ method, path: `${prPath(options, pr)}/${action}`, repo: pr.repo });
 
   return {
-    async approve(pr, body, approveOptions = {}) {
+    async approve(pr, body, approveOptions) {
       // Already approved: a repeated job must not approve or comment again.
       if (await holds(pr, "approved", approveOptions.expectedHead)) return;
       await act(pr, "POST", "approve");
