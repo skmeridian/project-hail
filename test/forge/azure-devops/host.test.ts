@@ -88,7 +88,7 @@ describe("azure devops host", () => {
       "https://ado.example/tfs/octo-org/widgets-project/_git/widgets",
     );
     assert.equal(host.identity.isSelf(BOT.id), true);
-    assert.deepEqual(await host.identity.whoami(), { login: "hail-bot", isBot: true });
+    assert.deepEqual(await host.identity.whoami(), { login: "hail-bot", id: BOT.id, isBot: true });
     assert.equal(host.webhooks.verify(new Uint8Array(), { "x-hail-hook-secret": SECRET }), true);
     assert.equal(host.webhooks.verify(new Uint8Array(), {}), false);
     assert.equal(typeof host.extras.armAutoComplete, "function");

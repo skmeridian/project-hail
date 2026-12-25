@@ -17,6 +17,8 @@ secrets:
 forges:
   main:
     kind: github
+    # The bot account's stable id (digits or a UUID, quoted), not its login.
+    bot_id: "4000"
     auth:
       type: app
       app_id: ${env:HAIL_APP_ID}

@@ -50,7 +50,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 ## Checking a configuration
 
-`checkConfig` (in `src/config/check.ts`) is the logic behind `hail config check`. The command itself is not wired into the CLI yet. Given the YAML text it reports:
+`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and 1 when it does not load or cannot be read; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
@@ -146,7 +146,7 @@ A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one c
 | `base_url`             | cloud   | The API base URL of a self-hosted instance. An http(s) URL without credentials.                                                                                                                                                                                                        |
 | `auth`                 | none    | Required. How Hail proves its identity; see below.                                                                                                                                                                                                                                     |
 | `bot_login`            | none    | The bot account's login. Needed for `reviewer` consent and shown in logs. It identifies nothing for authorization.                                                                                                                                                                     |
-| `bot_id`               | none    | The bot account's stable id. Hail recognises its own writes and comments by this.                                                                                                                                                                                                      |
+| `bot_id`               | none    | Required. The bot account's stable id (digits or a UUID, quoted). Hail recognises its own writes, comments and review requests by this, never by `bot_login`.                                                                                                                          |
 | `operator_token`       | none    | A secret reference to a human account's token, used only where a forge or an external reviewer ignores bot accounts.                                                                                                                                                                   |
 | `foreign_bots`         | `[]`    | Accounts of other bots on this forge, each by its stable id (see [Accounts](#accounts)). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. Their writes never start work, their comments are never commands, and nothing they post is trusted. |
 | `webhook.enabled`      | `true`  | Receive webhooks from this forge.                                                                                                                                                                                                                                                      |
@@ -466,7 +466,7 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 | `rate_limits.per_pr`       | 30 an hour | Commands per pull request: `max` and `window`.                                                                                                                                                                                       |
 | `denial_notice`            | `once`     | A refused command gets one terse notice per account and pull request (`once`) or none (`silent`).                                                                                                                                    |
 
-`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge` and `override-finding` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
+`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge`, `override-finding` and `waive` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `waive`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
 
 ### `consent`
 
@@ -492,6 +492,7 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                               |
 | `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                           |
 | `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. |
+| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.  |
 
 ### `markers`
 
@@ -504,7 +505,7 @@ The hidden markers Hail leaves in what it posts. Change the prefix when another 
 
 ### `roles`
 
-Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used). `review` is required while `review.enabled`, and `fix` while `fix.enabled`.
+Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used). `review` is required unless `review.internal` is `off`, and `fix` while `fix.enabled`.
 
 What a role may do is fixed and cannot be configured: `review` only reads; `fix` and `resolve` write only inside their workspace. No role can push, merge or reach the code host.
 
@@ -521,21 +522,31 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 
 ### `review`
 
-The review by an agent.
+Which review stages run, and the settings of the review by an agent.
 
-| Key                     | Default                                       | Meaning                                                                                               |
-| ----------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `enabled`               | `true`                                        | Run the agent review.                                                                                 |
-| `incremental`           | `true`                                        | After the first round, review what changed plus the open findings rather than everything again.       |
-| `full_every_rounds`     | `3`                                           | Still review the whole pull request every N rounds. The last review before a merge is always whole.   |
-| `max_repeated_findings` | `2`                                           | Rounds in which the same finding may come back before the pull request is handed to a human.          |
-| `max_rounds`            | `6`                                           | Review rounds per pull request before the loop stops with one notice.                                 |
-| `max_unusable_results`  | `2`                                           | Re-runs when a run gave no valid result. No valid result means the review did not happen.             |
-| `blocking_severities`   | `[BLOCKER, MAJOR]`                            | Findings of these severities (`BLOCKER`, `MAJOR`, `MINOR`) send the pull request to the fixer.        |
-| `categories`            | `[security, data-loss, correctness, ci-gate]` | The finding categories the reviewer may use.                                                          |
-| `skip_paths`            | `[]`                                          | When every changed file matches one of these globs, no model is called and the review passes by rule. |
-| `distinct_from_fixer`   | `true`                                        | The reviewer is never the agent that wrote the change under review.                                   |
-| `max_diff_size`         | `256KB`                                       | The most diff handed to the reviewer. Beyond it, the prompt says what was cut.                        |
+Each stage is `required`, `advisory` or `off`:
+
+- `required`: the stage runs and the merge gate needs its pass.
+- `advisory`: the stage runs and its verdict is posted, but it does not block a merge.
+- `off`: the stage never runs. No model and no reviewer is called.
+
+Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. With both stages `off`, Hail merges on checks and the other gate conditions alone, so the configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`. `hail config check` warns about every stage that is `advisory` or `off`.
+
+| Key                     | Default                                       | Meaning                                                                                                                                                                                       |
+| ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internal`              | `required`                                    | The review by an agent: `required`, `advisory` or `off`.                                                                                                                                      |
+| `external`              | see text                                      | The external review: `required`, `advisory` or `off`. Omitted: `required` when `external_review.reviewers` names a reviewer, otherwise `off`. Anything but `off` needs at least one reviewer. |
+| `enabled`               | `true`                                        | Older spelling of `internal`: `true` is `required`, `false` is `off`. Prefer `internal`; setting `enabled: false` together with another `internal` value is an error.                         |
+| `incremental`           | `true`                                        | After the first round, review what changed plus the open findings rather than everything again.                                                                                               |
+| `full_every_rounds`     | `3`                                           | Still review the whole pull request every N rounds. The last review before a merge is always whole.                                                                                           |
+| `max_repeated_findings` | `2`                                           | Rounds in which the same finding may come back before the pull request is handed to a human.                                                                                                  |
+| `max_rounds`            | `6`                                           | Review rounds per pull request before the loop stops with one notice.                                                                                                                         |
+| `max_unusable_results`  | `2`                                           | Re-runs when a run gave no valid result. No valid result means the review did not happen.                                                                                                     |
+| `blocking_severities`   | `[BLOCKER, MAJOR]`                            | Findings of these severities (`BLOCKER`, `MAJOR`, `MINOR`) send the pull request to the fixer.                                                                                                |
+| `categories`            | `[security, data-loss, correctness, ci-gate]` | The finding categories the reviewer may use.                                                                                                                                                  |
+| `skip_paths`            | `[]`                                          | When every changed file matches one of these globs, no model is called and the review passes by rule.                                                                                         |
+| `distinct_from_fixer`   | `true`                                        | The reviewer is never the agent that wrote the change under review.                                                                                                                           |
+| `max_diff_size`         | `256KB`                                       | The most diff handed to the reviewer. Beyond it, the prompt says what was cut.                                                                                                                |
 
 ### `fix`
 
@@ -552,11 +563,11 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 
 ### `external_review`
 
-| Key         | Default | Meaning                                                                                     |
-| ----------- | ------- | ------------------------------------------------------------------------------------------- |
-| `reviewers` | `[]`    | Ids from the top-level `reviewers`. Empty: no external review.                              |
-| `mode`      | `all`   | `all`: every reviewer must approve. `any`: one is enough. `quorum`: at least `quorum` must. |
-| `quorum`    | none    | Required in `quorum` mode; not larger than the number of reviewers.                         |
+| Key         | Default | Meaning                                                                                                                       |
+| ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `reviewers` | `[]`    | Ids from the top-level `reviewers`. Empty: no external review, unless `review.external` asks for one, which is then an error. |
+| `mode`      | `all`   | `all`: every reviewer must approve. `any`: one is enough. `quorum`: at least `quorum` must.                                   |
+| `quorum`    | none    | Required in `quorum` mode; not larger than the number of reviewers.                                                           |
 
 In every mode, a reviewer that asks for changes on the current commit blocks approval.
 
@@ -648,6 +659,7 @@ Each entry of `risky_changes`:
 | `title_template`               | forge's  | The commit title.                                                                                                                                                                                                                         |
 | `body_template`                | forge's  | The commit body.                                                                                                                                                                                                                          |
 | `allow_emulated_head_guard`    | `false`  | Merge on a forge that cannot bind a merge to a commit itself, where Hail re-reads the head immediately before and verifies after. Weaker than a native guard, so off unless you opt in; without it Hail refuses to merge on such a forge. |
+| `allow_unreviewed`             | `false`  | Allow merging while `review.internal` and `review.external` are both `off`. Without it such a configuration does not load, unless `mode` is `manual` or `dry-run`.                                                                        |
 | `co_author_trailers`           | `true`   | Add co-author trailers to the merge commit.                                                                                                                                                                                               |
 | `delete_branch`                | `false`  | Delete the head branch after the merge. Never a branch another open pull request targets.                                                                                                                                                 |
 | `ready_label`                  | none     | In `manual` mode: the label that marks a pull request ready.                                                                                                                                                                              |

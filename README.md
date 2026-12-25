@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Nothing is usable yet.**
-> The repository holds the contracts and a growing set of tested building blocks (listed under [What exists today](#what-exists-today)), but they are not yet wired together: there is no job store, no worker and no command beyond `hail --version` and `hail --help`. Everything else below describes the design being implemented, not features you can run today.
+> The repository holds the contracts and a growing set of tested building blocks (listed under [What exists today](#what-exists-today)), but they are not yet wired together: there is no job store, no worker and no command beyond `hail --version`, `hail --help` and `hail config check`. Everything else below describes the design being implemented, not features you can run today.
 
 ## Contents
 
@@ -123,8 +123,8 @@ As of 2026-12-24, by module. "Library" means tested code that nothing calls yet.
 | `src/runners`       | Process host, agent executor, declarative CLI adapters (none verified against a live CLI), the direct runner for OpenAI-compatible and Anthropic APIs, role assignment and breakers                                                                | A handler that starts a run                                                                          |
 | `src/reviewers`     | Comment-summoned, native-review and status-check reviewers, an agent reviewer interface, a registry, chain evaluation, summon budget                                                                                                               | The external-review handler                                                                          |
 | `src/pipeline`      | Consent policies, trust and the outbound guard, notices, result protocol, check verdicts and reactions, gate predicates, merge preconditions and executor, budgets and exhaustion, prompt rendering, polling ingest                                | Every job handler (routing, review, fix, external review, merge, conflict resolution, reconcile)     |
-| `src/workspace`     | Ephemeral workspaces, the shared object cache, the git runner, host-side base merges, the push policy and guarded push, preserved-work capture                                                                                                     | A handler that uses them; the approval-carry proof                                                   |
-| `src/config`        | Schema, loader, per-repository resolution, the logic of `hail config check`                                                                                                                                                                        | Anything that consumes it; the command itself                                                        |
+| `src/workspace`     | Ephemeral workspaces, the shared object cache, the git runner, host-side base merges, the push policy and guarded push, preserved-work capture, the approval-carry proof                                                                           | A handler that uses them                                                                             |
+| `src/config`        | Schema, loader, per-repository resolution, the logic of `hail config check`                                                                                                                                                                        | Anything that consumes it                                                                            |
 | `src/secrets`       | The secret wrapper, resolver, providers (the vault and cloud ones experimental) and audit                                                                                                                                                          | Wiring into configuration and the command line                                                       |
 | `src/security`      | Secret scanning, vulnerability policy and risky-change rules over diffs, with their gate predicates                                                                                                                                                | A handler that runs the gate                                                                         |
 | `src/authz`         | Roles, the permission matrix, command rules, rate limits, the audit store                                                                                                                                                                          | Callers; a forge adapter that reads permissions                                                      |
@@ -132,7 +132,7 @@ As of 2026-12-24, by module. "Library" means tested code that nothing calls yet.
 | `src/observability` | Metric registry and catalogue; Prometheus, OTLP and StatsD exporters; log sinks; a tracer; status snapshot queries                                                                                                                                 | Modules that record into it                                                                          |
 | `src/supervisor`    | Worker-generation state machine and stores, the supervisor shell, reload triggers, health probe                                                                                                                                                    | The `hail supervise` and `hail reload` commands                                                      |
 | `src/deploy`        | AWS Lambda and Azure Functions ingest wrappers, container health check                                                                                                                                                                             | Composition with the ingest function                                                                 |
-| `src/cli`           | `hail --version`, `hail --help`                                                                                                                                                                                                                    | Every other command                                                                                  |
+| `src/cli`           | `hail --version`, `hail --help`, `hail config check`; pure mappers from configuration to some modules' options                                                                                                                                     | Every other command                                                                                  |
 
 ## Planned support
 
@@ -214,6 +214,7 @@ pnpm build            # compile to dist/
 pnpm db:up            # start Postgres 17 on localhost:54329 (dev-only credentials)
 pnpm test:db          # integration tests; skipped unless HAIL_TEST_DATABASE_URL is set
 pnpm cli --help       # run the CLI from source
+pnpm cli config check examples/minimal.yaml   # validate a configuration and print its effective settings
 ```
 
 Copy `.env.example` to `.env` for local settings. The source layout and its dependency rules are described in [src/README.md](src/README.md); the reasons behind the design are in [docs/decisions/](docs/decisions/README.md).

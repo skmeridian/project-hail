@@ -10,6 +10,7 @@ import type { WebhookServer } from "../../src/webhook/server.js";
 import type { HandleWebhook, WebhookRequest } from "../../src/webhook/types.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
+import { MemoryProcessedEventStore } from "../fakes/processedEventStore.js";
 import {
   FAKE_SIGNATURE_HEADER,
   FakeIngestStore,
@@ -135,6 +136,7 @@ describe("createWebhookServer", () => {
     const handle = createWebhookHandler({
       sourceFor: (id) => (id === "github" ? source : undefined),
       store,
+      processedEvents: new MemoryProcessedEventStore(),
       log: new MemoryLogger(),
       clock: realClock,
       maxBodyBytes: 1024,

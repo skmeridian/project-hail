@@ -84,6 +84,7 @@ describe("azure devops webhook source", () => {
         headBranch: "feature/widget",
         baseBranch: "main",
         author: "alice",
+        authorId: ALICE.id,
       },
     });
     assert.ok(event);
@@ -168,6 +169,7 @@ describe("azure devops webhook source", () => {
       baseBranch: "main",
       commentId: "5-2",
       author: "bob",
+      authorId: BOB.id,
       body: "bot:fix\r\nplease",
     });
   });
@@ -198,7 +200,12 @@ describe("azure devops webhook source", () => {
     assert.equal(event?.threadKey, null);
     assert.equal(event?.concurrencyKey, "octo-org/widgets-project/widgets@ado");
     assert.equal(event?.dedupeKey, "octo-org/widgets-project/widgets@ado:push:refs/heads/main");
-    assert.deepEqual(event?.payload, { ref: "refs/heads/main", sha: HEAD, author: "alice" });
+    assert.deepEqual(event?.payload, {
+      ref: "refs/heads/main",
+      sha: HEAD,
+      author: "alice",
+      authorId: ALICE.id,
+    });
     assert.equal(
       source.parse(body("git.push", { ...resource, refUpdates: [resource.refUpdates[0]] }), {}),
       null,

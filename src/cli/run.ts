@@ -1,60 +1,88 @@
 /**
- * Pure command-line logic: takes arguments and output sinks, returns an exit
+ * Pure command-line logic: takes arguments and a context, returns an exit
  * code. All process-level IO lives in `main.ts` so this stays unit-testable.
  */
+import { parseArgs, quoteArg } from "./args.js";
+import {
+  EXIT_FAILURE,
+  EXIT_OK,
+  EXIT_USAGE,
+  commandHelp,
+  commandsUnder,
+  findCommand,
+  helpText,
+} from "./commands.js";
+import type { CliContext, Command } from "./commands.js";
+import { configCheckCommand } from "./commands/configCheck.js";
 
-/** Output sinks for the command line. */
-export interface CliIo {
-  readonly stdout: (text: string) => void;
-  readonly stderr: (text: string) => void;
-}
+export { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "./commands.js";
+export type { CliContext } from "./commands.js";
 
-/** Exit code for a successful run. */
-export const EXIT_OK = 0;
-/** Exit code for a usage error (unknown command or option). */
-export const EXIT_USAGE = 2;
+/** Every command `hail` has. A command is added here in the pull request that makes it work. */
+export const COMMANDS: readonly Command[] = [configCheckCommand];
 
-/** Builds the help text. */
-export function helpText(version: string): string {
-  return [
-    `hail ${version} - HAIL: Human AI Loop`,
-    "",
-    "Drives pull requests through a loop of AI coding agents and human gates.",
-    "",
-    "Status: pre-alpha. No commands are implemented yet.",
-    "",
-    "Usage:",
-    "  hail --version    Print the version and exit",
-    "  hail --help       Print this help and exit",
-    "",
-    "Project: https://github.com/skmeridian/project-hail",
-    "",
-  ].join("\n");
+function usageError(context: CliContext, message: string, hint: string): number {
+  context.stderr(`hail: ${message}\n`);
+  context.stderr(`Run \`${hint}\` for usage.\n`);
+  return EXIT_USAGE;
 }
 
 /**
  * Runs the command line.
  *
+ * Invariant: nothing printed here repeats an option's value or an
+ * environment value. An unknown word is echoed quoted and cut short; an
+ * unknown option is echoed by name only.
+ *
  * @param argv Arguments after the program name (that is, `process.argv.slice(2)`).
- * @param version Version string to report.
- * @param io Output sinks.
+ * @param context Output sinks, the environment and the file system.
+ * @param commands The command table; the default is every command that exists.
  * @returns The process exit code.
  */
-export function runCli(argv: readonly string[], version: string, io: CliIo): number {
+export async function runCli(
+  argv: readonly string[],
+  context: CliContext,
+  commands: readonly Command[] = COMMANDS,
+): Promise<number> {
   const first = argv[0];
 
   if (first === undefined || first === "--help" || first === "-h" || first === "help") {
-    io.stdout(helpText(version));
+    context.stdout(helpText(context.version, commands));
     return EXIT_OK;
   }
-
   if (first === "--version" || first === "-V") {
-    io.stdout(`hail ${version}\n`);
+    context.stdout(`hail ${context.version}\n`);
     return EXIT_OK;
   }
+  if (first.startsWith("-")) {
+    const name = first.includes("=") ? first.slice(0, first.indexOf("=")) : first;
+    return usageError(context, `unknown option ${quoteArg(name)}`, "hail --help");
+  }
 
-  // Arguments are echoed JSON-quoted so control characters cannot alter the terminal.
-  io.stderr(`hail: unknown command or option ${JSON.stringify(first)}\n`);
-  io.stderr("Run `hail --help` for usage.\n");
-  return EXIT_USAGE;
+  const found = findCommand(commands, argv);
+  if (found === null) {
+    const group = commandsUnder(commands, first);
+    if (group.length > 0) {
+      const names = group.map((command) => command.path.join(" ")).join(", ");
+      return usageError(context, `incomplete command; did you mean: ${names}`, "hail --help");
+    }
+    return usageError(context, `unknown command ${quoteArg(first)}`, "hail --help");
+  }
+
+  const { command, rest } = found;
+  const hint = `hail ${command.path.join(" ")} --help`;
+  const parsed = parseArgs(command, rest);
+  if (!parsed.ok) return usageError(context, parsed.message, hint);
+  if (parsed.args.help) {
+    context.stdout(commandHelp(command));
+    return EXIT_OK;
+  }
+  try {
+    return await command.run(context, parsed.args);
+  } catch (error) {
+    // An unexpected failure: say which kind, never the message, which may quote data.
+    const kind = error instanceof Error ? error.name : "unknown error";
+    context.stderr(`hail: ${command.path.join(" ")} failed unexpectedly (${kind})\n`);
+    return EXIT_FAILURE;
+  }
 }

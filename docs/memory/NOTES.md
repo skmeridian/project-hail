@@ -25,11 +25,11 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - `src/config`: schema, loader (file or environment), per-repository resolution, `checkConfig`, a JSON Schema under `schema/`.
 - `src/secrets`: the wrapper, resolver, value registry, `env`, `file` and `exec` providers, experimental vault and cloud providers.
 - `src/security`: secret scanner, vulnerability policy, risky-change rules, gate predicates. The scanner also runs on this repository in CI.
-- `src/forge`: the interface, shared HTTP layer, in-memory fake and conformance suite; GitHub webhooks, authentication and reads; experimental GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud adapters.
+- `src/forge`: the interface, shared HTTP layer, a write guard for shadow mode, in-memory fake and conformance suite; GitHub webhooks, authentication and reads; experimental GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud adapters.
 - `src/authz`: roles, permission matrix, command rules, rate limits, audit trail with Postgres stores.
 - `src/runners`: process host, agent executor with environment policy and transcript, declarative adapter specs for five agent CLIs, the direct runner, registry, role assignment, breaker handling.
 - `src/reviewers`: comment-summoned, native-review and status-check reviewers, chains, summon budget, registry, parser.
-- `src/workspace`: ephemeral workspaces, object cache, hardened git runner, host-side merges, the push policy and guarded push, preserved-work capture.
+- `src/workspace`: ephemeral workspaces, object cache, hardened git runner, host-side merges, the push policy and guarded push, preserved-work capture, the approval-carry proof.
 - `src/pipeline`: consent, trust, outbound guard, notices, result protocol, verdict acceptance, checks, gate predicates, merge plan and executor, budgets and exhaustion, skip rules, context budgeting, prompt rendering, polling ingest. All decisions; no handler.
 - `src/policy`: plugin contract, loader, gate composition, rule evaluation.
 - `src/observability`: registry, catalogue, Prometheus, OTLP and StatsD exporters, log sinks, tracer, status snapshot queries.
@@ -41,12 +41,12 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 
 **Nothing is composed into a runnable worker.** Read this list before describing Hail as able to do anything.
 
-- **No CLI composition.** `hail` has `--version` and `--help`. There is no `serve`, `worker`, `tick`, `gc`, `supervise`, `status`, `config check`, `secrets` or `policy` command; the text some of them would print exists as library functions.
+- **No CLI composition.** `hail` has `--version` and `--help`. There is no `serve`, `worker`, `tick`, `gc`, `supervise`, `status`, `config check`, `secrets` or `policy` command; the text some of them would print exists as library functions, and `src/cli/compose` holds pure mappers from configuration to some modules' options that nothing calls.
 - **No pipeline handlers.** Routing, internal review, fixer, external review, merge, conflict resolution, notices and reconcile have their decisions written and no handler that calls them. No handler is registered with the worker.
 - **No Postgres job store.** There are no migrations or stores for deliveries, jobs, threads, effects, waits, verdicts or holds, and no migration runner. The worker engine has only run against the in-memory fake, and webhook ingest has nowhere to write.
 - **No live verification of any adapter.** Every forge adapter and every agent CLI adapter was written from published documentation and tested against stubs, fakes or scripted responses. The same holds for the direct runner, the vault and cloud secret providers and the metric exporters.
 - **Experimental adapters:** GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud. The GitHub adapter, the intended reference, is the least complete: it has no writes, no review threads, no merge queue and no assembled `CodeHost`.
-- Gaps that hold features closed: no adapter implements `PermissionLookup` (forge-permission and team roles grant nothing) or `labelAppliedBy` (`label` consent grants nothing); no Postgres store for `command` consent or the polling cursor; the worker loop does not consult the supervisor's `ClaimGate`; nothing records a metric or a span; the approval-carry proof is not written.
+- Gaps that hold features closed: no adapter implements `PermissionLookup` (forge-permission and team roles grant nothing) or `labelAppliedBy` (`label` consent grants nothing); no Postgres store for `command` consent or the polling cursor; the worker loop does not consult the supervisor's `ClaimGate`; nothing records a metric or a span.
 
 ### What changed in this entry
 

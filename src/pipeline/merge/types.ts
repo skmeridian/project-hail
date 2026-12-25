@@ -1,6 +1,6 @@
 import type { JobKind } from "../../core/types.js";
-import type { ChecksVerdict, TransientRead } from "../checks/types.js";
-import type { Notice, Readable as PlainReadable, StopKind } from "../types.js";
+import type { TransientRead } from "../checks/types.js";
+import type { GateResult, Notice, Readable as PlainReadable, StopKind } from "../types.js";
 
 /**
  * A merge fact as read: a value, or why it could not be read. `transient`
@@ -88,6 +88,11 @@ export interface MergeConfig {
    * record" is not a pass.
    */
   readonly externalReviewRequired: boolean;
+  /**
+   * `merge.allow_unreviewed`: with both review stages off, Hail may still
+   * merge by itself. Default false; without it such a merge is refused.
+   */
+  readonly allowUnreviewed?: boolean;
 }
 
 /** What the forge and the repository allow. */
@@ -100,11 +105,10 @@ export interface MergeCapabilities {
   readonly headGuard: "native" | "emulated";
 }
 
-/** The pull request facts a merge decision needs. */
+/** The pull request facts a merge plan needs. */
 export interface MergePrFacts {
   readonly number: number;
   readonly state: "open" | "closed" | "merged";
-  readonly draft: boolean;
   readonly headSha: string;
   readonly headBranch: string;
   readonly baseBranch: string;
@@ -115,12 +119,17 @@ export interface MergePrFacts {
   readonly inQueue?: boolean;
 }
 
-/** The external reviewer chain's answer, in the shape the reviewer contract uses. */
-export type ExternalFacts =
-  | { readonly kind: "approved"; readonly at: string }
-  | { readonly kind: "changes"; readonly at: string }
-  | { readonly kind: "waiting" }
-  | { readonly kind: "stalled" };
+/**
+ * The gate's answer to "may this pull request merge at `expectedHead`".
+ *
+ * Invariant: only `readEligibility` makes one that counts. The merge checks
+ * that the object it is given is one that function returned, so an answer
+ * assembled by a caller, however well-formed, merges nothing.
+ */
+export interface Eligibility {
+  readonly expectedHead: string;
+  readonly result: GateResult;
+}
 
 /** A recorded merge-queue failure. It is bound to the head it happened at. */
 export interface QueueFailure {
@@ -137,38 +146,17 @@ export interface MergeFacts {
   readonly threadKey: string;
   /** The head the gate passed on. The merge is for this commit and no other. */
   readonly expectedHead: string;
-  readonly consent: Readable<{ readonly granted: boolean; readonly authorTrusted: boolean }>;
+  /**
+   * The gate's answer on a snapshot read immediately before this decision.
+   * The merge module never evaluates eligibility itself, and accepts only an
+   * answer made by `readEligibility`.
+   */
+  readonly eligibility: Eligibility;
   /** The operator's global stop. */
   readonly killSwitch: Readable<boolean>;
   readonly pr: Readable<MergePrFacts>;
-  /** Reasons of hold markers in a trusted body. */
-  readonly holds: Readable<readonly string[]>;
-  /** The stored internal-review verdict; null when none is recorded. */
-  readonly review: Readable<{
-    readonly verdict: "pass" | "changes";
-    readonly headSha: string;
-  } | null>;
-  /**
-   * The external reviewer chain's answer; null when none is on record yet.
-   * Whether a chain is configured is NOT read from here: see
-   * `MergeConfig.externalReviewRequired`.
-   */
-  readonly external: Readable<ExternalFacts | null>;
-  readonly unresolvedThreads: Readable<number>;
-  readonly checks: ChecksVerdict;
-  /** The security gate's result and the head it was computed for. */
-  readonly security: Readable<{
-    readonly headSha: string;
-    readonly secretsClean: boolean;
-    readonly vulnsWithinPolicy: boolean;
-  }>;
-  readonly mergeability: Readable<{
-    readonly conflicts: "none" | "conflicting" | "unknown";
-    readonly behindBase?: boolean;
-  }>;
   /** When the current head was first seen; the age of "mergeability unknown" is measured from it. */
   readonly headSince: Date | null;
-  readonly budget: Readable<{ readonly stopped: boolean }>;
   /** The last recorded merge-queue failure for this thread, if any. Read only in queue mode. */
   readonly queueFailure: Readable<QueueFailure | null>;
   /** How many other open pull requests use the head branch as their base. */

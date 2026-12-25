@@ -70,7 +70,7 @@ function request(id: string, overrides: Partial<HostRunRequest> = {}): HostRunRe
     timeoutMs: 60_000,
     scratchDir: path.join(work.dir, id, "scratch"),
     transcriptPath: path.join(work.dir, id, "transcript.log"),
-    resultNonce: "n0nce-1",
+    resultNonce: "n0nce-1-0123456789",
     ...overrides,
   };
 }

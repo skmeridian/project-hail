@@ -577,7 +577,7 @@
           "additionalProperties": false
         }
       },
-      "required": ["kind", "auth"],
+      "required": ["kind", "auth", "bot_id"],
       "additionalProperties": false
     },
     "__schema9": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
@@ -844,6 +844,7 @@
               "retry",
               "approve-merge",
               "override-finding",
+              "waive",
               "change-budget",
               "resume-breaker"
             ]
@@ -959,6 +960,7 @@
         "review": { "default": "bot:review", "$ref": "#/$defs/__schema41" },
         "retry": { "default": "bot:retry", "$ref": "#/$defs/__schema41" },
         "approve": { "default": "bot:approve", "$ref": "#/$defs/__schema41" },
+        "waive": { "default": "bot:waive", "$ref": "#/$defs/__schema41" },
         "hold": { "default": "bot:hold-merge", "$ref": "#/$defs/__schema41" },
         "require_evidence": { "default": "bot:require-evidence", "$ref": "#/$defs/__schema41" }
       },
@@ -1009,6 +1011,8 @@
       "default": {},
       "type": "object",
       "properties": {
+        "internal": { "type": "string", "enum": ["required", "advisory", "off"] },
+        "external": { "type": "string", "enum": ["required", "advisory", "off"] },
         "enabled": { "default": true, "type": "boolean" },
         "incremental": { "default": true, "type": "boolean" },
         "full_every_rounds": { "default": 3, "$ref": "#/$defs/__schema9" },
@@ -1300,6 +1304,7 @@
           "enum": ["direct", "auto-merge", "queue", "manual", "dry-run"]
         },
         "allow_emulated_head_guard": { "default": false, "type": "boolean" },
+        "allow_unreviewed": { "default": false, "type": "boolean" },
         "title_template": { "$ref": "#/$defs/__schema63" },
         "body_template": { "$ref": "#/$defs/__schema63" },
         "co_author_trailers": { "default": true, "type": "boolean" },

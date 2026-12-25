@@ -129,6 +129,20 @@ describe("buildReviewer", () => {
     assert.equal(lax.kind === "agent" && lax.independence, "allow");
   });
 
+  it("a summon carries the hidden marker unless configuration switches it off", () => {
+    const usual = parseReviewerSpec(minimal);
+    assert.equal(usual.kind === "comment-summoned" && usual.summon.marker, undefined);
+    const free = parseReviewerSpec({
+      ...minimal,
+      summon: { comment: "/review-helper review", marker: "none" },
+    });
+    assert.equal(free.kind === "comment-summoned" && free.summon.marker, "none");
+    assert.throws(
+      () => parseReviewerSpec({ ...minimal, summon: { comment: "x", marker: "visible" } }),
+      ReviewerSpecError,
+    );
+  });
+
   it("an account is a person unless it is marked as a bot", () => {
     const spec = parseReviewerSpec({ kind: "native-review", id: "humans", users: [ALICE] });
     assert.deepEqual(spec.kind === "native-review" && spec.users, [

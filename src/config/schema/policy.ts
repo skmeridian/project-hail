@@ -56,6 +56,8 @@ export const commands = z
     retry: tag.default("bot:retry"),
     /** Approves a risky change at the current head, where the forge has no commit-bound approval. */
     approve: tag.default("bot:approve"),
+    /** Waives one optional rule for this pull request at the current head: the tag, then the rule id. */
+    waive: tag.default("bot:waive"),
     /** Body marker that holds a merge. */
     hold: tag.default("bot:hold-merge"),
     /** Body marker that demands evidence from the fixer. */
@@ -76,9 +78,22 @@ export const markers = z
 /** Severities a finding may carry. Mirrors `Severity` in the pipeline contract. */
 export const SEVERITIES = ["BLOCKER", "MAJOR", "MINOR"] as const;
 
-/** The internal review by an agent in the read-only profile. */
+/**
+ * Whether a review stage runs and whether its verdict blocks a merge.
+ * `required`: it runs and the gate needs its pass. `advisory`: it runs and
+ * its verdict is posted, but does not block. `off`: it never runs and no
+ * model or reviewer is called.
+ */
+export const REVIEW_STAGE_MODES = ["required", "advisory", "off"] as const;
+
+/** The internal review by an agent in the read-only profile, and which review stages run. */
 export const review = z
   .strictObject({
+    /** The internal (agent) review stage. Omitted: `required`, or `off` when `enabled` is false. */
+    internal: z.enum(REVIEW_STAGE_MODES).optional(),
+    /** The external review stage. Omitted: `required` when `external_review.reviewers` names a reviewer, else `off`. */
+    external: z.enum(REVIEW_STAGE_MODES).optional(),
+    /** Older spelling of `internal`: true is `required`, false is `off`. */
     enabled: z.boolean().default(true),
     /** Re-review only the diff since the last reviewed head plus open findings. */
     incremental: z.boolean().default(true),

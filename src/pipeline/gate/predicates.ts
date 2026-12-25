@@ -1,5 +1,7 @@
 import type { JobKind } from "../../core/types.js";
 import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import { decideBaseDrift } from "../merge/drift.js";
+
 import type { GateContext, ScanInput } from "./inputs.js";
 
 /**
@@ -26,6 +28,27 @@ function block(
   stop: Exclude<StopKind, "route">,
 ): StrictBlocker {
   return { predicate, reason, message, stop };
+}
+
+/**
+ * The blocker for a value read inside `check` that could not be read: a
+ * transient failure is retried quietly, anything else waits (with an expiry).
+ */
+function unread(
+  predicate: string,
+  read: { readonly why: string; readonly retryAt?: Date },
+  message: string,
+): StrictBlocker {
+  if (read.why === "transient") return block(predicate, "read-transient", message, "retry");
+  if (read.why === "rate-limited" && read.retryAt !== undefined) {
+    return { ...block(predicate, "rate-limited", message, "wait"), retryAt: read.retryAt };
+  }
+  return block(
+    predicate,
+    read.why === "rate-limited" ? "rate-limited" : "unreadable",
+    message,
+    "wait",
+  );
 }
 
 function route(
@@ -80,6 +103,7 @@ export const openAndReady: Predicate = {
     if (pr.state !== "open") {
       return block("open", "not-open", "The pull request is closed or already merged.", "skip");
     }
+    // A park: it waits for "ready for review", and like every park it has an expiry.
     return pr.draft ? block("open", "draft", "The pull request is a draft.", "park") : "pass";
   },
   onUnreadable: "wait",
@@ -124,16 +148,49 @@ export const noHumanChangesRequested: Predicate = {
 };
 
 /**
- * The internal review passed at exactly this head. A verdict for another
- * commit says nothing about this one; no verdict routes to a review, a
- * `changes` verdict routes to the fixer.
+ * Both review stages are switched off only where that was asked for in as
+ * many words. With the internal and the external review `off`, a merge Hail
+ * would write itself has had no review at all; that needs
+ * `allowUnreviewed`. A mode in which a person merges needs no such switch.
+ */
+export const reviewPolicy: Predicate = {
+  id: "review-policy",
+  inputs: [],
+  check: (_snapshot, { config }) =>
+    config.internalReview === "off" &&
+    config.externalReview === "off" &&
+    config.mergeWrites !== false &&
+    config.allowUnreviewed !== true
+      ? block(
+          "review-policy",
+          "unreviewed-merge",
+          "Both review stages are switched off for this repository, and merging without any review has not been allowed.",
+          "refuse",
+        )
+      : "pass",
+  onUnreadable: "refuse",
+  onFail: "refuse",
+  recheckAtMerge: true,
+};
+
+/**
+ * The internal review, when configuration requires it, passed at exactly
+ * this head. Whether it is required is read from configuration and from
+ * nowhere else: `advisory` and `off` pass without looking at the verdict
+ * ("not required (config)"), and under `required` a missing verdict routes
+ * to the review, never to a pass. A verdict for another commit says nothing
+ * about this one; a `changes` verdict routes to the fixer.
  */
 export const reviewAtHead: Predicate = {
   id: "approval-at-head",
-  inputs: ["pr", "internalVerdict"],
-  check: (snapshot) => {
+  // The verdict is read inside `check`: it is not an input unless the stage is required.
+  inputs: ["pr"],
+  check: (snapshot, context) => {
+    if (context.config.internalReview !== "required") return "pass";
     const head = need(snapshot.pr).headSha;
-    const verdict = need(snapshot.internalVerdict);
+    const read = snapshot.internalVerdict;
+    if (!read.ok) return unread("approval-at-head", read, "Could not read the review verdict.");
+    const verdict = read.value;
     if (verdict === null || verdict.headSha !== head) {
       return route(
         "approval-at-head",
@@ -157,16 +214,34 @@ export const reviewAtHead: Predicate = {
 };
 
 /**
- * The external reviewer chain, when one is configured, approved exactly this
- * head. No chain passes; an approval of another commit asks again.
+ * The external reviewer chain, when configuration requires it, approved
+ * exactly this head. `advisory` and `off` pass without looking at the
+ * verdict. Whether it is required is read from the gate's configuration and
+ * from nowhere else: a missing verdict never means "not required", so a
+ * facts gatherer that returns nothing cannot open the gate on the internal
+ * review alone. With a chain configured, no verdict asks for the review and
+ * an approval of another commit asks again.
  */
 export const externalReview: Predicate = {
   id: "external-review",
-  inputs: ["pr", "externalVerdict"],
-  check: (snapshot) => {
+  // The verdict is read inside `check`: it is not an input when no chain is configured.
+  inputs: ["pr"],
+  check: (snapshot, context) => {
+    if (context.config.externalReview !== "required") return "pass";
     const head = need(snapshot.pr).headSha;
-    const verdict = need(snapshot.externalVerdict);
-    if (verdict === null) return "pass";
+    const read = snapshot.externalVerdict;
+    if (!read.ok) {
+      return unread("external-review", read, "Could not read the external reviewers' answer.");
+    }
+    const verdict = read.value;
+    if (verdict === null) {
+      return route(
+        "external-review",
+        "external-missing",
+        "No external review is recorded for the current commit.",
+        "run.external-review",
+      );
+    }
     switch (verdict.kind) {
       case "approved":
         return verdict.at === head
@@ -205,18 +280,48 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-/** Every review thread is resolved. An unreadable thread list counts as unresolved. */
+/**
+ * Every review thread is resolved, and every current thread was answered. A
+ * thread is answered by a qualifying reply: published (visible to everyone,
+ * not pending), with text, and written by the bot's own account or a
+ * trusted account, matched by the code host's account id and never by
+ * login. A reply from anyone else, the thread's opener included, answers
+ * nothing; nor does a thread somebody clicked "resolve" on without a word. A thread the forge
+ * marks as outdated (its code has since changed) needs no reply, only to be
+ * resolved. An unreadable thread list counts as unresolved.
+ */
 export const threadsResolved: Predicate = {
   id: "threads-resolved",
   inputs: ["threads"],
-  check: (snapshot) => {
-    const open = need(snapshot.threads).filter((thread) => !thread.resolved).length;
-    return open === 0
+  check: (snapshot, context) => {
+    const threads = need(snapshot.threads);
+    const { botId, trustedIds } = context.inputs.replyAuthors;
+    const qualifies = (author: { readonly id?: string } | null): boolean =>
+      author?.id !== undefined &&
+      author.id !== "" &&
+      (author.id === botId || trustedIds.includes(author.id));
+    const open = threads.filter((thread) => !thread.resolved).length;
+    if (open > 0) {
+      return block(
+        "threads-resolved",
+        "threads-unresolved",
+        `${String(open)} review thread(s) are unresolved.`,
+        "refuse",
+      );
+    }
+    const silent = threads.filter(
+      (thread) =>
+        thread.outdated !== true &&
+        !thread.replies.some(
+          (reply) => reply.published && reply.body.trim() !== "" && qualifies(reply.author),
+        ),
+    ).length;
+    return silent === 0
       ? "pass"
       : block(
           "threads-resolved",
-          "threads-unresolved",
-          `${String(open)} review thread(s) are unresolved.`,
+          "threads-unanswered",
+          `${String(silent)} review thread(s) were resolved without a published reply from Hail or a trusted account.`,
           "refuse",
         );
   },
@@ -235,11 +340,10 @@ export const noPendingInstruction: Predicate = {
   check: (_snapshot, context) => {
     const pending = context.inputs.pendingInstruction;
     if (!pending.ok) {
-      return block(
+      return unread(
         "pending-instruction",
-        pending.why === "rate-limited" ? "rate-limited" : "unreadable",
+        pending,
         "Could not determine whether an instruction is pending.",
-        "wait",
       );
     }
     return pending.value
@@ -258,8 +362,9 @@ export const noPendingInstruction: Predicate = {
 
 /**
  * Required checks are green for exactly this head. Pending parks until a
- * check event; a missing required check is not success; a verdict for
- * another commit is treated as not yet known.
+ * check event; a missing required check is not success, and one that names
+ * no producer can never be satisfied, so it refuses at once. A verdict for
+ * another commit, or one that failed transiently, is retried quietly.
  */
 export const checksGreen: Predicate = {
   id: "checks-green",
@@ -267,20 +372,40 @@ export const checksGreen: Predicate = {
   check: (snapshot, context) => {
     const checks = context.inputs.checks;
     const id = "checks-green";
-    if (checks.head !== need(snapshot.pr).headSha || checks.verdict === "unreadable") {
-      return block(
-        id,
-        "checks-unreadable",
-        "The state of the required checks is not known.",
-        "wait",
-      );
+    if (checks.head !== need(snapshot.pr).headSha) {
+      // A verdict for another commit says nothing about this one; the verdict for this one is on its way.
+      return block(id, "checks-wrong-head", "The checks verdict is for another commit.", "retry");
     }
     switch (checks.verdict) {
+      case "unreadable":
+        // A timeout or a server error passes by itself: retry, say nothing. A lasting failure waits, with an expiry.
+        return checks.transient === true
+          ? block(
+              id,
+              "checks-transient",
+              "The required checks could not be read just now.",
+              "retry",
+            )
+          : block(
+              id,
+              "checks-unreadable",
+              "The state of the required checks is not known.",
+              "wait",
+            );
       case "green":
         return "pass";
       case "pending":
         return block(id, "checks-pending", "Required checks are still running.", "park");
       case "missing":
+        if (checks.reason === "required-unbound") {
+          // Waiting cannot fix this: it is a configuration problem, so a person is told now.
+          return block(
+            id,
+            "required-unbound",
+            "A required check does not name the system that must produce it, so no result can be accepted for it.",
+            "refuse",
+          );
+        }
         return block(id, "checks-missing", "A required check has not reported.", "park");
       case "red":
         return context.config.fixOnRedChecks
@@ -304,23 +429,28 @@ function scanPredicate(
     inputs: ["pr"],
     check: (snapshot, context) => {
       const scan = pick(context);
-      if (scan.head !== need(snapshot.pr).headSha || scan.outcome === "unreadable") {
+      if (scan.head !== need(snapshot.pr).headSha) {
+        // The scan of another commit says nothing; the scan of this one is on its way.
+        return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
+      }
+      if (scan.outcome === "unreadable") {
+        // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.
         return block(
           id,
           `${id}-unreadable`,
           "A security scan of the current commit did not complete.",
-          "refuse",
+          "wait",
         );
       }
       return scan.outcome === "clean" ? "pass" : block(id, blockedReason, blockedMessage, "refuse");
     },
-    onUnreadable: "refuse",
+    onUnreadable: "wait",
     onFail: "refuse",
     recheckAtMerge: true,
   };
 }
 
-/** The secret scan of exactly this head is clean. A failed or stale scan blocks. */
+/** The secret scan of exactly this head is clean. A failed or stale scan is a bounded wait, never a pass. */
 export const secretsClean: Predicate = scanPredicate(
   "secrets-clean",
   (context) => context.inputs.secrets,
@@ -328,7 +458,7 @@ export const secretsClean: Predicate = scanPredicate(
   "The secret scan found a credential in the pull request.",
 );
 
-/** The vulnerability check of exactly this head is within policy. A failed or stale check blocks. */
+/** The vulnerability check of exactly this head is within policy. A failed or stale check is a bounded wait, never a pass. */
 export const vulnsWithinPolicy: Predicate = scanPredicate(
   "vulns-within-policy",
   (context) => context.inputs.vulnerabilities,
@@ -338,8 +468,10 @@ export const vulnsWithinPolicy: Predicate = scanPredicate(
 
 /**
  * The pull request merges cleanly. A conflict routes to the resolver; a
- * forge that is still computing is a wait, never a refusal; a head behind
- * its base is updated first when configuration requires it.
+ * forge that is still computing is a wait, never a refusal. When
+ * configuration requires an up-to-date head, a head behind its base is
+ * updated first or handed to a person, as the sync policy says, and "not
+ * known" is never read as "up to date".
  */
 export const mergeable: Predicate = {
   id: "mergeable",
@@ -362,14 +494,41 @@ export const mergeable: Predicate = {
         "wait",
       );
     }
-    return context.config.requireUpToDate && state.behindBase === true
-      ? route(
+    // The strategy's own need for an up-to-date branch is already folded into `requireUpToDate`.
+    const drift = decideBaseDrift({
+      behindBase: state.behindBase,
+      policy: context.config.sync,
+      requireUpToDate: context.config.requireUpToDate,
+      strategy: "merge",
+      at: "gate",
+    });
+    switch (drift.kind) {
+      case "proceed":
+        return "pass";
+      case "update-branch":
+        return route(
           "mergeable",
           "behind-base",
           "The branch lacks commits from its base.",
           "run.update-branch",
-        )
-      : "pass";
+        );
+      case "unknown":
+        return block(
+          "mergeable",
+          "base-drift-unknown",
+          "Hail could not establish whether the branch contains the latest base commit, and the merge needs it to.",
+          // Not a verdict: the code host has not said yet. A bounded wait, then a person is told.
+          "wait",
+        );
+      case "leave":
+      case "require-human":
+        return block(
+          "mergeable",
+          "behind-base-human",
+          "The branch is behind its base, and the configuration does not let Hail update it.",
+          "refuse",
+        );
+    }
   },
   onUnreadable: "wait",
   onFail: { route: "run.resolve-conflict" },
@@ -399,9 +558,11 @@ export const budgetAvailable: Predicate = {
  * allows it, what the reviews say, then the mechanical conditions. Every
  * predicate is evaluated again on a fresh snapshot at the merge point.
  *
- * A `park` here is not a resting place by itself: the handler that acts on
- * it registers a wait WITH an expiry, so a check that never reports or a
- * reviewer that never answers ends in a notice, not in silence.
+ * A `park` or a `wait` here is not a resting place by itself: the evaluator
+ * gives each one an `expiresAt`, the handler registers its wait with that
+ * expiry, and past it the same blocker comes back as a refusal. A check that
+ * never reports or a reviewer that never answers ends in a notice, not in
+ * silence.
  */
 export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   trustedAuthor,
@@ -410,6 +571,7 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   hold,
   noHumanChangesRequested,
   budgetAvailable,
+  reviewPolicy,
   reviewAtHead,
   noPendingInstruction,
   externalReview,

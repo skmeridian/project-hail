@@ -31,15 +31,11 @@ function forgeOf(config: HailConfig, repo: RepoConfig): ForgeConfig {
  * never turned into an id here or anywhere else.
  */
 export function botAccounts(forge: ForgeConfig): AccountEntry[] {
-  const own: AccountEntry[] =
-    forge.bot_id === undefined
-      ? []
-      : [
-          forge.bot_login === undefined
-            ? { id: forge.bot_id }
-            : { id: forge.bot_id, login: forge.bot_login },
-        ];
-  return [...own, ...forge.foreign_bots.map(accountOf)];
+  const own: AccountEntry =
+    forge.bot_login === undefined
+      ? { id: forge.bot_id }
+      : { id: forge.bot_id, login: forge.bot_login };
+  return [own, ...forge.foreign_bots.map(accountOf)];
 }
 
 /**

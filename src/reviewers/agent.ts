@@ -4,6 +4,7 @@ import type {
   ExternalReviewer,
   IndependencePolicy,
   IndependenceRecord,
+  ReviewedAuthor,
   ReviewerPolicy,
 } from "./types.js";
 
@@ -49,19 +50,30 @@ const UNAVAILABLE = "the host could not run this review as configured";
 const SAME_RUNNER =
   "the review was run by the runner that wrote the change, and this reviewer requires a different one";
 const UNKNOWN_RUNNER = "the review does not say which runner performed it";
+const UNKNOWN_AUTHOR =
+  "the host could not establish who wrote the head commit, so the review cannot be shown to be independent";
 
 /**
  * Why a recorded review does not meet the independence rule, or null when it
- * does. Pure. Runner ids compare exactly. Under `different-runner` a missing
- * reviewer runner fails closed.
+ * does. Pure. Runner ids compare exactly.
+ *
+ * Under `different-runner` everything that is not known fails closed: a
+ * missing reviewer runner, an author the host recorded as `unknown`, an
+ * author runner without an id and a record with no author at all are
+ * problems. Only an explicit `human` author, or a named runner that differs
+ * from the reviewing one, is independence.
  */
 export function independenceProblem(record: IndependenceRecord): string | null {
   if (record.policy === "allow") return null;
   if (typeof record.reviewerRunner !== "string" || record.reviewerRunner.trim() === "") {
     return UNKNOWN_RUNNER;
   }
-  if (record.authorRunner === null) return null;
-  return record.authorRunner === record.reviewerRunner ? SAME_RUNNER : null;
+  const author = record.author as ReviewedAuthor | null | undefined;
+  if (author === null || author === undefined) return UNKNOWN_AUTHOR;
+  if (author.kind === "human") return null;
+  if (author.kind !== "runner") return UNKNOWN_AUTHOR;
+  if (typeof author.runner !== "string" || author.runner.trim() === "") return UNKNOWN_AUTHOR;
+  return author.runner === record.reviewerRunner ? SAME_RUNNER : null;
 }
 
 /**
@@ -73,8 +85,8 @@ export function independenceProblem(record: IndependenceRecord): string | null {
  * Independence is checked here again, on the stored record, whatever the
  * launcher did: under `different-runner` a result counts only when the record
  * names a reviewing runner that differs from the runner that wrote the change.
- * A record from the same runner, or one that does not name its runner, is
- * `unavailable`. That is never a pass and is not asked again. The rule and
+ * A record from the same runner, one that does not name its runner, or one
+ * whose author the host could not establish is `unavailable`. That is never a pass and is not asked again. The rule and
  * both runner ids are returned with the verdict.
  */
 export function createAgentReviewer(
@@ -99,7 +111,7 @@ export function createAgentReviewer(
     const record: IndependenceRecord = {
       policy: independence,
       reviewerRunner: newest.runner,
-      authorRunner: newest.authorRunner,
+      author: newest.author,
     };
     if (result.kind === "unavailable") {
       return { kind: "unavailable", reason: UNAVAILABLE, independence: record };
