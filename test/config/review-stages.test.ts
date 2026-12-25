@@ -124,6 +124,26 @@ describe("review stages", () => {
     assert.deepEqual(checkConfig(withDefaults(chain, true)).warnings, []);
   });
 
+  it("config check does not warn when the external stage is off only because no reviewer is configured", () => {
+    assert.deepEqual(checkConfig(withDefaults({}, true)).warnings, []);
+    assert.deepEqual(checkConfig(withDefaults({ review: { external: "off" } }, true)).warnings, [
+      {
+        path: 'repos["octo-org/widgets"].review.external',
+        message: "is off: this review never runs",
+      },
+    ]);
+    assert.deepEqual(
+      checkConfig(withDefaults({ review: { enabled: false }, merge: { mode: "manual" } }, true))
+        .warnings,
+      [
+        {
+          path: 'repos["octo-org/widgets"].review.internal',
+          message: "is off: this review never runs",
+        },
+      ],
+    );
+  });
+
   it("toReviewStages hands the handlers the stages, and nothing for an unlisted repository", () => {
     const config = parseConfig(withDefaults({ ...chain, review: { external: "advisory" } }, true));
     assert.deepEqual(toReviewStages(config, "Octo-Org/Widgets"), {

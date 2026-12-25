@@ -105,7 +105,13 @@ const STAGE_WARNING = {
   off: "is off: this review never runs",
 } as const;
 
-/** One warning per review stage that does not block a merge, so a weakened loop is never silent. */
+/**
+ * One warning per review stage that somebody turned down, so a weakened loop
+ * is never silent. A stage is warned about when it is `advisory`, or `off` by
+ * an explicit setting. The external stage being off only because no reviewer
+ * chain is configured is the ordinary state of a repository with no external
+ * reviewer, not a weakening, and is not warned about.
+ */
 function reviewStageWarnings(config: HailConfig): ConfigIssue[] {
   const warnings: ConfigIssue[] = [];
   for (const repo of Object.values(config.repos)) {
@@ -114,6 +120,11 @@ function reviewStageWarnings(config: HailConfig): ConfigIssue[] {
     for (const stage of ["internal", "external"] as const) {
       const mode = stages[stage];
       if (mode === "required") continue;
+      const unconfigured =
+        stage === "external" &&
+        repo.review.external === undefined &&
+        repo.external_review.reviewers.length === 0;
+      if (unconfigured) continue;
       warnings.push({
         path: formatPath(["repos", repo.slug, "review", stage]),
         message: STAGE_WARNING[mode],
