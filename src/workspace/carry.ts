@@ -2,6 +2,7 @@ import { assertSealed } from "./agentRepo.js";
 import type { GitRunner } from "./git.js";
 import { splitOutput } from "./git.js";
 import { assertFullSha } from "./refs.js";
+import { mergeTrees } from "./treeMerge.js";
 import type { Workspace } from "./types.js";
 
 /**
@@ -124,9 +125,9 @@ export interface CarryQuery {
  *
  * Every git call runs in the host's own git directory, after its seal was
  * checked, with no working tree. The merges are redone in memory there, so
- * a merge driver or filter that the pull request's attributes name is never
- * defined and never runs: a planted driver can neither execute nor make a
- * conflicting merge look clean. A git failure throws, so an unreadable
+ * a merge driver or filter that attributes name is never defined and never
+ * runs, and only the attributes of the base count (see `mergeTrees`): the pull
+ * request can neither run a driver nor make a conflicting merge look clean. A git failure throws, so an unreadable
  * repository can never look like a provable carry.
  */
 export async function readCarryFacts(git: GitRunner, query: CarryQuery): Promise<CarryFacts> {
@@ -170,10 +171,9 @@ export async function readCarryFacts(git: GitRunner, query: CarryQuery): Promise
       });
       break;
     }
-    const redone = await git.run(
-      ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", prParent, baseParent],
-      { ...local, okExitCodes: [0, 1] },
-    );
+    const redone = await mergeTrees(git, local, {
+      ...{ ours: prParent, theirs: baseParent, attributesFrom: baseParent },
+    });
     const tree = await git.text(["rev-parse", "--verify", `${current}^{tree}`], local);
     const forkPoint = await git.text(["merge-base", prParent, baseParent], local);
     hops.push({
@@ -182,7 +182,7 @@ export async function readCarryFacts(git: GitRunner, query: CarryQuery): Promise
       parentsOnBase: 1,
       prParent,
       baseParent,
-      treeIsCleanMerge: redone.exitCode === 0 && splitOutput(redone.stdout, "nul")[0] === tree,
+      treeIsCleanMerge: redone.conflictedPaths.length === 0 && redone.tree === tree,
       prFiles: await names(forkPoint, prParent),
       baseFiles: await names(forkPoint, baseParent),
     });
