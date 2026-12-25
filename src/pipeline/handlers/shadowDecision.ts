@@ -6,6 +6,7 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import type {
+  ReplaceOnly,
   ShadowDecision,
   ShadowNotice,
   ShadowReason,
@@ -33,6 +34,8 @@ export interface DecisionTarget {
 export type Judgement = Pick<ShadowDecision, "outcome"> &
   Partial<Omit<ShadowDecision, "threadKey" | "headSha" | "commitSha" | "outcome" | "notice">> & {
     readonly notice?: Notice | null;
+    /** Only takes the place of an older answer at the head, which no longer holds. */
+    readonly onlyReplace?: ReplaceOnly;
   };
 
 /** A fact could not be read just now. The job is retried; until then nothing is decided. */
@@ -134,7 +137,9 @@ export async function recordDecision(at: DecisionTarget, judged: Judgement): Pro
     resolvedByFix: judged.resolvedByFix ?? 0,
     notice: judged.notice == null ? null : unposted(judged.notice),
   };
-  if (!(await deps.shadowDecisions.record(decision, deps.clock.now()))) return;
+  // By the database's clock. A job that was given to another worker was taken up before that one.
+  const takenUp = ctx.job.claimedAt ?? deps.clock.now();
+  if (!(await deps.shadowDecisions.record(decision, takenUp, judged.onlyReplace))) return;
   const codes = (list: readonly ShadowReason[]): string[] =>
     list.map(({ condition, reason }) => `${condition}:${reason}`);
   ctx.log.event("shadow.gate-decided", {

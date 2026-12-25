@@ -15,12 +15,13 @@ import { OWN_SOURCES } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
 import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome } from "./common.js";
 import { isDone } from "./effect.js";
+import { PARK_LOOK_MS } from "./gate.js";
 import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
 import type { StageDeps, StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Wait reason of a thread parked on its external reviewers. */
 export const EXTERNAL_PENDING = "external-pending";
-/** The shortest wait registered, so an expiry that is already due cannot spin the queue. */
+/** The wait registered in place of an expiry that is already due, so that it cannot spin the queue. */
 const MIN_WAIT_MS = 60_000;
 /** Log event of a job this handler ended without acting. */
 const EVENT = "external.skipped";
@@ -134,6 +135,9 @@ async function recordVerdicts(
  * - A chain that is still waiting leaves a wait WITH an expiry whose
  *   follow-up is this stage again; past the configured limit the stage stops
  *   with one notice instead of waiting on.
+ * - While a reviewer is awaited whose answer no event reports, the stage looks
+ *   again every hour (`PARK_LOOK_MS`). It is this same job: it asks nobody who
+ *   is not due anyway, and moves no limit.
  * - In shadow mode nobody was asked, so no request is late or refused: the
  *   stage says whom it would have asked, takes an answer to anybody's
  *   request, and goes on listening after the notice at the limit.
@@ -269,7 +273,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
             head,
             EXTERNAL_PENDING,
             ["comment", "review", "checks", "command"],
-            new Date(Math.max(now + MIN_WAIT_MS, until)),
+            new Date(until > now ? until : now + MIN_WAIT_MS),
             {
               onExpiry: "resume",
               followUp: { kind: "run.external-review", payload: { headSha: head } },
@@ -310,7 +314,11 @@ export function externalReviewHandler(deps: StageDeps): Handler {
             "the external reviewers did not answer in time",
           );
         }
-        await park(Math.min(reading.nextSilenceAt?.getTime() ?? deadline, deadline));
+        const limit = Math.min(reading.nextSilenceAt?.getTime() ?? deadline, deadline);
+        // The look is one more expiry of the same wait. Both limits count from times on record,
+        // so however often the step looks, the wait ends when it would have ended without.
+        const unreported = verdict.on.some((id) => setup.unreported?.includes(id) === true);
+        await park(unreported ? Math.min(now + PARK_LOOK_MS, limit) : limit);
         const on = `waiting on ${verdict.on.join(", ")}`;
         return done(unasked.length > 0 ? `${on}. ${wouldAsk}` : on, []);
       }

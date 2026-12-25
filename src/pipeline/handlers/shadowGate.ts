@@ -284,6 +284,12 @@ export async function decideUnpushed(
     const found = result.kind === "blocked" ? result.blockers : [];
     const skip = found.find(({ stop }) => stop === "skip");
     if (skip !== undefined) {
+      const left = {
+        ...judge([skip]),
+        ...reviewsUsed(facts.snapshot),
+        onlyReplace: "any" as const,
+      };
+      await recordDecision(at, left);
       return { kind: "ignored", reason: skip.reason, summary: skip.message };
     }
     const stopped = await deps.facts.killSwitch();

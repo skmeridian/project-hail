@@ -83,18 +83,21 @@ async function late(): Promise<Late> {
 const approved = (s: Late, head: string): Promise<boolean> =>
   s.h.effects.has(s.key, APPROVAL_EFFECT, `${head}:${BOB.id ?? ""}`);
 
+const raised = async (s: Late): Promise<boolean> =>
+  (await s.h.audit.list()).some((row) => row.action === "limit.extend");
+
 describe("a command that is handled late", () => {
-  it("approve counts at the retry when the commit is still the one it was written about", async () => {
+  it("approve counts at the retry for the commit it names", async () => {
     const s = await late();
-    const { retry } = await s.sayUnread("bot:approve");
+    const { retry } = await s.sayUnread(`bot:approve ${s.pr.headSha}`);
     assert.equal((await retry()).result, "done");
     assert.equal(await approved(s, s.pr.headSha), true);
     assert.deepEqual(s.posts(), []);
   });
 
-  it("approve never counts for a commit that was pushed after it, and is answered once", async () => {
+  it("approve of a commit that was replaced meanwhile does not count, and is answered once", async () => {
     const s = await late();
-    const { retry } = await s.sayUnread("bot:approve");
+    const { retry } = await s.sayUnread(`bot:approve ${s.pr.headSha}`);
     const head = await s.push();
     const report = await retry();
     assert.equal(await approved(s, head), false);
@@ -107,23 +110,56 @@ describe("a command that is handled late", () => {
     assert.equal(await approved(s, head), true);
   });
 
-  it("approve does not count for a push that Hail has not routed yet", async () => {
+  it("a bare approve gets one answer: look at the commit, then the whole line to copy", async () => {
     const s = await late();
-    const { retry } = await s.sayUnread("bot:approve");
-    const head = s.h.host.pushHead(s.pr.ref);
+    const { report } = await s.say(BOB, "bot:approve");
+    assert.deepEqual(report.queued, []);
+    assert.equal(await approved(s, s.pr.headSha), false);
+    const { kind, threadKey, payload } = report.job;
+    await s.h.run({ kind, threadKey, payload, dedupeKey: "the same comment, polled" });
+    const [answer, ...others] = s.posts();
+    assert.deepEqual(others, [], "one answer for one comment");
+    const line = `bot:approve ${s.pr.headSha.slice(0, 12)}`;
+    assert.match(answer ?? "", new RegExp(`Look at that commit first.*\`${line}\``, "u"));
+    // The line works as it stands.
+    await s.say(BOB, line);
+    assert.equal(await approved(s, s.pr.headSha), true);
+    // Every comment gets its own answer, with the commit of that moment.
+    const head = await s.push();
+    await s.say(BOB, "bot:approve");
+    assert.match(s.posts().at(-1) ?? "", new RegExp(head.slice(0, 12), "u"));
+  });
+
+  it("extend does not count for a push that Hail has not routed yet", async () => {
+    const s = await late();
+    const { retry } = await s.sayUnread("bot:extend");
+    s.h.host.pushHead(s.pr.ref);
     await retry();
-    assert.equal(await approved(s, head), false);
+    assert.equal(await raised(s), false);
     assert.equal(s.posts().length, 1);
   });
 
-  it("approve does not count when the commit is back after another one", async () => {
+  it("approve without a commit never counts: the branch may have been elsewhere in between", async () => {
+    const s = await late();
+    const first = s.pr.headSha;
+    // Pushed, approved and forced back before Hail looks: nothing that Hail stored has changed.
+    s.h.clock.advance(STEP);
+    s.h.host.pushHead(s.pr.ref);
+    const { retry } = await s.sayUnread("bot:approve");
+    s.h.clock.advance(STEP);
+    s.h.host.pushHead(s.pr.ref, first);
+    await retry();
+    assert.equal(await approved(s, first), false);
+  });
+
+  it("extend does not count when the commit is back after another one", async () => {
     const s = await late();
     const first = s.pr.headSha;
     await s.push();
-    const { retry } = await s.sayUnread("bot:approve");
+    const { retry } = await s.sayUnread("bot:extend");
     await s.push(first);
     await retry();
-    assert.equal(await approved(s, first), false, "it was written about the commit in between");
+    assert.equal(await raised(s), false, "it was written about the commit in between");
   });
 
   it("approve with a commit binds exactly: another commit or too few characters do not count", async () => {
@@ -200,13 +236,13 @@ describe("a command that is handled late", () => {
     const s = await late();
     const { comment } = await s.say(BOB, "Let me see.");
     await s.say(MONA, "bot:hold");
-    const head = await s.push();
+    await s.push();
     s.h.clock.advance(STEP);
     const target = { kind: "pr" as const, ...s.pr.ref };
-    s.h.host.editComment(target, comment.id, { body: "bot:unhold\nbot:approve", editor: BOB });
+    s.h.host.editComment(target, comment.id, { body: "bot:unhold\nbot:extend", editor: BOB });
     await s.h.run(s.h.jobFor("comment", s.pr.ref, { commentId: comment.id }, "edited"));
     assert.deepEqual(await s.h.holds.active(s.key), []);
-    assert.equal(await approved(s, head), true);
+    assert.equal(await raised(s), true);
   });
 
   it("retry leaves the notice of a newer commit in place", async () => {

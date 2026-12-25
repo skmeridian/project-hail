@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 
+import { mayReplace } from "../../src/core/shadowDecisions.js";
 import type {
+  ReplaceOnly,
   ShadowDecision,
   ShadowDecisionStore,
   StoredShadowDecision,
@@ -12,10 +14,11 @@ export class MemoryShadowDecisions implements ShadowDecisionStore {
   /** Makes every write fail. */
   broken = false;
 
-  record(decision: ShadowDecision, at: Date): Promise<boolean> {
+  record(decision: ShadowDecision, at: Date, onlyReplace?: ReplaceOnly): Promise<boolean> {
     if (this.broken) return Promise.reject(new Error("the store is down"));
     const key = `${decision.threadKey}@${decision.headSha}`;
     const known = this.rows.get(key);
+    if (!mayReplace(known ?? null, decision, at, onlyReplace)) return Promise.resolve(false);
     const { firstAt = at, decidedAt = at, decisions = 0, ...rest } = known ?? {};
     if (known !== undefined && isDeepStrictEqual(rest, decision)) return Promise.resolve(false);
     void decidedAt;
