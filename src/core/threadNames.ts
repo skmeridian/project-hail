@@ -8,7 +8,7 @@ import type { ClassifiedError } from "./types.js";
 export class ThreadRenamedError extends Error implements ClassifiedError {
   readonly retryClass = "lease-lost" as const;
   constructor() {
-    super("the thread was renamed while the job ran");
+    super("the thread key belongs to another thread since a rename");
     this.name = "ThreadRenamedError";
   }
 }
@@ -56,28 +56,34 @@ export async function currentThread(db: NameDb, threadKey: string): Promise<Curr
 }
 
 /**
- * Refuses a write under a key its thread no longer has, and holds the key
- * until the caller's transaction ends: a rename waits for the write, or the
- * write finds that the rename came first. So nothing is written where nobody
- * looks, or where the next repository with the name would find it.
+ * Refuses a write under a key whose thread is not the leased repository's,
+ * and holds the key until the caller's transaction ends: a rename waits for
+ * the write, or the write finds that the rename came first.
  *
- * A job claimed under the key after the rename may write: the repository has
- * its old name back, or another one took it, and that job is about to say so.
+ * `repoId` is the immutable id the work holds its lease on. Names say nothing
+ * here: after a rename another repository can have the old one, and a job of
+ * each may be running under the same key. Refused are a key that another
+ * repository has, and a key that this repository's thread lost. A thread
+ * whose id is not known yet cannot be told apart and passes.
  *
  * @throws {ThreadRenamedError}
  */
 export async function holdThreadKey(
   tx: { query(text: string, params: readonly string[]): Promise<{ rows: readonly unknown[] }> },
   threadKey: string,
+  repoId: string,
 ): Promise<void> {
-  const own = await tx.query(`SELECT 1 FROM thread WHERE thread_key = $1 FOR KEY SHARE`, [
+  const own = await tx.query(`SELECT repo_id FROM thread WHERE thread_key = $1 FOR KEY SHARE`, [
     threadKey,
   ]);
-  if (own.rows.length > 0) return;
-  const renamed = await tx.query(
-    `SELECT 1 FROM thread WHERE former_keys @> ARRAY[$1]::text[]
-       AND NOT EXISTS (SELECT 1 FROM job WHERE thread_key = $1 AND state = 'claimed') LIMIT 1`,
-    [threadKey],
+  const row = own.rows[0] as { readonly repo_id?: string | null } | undefined;
+  if (row !== undefined) {
+    if (row.repo_id != null && row.repo_id !== repoId) throw new ThreadRenamedError();
+    return;
+  }
+  const lost = await tx.query(
+    `SELECT 1 FROM thread WHERE former_keys @> ARRAY[$1]::text[] AND repo_id = $2 LIMIT 1`,
+    [threadKey, repoId],
   );
-  if (renamed.rows.length > 0) throw new ThreadRenamedError();
+  if (lost.rows.length > 0) throw new ThreadRenamedError();
 }
