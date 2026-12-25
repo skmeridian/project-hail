@@ -1,0 +1,3 @@
+Added: `hail config check` prints, for each repository, which stages run (internal review, external review, fixer) and who merges. `docs/stages.md` lists every combination, and four new examples (`examples/process-*.yaml`) show the full process, no external review, only the fixer, and one configuration that mixes them. No setting was added: `review.internal`, `review.external`, `fix.enabled` and `merge.mode` are the four switches. The loop itself is not runnable yet.
+
+Changed: `NO REVIEW IS REQUIRED` is a note and not a warning when a person merges (`merge.mode` `manual` or `dry-run`), so such a configuration passes `hail config check --strict`. It stays a warning when Hail merges (`merge.allow_unreviewed`).
