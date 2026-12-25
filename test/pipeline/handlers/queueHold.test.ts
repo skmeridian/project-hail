@@ -110,6 +110,17 @@ describe("a hold on a pull request in the merge queue", () => {
     });
   }
 
+  it("ends the job when the lease cannot be read before the request", async () => {
+    const s = scene();
+    await s.merge();
+    s.h.host.editPr(s.pr.ref, { body: HELD });
+    s.h.store.heartbeat = () => Promise.reject(new Error("connection refused"));
+    const { result } = await s.merge();
+    assert.equal(result, "retry");
+    assert.equal(s.sent("mergeQueue.dequeue"), 0);
+    assert.ok(!s.h.log.names().includes("merge.held"));
+  });
+
   it("keeps the merge record and looks again while the entry is still there", async () => {
     const s = scene();
     await s.merge();
