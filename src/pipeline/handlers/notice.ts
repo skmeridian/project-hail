@@ -1,0 +1,190 @@
+import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
+import { threadKeyFor } from "../../forge/types.js";
+import type { Comment } from "../../forge/types.js";
+import { findMarker } from "../../util/markers.js";
+import { INFORMATIONAL_NOTICES, buildNotice, noticeKey, renderNotice } from "../notices.js";
+import { tagHint } from "../notices.js";
+import type { Notice, NoticeKind } from "../types.js";
+
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
+import type { Scope } from "./common.js";
+import type { HandlerDeps } from "./deps.js";
+import { postOnce } from "./post.js";
+import type { HandlerFactory } from "./registry.js";
+
+/** What stopped, per notice kind. Host text; the reason and the detail say why. */
+const WHAT: Readonly<Record<NoticeKind, string>> = {
+  "gate-blocked": "The pull request was not merged.",
+  "review-unusable": "The review of this commit did not count.",
+  "fix-failed": "The review and fix loop stopped.",
+  "fix-rejected": "The fixer's changes were not pushed.",
+  "conflict-unresolved": "The conflict with the base branch was not resolved.",
+  "external-review-stalled": "The external review did not finish.",
+  "budget-warning": "A budget is close to its limit.",
+  "budget-exhausted": "A budget ran out and work on this pull request stopped.",
+  "runner-unavailable": "No agent runner was available for this step.",
+  "config-invalid": "The configuration for this repository cannot be used.",
+  "job-failed": "A step failed and will not be retried automatically.",
+  merged: "The pull request was merged.",
+};
+
+function isNoticeKind(value: unknown): value is NoticeKind {
+  return typeof value === "string" && Object.hasOwn(WHAT, value);
+}
+
+function text(payload: JsonObject, key: string): string | null {
+  const value = payload[key];
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** Why a failed job stopped: its stored outcome, read from the job row, never from the notice job's payload. */
+async function failureDetail(deps: HandlerDeps, payload: JsonObject): Promise<string> {
+  const kind = text(payload, "failedKind") ?? "a step";
+  const id = text(payload, "failedJobId");
+  const failed = id === null ? null : await deps.jobs.get(id);
+  const summary = failed?.outcome?.summary ?? text(payload, "errorClass");
+  return summary === null || summary === undefined
+    ? `The job ${kind} failed.`
+    : `The job ${kind} failed: ${summary}`;
+}
+
+/**
+ * Builds the notice a `run.notice` job asks for, or null when the payload
+ * names no known notice kind or no valid reason code.
+ */
+export async function noticeFor(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  payload: JsonObject,
+  head: string,
+): Promise<Notice | null> {
+  const kind = payload["notice"];
+  const reason = text(payload, "reason");
+  if (!isNoticeKind(kind) || reason === null) return null;
+  const why =
+    kind === "job-failed" && text(payload, "detail") === null
+      ? await failureDetail(deps, payload)
+      : (text(payload, "detail") ?? "No further detail was recorded.");
+  const retry = tagHint(scope.settings.tags.retry);
+  try {
+    return buildNotice({
+      kind,
+      threadKey,
+      head,
+      reason,
+      what: WHAT[kind],
+      why,
+      actions: INFORMATIONAL_NOTICES.includes(kind)
+        ? []
+        : [`Comment ${retry} to try again at this commit, or push a new commit.`],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function invalid(ctx: HandlerContext): Outcome {
+  ctx.log.event("notice.invalid");
+  return {
+    kind: "failed",
+    summary: "the notice job names no valid notice",
+    reason: "invalid-notice",
+  };
+}
+
+/**
+ * Posts the one notice of a stop (`run.notice`).
+ *
+ * Invariants:
+ * - Exactly one notice per `(kind, reason, head)`: the effect ledger holds
+ *   the key, so a duplicated, retried or re-enqueued job posts nothing more.
+ * - A post whose outcome is unknown is settled by reading the comments back
+ *   for the notice's marker in a comment written by the bot's own account
+ *   id; where the forge keeps no hidden markers, for the exact text.
+ * - Consent is re-read immediately before posting: nothing is posted on a
+ *   pull request that is not opted in.
+ * - Everything posted passes the outbound guard (`renderNotice`): secrets
+ *   are redacted, mentions, markers and command tags are defanged, size is
+ *   capped.
+ * - A stop is about one head. When the pull request has moved on, the
+ *   notice is void and is not posted.
+ * - A stop that was posted is recorded as the thread's terminal notice at
+ *   that head, which is what tells the router a human has the next move.
+ */
+export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
+  const scope = await scopeOf(deps, ctx, "notice.skipped");
+  if (isOutcome(scope)) return scope;
+  const pr = await readPr(scope);
+  if (pr === null) return ignore(ctx, "notice.skipped", "pr-gone", "the pull request is gone");
+  const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
+  const { payload } = ctx.job;
+  const head = text(payload, "headSha") ?? pr.headSha;
+  const notice = await noticeFor(deps, scope, threadKey, payload, head);
+  if (notice === null) return invalid(ctx);
+  const informational = INFORMATIONAL_NOTICES.includes(notice.kind);
+  if (pr.state !== "open" && notice.kind !== "merged") {
+    return ignore(ctx, "notice.skipped", "pr-closed", "the pull request is not open");
+  }
+  if (!informational && head !== pr.headSha) {
+    return ignore(ctx, "notice.skipped", "head-moved", "the stop was at a commit the head left");
+  }
+
+  const namespace = scope.settings.markerNamespace;
+  const body = renderNotice(notice, {
+    commandTags: Object.values(scope.settings.tags),
+    markerNamespace: namespace,
+  });
+  const normal = (value: string): string => value.replace(/\r\n/gu, "\n").trim();
+  const isThisPost = (comment: Comment): boolean => {
+    if (namespace === null) return normal(comment.body) === normal(body);
+    const fields = findMarker(comment.body, namespace, "notice")?.fields;
+    return (
+      fields?.["kind"] === notice.kind &&
+      fields["reason"] === notice.reason &&
+      fields["head"] === notice.head
+    );
+  };
+  const result = await postOnce(deps, ctx, scope, {
+    threadKey,
+    effectKind: NOTICE_EFFECT,
+    effectKey: noticeKey(notice),
+    head,
+    body,
+    isThisPost,
+  });
+  if (result === "no-consent" || result === "not-owned") {
+    return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
+  }
+  if (result === "shadowed") {
+    // Nothing was sent, so nothing is recorded: the notice is posted for real once the repository is live.
+    ctx.log.event("notice.shadowed", { notice: notice.kind, reason: notice.reason, head });
+    return {
+      kind: "done",
+      summary: "shadow mode: the notice was logged, not posted",
+      reason: result,
+    };
+  }
+  if (!informational) {
+    const taken = await deps.effects.reserve(threadKey, TERMINAL_NOTICE_EFFECT, head, head);
+    if (taken.reserved || taken.existing.state !== "confirmed") {
+      await deps.effects.confirm(threadKey, TERMINAL_NOTICE_EFFECT, head, {
+        kind: notice.kind,
+        reason: notice.reason,
+      });
+    }
+  }
+  if (result === "posted") deps.metrics.inc("hail_notices_total", { kind: notice.kind });
+  ctx.log.event(result === "posted" ? "notice.posted" : "notice.duplicate", {
+    notice: notice.kind,
+    reason: notice.reason,
+    head,
+  });
+  return {
+    kind: "done",
+    summary:
+      result === "posted" ? `posted the ${notice.kind} notice` : "the notice was already posted",
+    reason: result,
+  };
+};
