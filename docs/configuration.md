@@ -198,12 +198,12 @@ Keys for both types:
 | `auth.api_key_env`     | none     | Names of the environment variables that hold API keys. Names only.                                        |
 | `auth.config_home_env` | none     | The variable that points a CLI at its configuration home, when it has one.                                |
 | `timeout`              | `2h`     | The last bound on one run, however busy it is. See below.                                                 |
-| `idle_timeout`         | `10m`    | A run with no output for this long is stopped. See below.                                                 |
+| `idle_timeout`         | `20m`    | A run with no output for this long is stopped. See below.                                                 |
 | `env_passthrough`      | `[]`     | Other environment variables the agent may inherit, such as a proxy setting. Never a code-host credential. |
 | `local`                | `false`  | The endpoint is local: no usage breaker applies, and "model not loaded" is treated as temporary.          |
 | `max_output_tokens`    | none     | Upper bound on output tokens, for runners that can enforce one.                                           |
 
-The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
+The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. A test or an install that prints nothing counts as silence too, so set `idle_timeout` above the longest quiet command of your repository. After its final answer an agent gets two minutes of silence, whatever `idle_timeout` says. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
 
 Authentication (`auth`):
 
