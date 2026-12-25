@@ -86,6 +86,31 @@ describe("claim loop modes", () => {
     assert.equal(r.clock.pendingTimers, 0);
   });
 
+  for (const mode of ["drain", "loop"] as const) {
+    it(`${mode}: claims again at once when a job ended while a claim found nothing`, async () => {
+      const queue = [claimedJob("1", "comment", 1)];
+      const empty = deferred<null>();
+      let claims = 0;
+      const r = rig(mode, [], {
+        claim: () => {
+          claims += 1;
+          // The second claim looks before job 1 has written its follow-up, and answers after.
+          return claims === 2 ? empty.promise : Promise.resolve(queue.shift() ?? null);
+        },
+      });
+      await flush();
+      assert.equal(claims, 2);
+      queue.push(claimedJob("2", "run.notice", 1));
+      await r.finish("1");
+      empty.resolve(null);
+      await flush();
+      assert.ok(r.running.has("2"), "the follow-up runs without waiting for a poll");
+      r.loop.stop();
+      await r.finish("2");
+      assert.equal((await r.loop.done).claimed, 2);
+    });
+  }
+
   it("loop: keeps polling an empty queue and picks up work that arrives later", async () => {
     const r = rig("loop", []);
     await flush();
