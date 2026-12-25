@@ -17,7 +17,7 @@ import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
-import type { FixCheckoutPort } from "../../pipeline/handlers/fixPorts.js";
+import type { FixCheckoutPort, FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
@@ -32,6 +32,7 @@ import { nodeScratchFs } from "../../runners/process/scratchFs.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
 import { satisfiesEnforcement } from "../../runners/types.js";
 import type { RoleAssignment } from "../../runners/types.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
@@ -42,6 +43,7 @@ import { composeCheckouts } from "./checkouts.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toPushPolicy } from "./pushPolicy.js";
+import { failingChecksAt } from "./requiredChecks.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
 
 const HOUR_MS = 3_600_000;
@@ -75,6 +77,8 @@ export interface AgentStepInput {
   readonly env: ConfigEnv;
   /** Registers a credential for redaction; see `composeSecrets`. */
   readonly protect: (value: string) => void;
+  /** The registry `protect` writes to: finds known credentials in text an agent is about to get. */
+  readonly registry: Pick<SecretValueRegistry, "spans">;
   /** Where agents work. Must exist. */
   readonly workRoot: string;
   /** Where only the host writes; outside `workRoot`. Must exist. */
@@ -261,20 +265,25 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       );
     }
   };
+  const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
+    toFixSettings(config, repo, fixer, {
+      failingChecks: (pull) => failingChecksAt(forges.get(repo.forge), repo, pull),
+      registry: input.registry,
+    });
   const fixSettingsFor: AgentStepPorts["fixSettingsFor"] = (repo) => {
     const found = repoOf(repo);
-    const settings = found === null ? null : toFixSettings(config, found, fixer);
+    const settings = found === null ? null : fixSettingsOf(found);
     if (settings !== null) assertShadow(repo);
     return settings;
   };
   // Settings that cannot be honoured stop the worker here, not the first fix job.
-  for (const repo of Object.values(config.repos)) toFixSettings(config, repo, fixer);
+  for (const repo of Object.values(config.repos)) fixSettingsOf(repo);
   const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
     const found = repoOf(repo);
     if (found === null) return undefined;
     return [
-      toAgentRepoSettings(config, found, reviewer)?.review.assignment,
-      toFixSettings(config, found, fixer)?.fix.assignment,
+      toAgentRepoSettings(config, found, reviewer).review?.assignment,
+      fixSettingsOf(found)?.fix.assignment,
     ].find((assignment) => assignment?.role === role);
   };
 

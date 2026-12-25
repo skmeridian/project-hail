@@ -11,6 +11,7 @@ import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Severity } from "../types.js";
 import type { Scope } from "./common.js";
+import type { FailingCheck } from "./fixPorts.js";
 import type { ReviewStagePolicy } from "./ports.js";
 import { DECLINE_SOURCE, INTERNAL_SOURCE, newestReviewAt } from "./reviewAtHead.js";
 import { storedFindings } from "./reviewPrompt.js";
@@ -160,6 +161,10 @@ export interface FixWork {
   readonly internalBlockingIds: readonly string[];
   /** Blocking external findings already declined at this head, which the reviewer still raises. */
   readonly declined: number;
+  /** Failing required checks a fixer already declined at this head on a trusted instruction. */
+  readonly declinedChecks: number;
+  /** The failing required checks among `findings`, whose logs the fixer is given. */
+  readonly checks: readonly FailingCheck[];
   /** Blocking external findings whose text cannot be read, so no fixer can answer them. */
   readonly unreadable: number;
 }
@@ -177,6 +182,8 @@ export interface FixWorkInput {
   readonly answeredBefore: boolean;
   /** Whether the external finding with this id was declined at this head. */
   declinedAt(findingId: string): Promise<boolean>;
+  /** The required checks failing at this head (`FixSettings.failingChecks`). */
+  failingChecks(): Promise<readonly FailingCheck[]>;
 }
 
 /**
@@ -191,6 +198,9 @@ export interface FixWorkInput {
  * - An external finding is read from the code host now, and a review thread
  *   keeps its own id. One whose id an internal finding also uses is counted
  *   as unreadable, because an answer to it would be ambiguous.
+ * - A failing required check is work of its own, in every combination of
+ *   stages, and blocks. It is asked about only when no review finding is
+ *   open: a fix moves the head, and the checks then run again anyway.
  */
 export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
   const { scope, pull, history, stages, shadow } = input;
@@ -254,5 +264,31 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
       if (blocks) blockingIds.push(id);
     }
   }
-  return { findings, internalIds, blockingIds, internalBlockingIds, declined, unreadable };
+  let declinedChecks = 0;
+  const checks: FailingCheck[] = [];
+  if (findings.length + internalBlockingIds.length + declined + unreadable === 0) {
+    for (const check of await input.failingChecks()) {
+      const id = externalFindingId({ source: "check", id: check.name });
+      if (await input.declinedAt(id)) {
+        declinedChecks += 1;
+        continue;
+      }
+      if (blockingIds.includes(id)) continue;
+      const title = `Required check "${check.name}" failed`.slice(0, 200);
+      const where = check.url === undefined ? "" : ` Its result: ${check.url}`;
+      findings.push({
+        id,
+        severity: EXTERNAL_SEVERITY,
+        title,
+        body: `${title}. Find the cause in this change and repair it. Do not weaken the check.${where}`,
+        fingerprint: fingerprintFinding({ title }, "external"),
+      });
+      checks.push(check);
+      blockingIds.push(id);
+    }
+  }
+  return {
+    ...{ findings, internalIds, blockingIds, internalBlockingIds },
+    ...{ declined, declinedChecks, unreadable, checks },
+  };
 }

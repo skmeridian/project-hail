@@ -21,6 +21,7 @@ import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { SecretValueRegistry } from "../../../src/secrets/index.js";
 import { minimal } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
@@ -159,6 +160,7 @@ describe("composeAgentStep", () => {
         WIDGET_SETTING: PLANTED,
       },
       protect: () => undefined,
+      registry: new SecretValueRegistry(),
     });
   };
 
@@ -305,6 +307,19 @@ describe("composeAgentStep", () => {
     assert.match(JSON.stringify(notices[0]?.payload), /harness-changed/u);
     assert.equal(await remoteHead(w), w.head());
     await assertNothingLeft();
+  });
+
+  it("gives the fixer the failing required checks of the pull request's own code host", async () => {
+    const w = await realWorld();
+    const ports = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    const settings = ports.fixSettingsFor(w.pr.repo);
+    assert.ok(settings !== null);
+    assert.deepEqual(await settings.failingChecks(w.pull()), []);
+    w.host.setCheck(w.pr.repo, w.head(), {
+      ...{ name: "unit", status: "completed", conclusion: "failure", required: true },
+      sourceId: "app:4242",
+    });
+    assert.deepEqual(await settings.failingChecks(w.pull()), [{ name: "unit" }]);
   });
 
   it("refuses the fix role for a repository that is not in shadow mode", async () => {

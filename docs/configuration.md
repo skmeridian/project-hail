@@ -238,7 +238,7 @@ A map from a reviewer id to one external reviewer: a second opinion outside the 
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
-Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
+Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id. A comment that only mentions an account and names no command is refused, because some services take a bare mention as a request to change code. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
 
 `source` is required and says who must have reported the check, because anyone who can report a check can choose its name. It is a stable id, never a name: `app:<id>`, `app:<id>:workflow:<path>` for a check that a GitHub Actions workflow reports, or `user:<id>` for a status that an account posted. A check with the right name from anyone else is ignored. [reviewers.md](reviewers.md#1-find-the-account-id) shows how to look it up.
 
@@ -504,7 +504,7 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 
 | Key                | Default                | Meaning                                                                                                   |
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix.                                                                                           |
+| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                     |
 | `review`           | `bot:review`           | Asks for a review.                                                                                        |
 | `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                                         |
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                         |
@@ -680,22 +680,22 @@ rules:
 
 ### `checks`
 
-| Key                     | Default       | Meaning                                                                                                 |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
-| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below. |
-| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                             |
-| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                               |
-| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                  |
-| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                       |
-| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                    |
-| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.      |
-| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                            |
-| `failure_log_limit`     | `32KB`        | The most log text of a failing check handed to the fixer.                                               |
-| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                  |
-| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                      |
-| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                        |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                |
-| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                               |
+| Key                     | Default       | Meaning                                                                                                                                      |
+| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
+| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
+| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                                                                    |
+| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
+| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
+| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
+| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                           |
+| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                 |
+| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check). |
+| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                                                       |
+| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                                                           |
+| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                                                             |
+| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                     |
+| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                    |
 
 A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the account or app that must have reported the check; without it, anything able to post a status under that name could satisfy the requirement.
 

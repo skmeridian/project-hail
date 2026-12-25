@@ -6,6 +6,7 @@ import type { JobNeed, Logger } from "../../core/types.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import type { AgentStepPorts } from "../../pipeline/handlers/ports.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
+import type { SecretValueRegistry } from "../../secrets/index.js";
 import { composeAgentStep } from "./agentStep.js";
 import { RunnerConfigError } from "./runners.js";
 import { ComposeError } from "./runtime.js";
@@ -23,6 +24,7 @@ export interface StepsInput {
   readonly db: Db;
   readonly log: Logger;
   readonly protect: (value: string) => void;
+  readonly secrets: Pick<SecretValueRegistry, "spans">;
   readonly state: StateStores;
   readonly fence: WriteFence;
 }
@@ -53,6 +55,7 @@ export async function composeSteps(input: StepsInput): Promise<AgentStepPorts> {
       ...{ config, db, stores: state, workRoot: root, hostRoot },
       ...{ configDir: input.configDir, files: runtime.files, forges: input.forges },
       ...{ fence: input.fence, log: input.log, protect: input.protect },
+      registry: input.secrets,
       ...{ clock: runtime.clock, hostname: runtime.hostname, env: runtime.env },
       tracker: new PgResourceStore({
         query: (text, values) => db.query(text, values as readonly SqlParam[]),

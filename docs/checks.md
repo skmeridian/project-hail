@@ -93,7 +93,24 @@ The first row that applies wins. Three points deserve attention:
 - A failure is `real` unless a rule positively says otherwise.
 - Re-runs are counted per check and per head. When the limit is used up, or the code host cannot re-run a check, the reaction is a block.
 - When several checks fail, a real failure goes to the fixer first: the fix produces a new head, and every check runs again for it.
-- **The fixer gets only what it needs.** For each real failure it receives the check's name and the failing section of that job's log, and nothing about passing checks. The log is cut to the lines around the first and last failure markers, long lines are shortened, colour codes are removed, and every cut leaves a note such as `[... 212 lines omitted ...]` so a trimmed log never reads as a complete one. The log is untrusted text and enters the prompt only inside a quoted data block.
+- **The fixer gets only what it needs.** For each real failure it receives the check's name, its link and the useful part of its log, and nothing about passing checks.
+
+### The log of a failed check
+
+Hail reads the log from the code host when it starts the fixer. It only reads, and it gives up after 30 seconds. The log then goes through these steps, in this order:
+
+1. **Cleaned.** Terminal codes, invisible characters and the time stamps at the start of lines are removed.
+2. **Redacted.** Two kinds of credential are replaced: the values this installation knows from its own configuration, and text with the shape of a credential. Both are also found where colour codes or line breaks split them.
+3. **Trimmed.** The lines around the first failure and the end of the log are kept.
+4. **Cut** to `checks.failure_log_limit`, which all failing checks of one round share. The logs also take at most a quarter of the fixer's prompt.
+
+Every cut leaves a note such as `[... 212 lines omitted ...]`, so a trimmed log never reads as a complete one.
+
+**Redaction can miss a credential.** Hail does not know the secrets of your CI system. One without a known shape, such as a plain password that a script prints, stays in the text and reaches the agent and its model provider. Keep secrets out of your logs, and use your CI system's own masking. A credential that a tool wraps over many lines can be missed too.
+
+**A log is untrusted text,** whoever opened the pull request, because anything that runs in a check can write to it. It enters the prompt only inside a quoted data block. Hail never runs the fixer for a pull request from a fork, so it does not read those logs.
+
+**When there is no log,** the fixer works from the name and the link, and the prompt says "log not available". This happens when the code host has no such call, when the token may not read logs (GitHub: the Actions read permission), when the log has expired, when another App reported the check, or when the time is up. The event `fix.check-log-unavailable` gives the reason.
 
 ### Blocks
 

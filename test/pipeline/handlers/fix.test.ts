@@ -32,7 +32,13 @@ function fixed(seed: FixSeed = {}): ScriptedStep {
     startHead: seed.startHead ?? request.headSha,
     commits: [COMMIT],
     dispositions: seed.dispositions ?? [
-      { finding: "F1", kind: "fixed", sha: COMMIT, test: "test/widget.test.ts" },
+      {
+        finding: "F1",
+        kind: "fixed",
+        sha: COMMIT,
+        test: "test/widget.test.ts",
+        testName: "counts",
+      },
     ],
     evidence: [{ command: "pnpm test", outcome: "passed" }],
     threadReplies: seed.threadReplies ?? [],
@@ -46,6 +52,7 @@ function withThreads(...threadIds: string[]): readonly unknown[] {
     kind: "fixed",
     sha: COMMIT,
     test: "test/widget.test.ts",
+    testName: "counts",
   }));
 }
 
@@ -638,7 +645,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.equal(after.get(named.id)?.resolved, true);
   assert.equal(after.get(farAway.id)?.resolved, true, "position plays no part");
   assert.equal(after.get(nearby.id)?.resolved, false, "F1's fix does not count for it");
-  assert.equal(after.get(untested.id)?.resolved, false, "the canonical form names a test");
+  assert.equal(after.get(untested.id)?.resolved, false, "it names no test");
   assert.equal(after.get(deferred.id)?.resolved, false, "a deferral closes nothing");
 
   // The first line is what the merge gate reads.
@@ -648,7 +655,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   );
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
-  assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, verified\./u);
+  assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
   assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
 });
 
@@ -1097,11 +1104,28 @@ test("shadow mode: a head another notice already stands at still runs its fix on
   assert.equal(w.agents.calls.length, 2);
 });
 
-test("a repository with no fixer configured runs nothing", async () => {
+test("without a fixer, open findings end in one notice to a person", async () => {
   const w = await ready();
   w.agent.fixSettings = null;
   const outcome = await run(w);
-  assert.equal(outcome.reason, "repo-not-configured");
+  assert.equal(outcome.reason, "no-fixer");
+  assert.equal(notices(outcome).length, 1);
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0);
+});
+
+test("a gate that keeps asking for a fix where there is none is stopped with one notice", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  const sent = () => createFixHandler(w.deps)(w.context(KIND, { reason: "checks-red" }));
+  const first = await sent();
+  assert.deepEqual(
+    followUpKinds(first),
+    ["run.merge"],
+    "the check may have turned green meanwhile",
+  );
+  const second = await sent();
+  assert.equal(second.reason, "nothing-to-fix");
+  assert.deepEqual(followUpKinds(second), ["run.notice"]);
   assert.equal(w.agents.calls.length, 0);
 });
 

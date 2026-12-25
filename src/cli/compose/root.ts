@@ -157,7 +157,7 @@ export async function composeWorker(
   }
   await assertRootIsolation(config, options);
 
-  const { log, forges, db, protect } = await composeBase(config, runtime, options);
+  const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -188,7 +188,7 @@ export async function composeWorker(
   );
   const state = createStateStores(db, forges, fence);
   const agentStep = await composeSteps({
-    ...{ config, runtime, forges, db, log, protect, state, fence },
+    ...{ config, runtime, forges, db, log, protect, secrets, state, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(async (error: unknown) => {
     await db.close().catch(() => undefined);
