@@ -3,8 +3,10 @@ import { test } from "node:test";
 
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
+import { FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
@@ -28,8 +30,8 @@ async function fix(
   checkRuns: CheckRun[],
   options: WorldOptions = {},
   prepare: (w: World) => void = () => undefined,
+  w: World = world(options),
 ) {
-  const w = world(options);
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
     detail: verdictDetail(
@@ -69,6 +71,38 @@ test("a failed check is not pushed; the fixer corrects it in the same checkout, 
   assert.match(second ?? "", /unit-tests[\s\S]*expected 2, got 3/u);
   assert.match(second ?? "", /Off by one/u, "it still has the findings to answer");
   assert.equal(w.budget.settled.length, 2);
+});
+
+test("a correction is recorded under its own number; the round whose check failed has no record", async () => {
+  const w = world();
+  const head = w.head();
+  await fix([FAILED, PASSED], {}, undefined, w);
+  assert.equal(await w.steps.read({ threadKey: THREAD, headSha: head, step: ROUND_STEPS.fix }), 2);
+  assert.equal(await w.effects.get(THREAD, FIX_CLAIMS_EFFECT, head), null);
+  const row = await w.effects.get(THREAD, FIX_CLAIMS_EFFECT, `${head}:2`);
+  assert.equal((row?.detail?.["claims"] as unknown[] | undefined)?.length, 1);
+});
+
+test("a finding is not answered by a round whose check failed: a later job hands it over again", async () => {
+  // An advisory finding is worth a round only until a round at this head answered it.
+  const w = world({ stages: { internal: "advisory" }, advisoryFindings: "fix" });
+  const head = w.head();
+  let stop = true;
+  w.harness.governor = () =>
+    stop && w.agents.calls.length > 0
+      ? { action: "stop", reason: "max-fix-rounds", detail: "1 of 1 rounds." }
+      : { action: "continue" };
+  await fix([FAILED], {}, undefined, w);
+  assert.equal(w.head(), head);
+  assert.equal(w.agents.calls.length, 1);
+
+  // A person allowed more rounds.
+  stop = false;
+  w.fixCheckouts.checkRuns = [PASSED];
+  const again = await createFixHandler(w.deps)(w.context("run.fixer"));
+  assert.equal(again.reason, "fix-pushed");
+  assert.equal(w.agents.calls.length, 2);
+  assert.match(w.agents.calls[1]?.request.prompt ?? "", /Off by one/u);
 });
 
 test("the round limit ends the corrections with one notice that names the check", async () => {

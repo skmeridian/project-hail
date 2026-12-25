@@ -6,12 +6,12 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { PullRequest } from "../../forge/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { openTicket } from "./agentTurn.js";
-import { isDone } from "./effect.js";
 import type { FixSettings } from "./fixPorts.js";
 import type { FixPromptInput } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
-import { FIX_CLAIMS_EFFECT, fixTurn, runFixRound } from "./fixRound.js";
+import { answeredAt } from "./fixClaims.js";
+import { fixTurn, runFixRound } from "./fixRound.js";
 import { internalWork } from "./fixWork.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import type { AgentStepDeps } from "./ports.js";
@@ -63,11 +63,10 @@ export async function runShadowFix(
       followUps: [unpushedReviewJob(threadKey, pull.headSha, commit)],
     };
   }
-  const claims = { threadKey, kind: FIX_CLAIMS_EFFECT, key: commit, head: commit };
   const { findings, blockingIds } = internalWork(review, {
     stages: settings.stages,
     fixSeverities: settings.fixSeverities,
-    answeredBefore: await isDone(deps.kit, scope, claims),
+    answeredBefore: await answeredAt(deps, scope, threadKey, commit),
   });
   if (findings.length === 0) return endShadowLoop(deps, scene, pull, commit);
   if (fix === null) {

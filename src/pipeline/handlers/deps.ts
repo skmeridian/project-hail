@@ -108,6 +108,8 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
+      /** A size limit set to `warn` was passed: host-written text for the one notice this commit gets. */
+      readonly warning?: string;
       /** To a planning question only: no size is stored for this head and base tip yet. */
       readonly unmeasured?: true;
       /** To a question that names conflicting files, always. */

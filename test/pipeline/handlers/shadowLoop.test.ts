@@ -5,7 +5,9 @@ import { test } from "node:test";
 import type { NewJob } from "../../../src/core/types.js";
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { answeredAt, FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
+import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import type { StepHandler } from "../../../src/pipeline/handlers/ports.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { DECLINE_SOURCE, UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
@@ -215,6 +217,10 @@ test("a failed check of a stored fix is corrected in the same round code, and on
   const spent = await w.steps.byHead(THREAD, ROUND_STEPS.fix);
   assert.deepEqual(spent, { [remote]: 1, [commit(1)]: 2 }, "counted where the round started");
   assert.equal(stored(w), 2, "one commit per finished round");
+  const record = (key: string) => w.effects.get(THREAD, FIX_CLAIMS_EFFECT, key);
+  assert.equal(await record(commit(1)), null, "nothing of the failed round was judged");
+  const { claims, shadow } = (await record(`${commit(1)}:2`))?.detail ?? {};
+  assert.deepEqual([(claims as unknown[] | undefined)?.length, shadow], [1, true]);
   assert.deepEqual(w.posted(), []);
 });
 
@@ -237,6 +243,8 @@ test("checks that keep failing end the loop at the limit of the commit the round
     const start = startsAt === "remote" ? remote : startsAt;
     assert.equal((await w.steps.byHead(THREAD, ROUND_STEPS.fix))[start], 2);
     assert.equal(stored(w), kept);
+    const scope = { host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo };
+    assert.equal(await answeredAt(agentStepDeps(w.deps), scope, THREAD, start), false);
     assert.equal(w.fixCheckouts.calls.at(-1), "preserve");
     assert.deepEqual(w.posted(), []);
   }
@@ -283,6 +291,29 @@ test("findings that need no commit end the loop without a pass", async () => {
     assert.deepEqual(passes, []);
     assert.ok(!w.verdicts.rows.some((row) => row.source === DECLINE_SOURCE));
   }
+});
+
+test("every round on a stored commit keeps its own judgement, apart from live rounds", async () => {
+  const w = await shadowWorld();
+  const deferred: ScriptedStep = (runner, request) => {
+    w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: commit(1) };
+    return fixes("deferred")(runner, request);
+  };
+  w.agents.script(review("changes"), fixes(), review("changes"), deferred, deferred);
+  assert.equal((await loop(w)).last.reason, "findings-open");
+  const { kind, payload } = unpushedFixJob(THREAD, w.head(), commit(1));
+  await createFixHandler(w.deps)(w.context(kind, payload));
+
+  for (const key of [commit(1), `${commit(1)}:2`]) {
+    const row = await w.effects.get(THREAD, "fix-claims", key);
+    const [claim] = (row?.detail?.["claims"] ?? []) as { judged: unknown }[];
+    assert.deepEqual([claim?.judged, row?.detail?.["shadow"]], ["deferred", true], key);
+  }
+  const scope = { host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo };
+  const answered = () => answeredAt(agentStepDeps(w.deps), scope, THREAD, commit(1));
+  assert.equal(await answered(), true);
+  w.harness.mode = "live";
+  assert.equal(await answered(), false);
 });
 
 test("a finding about size alone goes to a person", async () => {

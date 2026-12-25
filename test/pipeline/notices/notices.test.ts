@@ -38,6 +38,7 @@ const ALL_KINDS: NoticeKind[] = [
   "external-review-stalled",
   "budget-warning",
   "budget-exhausted",
+  "limit-warning",
   "limit-reached",
   "limit-parked",
   "runner-unavailable",
