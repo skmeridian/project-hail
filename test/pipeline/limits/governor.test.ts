@@ -10,12 +10,14 @@ import type {
 } from "../../../src/pipeline/limits/loopTypes.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import type { ReviewRound } from "../../../src/pipeline/limits/progress.js";
+import { GOVERNOR_STEP, toLoopVerdict } from "../../../src/pipeline/limits/verdict.js";
 import { LIMIT_BOUNDS } from "../../../src/util/limitBounds.js";
 
 const T0 = new Date("2026-03-01T00:00:00Z");
 const after = (minutes: number): Date => new Date(T0.getTime() + minutes * 60_000);
+const NONE = { lockfiles: [], excludedPaths: [] };
 const lines = (count: number) =>
-  measureChange([{ path: "src/a.ts", addedLines: count, deletedLines: 0 }], []);
+  measureChange([{ path: "src/a.ts", addedLines: count, deletedLines: 0 }], NONE, []);
 
 const state = (over: Partial<LoopState> = {}): LoopState => ({
   step: "fix",
@@ -42,11 +44,12 @@ const grant = (over: Partial<ExtendGrant>): ExtendGrant => ({
 
 const CONFIG = DEFAULT_LOOP_LIMITS;
 const CONTINUE = { kind: "continue", warnings: [], consume: [] };
+const A = { source: "internal", path: "src/a.ts", line: null, titleHash: "hash-a" } as const;
 const stuck: ReviewRound[] = [1, 2, 3].map((n) => ({
   headSha: `h${n}`,
   source: "internal",
-  findings: [{ source: "internal", fingerprint: "fp1:a" }],
-  claimedFixed: ["fp1:a"],
+  findings: [A],
+  claimedFixed: [A],
 }));
 
 describe("decideLoop", () => {
@@ -107,6 +110,7 @@ describe("decideLoop", () => {
   it("a warn-only size limit and an unmeasured change continue with a warning", () => {
     const big = measureChange(
       [{ path: "src/a.ts", addedLines: 5, deletedLines: 0, linesBefore: 900, linesAfter: 1001 }],
+      NONE,
       [],
     );
     const warned = decideLoop(state({ size: { pr: big } }), CONFIG);
@@ -234,6 +238,73 @@ describe("decideLoop", () => {
       assert.equal(halted.kind, "stop");
       assert.ok(!("consume" in halted));
     });
+  });
+
+  it("at a hard ceiling it stops: never parks, never continues on a warning", () => {
+    const park = { max: 10 ** 9, action: "park" } as const;
+    const config: LoopLimitsConfig = {
+      ...CONFIG,
+      rounds: { ...CONFIG.rounds, fix: { perHead: park, perPr: park } },
+      maxElapsedMs: { max: 10 ** 12, action: "park" },
+      size: {
+        ...CONFIG.size,
+        pr: {
+          maxChangedLines: { max: 10 ** 9, action: "warn" },
+          maxFiles: { max: 10 ** 9, action: "warn" },
+        },
+      },
+    };
+    const perPr = decideLoop(
+      state({ roundsForPr: LIMIT_BOUNDS["fix.max_rounds_per_pr"].ceiling }),
+      config,
+    );
+    assert.equal(perPr.kind, "stop");
+    const below = decideLoop(
+      state({ roundsForPr: LIMIT_BOUNDS["fix.max_rounds_per_pr"].ceiling - 1 }),
+      config,
+    );
+    assert.equal(below.kind, "continue");
+    const perHead = decideLoop(
+      state({ roundsAtHead: LIMIT_BOUNDS["fix.max_rounds_per_head"].ceiling }),
+      config,
+    );
+    assert.equal(perHead.kind, "stop");
+    const late = decideLoop(state({ now: after(31 * 24 * 60) }), config);
+    assert.equal(late.kind, "stop");
+    const huge = decideLoop(
+      state({ size: { pr: lines(LIMIT_BOUNDS["pr.max_changed_lines"].ceiling + 1) } }),
+      config,
+    );
+    assert.equal(huge.kind, "stop");
+    const big = decideLoop(
+      state({ size: { pr: lines(LIMIT_BOUNDS["pr.max_changed_lines"].ceiling) } }),
+      config,
+    );
+    assert.equal(big.kind, "continue");
+  });
+
+  it("maps to the handler kit's verdict, and a park always has a bounded expiry", () => {
+    assert.deepEqual(GOVERNOR_STEP, {
+      "internal-review": "review",
+      fix: "fix",
+      "external-review": "external",
+    });
+    assert.deepEqual(toLoopVerdict(decideLoop(state(), CONFIG), T0, 1000), { action: "continue" });
+    const stop = toLoopVerdict(decideLoop(state({ roundsForPr: 99 }), CONFIG), T0, 1000);
+    assert.equal(stop.action, "stop");
+    assert.equal(stop.action === "stop" && stop.reason, "limit.fix.max_rounds_per_pr");
+    const park = toLoopVerdict(decideLoop(state({ history: stuck }), CONFIG), T0, 60_000);
+    assert.deepEqual(park.action === "park" && park.until, after(1));
+    const forever = toLoopVerdict(decideLoop(state({ history: stuck }), CONFIG), T0, Infinity);
+    assert.deepEqual(
+      forever.action === "park" && forever.until,
+      new Date(T0.getTime() + LIMIT_BOUNDS.park_timeout.default),
+    );
+    const long = toLoopVerdict(decideLoop(state({ history: stuck }), CONFIG), T0, 10 ** 15);
+    assert.deepEqual(
+      long.action === "park" && long.until,
+      new Date(T0.getTime() + LIMIT_BOUNDS.park_timeout.ceiling),
+    );
   });
 
   it("terminates: with any grants, rounds end at or before the hard ceiling", () => {

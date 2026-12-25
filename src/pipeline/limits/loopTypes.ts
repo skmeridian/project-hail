@@ -30,6 +30,8 @@ export interface LoopLimitsConfig {
   /** Wall-clock time since the loop started, in milliseconds. */
   readonly maxElapsedMs: LoopBound;
   readonly noProgress: NoProgressConfig & { readonly action: BoundAction };
+  /** How long a parked thread waits for a command before the wait expires, in milliseconds. */
+  readonly parkTimeoutMs: number;
   /** The command word that grants an extension, as configured; shown in notices. */
   readonly extendCommand: string;
 }
@@ -55,6 +57,7 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
   },
   maxElapsedMs: bound("max_elapsed", "park"),
   noProgress: { ...DEFAULT_NO_PROGRESS, action: "park" },
+  parkTimeoutMs: LIMIT_BOUNDS.park_timeout.default,
   extendCommand: "bot:extend",
 };
 
@@ -140,7 +143,11 @@ export type LoopDecision =
       readonly consume: readonly GrantUse[];
     }
   | {
-      /** `stop`: the loop ends. `park`: the thread waits for a command. Either way: exactly one notice. */
+      /**
+       * `stop`: the loop ends. `park`: the thread waits for a command. Either
+       * way: exactly one notice. Never `park` at a hard ceiling: no extension
+       * could be granted there, so the thread would wait for nothing.
+       */
       readonly kind: BoundAction;
       /** The limit the notice is about. */
       readonly limit: LimitId;

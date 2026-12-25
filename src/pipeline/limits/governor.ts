@@ -3,6 +3,7 @@ import type { LimitBoundKey } from "../../util/limitBounds.js";
 import { noticeFor } from "./loopNotice.js";
 import type { Halt } from "./loopNotice.js";
 import type {
+  BoundAction,
   ExtendGrant,
   GrantUse,
   LimitId,
@@ -13,16 +14,7 @@ import type {
   LoopWarning,
 } from "./loopTypes.js";
 import { detectNoProgress } from "./progress.js";
-import { evaluateSizeLimits } from "./size.js";
-import type { SizeLimitId } from "./sizeTypes.js";
-
-const SIZE_CEILING: Readonly<Record<SizeLimitId, number>> = {
-  "pr.max_changed_lines": LIMIT_BOUNDS["pr.max_changed_lines"].ceiling,
-  "pr.max_files": LIMIT_BOUNDS["pr.max_files"].ceiling,
-  "file.max_lines": LIMIT_BOUNDS["file.max_lines"].ceiling,
-  "fix.max_changed_lines_per_round": LIMIT_BOUNDS["fix.max_changed_lines_per_round"].ceiling,
-  "fix.max_growth": LIMIT_BOUNDS["pr.max_changed_lines"].ceiling,
-};
+import { evaluateSizeLimits, SIZE_CEILING } from "./size.js";
 
 const whole = (value: number): number =>
   Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
@@ -93,6 +85,11 @@ function check(
   return within(max) ? null : { limit, actual, max, atCeiling: max >= ceiling };
 }
 
+/** At a hard ceiling the answer is `stop`: parking would wait for an extension that can never be granted. */
+function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAction {
+  return halt.atCeiling ? "stop" : configured;
+}
+
 /**
  * The loop governor: the one decision made before every review, fix and
  * external-review round. It combines the round counts of the step (at this
@@ -102,6 +99,8 @@ function check(
  * Invariants:
  * - The loop always ends. Every count is checked against a limit that is
  *   clamped to a hard ceiling, and no grant lifts a limit past its ceiling.
+ * - At or past a hard ceiling the answer is always `stop`: never `continue`
+ *   (a size limit set to `warn` stops there too) and never `park`.
  * - The life-time count is separate from the per-head count, so a new head
  *   cannot reset it.
  * - A stop or park carries exactly one notice, about the first limit with
@@ -123,7 +122,7 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   ): void => {
     const base = clampToBound(key, configured.max);
     const halt = check(grants, key, actual, base, LIMIT_BOUNDS[key].ceiling, mode);
-    if (halt !== null) halts.push({ ...halt, action: configured.action });
+    if (halt !== null) halts.push({ ...halt, action: actionOf(halt, configured.action) });
   };
 
   const rounds = config.rounds[state.step];
@@ -158,7 +157,7 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
       const halt = check(grants, finding.limit, finding.actual, finding.max, ceiling, {
         counter: false,
       });
-      if (halt !== null) halts.push({ ...halt, action: finding.action, finding });
+      if (halt !== null) halts.push({ ...halt, action: actionOf(halt, finding.action), finding });
     }
   }
 
