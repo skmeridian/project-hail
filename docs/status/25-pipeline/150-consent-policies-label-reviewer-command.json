@@ -1,0 +1,13 @@
+{
+  "item": "Consent policies (`label`, `reviewer`, `command`, `branch`)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/pipeline/consent/evaluate.test.ts",
+    "test/pipeline/consent/policy.test.ts",
+    "test/pipeline/consent/command.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Decisions over supplied facts. Per-forge support is in the code-host table."
+}

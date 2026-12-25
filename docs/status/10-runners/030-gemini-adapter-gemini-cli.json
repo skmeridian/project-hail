@@ -1,0 +1,14 @@
+{
+  "item": "`gemini` adapter (Gemini CLI)",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/runners.md",
+    "test/runners/adapters/bundled.test.ts",
+    "test/runners/adapters/streams.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "Experimental. Flags from the documentation only; the CLI was not installed. Event field names are assumed. Enforcement is prompt-only for both profiles.",
+  "covers": ["adapter:gemini"]
+}

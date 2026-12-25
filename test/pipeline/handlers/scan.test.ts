@@ -222,6 +222,25 @@ describe("run.scan: the scans as a job of their own", () => {
     assert.equal(s.h.host.writes().length, posted);
   });
 
+  it("in shadow mode a failure that was told already is still what the pull request's row says", async () => {
+    const s = scene();
+    s.h.mode = "shadow";
+    await s.gate();
+    s.h.clock.advance(60 * MINUTE);
+    const notice = (await s.gate()).queued.find((job) => job.kind === "run.notice");
+    assert.ok(notice);
+    const { kind, threadKey, payload, dedupeKey } = notice;
+    await s.h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
+    await useUp(s);
+    await wake(s);
+    assert.deepEqual(await s.queued("run.notice"), []);
+    const row = await s.h.shadowDecisions.read(threadKey, s.pr.headSha);
+    assert.equal(row?.outcome, "would-not-merge");
+    assert.equal(row.because[0]?.reason, "secrets-clean-failed");
+    assert.equal(row.notice?.reason, "secrets-clean-failed");
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
   it("a used-up scan says nothing about a newer head, or while another scan is queued", async () => {
     const s = scene();
     await s.gate();
