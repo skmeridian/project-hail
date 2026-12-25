@@ -433,7 +433,7 @@ describe("ownership fence: queue writes that do not need it", () => {
       return next.lease;
     };
     const requeue = { availableAt: PAST, reason: "ownership-lost" };
-    assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), true);
+    assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), "requeued");
     assert.equal(await jobs.fail(await again(), { error: "later", retry: true }), true);
     assert.equal(await jobs.finish(await again(), { kind: "done", summary: "merged" }), true);
   });
