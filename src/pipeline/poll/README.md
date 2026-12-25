@@ -46,12 +46,17 @@ Nothing relies on the order of a listing or on when a forge says a pull request 
 
 The times hold while a poll has reads left: at most `maxActivityReads` (50) activity reads, and as many for pull requests missing from the listing, per repository per poll. Changed pull requests go first, then the longest unread. What is left over waits for the next poll. The hourly read covers opted-in pull requests only, because reading every open one would cost most of a request budget for pull requests Hail does not act on. `optIns` is therefore required: there is no mode without the list. A record that cannot be read counts as opted in. For a pull request that is not opted in, a comment is found only when the update time moves; that includes a command that would opt it in, on a forge that does not move the time. A listing the adapter cannot complete fails the poll with `poll.repo.failed`; it is never taken as complete.
 
+## A name that changes hands
+
+A cursor is stored under the repository's name and carries the immutable id of the repository it describes. A poll reads the id first. If another repository has taken the name since, the cursor is ignored and the poll is a first pass; a cursor from before ids were stored is treated the same way. A first pass repeats nothing, because every delivery is recorded once. The rate-limit time in a cursor counts whoever has the name, so a limited forge is not asked for an id.
+
 ## Requests per poll
 
 For a repository with N open pull requests:
 
 | Read                                         | Requests                                                                     |
 | -------------------------------------------- | ---------------------------------------------------------------------------- |
+| The repository's immutable id, every poll    | 1                                                                            |
 | The listing, every poll                      | N / 100 rounded up (GitHub, GitLab, Azure DevOps), N / 50 (Gitea, Bitbucket) |
 | Each changed pull request                    | 3 (comments, reviews, threads), more when one of them has several pages      |
 | Each opted-in pull request, once an hour     | the same 3                                                                   |
@@ -60,7 +65,7 @@ For a repository with N open pull requests:
 
 Azure DevOps adds at least one request per listed pull request with a long description or without labels in the listing. Bitbucket adds one per commit id it has to complete, remembered only while the process runs, so a process that polls once and ends pays one per listed pull request every time. On Gitea the threads cost one request per review with comments. These counts are read from the adapters, not measured against a live forge.
 
-**What a new process costs.** `hail poll --once` and `hail tick` start a new process each time, with nothing cached: every page of every listing counts against the rate limit. Polled every 2 minutes, 400 open pull requests cost 120 REST requests an hour, 1,000 cost 300 and 5,000 cost 1,500. The primary limit of a GitHub token is 5,000 an hour at least. The hourly re-read of 40 opted-in pull requests adds 40 REST and 80 GraphQL requests; GraphQL has a limit of its own.
+**What a new process costs.** `hail poll --once` and `hail tick` start a new process each time, with nothing cached: every page of every listing counts against the rate limit. Polled every 2 minutes, the listing of 400 open pull requests costs 120 REST requests an hour, of 1,000 it costs 300 and of 5,000 it costs 1,500; the id adds 30 per repository. The primary limit of a GitHub token is 5,000 an hour at least. The hourly re-read of 40 opted-in pull requests adds 40 REST and 80 GraphQL requests; GraphQL has a limit of its own.
 
 **Inside one process** the listing can be conditional, on every page, when the transport has an `etagCache`. GitHub does not count a 304 against the primary REST limit. `test/pipeline/poll/requests.test.ts` counts this with the GitHub adapter, one long-lived process and a fake API: 400 open pull requests, 40 opted in, polled every 2 minutes for an hour in which nothing changes.
 
