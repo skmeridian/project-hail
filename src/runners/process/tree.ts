@@ -17,14 +17,26 @@ export type Exec = (
   timeoutMs: number,
 ) => Promise<ExecResult>;
 
-/** The real {@link Exec}: no shell, hidden window, bounded time and output. */
+/** How long a helper that was told to stop may still hold its caller. */
+const EXEC_GIVE_UP_MS = 5_000;
+
+/**
+ * The real {@link Exec}: no shell, hidden window, bounded time and output.
+ * The bound holds even when the helper cannot be stopped: the caller then
+ * gets "could not run" and no longer waits.
+ */
 export const nodeExec: Exec = (file, args, timeoutMs) =>
   new Promise((resolve) => {
+    const giveUp = setTimeout(
+      () => resolve({ code: null, stdout: "" }),
+      timeoutMs + EXEC_GIVE_UP_MS,
+    );
     execFile(
       file,
       [...args],
       { timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" },
       (error, stdout) => {
+        clearTimeout(giveUp);
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
         resolve({ code, stdout });
       },
@@ -127,7 +139,11 @@ export interface TreeKillerOptions {
 
 /** Kills whole process trees and answers liveness questions. */
 export interface TreeKiller {
-  /** Kills the tree rooted at `pid`. Resolves false when there was nothing to kill. */
+  /**
+   * Kills the tree rooted at `pid`. Always resolves within a bounded time:
+   * true when the root was there and is gone, false when there was nothing to
+   * kill or, on Windows, when the root is still there.
+   */
   killTree(pid: number): Promise<boolean>;
   /** True while a process with this pid exists. */
   isAlive(pid: number): boolean;
@@ -219,6 +235,8 @@ export function createTreeKiller(options: TreeKillerOptions = {}): TreeKiller {
   const killWindows = async (pid: number): Promise<boolean> => {
     if (!exists(pid)) return false;
     const code = await taskkill([pid]);
+    // Nothing more is done by id: Windows gives ids away at once, and a root whose children were
+    // ended first often ends by itself while taskkill runs, which taskkill reports as a failure.
     await waitGone(pid, killWaitMs);
     return code === 0 || !exists(pid);
   };

@@ -361,3 +361,17 @@ describe("push decision and host findings", () => {
     );
   });
 });
+
+describe("a scan that did not see everything", () => {
+  const incomplete = { findings: [], suppressed: 0, incomplete: true } as const;
+
+  it("refuses a push, and refuses the gate", () => {
+    const decision = decidePush(incomplete);
+    assert.equal(decision.push, false);
+    assert.equal(decision.push ? null : decision.reason, "scan-incomplete");
+    assert.deepEqual(
+      reasons(input({ secretScan: { ok: true, value: { head: HEAD, result: incomplete } } })),
+      ["secrets-clean:secret-scan-incomplete:refuse"],
+    );
+  });
+});
