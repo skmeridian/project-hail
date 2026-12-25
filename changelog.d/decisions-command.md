@@ -1,0 +1,1 @@
+Added: `hail decisions` lists what Hail would have done with each pull request in shadow mode, one line each, with `--repo`, `--since`, `--outcome`, `--missing` and `--json`. It also shows pull requests without a decision and points out those that are stuck.
