@@ -36,7 +36,7 @@
 - **Every stop kills the tree,** and exactly one reason is recorded: wall clock, idle, silence after the final answer, or abort (which includes an explicit `kill`). A stop may first take one look at the process table (so a detached descendant can still be found afterwards), but it never waits for that look longer than `lookBeforeKillMs` (2 seconds; zero on Windows, where the kill comes first).
 - **The silence-after-final limit starts when the caller says so.** `postFinalMs` does nothing until `SpawnedProcess.markFinal()` is called; the run loop calls it when the adapter's parser emits `final`. From then on a child that stays silent for `postFinalMs` is killed with reason `post-final`, which the executor reports as a completed run.
 - **Detached descendants do not survive.** A process-group signal and `taskkill /T` reach only what is still attached, so the host also looks at the process table while the child runs, before a kill and after the exit, remembers every descendant it sees, and removes the ones still running. Inside a configured per-job work root (`sweepCwdUnder`) it additionally removes any process that started during the run and still has its working directory in the job's directory.
-- **Process ids are reused.** A pid is acted on only together with a matching start time; the host, its ancestors, pid 0 and pid 1 are never signalled.
+- **Process ids are reused.** A pid is acted on only together with a matching start time (to 50 ms on Windows, which reuses ids at once; to 2.5 s elsewhere, because `ps` prints whole seconds), and only what started before the root ended counts as its leftover; the host, its ancestors, pid 0 and pid 1 are never signalled.
 
 ## Running an agent
 
