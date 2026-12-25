@@ -71,7 +71,7 @@ export interface CommandConsentEntry {
 
 /**
  * Durable state for `command` consent. Rows live in Postgres (one row per
- * thread key: record columns plus a `stale` flag); an in-memory fake exists
+ * thread key and write mode: record columns plus a `stale` flag); an in-memory fake exists
  * for tests.
  *
  * Invariant: between `markStale` and the next `set`, `get` reports

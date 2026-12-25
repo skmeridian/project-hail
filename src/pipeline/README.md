@@ -30,6 +30,8 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 | `handlers/shared.ts`    | `enterStep` (ownership, consent, write mode, agent settings, before any model call), one notice job per stop, stage routing, the loop-governor call                                                                                                                             |
 | `handlers/agentTurn.ts` | One accounted agent run: assignment, run row, budget reserve and settle, failover on provider exhaustion                                                                                                                                                                        |
 
+`stores/` holds the handlers' durable state on Postgres: opt-ins, limit grants, command consent and step budgets, plus the verdict log from `src/core`. `createStateStores(db, forges, fence?)` builds them all. Each row records whether it was written in shadow mode, by the write guard's own answer, and counts only in that mode: a repository that goes live starts clean. What takes permission away crosses modes: closing an opt-in ends it in both, and refreshing command consent in one mode makes the other mode's entry unreadable until it is refreshed too.
+
 Handlers return their follow-up jobs with the outcome, so the next step is stored in the same write as the ending. `test/pipeline/handlers/harness.ts` builds the bundle from the in-memory fakes and runs one job through the real job runner.
 
 Rules the agent steps keep:

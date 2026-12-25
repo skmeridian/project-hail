@@ -717,12 +717,23 @@
           "limits": "Never used by a running worker."
         },
         {
-          "item": "Verdict store and agent-run store",
+          "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-24",
+          "evidence": [
+            "test/pipeline/stores/stateStores.dbtest.ts",
+            "test/pipeline/stores/mode.test.ts"
+          ],
+          "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. No job handler in the tree uses them yet, and the ownership fence is only a place to plug one in."
+        },
+        {
+          "item": "Agent-run store",
           "level": "not-built",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["src/core/README.md"],
-          "limits": "Contracts only. No Postgres implementation and no migration, so a review verdict cannot be stored durably yet."
+          "limits": "Contract only. No Postgres implementation and no migration."
         },
         {
           "item": "Usage ledger, budget ledger, breaker store, preserved-work store",
@@ -951,7 +962,7 @@
             "test/pipeline/consent/policy.test.ts",
             "test/pipeline/consent/command.test.ts"
           ],
-          "limits": "Decisions over supplied facts. There is no Postgres store for `command` consent. Per-forge support is in the code-host table."
+          "limits": "Decisions over supplied facts. Per-forge support is in the code-host table."
         },
         {
           "item": "Trust by provenance and the outbound guard",
