@@ -55,7 +55,7 @@ export async function readBreakers(
   subject: ThreadSubject,
   now: Date,
 ): Promise<BreakerRecord[]> {
-  return relevantBreakers(await store.listOpen(now), subject, now);
+  return relevantBreakers(await store.listOpen(now, subject), subject, now);
 }
 
 /**

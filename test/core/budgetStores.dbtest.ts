@@ -33,6 +33,7 @@ const MIGRATIONS = [
   "110_usage.sql",
   "111_breakers.sql",
   "112_artifacts.sql",
+  "115_breaker_repo_id.sql",
 ];
 const TABLES = "usage_ledger, breaker, breaker_audit, preserved_work";
 const schema = `hail_budget_test_${randomBytes(6).toString("hex")}`;
