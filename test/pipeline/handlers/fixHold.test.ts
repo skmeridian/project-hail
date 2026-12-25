@@ -95,3 +95,28 @@ test("holds that cannot be read count as a hold", async (t) => {
     assert.ok(w.fixCheckouts.calls.includes("preserve"));
   });
 });
+
+test("a hold marker in the description holds the fixer too", async (t) => {
+  const MARKER = '<!-- bot:hold-merge reason="wait for @bob" -->';
+  await t.test("at the start", async () => {
+    const w = await ready();
+    w.host.editPr(w.pr, { body: MARKER });
+    const outcome = await run(w);
+    assert.equal(w.agents.calls.length, 0);
+    const notice = JSON.stringify(notices(outcome)[0]);
+    assert.match(notice, /Remove the `bot:hold-merge` marker from the description/u);
+    assert.doesNotMatch(notice, /bob|unhold/u, "the reason is untrusted, and no command lifts it");
+  });
+  await t.test("written while the fixer runs: nothing is pushed", async () => {
+    const w = await ready();
+    w.agents.script(
+      fixed(() => {
+        w.host.editPr(w.pr, { body: MARKER });
+      }),
+    );
+    const outcome = await run(w);
+    assert.deepEqual(pushes(w), []);
+    assert.ok(w.fixCheckouts.calls.includes("preserve"));
+    assert.equal(notices(outcome)[0]?.["reason"], "hold");
+  });
+});

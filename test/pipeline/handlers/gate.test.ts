@@ -265,6 +265,13 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(await s.h.waits.list(s.key), []);
   });
 
+  it("refuse: a hold marker in the description counts, whoever wrote it", async () => {
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { body: '<!-- bot:hold-merge reason="later" -->' });
+    const { queued } = await s.run();
+    assert.equal(notices(queued)[0]?.payload["reason"], "hold");
+  });
+
   it("refuse: a hold in the hold store is exactly one notice, and an unreadable store is not a pass", async () => {
     const s = scene();
     await s.h.holds.place(s.key, "h1", "release freeze", { id: "u-mona", login: "mona" });

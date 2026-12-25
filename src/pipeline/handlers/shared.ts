@@ -6,6 +6,7 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
@@ -15,6 +16,7 @@ import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps, LoopQuestion } from "./deps.js";
+import { holdsInForce } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
@@ -103,7 +105,7 @@ export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps 
 
 /**
  * The stop for a pull request on hold, or null when no hold is in force. Reads
- * the hold store now; ask at the start of a round and again before its push.
+ * the hold store now and the description from `pull`, which must be fresh; ask at the start of a round and again before its push.
  *
  * Invariants: a hold store that cannot be read throws, so the job comes back
  * and nothing runs or is pushed on a guess. The notice has the kind and reason
@@ -115,22 +117,33 @@ export async function heldStop(
   at: { readonly threadKey: string; readonly head: string },
   log: Pick<Logger, "event">,
   when: "start" | "push",
+  pull: Pick<PullRequest, "body">,
 ): Promise<OutcomeWithFollowUps | null> {
-  if ((await kit.holds.active(at.threadKey)).length === 0) return null;
+  const { byCommand, inBody } = await holdsInForce(kit, scope, at.threadKey, pull);
+  if (byCommand.length + inBody.length === 0) return null;
   log.event("fix.held", { when, head: at.head });
   const what =
     when === "start"
       ? "A hold is in force, so the fixer did not run."
       : "A hold was placed while the fixer ran, so its work was kept aside and not pushed.";
-  const lift = `Lift the hold with ${tagHint(scope.settings.tags.unhold)}, and Hail goes on.`;
+  const ways = [
+    ...(byCommand.length > 0
+      ? [`Lift the hold with ${tagHint(scope.settings.tags.unhold)}, and Hail goes on.`]
+      : []),
+    ...(inBody.length > 0
+      ? [
+          `Remove the \`${scope.settings.holdMarker}\` marker from the description, then ask with ${tagHint(scope.settings.tags.fix)}.`,
+        ]
+      : []),
+  ];
   const notice = buildNotice({
     kind: "gate-blocked",
     ...at,
     reason: "hold",
     what: "This pull request is on hold.",
     // The notice job carries this sentence and no actions, so the way out is said here.
-    why: `${what} ${lift}`,
-    actions: [lift],
+    why: [what, ...ways].join(" "),
+    actions: ways,
   });
   return stopWith(
     notice,

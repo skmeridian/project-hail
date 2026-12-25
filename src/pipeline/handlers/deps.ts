@@ -145,6 +145,8 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
+  /** Marker tag that holds the merge when it stands in the description. */
+  readonly holdMarker: string;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
   readonly markerNamespace: string | null;
 }

@@ -262,7 +262,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       );
     }
 
-    const held = await heldStop(kit, scope, at, log, "start");
+    const held = await heldStop(kit, scope, at, log, "start", pull);
     if (held !== null) {
       skipped("hold");
       return held;

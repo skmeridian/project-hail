@@ -219,8 +219,8 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
-  // Last, because the scan takes time: a hold placed meanwhile stops the push, and the work is kept.
-  const held = await heldStop(deps.kit, scope, at, ctx.log, "push");
+  // Last, because the scan takes time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
+  const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
 
   // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
