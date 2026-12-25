@@ -1,0 +1,1 @@
+Added: a fix claim is checked by running the one test it names (`checks.claim_tests`), in a clean copy of the claimed commit with the base branch's runner configuration, and by reading the runner's report file. No command composes it yet.
