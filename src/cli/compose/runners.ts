@@ -215,7 +215,7 @@ export async function composeRunners(
       throw new RunnerConfigError(id, `its adapter does not offer auth mode ${mode}`);
     }
   }
-  const accounts = agentAccounts(config.accounts, members);
+  const accounts = agentAccounts(config.accounts, members, parseDuration(config.jobs.lease));
   return {
     registry,
     accountOf: (id) => accounts.get(id) ?? null,
