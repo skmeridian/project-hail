@@ -9,8 +9,7 @@ import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifac
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
-import type { BudgetLedger, Clock, Logger } from "../../core/types.js";
-import type { TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
+import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
 import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
@@ -160,42 +159,25 @@ export function instructionsOf(
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
-/** The budget ledger with the ownership fence in the reservation's own transaction. */
-function fencedBudget(
-  input: AgentStepInput,
-  ttlMs: number,
-): { readonly ports: AgentStepPorts["budget"]; readonly status: HailBudgetLedger["status"] } {
+/** The budget ledger. A reservation asks the ownership fence in its own transaction. */
+function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
   const { config, db, clock, log, fence } = input;
-  const ledgerFor = (threadKey: string): HailBudgetLedger =>
-    createBudgetLedger({
-      rules: toBudgetRules(config),
-      ledger: createUsageLedger(db),
-      exclusive: exclusiveLedger({
+  return createBudgetLedger({
+    rules: toBudgetRules(config),
+    ledger: createUsageLedger(db),
+    exclusive: exclusiveLedger(
+      {
         // The ledger only ever passes text, numbers, dates and null, which is what the driver accepts.
-        ...{ query: (text, values) => db.query(text, values as readonly SqlParam[]) },
-        transaction: (fn) =>
-          db.transaction(async (tx) => {
-            await fence(tx, threadKey);
-            return fn(tx);
-          }),
-      }),
-      now: () => clock.now(),
-      reservationTtlMs: ttlMs,
-      unpricedCostUsd: config.budgets.unpriced_reservation_usd,
-      log,
-    });
-  // Settling, releasing and reading are not fenced: the money was spent, or not, whoever owns the repository now.
-  const plain = ledgerFor("");
-  const reserve: BudgetLedger["reserve"] = (subject, estimate) =>
-    ledgerFor(subject.threadKey).reserve(subject, estimate);
-  return {
-    ports: {
-      reserve,
-      settle: (id, usage) => plain.settle(id, usage),
-      release: (id) => plain.release(id),
-    },
-    status: (subject) => plain.status(subject),
-  };
+        query: (text, values) => db.query(text, values as readonly SqlParam[]),
+        transaction: (fn) => db.transaction(fn),
+      },
+      { fence },
+    ),
+    now: () => clock.now(),
+    reservationTtlMs: ttlMs,
+    unpricedCostUsd: config.budgets.unpriced_reservation_usd,
+    log,
+  });
 }
 
 /**
@@ -308,7 +290,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     steps: stores.steps,
     verdicts: stores.verdicts,
     runs: stores.runs,
-    budget: budget.ports,
+    budget,
     breakers,
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),

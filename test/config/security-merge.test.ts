@@ -266,6 +266,33 @@ describe("checks and merge", () => {
     assert.throws(() => load({ summon_marker: "off" }), /summon_marker/u);
   });
 
+  it("refuses a summon that is only a mention, which can start work instead of a review", () => {
+    const load = (summon_comment: string): unknown =>
+      parseConfig(
+        minimal({
+          reviewers: {
+            second: {
+              type: "comment-pattern",
+              accounts: [{ id: "77" }],
+              approve_pattern: "^ok",
+              summon_comment,
+            },
+          },
+        }),
+      );
+    for (const bare of ["@helper", " @helper\n", "@helper {head}", "@helper, @other-bot!"]) {
+      assert.throws(() => load(bare), /reviewers\.second\.summon_comment/u, bare);
+    }
+    for (const good of [
+      "@helper review",
+      "@helper\r\nreview {head}",
+      "/helper review",
+      "bugbot run",
+    ]) {
+      assert.ok(load(good), good);
+    }
+  });
+
   it("checks the external reviewer chain against the configured reviewers", () => {
     const reviewers = {
       second: { type: "native-review", accounts: [{ id: "77", login: "bob" }] },

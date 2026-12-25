@@ -350,10 +350,11 @@
             "src/pipeline/poll/README.md",
             "test/pipeline/poll/task.test.ts",
             "test/pipeline/poll/diff.test.ts",
+            "test/pipeline/poll/requests.test.ts",
             "test/pipeline/poll/pgCursorStore.dbtest.ts",
             "test/e2e/pollOnce.dbtest.ts"
           ],
-          "limits": "`hail poll --once` runs it through the GitHub adapter over an in-memory network, with the cursor and the queue in Postgres. No other adapter was run under it, and it was never run against a real code host. Push and check events are not synthesised."
+          "limits": "`hail poll --once` runs it through the GitHub adapter over an in-memory network, with the cursor and the queue in Postgres. No other adapter was run under it, and it was never run against a real code host. Push and check events are not synthesised. A comment that does not move the pull request's update time is found by an hourly re-read, for opted-in pull requests only."
         },
         {
           "item": "Shared HTTP layer (transport, pagination, rate budget, conditional requests, write throttle)",
@@ -745,15 +746,16 @@
           "item": "Thread, wait, hold, runtime-setting and retry-budget stores",
           "level": "integration",
           "wired": "yes",
-          "date": "2026-12-24",
+          "date": "2026-12-25",
           "evidence": [
             "test/core/stateStores.dbtest.ts",
+            "test/core/storeFence.dbtest.ts",
             "test/core/suites/stateStores.suite.ts",
             "test/core/suites/waitStore.suite.ts",
             "test/core/suites/holdStore.suite.ts",
             "test/e2e/shadowOnce.dbtest.ts"
           ],
-          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it."
+          "limits": "Composed into `hail worker`. Only holds and effects are asserted through it. A renamed or transferred repository keeps its pull requests, pauses and jobs only when the code host reports an immutable repository id. The worker takes the id from its lease and gives it to the thread. No renamed repository has been tried on a real code host."
         },
         {
           "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
@@ -1125,7 +1127,7 @@
             "test/security/allowList.test.ts",
             "test/security/scanCommand.test.ts"
           ],
-          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository."
+          "limits": "Also run by CI over this repository's tree and each pull request's added lines (the `secret-scan` job). Not run on any other repository. A history is scanned commit by commit; that was tested on temporary repositories on Linux and in CI only."
         },
         {
           "item": "Vulnerability audit format `pnpm-audit`",
