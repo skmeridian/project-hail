@@ -9,17 +9,13 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runtimeOf } from "../../src/cli/commands/worker.js";
-import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
 import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
-import { PgJobStore } from "../../src/core/queue.js";
-import { unfenced } from "../../src/core/ownershipFence.js";
 import { readMigrations } from "../../src/core/migrate.js";
-import { executeJob } from "../../src/pipeline/handlers/gate.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
