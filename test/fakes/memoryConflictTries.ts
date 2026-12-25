@@ -1,5 +1,5 @@
 import { TransientError } from "../../src/core/types.js";
-import type { ConflictTries, ConflictTry } from "../../src/pipeline/limits/conflictTries.js";
+import type { ConflictTries, RecordedTry } from "../../src/pipeline/limits/conflictTries.js";
 
 type Started = Parameters<ConflictTries["started"]>[0];
 
@@ -11,11 +11,11 @@ export class MemoryConflictTries implements ConflictTries {
     return this.rows.filter((row) => row.threadKey === threadKey);
   }
 
-  list(threadKey: string): Promise<readonly ConflictTry[]> {
+  list(threadKey: string): Promise<readonly RecordedTry[]> {
     return Promise.resolve(
-      this.of(threadKey).map(({ files, ticket, madeHead }) => ({
+      this.of(threadKey).map(({ files, conflictTry, madeHead }) => ({
         files,
-        extension: ticket.extension,
+        extension: conflictTry.extension,
         settled: madeHead !== null,
       })),
     );
@@ -23,7 +23,7 @@ export class MemoryConflictTries implements ConflictTries {
 
   started(attempt: Started): Promise<void> {
     if (attempt.files.length === 0) return Promise.reject(new Error("no files"));
-    if (this.of(attempt.threadKey).length !== attempt.ticket.after) {
+    if (this.of(attempt.threadKey).length + 1 !== attempt.conflictTry.ordinal) {
       return Promise.reject(new TransientError("another conflict attempt was recorded meanwhile"));
     }
     this.rows.push({ ...attempt, madeHead: null });

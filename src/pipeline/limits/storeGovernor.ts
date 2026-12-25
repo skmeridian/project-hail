@@ -291,7 +291,7 @@ export function storeGovernor(
     return {
       ...verdict,
       ...(size === NOT_MEASURED_YET ? { unmeasured: true as const } : {}),
-      ...(counts === null ? {} : { conflictTicket: { after: tries.length, extension } }),
+      ...(counts === null ? {} : { conflictTry: { ordinal: tries.length + 1, extension } }),
       ...(again.length === 0 ? {} : { repeated: again }),
     };
   };

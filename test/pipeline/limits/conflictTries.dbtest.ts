@@ -8,7 +8,7 @@ import { unfenced } from "../../../src/core/ownershipFence.js";
 import { rekeyState } from "../../../src/core/stateRows.js";
 import { TransientError } from "../../../src/core/types.js";
 import { PgWorkLog } from "../../../src/core/workLog.js";
-import type { ConflictTicket } from "../../../src/pipeline/handlers/deps.js";
+import type { ConflictTry } from "../../../src/pipeline/handlers/deps.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
 import {
@@ -77,8 +77,8 @@ describe("conflict resolutions per file", () => {
       const question = { ...merge, step: "update", conflict: true, conflictFiles: files } as const;
       const answer = await ask(question);
       if (answer.action !== "continue") return `${answer.action} ${answer.reason}`;
-      assert.ok(answer.conflictTicket);
-      await conflicts.started({ ...merge, files, ticket: answer.conflictTicket });
+      assert.ok(answer.conflictTry);
+      await conflicts.started({ ...merge, files, conflictTry: answer.conflictTry });
       return "started";
     };
     const confirm = (n: number) =>
@@ -168,13 +168,13 @@ describe("conflict resolutions per file", () => {
     assert.equal(await w.attempt(6, "a.ts"), FILE_STOP);
   });
 
-  it("a ticket is good for one attempt", async () => {
+  it("an answer is good for one attempt", async () => {
     const w = await optedIn();
-    const ticket: ConflictTicket = { after: 0, extension: null };
+    const conflictTry: ConflictTry = { ordinal: 1, extension: null };
     const merge = { threadKey: KEY, headSha: "h1", baseSha: "b1", files: [{ path: "a.ts" }] };
     const both = await Promise.allSettled([
-      w.conflicts.started({ ...merge, ticket }),
-      worker().conflicts.started({ ...merge, ticket }),
+      w.conflicts.started({ ...merge, conflictTry }),
+      worker().conflicts.started({ ...merge, conflictTry }),
     ]);
     const failed = both.filter((result) => result.status === "rejected");
     assert.equal(failed.length, 1);

@@ -7,14 +7,14 @@ import {
   repeatedConflicts,
   repeatedConflictText,
 } from "../../../src/pipeline/limits/conflictTries.js";
-import type { ConflictTry } from "../../../src/pipeline/limits/conflictTries.js";
+import type { RecordedTry } from "../../../src/pipeline/limits/conflictTries.js";
 
-const tried = (settled: boolean, ...files: (string | ConflictFile)[]): ConflictTry => ({
+const tried = (settled: boolean, ...files: (string | ConflictFile)[]): RecordedTry => ({
   files: files.map((file) => (typeof file === "string" ? { path: file } : file)),
   extension: null,
   settled,
 });
-const count = (tries: readonly ConflictTry[], ...files: ConflictFile[]) =>
+const count = (tries: readonly RecordedTry[], ...files: ConflictFile[]) =>
   countFileTries(tries, files).map(({ open, ever }) => [open, ever]);
 
 describe("countFileTries", () => {
@@ -28,8 +28,8 @@ describe("countFileTries", () => {
   });
 
   it("follows the renames git reported, over several attempts", () => {
-    const tries = [tried(false, "one"), tried(false, { path: "two", renamedFrom: ["one"] })];
-    assert.deepEqual(count(tries, { path: "three", renamedFrom: ["two"] }), [[2, 2]]);
+    const tries = [tried(false, "one"), tried(false, { path: "two", renamedFrom: "one" })];
+    assert.deepEqual(count(tries, { path: "three", renamedFrom: "two" }), [[2, 2]]);
     assert.deepEqual(count(tries, { path: "one" }), [[2, 2]], "back under its old name");
     assert.deepEqual(count(tries, { path: "three" }), [[0, 0]], "no rename reported, none guessed");
   });

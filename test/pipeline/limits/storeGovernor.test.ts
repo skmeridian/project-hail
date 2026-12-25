@@ -168,8 +168,8 @@ describe("storeGovernor", () => {
       await assert.rejects(s.ask(silent), /name the conflicting files/u);
     }
     const named = await s.ask({ ...question, conflictFiles: [{ path: "a.ts" }] });
-    const conflictTicket = { after: 0, extension: null };
-    assert.deepEqual(named, { action: "continue", conflictTicket });
+    const conflictTry = { ordinal: 1, extension: null };
+    assert.deepEqual(named, { action: "continue", conflictTry });
   });
 
   it("clean updates by the host spend nothing while they lead to no new review", async () => {
@@ -183,8 +183,8 @@ describe("storeGovernor", () => {
     const s = await setup();
     for (let i = 0; i < MAX.update.perPr.max; i += 1) {
       const merge = { threadKey: THREAD, headSha: `h${i}`, baseSha: `b${i}` };
-      const ticket = { after: i, extension: null };
-      await s.conflicts.started({ ...merge, files: [{ path: `f${i}` }], ticket });
+      const conflictTry = { ordinal: i + 1, extension: null };
+      await s.conflicts.started({ ...merge, files: [{ path: `f${i}` }], conflictTry });
     }
     assert.match(await s.may("update", "h9"), /^park/u);
     const other = {

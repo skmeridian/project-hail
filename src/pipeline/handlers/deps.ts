@@ -70,8 +70,8 @@ export interface LoopQuestion {
 /** One file that conflicts when the base branch is merged in. */
 export interface ConflictFile {
   readonly path: string;
-  /** Earlier names of the file, where git reports a rename. */
-  readonly renamedFrom?: readonly string[];
+  /** The name before, where git reports a rename. */
+  readonly renamedFrom?: string;
   /** Number of the pull request that brought in the other side, where known. */
   readonly otherPr?: number;
 }
@@ -83,9 +83,9 @@ export type RepeatedConflict = Pick<ConflictFile, "path" | "otherPr">;
  * What the governor's `continue` for a conflict is good for: exactly one
  * attempt. Hand it to `ConflictTries.started` as it is.
  */
-export interface ConflictTicket {
-  /** Attempts recorded when the governor answered. */
-  readonly after: number;
+export interface ConflictTry {
+  /** Which attempt of the pull request it is, counted from 1. */
+  readonly ordinal: number;
   /** Comment id of the limit grant the attempt uses up, or null. */
   readonly extension: string | null;
 }
@@ -106,7 +106,7 @@ export type LoopVerdict =
       /** To a planning question only: no size is stored for this head and base tip yet. */
       readonly unmeasured?: true;
       /** To a question that names conflicting files, always. */
-      readonly conflictTicket?: ConflictTicket;
+      readonly conflictTry?: ConflictTry;
       /** Files that conflict again, for the pull request's normal status text. Absent when there are none. */
       readonly repeated?: readonly RepeatedConflict[];
     }

@@ -3,7 +3,7 @@ import { writeState } from "../../core/stateRows.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import { TransientError } from "../../core/types.js";
 import type { ConflictFile } from "../handlers/deps.js";
-import type { ConflictTries, ConflictTry } from "../limits/conflictTries.js";
+import type { ConflictTries, RecordedTry } from "../limits/conflictTries.js";
 
 interface TryRow {
   readonly files: readonly ConflictFile[];
@@ -18,7 +18,7 @@ interface TryRow {
  * - `started` writes one row for all files of the attempt, so a crash counts
  *   all of them or none. It is not replayed after a connection loss of
  *   unknown outcome; the caller's job is retried and may count once more.
- * - An attempt is recorded only on the count its ticket was given for, and a
+ * - An attempt is recorded only on the count its answer was given for, and a
  *   grant is used up by one attempt: writes to a thread run one at a time.
  * - `settled` touches only the newest attempt at exactly this head and base,
  *   and a made head settles one attempt, however often it is reported.
@@ -29,7 +29,7 @@ export class PgConflictTries implements ConflictTries {
     private readonly options: StateStoreOptions,
   ) {}
 
-  async list(threadKey: string): Promise<readonly ConflictTry[]> {
+  async list(threadKey: string): Promise<readonly RecordedTry[]> {
     const shadow = this.options.isShadow(threadKey);
     const { rows } = await this.db.retry("replay-safe", () =>
       this.db.query<TryRow>(
@@ -42,7 +42,7 @@ export class PgConflictTries implements ConflictTries {
   }
 
   async started(attempt: Parameters<ConflictTries["started"]>[0]): Promise<void> {
-    const { threadKey, headSha, baseSha, files, ticket } = attempt;
+    const { threadKey, headSha, baseSha, files, conflictTry } = attempt;
     if (files.length === 0) throw new Error("a conflict attempt must name its files");
     const recorded = await writeState(
       this.db,
@@ -53,11 +53,11 @@ export class PgConflictTries implements ConflictTries {
         const { rows } = await tx.query<{ id: string }>(
           `INSERT INTO conflict_try (thread_key, shadow, head, base, files, extension)
            SELECT $1, $2, $3, $4, $5::jsonb, $6
-           WHERE (SELECT count(*) FROM conflict_try WHERE thread_key = $1 AND shadow = $2) = $7
+           WHERE (SELECT count(*) FROM conflict_try WHERE thread_key = $1 AND shadow = $2) = $7::int - 1
            RETURNING id`,
           [
             ...[threadKey, shadow, headSha, baseSha],
-            ...[JSON.stringify(files), ticket.extension, ticket.after],
+            ...[JSON.stringify(files), conflictTry.extension, conflictTry.ordinal],
           ],
         );
         return rows.length === 1;

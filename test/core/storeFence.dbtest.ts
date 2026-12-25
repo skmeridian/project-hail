@@ -128,7 +128,7 @@ const tried = (s: Stores): Promise<unknown> =>
   s.conflicts.started({
     ...MERGED,
     files: [{ path: "a.ts" }],
-    ticket: { after: 0, extension: null },
+    conflictTry: { ordinal: 1, extension: null },
   });
 const thread = (s: Stores): Promise<unknown> => s.threads.ensure(KEY, "octo-org/widgets", 1);
 const parked = (s: Stores): Promise<unknown> =>

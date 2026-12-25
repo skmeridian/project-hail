@@ -1,7 +1,7 @@
-import type { ConflictFile, ConflictTicket, RepeatedConflict } from "../handlers/deps.js";
+import type { ConflictFile, ConflictTry, RepeatedConflict } from "../handlers/deps.js";
 
 /** One attempt of a model to resolve a conflict, as recorded. */
-export interface ConflictTry {
+export interface RecordedTry {
   readonly files: readonly ConflictFile[];
   /** Comment id of the limit grant it used up, or null. */
   readonly extension: string | null;
@@ -22,10 +22,10 @@ export interface ConflictMerge {
  */
 export interface ConflictTries {
   /** Every attempt of the pull request in the current mode, oldest first. */
-  list(threadKey: string): Promise<readonly ConflictTry[]>;
+  list(threadKey: string): Promise<readonly RecordedTry[]>;
   /**
    * Records an attempt. Call it right before the model starts, with the
-   * ticket of the governor's answer. It stays counted whatever happens next.
+   * `conflictTry` of the governor's answer. It stays counted whatever happens next.
    *
    * @throws TransientError when another attempt was recorded since the
    * governor answered: ask again.
@@ -33,7 +33,7 @@ export interface ConflictTries {
   started(
     attempt: ConflictMerge & {
       readonly files: readonly ConflictFile[];
-      readonly ticket: ConflictTicket;
+      readonly conflictTry: ConflictTry;
     },
   ): Promise<void>;
   /**
@@ -53,6 +53,9 @@ export interface FileTries {
   readonly ever: number;
 }
 
+const namesOf = ({ path, renamedFrom }: ConflictFile): string[] =>
+  renamedFrom === undefined ? [path] : [path, renamedFrom];
+
 /**
  * Counts the attempts at each file that conflicts now. Pure.
  *
@@ -63,22 +66,18 @@ export interface FileTries {
  *   an earlier attempt, so a rename does not start it at zero.
  */
 export function countFileTries(
-  tries: readonly ConflictTry[],
+  tries: readonly RecordedTry[],
   files: readonly ConflictFile[],
 ): FileTries[] {
   return files.map((file) => {
-    const names = new Set([file.path, ...(file.renamedFrom ?? [])]);
+    const names = new Set(namesOf(file));
     let open = 0;
     let ever = 0;
     let cleared = false;
     for (const attempt of [...tries].reverse()) {
-      const same = attempt.files.filter((was) =>
-        [was.path, ...(was.renamedFrom ?? [])].some((name) => names.has(name)),
-      );
+      const same = attempt.files.filter((was) => namesOf(was).some((name) => names.has(name)));
       if (same.length === 0) continue;
-      for (const { path, renamedFrom } of same) {
-        for (const name of [path, ...(renamedFrom ?? [])]) names.add(name);
-      }
+      for (const name of same.flatMap(namesOf)) names.add(name);
       ever += 1;
       cleared ||= attempt.settled;
       if (!cleared) open += 1;
