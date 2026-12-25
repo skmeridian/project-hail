@@ -203,7 +203,7 @@ describe("readHistory and the commits themselves", () => {
   it("names a commit object that is too long, and a scan of it is never clean", async () => {
     const repo = await repository();
     const message = path.join(root.dir, `long-${String((next += 1))}`);
-    await writeFile(message, `${"words ".repeat(9)}\n`.repeat(MAX_COMMIT_OBJECT_BYTES / 55 + 1));
+    await writeFile(message, `${"words ".repeat(9)}\n`.repeat(MAX_COMMIT_OBJECT_BYTES / 32));
     await repo.git("commit", "--quiet", "--allow-empty", "-F", message);
     const long = await repo.git("rev-parse", "HEAD");
     const head = await repo.commit({ "a.txt": "clean\n" }, secretLine());
