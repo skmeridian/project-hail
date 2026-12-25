@@ -223,8 +223,37 @@ function conclusion(value: string | undefined): CheckConclusion {
   return CONCLUSIONS.find((known) => known === value) ?? "unknown";
 }
 
-/** One entry of "List check runs for a Git reference". */
-export function mapCheckRun(json: unknown): GitHubCheckRun {
+/** The slug of the App every GitHub Actions workflow reports through. */
+export const ACTIONS_APP_SLUG = "github-actions";
+
+/** The workflow run behind a check run, when there is one. */
+export interface WorkflowOrigin {
+  readonly path?: string;
+  readonly runAttempt?: number;
+}
+
+/**
+ * The stable producer id of a check run. A GitHub Actions check is bound to
+ * its workflow file as well as to the App, because all workflows share one
+ * App; when the workflow is not known the id is withheld, so the check
+ * cannot stand in for a bound one.
+ */
+export function checkSourceId(
+  appId: number | undefined,
+  slug: string | undefined,
+  workflow: WorkflowOrigin | undefined,
+): string | undefined {
+  if (appId === undefined) return undefined;
+  if (workflow === undefined && slug !== ACTIONS_APP_SLUG) return `app:${String(appId)}`;
+  const path = workflow?.path;
+  return path === undefined || path === "" ? undefined : `app:${String(appId)}:workflow:${path}`;
+}
+
+/**
+ * A REST check run. `workflow` is the workflow run of its check suite, when
+ * the caller found one; it supplies the workflow path and the run attempt.
+ */
+export function mapCheckRun(json: unknown, workflow?: WorkflowOrigin): GitHubCheckRun {
   const status = checkStatus(reqString(json, "status", WHAT));
   const appId = optInt(json, "app.id", WHAT);
   const slug = optString(json, "app.slug", WHAT);
@@ -240,10 +269,12 @@ export function mapCheckRun(json: unknown): GitHubCheckRun {
     completedAt: optString(json, "completed_at", WHAT),
     headSha: reqSha(json, "head_sha", WHAT),
     origin: "check-run",
-    sourceId: appId === undefined ? undefined : `app:${String(appId)}`,
+    sourceId: checkSourceId(appId, slug, workflow),
+    workflowPath: workflow?.path,
+    workflowOnBase: undefined,
     createdAt: undefined,
     startedAt: optString(json, "started_at", WHAT),
-    runAttempt: undefined,
+    runAttempt: workflow?.runAttempt,
     required: undefined,
   });
 }
@@ -273,6 +304,8 @@ export function mapCommitStatus(json: unknown, headSha: string): GitHubCheckRun 
     origin: "status",
     // A status has no App; the account that posted it is its stable producer.
     sourceId: creator === undefined ? undefined : `user:${String(creator)}`,
+    workflowPath: undefined,
+    workflowOnBase: undefined,
     createdAt: optString(json, "created_at", WHAT),
     startedAt: undefined,
     runAttempt: undefined,
@@ -290,6 +323,7 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
     const state = reqString(node, "state", WHAT);
     // EXPECTED: required but nothing has reported yet.
     const waiting = state === "PENDING" || state === "EXPECTED";
+    const creator = graphqlActor(at(node, "creator"));
     return withoutUndefined<GitHubCheckRun>({
       name: reqString(node, "context", WHAT),
       status: state === "EXPECTED" ? "queued" : state === "PENDING" ? "in_progress" : "completed",
@@ -300,13 +334,15 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
           : state === "FAILURE" || state === "ERROR"
             ? "failure"
             : "unknown",
-      source: graphqlActor(at(node, "creator"))?.login,
+      source: creator?.login,
       pipelineId: undefined,
       url: optString(node, "targetUrl", WHAT),
       completedAt: undefined,
       headSha,
       origin: "status",
-      app: undefined,
+      sourceId: creator?.id === undefined ? undefined : `user:${creator.id}`,
+      workflowPath: undefined,
+      workflowOnBase: undefined,
       createdAt: optString(node, "createdAt", WHAT),
       startedAt: undefined,
       runAttempt: undefined,
@@ -317,6 +353,13 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
   const appId = optInt(node, "checkSuite.app.databaseId", WHAT);
   const slug = optString(node, "checkSuite.app.slug", WHAT);
   const suite = optInt(node, "checkSuite.databaseId", WHAT);
+  const run = at(node, "checkSuite.workflowRun");
+  const workflow: WorkflowOrigin | undefined = isRecord(run)
+    ? withoutUndefined<WorkflowOrigin>({
+        path: optString(run, "file.path", WHAT),
+        runAttempt: optInt(run, "runAttempt", WHAT),
+      })
+    : undefined;
   return withoutUndefined<GitHubCheckRun>({
     name: reqString(node, "name", WHAT),
     status,
@@ -324,19 +367,18 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
       status === "completed"
         ? conclusion(optString(node, "conclusion", WHAT)?.toLowerCase())
         : undefined,
-    source: slug ?? (appId === undefined ? undefined : `app:${String(appId)}`),
+    source: slug,
     pipelineId: suite === undefined ? undefined : String(suite),
     url: optString(node, "permalink", WHAT),
     completedAt: optString(node, "completedAt", WHAT),
     headSha,
     origin: "check-run",
-    app:
-      appId === undefined
-        ? undefined
-        : withoutUndefined<{ id: string; slug?: string }>({ id: String(appId), slug }),
+    sourceId: checkSourceId(appId, slug, workflow),
+    workflowPath: workflow?.path,
+    workflowOnBase: undefined,
     createdAt: undefined,
     startedAt: optString(node, "startedAt", WHAT),
-    runAttempt: optInt(node, "checkSuite.workflowRun.runAttempt", WHAT),
+    runAttempt: workflow?.runAttempt,
     required,
   });
 }

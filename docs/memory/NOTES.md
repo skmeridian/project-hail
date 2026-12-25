@@ -98,3 +98,11 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - `AGENTS.md` has a "Supply chain" section; [`docs/supply-chain.md`](../supply-chain.md) lists what is enforced mechanically and what is rule only.
 - `pnpm check:supply-chain` (`scripts/check-supply-chain.mjs`, no dependencies) runs as the `supply-chain` CI job, required by the aggregate `ci` job. pnpm controls live in `pnpm-workspace.yaml`.
 - Open: repository settings the maintainer still has to turn on are listed at the end of `docs/supply-chain.md`. The `packageManager` field pins a version but carries no integrity hash yet. No release process exists, so the release rules are untested.
+
+---
+
+## 2026-12-24: GitHub adapter complete behind the forge interface
+
+- `src/forge/github` implements `CodeHost` (reads, writes, review threads, merge queue, branch update, edit history with `labelAppliedBy`) and the webhook source. `createGitHubCodeHost` assembles it; nothing composes it into the `hail` command yet.
+- [`docs/forges/github.md`](../forges/github.md) lists every call, its documentation, the App permission it needs and what was verified. Reads were run live and read-only with `scripts/verify-github.mjs`; no write has ever been sent to a real repository.
+- Open: writes need a first run against a disposable repository; App installation tokens, review threads with content and a real merge-queue entry were not exercised live; GitHub Enterprise Server is unchecked.

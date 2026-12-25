@@ -285,7 +285,7 @@ describe("GitHub comments, labels and reviews: writes", () => {
       });
     await assert.rejects(refused.host.repo.deleteBranch(repo, "main"), (err) => {
       assert.ok(err instanceof ProtectedBranchRefused);
-      assert.equal(err.kind, "forbidden");
+      assert.equal(err.kind, "protected_branch");
       return true;
     });
   });

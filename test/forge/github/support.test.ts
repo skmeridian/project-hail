@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { GitHubApi } from "../../../src/forge/github/api.js";
 import { createGhCliTokenSource, withGhCliOperator } from "../../../src/forge/github/ghCli.js";
 import type { CommandRunner } from "../../../src/forge/github/ghCli.js";
 import { createWritePacer } from "../../../src/forge/github/pacing.js";
 import { RateLimited, isHostError } from "../../../src/forge/types.js";
 import type { TokenProvider } from "../../../src/forge/types.js";
+import { API, StubTransport, data } from "./stubTransport.js";
 
 /** A clock whose `sleep` moves time forward at once and records the wait. */
 function instantClock(): {
@@ -181,5 +183,35 @@ describe("gh command-line credential source", () => {
     provider.invalidate({ identity: "operator" });
     provider.invalidate({ identity: "bot" });
     assert.deepEqual(invalidated, [{ identity: "bot" }]);
+  });
+});
+
+describe("read-scoped credentials", () => {
+  it("sends every read through the read transport and every write through the other", async () => {
+    const reads = new StubTransport();
+    const writes = new StubTransport();
+    reads
+      .on("GET", "/repos/octo-org/widgets", { json: { default_branch: "main" } })
+      .onGraphql("viewer", () => data({ viewer: { __typename: "Bot", login: "hail-bot" } }));
+    writes
+      .on("POST", "/repos/octo-org/widgets/issues/7/labels", { json: [] })
+      .onGraphql("resolveReviewThread", () =>
+        data({ resolveReviewThread: { thread: { isResolved: true } } }),
+      );
+    const api = new GitHubApi({ transport: writes, readTransport: reads, apiUrl: API });
+    const repo = { forgeId: "github", slug: "octo-org/widgets" };
+
+    await api.json({ method: "GET", path: "/repos/octo-org/widgets", repo });
+    await api.graphql("query { viewer { __typename login } }", {});
+    assert.equal(reads.requests.length, 2);
+    assert.equal(writes.requests.length, 0);
+
+    await api.rest({ method: "POST", path: "/repos/octo-org/widgets/issues/7/labels", body: {} });
+    await api.graphql(
+      "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }",
+      { id: "T1" },
+    );
+    assert.equal(reads.requests.length, 2);
+    assert.equal(writes.requests.length, 2);
   });
 });

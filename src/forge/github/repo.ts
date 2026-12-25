@@ -97,7 +97,7 @@ export function createDeleteBranch(
       if ((await reads.branchHead(repo, branch)) === null) return;
       throw new ProtectedBranchRefused("GitHub refused to delete the branch", err.status, {
         cause: err,
-        kind: "forbidden",
+        kind: "protected_branch",
       });
     }
   };

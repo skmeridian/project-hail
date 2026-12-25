@@ -77,20 +77,37 @@ export interface GitHubPullRequest extends PullRequest {
 
 /**
  * A check result that always names its commit, with the identity needed to
- * tell a real result from a stale or spoofed one. `sourceId` is `app:<id>`
- * for a check run and `user:<id>` for a commit status: a stable id, never a
- * display name, because anyone with status permission can reuse a name.
+ * tell a real result from a stale or spoofed one. `sourceId` is
+ * `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for a
+ * check run of any other App and `user:<id>` for a commit status: stable
+ * ids, never a display name, because anyone with status permission can reuse
+ * a name. An Actions check whose workflow could not be read has no
+ * `sourceId` at all, so it can never satisfy a bound requirement.
  */
 export interface GitHubCheckRun extends CheckRun {
   readonly headSha: Sha;
   /** `check-run`: the Checks API. `status`: a commit status. */
   readonly origin: "check-run" | "status";
+  /**
+   * For a check produced by a GitHub Actions workflow: the workflow file's
+   * path (`.github/workflows/ci.yml`). It is part of `sourceId`, because every
+   * workflow reports through the same App and a job name alone can be reused
+   * by any workflow, including one the pull request itself adds.
+   */
+  readonly workflowPath?: string;
+  /**
+   * Whether `workflowPath` exists at the pull request's base commit. False
+   * means the workflow was added by the pull request (or by another branch),
+   * so its result must not satisfy a required check. Set only by
+   * `atPullRequestHead`; undefined means "not determined", never "yes".
+   */
+  readonly workflowOnBase?: boolean;
 }
 
 /**
  * A refusal by branch protection or a ruleset (required reviews, required
  * checks, a restricted branch). It is a `not_mergeable` (or, for a refused
- * branch deletion, a `forbidden`) for code that only knows the shared kinds,
+ * branch deletion, a `protected_branch`) for code that only knows the shared kinds,
  * and a distinct class for code that wants to tell "protection said no" from
  * "GitHub could not do it".
  */
@@ -98,7 +115,7 @@ export class ProtectedBranchRefused extends HostError {
   constructor(
     message: string,
     status?: number,
-    options?: ErrorOptions & { kind?: "not_mergeable" | "forbidden" },
+    options?: ErrorOptions & { kind?: "not_mergeable" | "protected_branch" },
   ) {
     super(options?.kind ?? "not_mergeable", message, status, options);
     this.name = "ProtectedBranchRefused";

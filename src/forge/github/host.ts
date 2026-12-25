@@ -7,7 +7,7 @@ import { createBranchSync } from "./branchSync.js";
 import { createChecks } from "./checks.js";
 import type { GitHubChecks } from "./checks.js";
 import { createCommentReads, createCommentWrites } from "./comments.js";
-import type { GitHubCommentReads, GitHubCommentWrites } from "./comments.js";
+import type { CommentReads, CommentWrites } from "./comments.js";
 import { createEditHistory } from "./editHistory.js";
 import { createIdentity } from "./identity.js";
 import { createLabelReads, createLabelWrites } from "./labels.js";
@@ -31,6 +31,12 @@ export interface GitHubCodeHostOptions {
   /** The installation's default forge; decides whether keys carry a forge suffix. */
   readonly defaultForgeId: string;
   readonly transport: HttpTransport;
+  /**
+   * A transport bound to read-only credentials (for a GitHub App, the
+   * `read` use of its token provider). Every GET and GraphQL query then
+   * travels with a token that cannot write. Defaults to `transport`.
+   */
+  readonly readTransport?: HttpTransport;
   /** Credentials for host-side `git`. API calls get theirs from the transport. */
   readonly tokens: TokenProvider;
   /** Webhook secrets; at least one. */
@@ -64,7 +70,7 @@ export interface GitHubCodeHostOptions {
 export interface GitHubCodeHost extends CodeHost {
   readonly kind: "github";
   readonly prs: GitHubPullRequestReads & GitHubPullRequestWrites;
-  readonly comments: GitHubCommentReads & GitHubCommentWrites;
+  readonly comments: CommentReads & CommentWrites;
   readonly reviews: GitHubReviewReads &
     Partial<GitHubReviewWrites> &
     Pick<GitHubReviewWrites, "approve">;
@@ -76,7 +82,7 @@ export interface GitHubCodeHost extends CodeHost {
   readonly labels: Labels;
   readonly branchSync: BranchSync;
   readonly mergeQueue: MergeQueue;
-  readonly editHistory: EditHistory;
+  readonly editHistory: Required<EditHistory>;
 }
 
 /** What GitHub can do. `reviewerRequest` depends on the kind of bot account. */
@@ -117,6 +123,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
   const clock = options.clock ?? SYSTEM_CLOCK;
   const api = new GitHubApi({
     transport: options.transport,
+    ...(options.readTransport === undefined ? {} : { readTransport: options.readTransport }),
     now: () => clock.now(),
     ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
     ...(options.graphqlUrl === undefined ? {} : { graphqlUrl: options.graphqlUrl }),
@@ -145,9 +152,11 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
     reviews: {
       ...createReviewReads(api),
-      approve: reviewWrites.approve,
+      approve: (pr, body, guard) => reviewWrites.approve(pr, body, guard),
       // Present exactly when the capability is declared.
-      ...(botAccount === "user" ? { requestReview: reviewWrites.requestReview } : {}),
+      ...(botAccount === "user"
+        ? { requestReview: (pr, reviewers) => reviewWrites.requestReview(pr, reviewers) }
+        : {}),
     },
     threads: createReviewThreads(api, pacer),
     checks: createChecks(api),

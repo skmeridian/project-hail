@@ -4,13 +4,13 @@ import { readConnection } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optInt, optSha, optString, reqBool, reqString } from "./json.js";
 import { withoutUndefined } from "./json.js";
-import { graphqlActor } from "./map.js";
+import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullVariables } from "./pulls.js";
 
 const WHAT = "GitHub response";
 
-const COMMENT = `author { __typename login } body createdAt state
+const COMMENT = `author { ${ACTOR_FIELDS} } body createdAt state
   pullRequestReview { fullDatabaseId databaseId commit { oid } }`;
 
 const LIST_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {

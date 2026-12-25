@@ -206,7 +206,7 @@ export async function verifyGitHubReads(
       "GraphQL query pullRequest { mergeable mergeStateStatus }",
       async () => {
         const state = await host.prs.mergeability(pr);
-        return `conflicts ${state.conflicts}, verdict ${state.hostVerdict ?? "-"}, in queue ${String(state.inQueue)}`;
+        return `conflicts ${state.conflicts}, verdict ${state.hostVerdict ?? "-"}, in queue ${String(state.inMergeQueue)}`;
       },
     ],
     [
@@ -290,7 +290,7 @@ export async function verifyGitHubReads(
       "GET .../commits/{sha}/check-runs + .../statuses",
       async () => {
         const checks = await host.checks.atCommit(repo, headSha);
-        return `${count(checks, "results")}, ${String(checks.filter((c) => c.app !== undefined).length)} with an App identity`;
+        return `${count(checks, "results")}, ${String(checks.filter((c) => c.sourceId !== undefined).length)} with a stable source id, ${String(checks.filter((c) => c.workflowPath !== undefined).length)} bound to a workflow`;
       },
     ],
     [
@@ -299,7 +299,7 @@ export async function verifyGitHubReads(
       async () => {
         const { checks, headSha: head } = await host.checks.atPullRequestHead(pr);
         if (head !== headSha) throw new Error("the head changed during verification");
-        return `${count(checks, "results")}, ${String(checks.filter((c) => c.required === true).length)} required`;
+        return `${count(checks, "results")}, ${String(checks.filter((c) => c.required === true).length)} required, ${String(checks.filter((c) => c.workflowOnBase === true).length)} from workflows on the base`;
       },
     ],
     [
@@ -324,6 +324,15 @@ export async function verifyGitHubReads(
           throw new Error("a present label has no labelled event");
         }
         return "time found";
+      },
+    ],
+    [
+      "editHistory.labelAppliedBy",
+      "GraphQL query issueOrPullRequest { labels timelineItems(LABELED_EVENT) { actor } }",
+      async () => {
+        if (firstLabel === undefined) throw new Skip("the pull request has no label");
+        const grant = await host.editHistory.labelAppliedBy(target, firstLabel);
+        return grant === null ? "no record of who added it" : "account id and time found";
       },
     ],
   ];

@@ -165,6 +165,7 @@ function world(state: { truncateThreads: boolean }): StubTransport {
       },
     })
     .on("GET", /\/commits\/[0-9a-f]+\/statuses/u, { json: [] })
+    .on("GET", /\/actions\/runs\?/u, { json: { total_count: 0, workflow_runs: [] } })
     .on("GET", /\/git\/ref\/heads\//u, (request) => {
       const branch = decodeURIComponent((request.url ?? "").split("/git/ref/heads/")[1] ?? "");
       const sha = branches[branch];

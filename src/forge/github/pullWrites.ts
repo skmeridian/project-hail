@@ -63,7 +63,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
     if (state.headSha !== expectedHead.toLowerCase()) {
       return new HostError("head_moved", "the head changed before the merge", status, { cause });
     }
-    if (state.blockedReasons.includes("conflict")) {
+    if (state.blockedReasons.includes("conflicts")) {
       return new HostError("conflict", "the pull request conflicts with its base", status, {
         cause,
       });
@@ -159,7 +159,8 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
       } catch (err) {
         if (!isHostError(err)) throw err;
         if (err.kind === "transient") {
-          // Unknown outcome: the request may have been applied. Read, do not resend.
+          // Unknown outcome (a timeout, an aborted write, a 5xx): the request
+          // may have been applied. Read, do not resend.
           const after = await reads.get(pr);
           if (after.state !== "merged" || after.headSha !== expectedHead) throw err;
           mergeCommit = after.mergeCommit;

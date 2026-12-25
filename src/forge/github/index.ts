@@ -15,6 +15,6 @@ export type { WritePacer, WritePacerOptions } from "./pacing.js";
 export { createGhCliTokenSource, withGhCliOperator } from "./ghCli.js";
 export type { CommandRunner, GhCliTokenOptions } from "./ghCli.js";
 export { ProtectedBranchRefused, canonicalLogin } from "./types.js";
-export type { GitHubCheckRun, GitHubComment, GitHubEventPayload } from "./types.js";
+export type { GitHubCheckRun, GitHubEventPayload } from "./types.js";
 export type { GitHubMergeability, GitHubPullRequest, MergeBlockedReason } from "./types.js";
 export type { GitHubMergeResult } from "./pullWrites.js";

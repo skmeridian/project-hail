@@ -50,25 +50,19 @@ export function createGhCliTokenSource(options: GhCliTokenOptions): () => Promis
       ...(options.hostname === undefined ? [] : ["--hostname", options.hostname]),
       ...(options.user === undefined ? [] : ["--user", options.user]),
     ];
-    let value = "";
-    let exitCode: number | null = null;
-    try {
-      const result = await options.runner.run(options.executable ?? "gh", args, {
-        timeoutMs: 15_000,
+    const result = await options.runner
+      .run(options.executable ?? "gh", args, { timeoutMs: 15_000 })
+      .catch((err: unknown) => {
+        throw new HostError(
+          "forbidden",
+          "the GitHub command-line client could not be run",
+          undefined,
+          { cause: err },
+        );
       });
-      exitCode = result.exitCode;
-      // Tolerates a trailing `\n` or `\r\n`.
-      value = result.stdout.trim();
-    } catch (err) {
-      throw new HostError(
-        "forbidden",
-        "the GitHub command-line client could not be run",
-        undefined,
-        {
-          cause: err,
-        },
-      );
-    }
+    const { exitCode } = result;
+    // Tolerates a trailing `\n` or `\r\n`.
+    const value = result.stdout.trim();
     if (exitCode !== 0 || value === "" || /\s/u.test(value)) {
       throw new HostError("forbidden", "the GitHub command-line client did not provide a token");
     }

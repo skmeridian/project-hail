@@ -1,13 +1,13 @@
 import { HostError } from "../types.js";
-import type { Actor, EditHistory, Target } from "../types.js";
+import type { Actor, ConsentGrant, EditHistory, Target } from "../types.js";
 import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optString, reqArray, reqString } from "./json.js";
-import { graphqlActor } from "./map.js";
+import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 
 const WHAT = "GitHub response";
 
-const SUBJECT = `author { __typename login } editor { __typename login } lastEditedAt`;
+const SUBJECT = `author { ${ACTOR_FIELDS} } editor { ${ACTOR_FIELDS} } lastEditedAt`;
 
 const EDITORS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -15,33 +15,35 @@ const EDITORS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
       ... on Issue {
         ${SUBJECT}
         timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) {
-          nodes { ... on RenamedTitleEvent { actor { __typename login } } }
+          nodes { ... on RenamedTitleEvent { actor { ${ACTOR_FIELDS} } } }
         }
       }
       ... on PullRequest {
         ${SUBJECT}
         timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) {
-          nodes { ... on RenamedTitleEvent { actor { __typename login } } }
+          nodes { ... on RenamedTitleEvent { actor { ${ACTOR_FIELDS} } } }
         }
       }
     }
   }
 }`;
 
+// The labels now on the subject travel with every page, so "is the label
+// still there" and "who added it" come from one consistent read.
+const LABELED = `labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
+        timelineItems(first: 100, after: $after, itemTypes: [LABELED_EVENT]) {
+          pageInfo { hasNextPage endCursor }
+          nodes { ... on LabeledEvent { createdAt actor { ${ACTOR_FIELDS} } label { name } } }
+        }`;
+
 const LABELED_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     issueOrPullRequest(number: $number) {
       ... on Issue {
-        timelineItems(first: 100, after: $after, itemTypes: [LABELED_EVENT]) {
-          pageInfo { hasNextPage endCursor }
-          nodes { ... on LabeledEvent { createdAt label { name } } }
-        }
+        ${LABELED}
       }
       ... on PullRequest {
-        timelineItems(first: 100, after: $after, itemTypes: [LABELED_EVENT]) {
-          pageInfo { hasNextPage endCursor }
-          nodes { ... on LabeledEvent { createdAt label { name } } }
-        }
+        ${LABELED}
       }
     }
   }
@@ -64,9 +66,14 @@ function subject(data: unknown): Record<string, unknown> {
  * - `title` is the account behind the last rename, or the author when the
  *   title was never renamed;
  * - `labelAddedAt` is the latest time the label was added, or null when the
- *   timeline has no such event.
+ *   timeline has no such event;
+ * - `labelAppliedBy` is the account (with its stable id) and time of the most
+ *   recent application of a label that is on the subject now. It is null when
+ *   the label is absent, was never recorded, or was added by an account that
+ *   no longer exists, and it throws when the history cannot be read whole or
+ *   two accounts added the label at the same instant.
  */
-export function createEditHistory(api: GitHubApi): EditHistory {
+export function createEditHistory(api: GitHubApi): Required<EditHistory> {
   return {
     async lastEditors(target: Target): Promise<{ body: Actor | null; title: Actor | null }> {
       const node = subject(
@@ -87,20 +94,72 @@ export function createEditHistory(api: GitHubApi): EditHistory {
     },
 
     async labelAddedAt(target: Target, label: string): Promise<string | null> {
-      const events = await api.graphqlAll(
-        LABELED_QUERY,
-        { ...ownerAndName(target.repo), number: target.number },
-        (data) => subject(data)["timelineItems"],
-        { repo: target.repo },
-      );
-      let latest: string | null = null;
-      for (const event of events) {
-        // Label names are unique without regard to case.
-        if (optString(event, "label.name", WHAT)?.toLowerCase() !== label.toLowerCase()) continue;
-        const at_ = reqString(event, "createdAt", WHAT);
-        if (latest === null || Date.parse(at_) > Date.parse(latest)) latest = at_;
+      return (await lastApplication(api, target, label))?.at ?? null;
+    },
+
+    async labelAppliedBy(target: Target, label: string): Promise<ConsentGrant | null> {
+      const last = await lastApplication(api, target, label);
+      if (last === null || !last.present) return null;
+      if (last.ambiguous) {
+        throw new HostError("validation", "GitHub reports two accounts adding the label at once");
       }
-      return latest;
+      const id = last.actor?.id;
+      // No account, or one without a stable id, is "no record": never a guess.
+      if (last.actor === null || id === undefined) return null;
+      return { actor: { ...last.actor, id }, at: last.at };
     },
   };
+}
+
+interface LabelApplication {
+  readonly at: string;
+  readonly actor: Actor | null;
+  /** The label is on the subject now. */
+  readonly present: boolean;
+  /** Another account added the same label at the same instant. */
+  readonly ambiguous: boolean;
+}
+
+/**
+ * Reads the whole label timeline and returns the most recent time `label`
+ * was added, with who added it. The list is read to the end or the call
+ * throws `truncated`: consent may not rest on a partial history.
+ */
+async function lastApplication(
+  api: GitHubApi,
+  target: Target,
+  label: string,
+): Promise<LabelApplication | null> {
+  // Label names are unique without regard to case.
+  const wanted = label.toLowerCase();
+  let present = false;
+  const events = await api.graphqlAll(
+    LABELED_QUERY,
+    { ...ownerAndName(target.repo), number: target.number },
+    (data) => {
+      const node = subject(data);
+      if (at(node, "labels.pageInfo.hasNextPage") === true) {
+        throw new HostError("truncated", "the subject has more labels than one page holds");
+      }
+      present = reqArray(node, "labels.nodes", WHAT).some(
+        (entry) => optString(entry, "name", WHAT)?.toLowerCase() === wanted,
+      );
+      return node["timelineItems"];
+    },
+    { repo: target.repo },
+  );
+  let latest: LabelApplication | null = null;
+  for (const event of events) {
+    if (optString(event, "label.name", WHAT)?.toLowerCase() !== wanted) continue;
+    const when = reqString(event, "createdAt", WHAT);
+    const actor = graphqlActor(at(event, "actor"));
+    const order = latest === null ? 1 : Date.parse(when) - Date.parse(latest.at);
+    if (latest !== null && order === 0) {
+      const same: boolean = actor?.id !== undefined && actor.id === latest.actor?.id;
+      latest = { at: when, actor, present, ambiguous: latest.ambiguous || !same };
+    } else if (order > 0) {
+      latest = { at: when, actor, present, ambiguous: false };
+    }
+  }
+  return latest === null ? null : { ...latest, present };
 }
