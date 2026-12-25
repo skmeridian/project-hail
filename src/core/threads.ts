@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Db, Queryable } from "./db.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
+import { rekeyState } from "./stateRows.js";
 import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase, ThreadStore } from "./types.js";
 
 const COLUMNS = `thread_key, repo, pr, cycle, phase, head_sha, repo_id, updated_at`;
@@ -91,7 +92,7 @@ export class PgThreadStore implements ThreadStoreExt {
    * their own arguments. With a `repoId`, a row that has the same forge,
    * repository id and pull request number under another key is the same
    * thread after a rename or transfer: it is re-keyed, together with its
-   * waits, holds, effects, retry budgets and queued jobs, in one transaction.
+   * waits, holds, effects, budgets, consent, verdicts and queued jobs, in one transaction.
    * The fence is asked for `threadKey`: both keys name one repository, and the
    * old name may no longer resolve to it.
    */
@@ -278,7 +279,7 @@ export function forgeOf(threadKey: string): string {
   return /#\d+@(.+)$/.exec(threadKey)?.[1] ?? "";
 }
 
-/** Tables that carry a thread's state under its key, re-keyed with it. `job` is handled apart. */
+/** Tables that carry a thread's state under its key, re-keyed with it. `job` and the pipeline's state rows are handled apart. */
 const KEYED_TABLES = ["thread_wait", "hold", "effect", "retry_budget"] as const;
 
 /**
@@ -296,6 +297,7 @@ async function rekey(tx: Queryable, from: string, to: string, repo: string): Pro
   for (const table of KEYED_TABLES) {
     await tx.query(`UPDATE ${table} SET thread_key = $2 WHERE thread_key = $1`, [from, to]);
   }
+  await rekeyState(tx, from, to);
   await tx.query(
     `UPDATE job SET thread_key = $2, updated_at = now() WHERE thread_key = $1 AND state = 'queued'`,
     [from, to],

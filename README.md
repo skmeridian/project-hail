@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Nothing is usable yet.**
-> The repository holds the contracts and a growing set of tested building blocks, but they are not yet wired together: the only job handler implemented is the one that posts notices, there is no worker command, and the only commands are `hail --version`, `hail --help` and `hail config check`. No full loop has ever run, and nothing has been run against a real code host or agent. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
+> The repository holds the contracts and a growing set of tested building blocks, but they are not yet wired together: the only job handler implemented is the one that posts notices, there is no worker command, and the only commands are `hail --version`, `hail --help`, `hail config check` and `hail migrate`. No full loop has ever run, and nothing has been run against a real code host or agent. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
 
 ## Contents
 
@@ -114,7 +114,7 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 
 The short version, as of 2026-12-24:
 
-- **Nothing is composed into a runnable worker.** Every module under `src/` holds tested library code, every job handler but the one that posts notices is a placeholder, and the only command that does anything is `hail config check`.
+- **Nothing is composed into a runnable worker.** Every module under `src/` holds tested library code, every job handler but the one that posts notices is a placeholder, and the only commands that do anything are `hail config check` and `hail migrate`.
 - **No full loop has ever run end to end,** and nothing has been run against a real code host, agent CLI, model API or cloud service.
 - **What has the strongest evidence:** the Postgres job queue and stores (tested against a real Postgres in CI) and the process, workspace and supervisor code (tested with real child processes and real `git` on Linux and Windows).
 
@@ -201,6 +201,7 @@ pnpm db:up            # start Postgres 17 on localhost:54329 (dev-only credentia
 pnpm test:db          # integration tests; skipped unless HAIL_TEST_DATABASE_URL is set
 pnpm cli --help       # run the CLI from source
 pnpm cli config check examples/minimal.yaml   # validate a configuration and print its effective settings
+HAIL_DATABASE_URL=postgres://... pnpm cli migrate   # apply pending database migrations
 ```
 
 Copy `.env.example` to `.env` for local settings. The source layout and its dependency rules are described in [src/README.md](src/README.md); the reasons behind the design are in [docs/decisions/](docs/decisions/README.md).
