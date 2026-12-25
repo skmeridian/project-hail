@@ -56,6 +56,7 @@
 | `testSubject.ts`      | Pure: whether a test is named after a file, which makes the file its subject and no helper                                                             |
 | `testHelpers.ts`      | Finds changed files that only tests import, within limits on files, bytes and time                                                                     |
 | `cleanTree.ts`        | `withCleanTree`: the files of one commit in a directory no agent has seen, removed afterwards                                                          |
+| `links.ts`            | `linksLeadingOut`: which symbolic links of a commit lead out of its own files                                                                          |
 | `capture.ts`          | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                                          |
 | `glob.ts`             | Path patterns for policy rules                                                                                                                         |
 | `carry.ts`            | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                                    |

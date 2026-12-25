@@ -70,6 +70,11 @@ export class GitHost implements HostGit {
    * host looks; a workspace not seen yet must be at the head it was made at.
    */
   private readonly placed = new Map<string, string>();
+  /**
+   * Git directories whose working tree holds a merge that is not committed.
+   * What is taken from such a tree would look like the agent's own work.
+   */
+  private readonly unfinished = new Set<string>();
 
   constructor(options: GitHostOptions) {
     this.options = options;
@@ -129,6 +134,9 @@ export class GitHost implements HostGit {
     agent: AgentHead,
     signal?: AbortSignal,
   ): Promise<string> {
+    if (this.unfinished.has(workspace.gitDir)) {
+      throw new Error("a merge in this workspace was neither finished nor put back");
+    }
     const headFile = path.join(workspace.gitDir, "HEAD");
     const info = await lstat(headFile).catch(() => null);
     const text = info?.isFile() === true ? await readFile(headFile, "utf8") : "";
@@ -373,31 +381,50 @@ export class GitHost implements HostGit {
     if (start === null) return conflict(false);
 
     const target = inTree(workspace, options.signal);
-    await moveTree(git, target, ours, start);
-    for (const { file, command } of rebuild) {
-      const ok = await regenerate?.({ workspace, lockfile: file, command });
-      // Named on standard input, so git reads this one file and walks nothing.
-      await git.run(["update-index", "--add", "--remove", "-z", "--stdin"], {
-        ...target,
-        stdin: `${file}\0`,
+    /** Stages files by name on standard input, so git reads these and walks nothing. */
+    const stage = (files: readonly string[], place: typeof target): Promise<unknown> =>
+      git.run(["update-index", "--add", "--remove", "-z", "--stdin"], {
+        ...place,
+        stdin: files.map((file) => `${file}\0`).join(""),
       });
-      if (ok !== true) {
-        await moveTree(git, target, await git.text(["write-tree"], local), ours);
-        log.event("workspace.lockfile.regenerate-failed", {
-          thread: workspace.threadKey,
-        });
+    await moveTree(git, target, ours, start);
+    // From here until the commit is on the branch, the tree is ahead of it.
+    this.unfinished.add(workspace.gitDir);
+    /** Back to the commit the branch is on. Also after an abort, so without its signal. */
+    const putBack = async (): Promise<void> => {
+      const place = inTree(workspace);
+      await stage(
+        rebuild.map(({ file }) => file),
+        place,
+      );
+      const now = await git.text(["write-tree"], at(workspace));
+      await moveTree(git, place, now, ours);
+      this.unfinished.delete(workspace.gitDir);
+    };
+    try {
+      for (const { file, command } of rebuild) {
+        const ok = await regenerate?.({ workspace, lockfile: file, command });
+        await stage([file], target);
+        if (ok === true) continue;
+        await putBack();
+        log.event("workspace.lockfile.regenerate-failed", { thread: workspace.threadKey });
         return conflict(true);
       }
+      const commit = await git.text(
+        [
+          ...["commit-tree", "-p", ours, "-p", theirs],
+          ...["-m", `Merge commit '${theirs}' into ${workspace.branch}`],
+          await git.text(["write-tree"], local),
+        ],
+        { ...local, identity },
+      );
+      await git.run(["update-ref", "HEAD", commit, ours], local);
+      this.unfinished.delete(workspace.gitDir);
+    } catch (error) {
+      // When it cannot be put back either, the workspace stays unusable, and the first error counts.
+      if (this.unfinished.has(workspace.gitDir)) await putBack().catch(() => undefined);
+      throw error;
     }
-    const commit = await git.text(
-      [
-        ...["commit-tree", "-p", ours, "-p", theirs],
-        ...["-m", `Merge commit '${theirs}' into ${workspace.branch}`],
-        await git.text(["write-tree"], local),
-      ],
-      { ...local, identity },
-    );
-    await git.run(["update-ref", "HEAD", commit, ours], local);
     const head = await this.publishToAgent(workspace, options.signal);
     return {
       kind: "merged",
@@ -490,8 +517,7 @@ export class GitHost implements HostGit {
     return read.exitCode === 0 && read.stdout.trim() === "blob";
   }
 
-  /** The full id of a commit named by an untrusted, possibly abbreviated id; null when it names none. */
-  private async resolveCommit(
+  async resolveCommit(
     workspace: Workspace,
     sha: string,
     signal?: AbortSignal,

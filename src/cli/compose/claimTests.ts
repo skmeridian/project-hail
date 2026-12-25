@@ -7,7 +7,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { parseDuration } from "../../util/duration.js";
-import { withCleanTree } from "../../workspace/cleanTree.js";
+import { LinkLeadsOutError, withCleanTree } from "../../workspace/cleanTree.js";
 import type { CleanTree, TreeOverlay } from "../../workspace/cleanTree.js";
 import type { GitRunner } from "../../workspace/git.js";
 import { pathMatcher } from "../../workspace/glob.js";
@@ -225,6 +225,10 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
         if (commit === claim.sha) harnessChanged = tree.overlaid.length > 0;
         const exists = await isFile(path.join(tree.repoDir, ...claim.test.split("/")));
         return exists ? runIn(tree, claim, setup, command) : null;
+      }).catch((error: unknown): RunOutcome => {
+        if (!(error instanceof LinkLeadsOutError)) throw error;
+        log.event("claim.refused", { reason: "link-leads-out", link: error.link });
+        return { kind: "infra-error", detail: error.message };
       });
     /** Whether the test, as the fixer left it, fails on the code the fix started from. */
     const failsWithoutFix = async (): Promise<boolean | null> => {

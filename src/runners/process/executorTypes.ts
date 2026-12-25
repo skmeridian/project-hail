@@ -154,6 +154,8 @@ export interface RunEnding {
   readonly timedOut: boolean;
   readonly idleKilled: boolean;
   readonly postFinalKilled: boolean;
+  /** True when the process was still there after every attempt to end it. */
+  readonly processLeft?: true;
   /** The result file the run was told to write, when there was one. */
   readonly resultPath?: string;
   /** True when the final answer was larger than the limit and was cut (and the run therefore failed). */
