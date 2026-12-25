@@ -148,6 +148,12 @@ Things this topology leaves to you: network reachability from the function to Po
 
 Where the code host cannot reach any endpoint, polling ingest lists recently updated pull requests and produces the same jobs. In that case there is no ingest role to deploy. Set `forges.<id>.polling.enabled` and run `hail poll --once` from an external timer (cron, a systemd timer, a scheduled container); it makes one pass over every served repository on such a forge and exits. It only reads the code host, and running it late, twice or on two hosts at once queues each change once. It exits 1 when a repository could not be read. `polling.interval` and `polling.lookback` are not used by it: the timer sets the interval, and the stored cursor says how far back to look. It has not been run against github.com.
 
+## The bot account
+
+- Give it the permissions its code host page lists (for GitHub: [App permissions by operation](forges/github.md#app-permissions-by-operation)), and no more.
+- **It should not be an administrator of the repository, and it should not be on the bypass list of a ruleset.** The code host then refuses a merge that breaks its rules, whatever Hail knows about them.
+- Run `hail config check --online` after the setup. It says whether Hail can read the checks the code host requires, and which read permission is missing when it cannot. The merge gate refuses while rules are unread and the account may be able to bypass them.
+
 ## Configuration without a file
 
 Function platforms and many container platforms have no convenient place for a configuration file, so Hail is designed to accept its whole configuration from environment variables: the content of `hail.config.yaml` inline (plain YAML or base64) in `HAIL_CONFIG`, next to the database URL and the secrets. On a VM a file path works as well. The setting names are placeholders until the configuration module ships.

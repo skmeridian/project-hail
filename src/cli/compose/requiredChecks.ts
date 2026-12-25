@@ -20,14 +20,17 @@ function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
 }
 
 /**
- * Refuses when the host's rules are partly unreadable and Hail's account may
- * bypass them: the host would then not stop the merge either. A failed check
- * stays the answer, because it has its own way on. Pure.
+ * Refuses while some of the host's rules are unread, unless the host said
+ * that Hail's account cannot bypass them. The host stops a merge that breaks
+ * a rule only for an account that is bound by it, and "not known" is not
+ * "bound". A failed check stays the answer, because it has its own way on,
+ * and so does a read that is to be repeated. Pure.
  */
-function refuseUnseenBypass(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
-  const bypass = host?.unread?.mayBypass === true;
-  if (!bypass || result.verdict === "red" || result.verdict === "unreadable") return result;
-  return { ...result, verdict: "missing", reason: "required-unread-bypass" };
+function refuseUnread(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
+  const unread = host?.unread ?? null;
+  if (unread === null || unread.mayBypass === false) return result;
+  if (result.verdict === "red" || result.verdict === "unreadable") return result;
+  return { ...result, verdict: "missing", reason: "required-unread" };
 }
 
 /**
@@ -39,9 +42,10 @@ function refuseUnseenBypass(result: ChecksVerdict, host: RequiredChecks | null):
  * What is required is the union of what the forge requires for the base
  * branch (`host`), what it marks as required on a result, and what the
  * configuration names. `host` is null where the forge cannot tell or the
- * configuration says not to ask. What the forge could not show is not
- * required here, because the forge still refuses the merge itself, unless
- * Hail's account may bypass its rules. A required check that has not reported at this commit
+ * configuration says not to ask. Rules the forge could not show end in a
+ * refusal, whatever the configuration names, because nobody knows what they
+ * ask for; only an account the forge says is bound by them may go on, since
+ * the forge then refuses the merge itself. A required check that has not reported at this commit
  * is `pending` and listed under `waiting`: it may still start, and
  * `allow_no_checks` is about a repository that names no check. Only a check
  * that waiting cannot bring (it names no producer) stays `missing`.
@@ -63,5 +67,5 @@ export function requiredChecksOf(
     host?.ok === false ? host : ({ ok: true, value: [...marked, ...listed] } as const);
   const required = resolveRequired({ forgeRequired, reported, config: settings });
   const verdict = awaitUnreported(checksVerdict(runs, required, headSha, settings));
-  return refuseUnseenBypass(verdict, stated);
+  return refuseUnread(verdict, stated);
 }

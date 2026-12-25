@@ -19,10 +19,10 @@ export interface OnlineFindings {
 const SILENT: Logger = { event: () => undefined, child: () => SILENT };
 
 const BYPASS = {
-  yes: "the bot account may bypass the code host's rules, so the gate refuses every merge into it",
-  no: "the gate goes on with what it can see, because the code host still refuses the merge itself",
+  yes: "The bot account administers the repository or may bypass its rules, so the gate refuses every merge into it",
+  no: "The bot account cannot bypass the rules, so the gate goes on with what it can see and the code host refuses the rest",
   unknown:
-    "the gate goes on with what it can see. The code host does not say whether the bot account may bypass its rules; make sure that it may not",
+    "It is not known whether the bot account may bypass these rules, so the gate refuses every merge into it",
 } as const;
 
 /**
@@ -67,10 +67,14 @@ export async function requiredCheckFindings(
         continue;
       }
       const { mayBypass } = unread;
+      const permissions = unread.parts.map((part) => part.permission).join(" and ");
       const effect = BYPASS[mayBypass === null ? "unknown" : mayBypass ? "yes" : "no"];
       warnings.push({
         path,
-        message: `could not read ${unread.parts.join(" and ")} of the default branch (required checks that could be read: ${count}); ${effect}`,
+        message:
+          `could not read ${unread.parts.map((part) => part.rules).join(" and ")} of the default branch ` +
+          `(required checks that could be read: ${count}). ${effect}. ` +
+          `Give the bot account ${permissions} to remove this`,
       });
     } catch (error) {
       const why = isHostError(error) ? error.kind : "unexpected error";

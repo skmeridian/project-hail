@@ -19,14 +19,16 @@ export interface ChecksInput {
   /**
    * The checks module's stable reason code. The gate reads three values:
    * `required-unbound` on a `missing` verdict means a required check names
-   * no producer, and `required-unread-bypass` that the code host's own list
-   * is incomplete while the bot account may bypass its rules; no amount of
-   * waiting can fix either. `checks-not-reported` on a `pending` one only
+   * no producer, and `required-unread` that some rules of the code host could
+   * not be read while the bot account may be able to bypass them; no amount
+   * of waiting can fix either. `checks-not-reported` on a `pending` one only
    * changes the text.
    */
   readonly reason?: string;
   /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
   readonly transient?: boolean;
+  /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
+  readonly unread?: readonly { readonly rules: string; readonly permission: string }[];
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */

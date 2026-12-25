@@ -298,7 +298,7 @@ export async function verifyGitHubReads(
       "GET .../branches/{branch} + .../rules/branches/{branch}",
       async () => {
         const { checks, unread } = await host.checks.requiredFor(repo, defaultBranch);
-        return `${count(checks, "required checks")}, not readable: ${unread?.parts.join(", ") ?? "nothing"}`;
+        return `${count(checks, "required checks")}, not readable: ${unread?.parts.map((part) => part.rules).join(", ") ?? "nothing"}`;
       },
     ],
     [

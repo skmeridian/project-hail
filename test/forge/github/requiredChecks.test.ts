@@ -27,6 +27,8 @@ const classic = (checks: readonly { context: string; app_id: number | null }[]):
   },
 });
 const OPEN = { name: "main", protected: false, protection: { enabled: false } };
+const CLASSIC = { rules: "classic branch protection", permission: "Contents: read" };
+const RULESETS = { rules: "rulesets", permission: "Metadata: read" };
 const forbidden = new HostError("forbidden", "refused", 403);
 
 function read(branch: StubReply | Error, rules: StubReply | Error, admin?: boolean) {
@@ -93,21 +95,26 @@ describe("the checks GitHub requires for a base branch", () => {
     ]) {
       const answer = await read(refused, seen).answer;
       assert.deepEqual(answer.checks, [{ name: "audit" }]);
-      assert.deepEqual(answer.unread, { parts: ["classic branch protection"], mayBypass: null });
+      assert.deepEqual(answer.unread, { parts: [CLASSIC], mayBypass: null });
     }
     const other = await read({ json: OPEN }, forbidden).answer;
-    assert.deepEqual(other.unread, { parts: ["rulesets"], mayBypass: null });
+    assert.deepEqual(other.unread, { parts: [RULESETS], mayBypass: null });
   });
 
   it("says that an administrator may bypass what could not be read", async () => {
     assert.equal((await read(forbidden, { json: [] }, true).answer).unread?.mayBypass, true);
-    assert.equal((await read(forbidden, { json: [] }, false).answer).unread?.mayBypass, null);
+    // An App reports no administrator right; that never proves that it is bound by the rules.
+    for (const admin of [false, undefined]) {
+      const { unread } = await read({ json: OPEN }, forbidden, admin).answer;
+      assert.deepEqual(unread, { parts: [RULESETS], mayBypass: null });
+    }
   });
 
   it("throws what passes by itself, so that the caller tries again", async () => {
     const limited = new RateLimited("later", "primary", new Date(0));
     for (const passing of [new HostError("transient", "cut off"), limited]) {
       await assert.rejects(read(passing, { json: [] }).answer, passing);
+      await assert.rejects(read(forbidden, passing).answer, passing, "also beside a refusal");
     }
   });
 

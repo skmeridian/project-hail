@@ -38,19 +38,24 @@ describe("what the code host requires, asked for hail config check --online", ()
 
   it("warns once per repository about rules it could not read, and what that means", async () => {
     for (const [mayBypass, says] of [
-      [null, /does not say whether the bot account may bypass/u],
-      [false, /still refuses the merge itself$/u],
+      [null, /not known whether the bot account may bypass these rules, so the gate refuses/u],
+      [false, /cannot bypass the rules, so the gate goes on/u],
       [true, /the gate refuses every merge/u],
     ] as const) {
       const host = new FakeCodeHost({ forgeId: "main" });
       host.addRepo(SLUG);
-      const unread = { parts: ["rulesets"], mayBypass };
+      const parts = [{ rules: "rulesets", permission: "Metadata: read" }];
+      const unread = { parts, mayBypass };
       host.setRequiredChecks(REPO, "main", { checks: [], unread });
       const { warnings, notes } = await find(host);
       assert.deepEqual(notes, []);
       assert.equal(warnings.length, 1);
       assert.match(warnings[0]?.message ?? "", /^could not read rulesets of the default branch/u);
       assert.match(warnings[0]?.message ?? "", says);
+      assert.match(
+        warnings[0]?.message ?? "",
+        /Give the bot account Metadata: read to remove this$/u,
+      );
     }
   });
 

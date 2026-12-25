@@ -90,7 +90,12 @@ export function checksInputOf(
   host: Readable<RequiredChecks> | null = null,
 ): ChecksInput {
   const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs, host);
-  return { head, verdict, reason, ...(transient === true ? { transient } : {}) };
+  const unread = host?.ok === true ? host.value.unread : null;
+  return {
+    ...{ head, verdict, reason },
+    ...(transient === true ? { transient } : {}),
+    ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
+  };
 }
 
 /**
@@ -110,7 +115,11 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
     const answer = await attempt(() => ask(pull.ref.repo, pull.baseBranch));
     const unread = answer.ok ? answer.value.unread : null;
     if (unread === null) return answer;
-    const fields = { repo: repo.slug, branch: pull.baseBranch, unread: unread.parts };
+    const fields = {
+      repo: repo.slug,
+      branch: pull.baseBranch,
+      unread: unread.parts.map((part) => part.rules),
+    };
     const key = JSON.stringify([fields, unread.mayBypass]);
     if (!said.has(key)) {
       said.add(key);
