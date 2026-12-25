@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
@@ -42,8 +45,16 @@ const ENV = {
   HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
 };
 
+/** Where agents would work and where only the host writes. Created for the one worker that offers a workspace. */
+const ROOTS = mkdtempSync(path.join(tmpdir(), "hail-e2e-"));
+
 const config = parseConfig(
   minimal({
+    workspace: {
+      root: path.join(ROOTS, "work"),
+      host_root: path.join(ROOTS, "host"),
+      accept_detection_only: true,
+    },
     secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_WEBHOOK_SECRET" },
     forges: {
       main: {
@@ -87,9 +98,12 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   const warnings: string[] = [];
 
   before(async () => {
+    mkdirSync(path.join(ROOTS, "work"));
+    mkdirSync(path.join(ROOTS, "host"));
     scratch = await openTestDb();
   });
   after(async () => {
+    rmSync(ROOTS, { recursive: true, force: true });
     await scratch.close();
   });
 
