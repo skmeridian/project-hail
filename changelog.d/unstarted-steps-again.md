@@ -1,0 +1,1 @@
+Changed: The message about a step that no worker has started names a second possible cause, a worker whose disk is too full (`disk.blocked` in its log). When the message could not be posted, it is tried again after 6 hours, at most three times in all; before, one failure meant that nobody was told.

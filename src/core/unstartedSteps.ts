@@ -11,6 +11,9 @@ const WATCHED_KINDS = NEEDING_KINDS.filter(
   (kind) => kind !== "run.scan" && kind !== "run.cleanup-workspace",
 );
 
+/** How many notice jobs one step gets at most, when each of them fails for good. */
+const MAX_ANNOUNCEMENTS = 3;
+
 /** What {@link readUnstartedSteps} found. */
 export interface UnstartedSteps {
   /** Steps nobody ever started, due since before `cutoff` and not announced, oldest first. */
@@ -28,8 +31,10 @@ export interface UnstartedSteps {
  *   has a bound of its own. Its attempts, its claim or its wait reason show it.
  * - A step merged with a newer request is due since that request, not since
  *   the first one.
- * - A notice names the step it announces by job id (`payload.waitingJobId`), so
- *   one job is announced once, whatever became of the notice.
+ * - A notice names the step it announces by job id (`payload.waitingJobId`).
+ *   A step is announced once. Only when that notice job failed for good, and
+ *   not before `cutoff` has passed it, the step is found again, at most
+ *   {@link MAX_ANNOUNCEMENTS} times in all.
  */
 export async function readUnstartedSteps(
   db: Queryable,
@@ -41,11 +46,14 @@ export async function readUnstartedSteps(
      WHERE state = 'queued' AND kind = ANY($1::text[])
        AND attempts = 0 AND claimed_at IS NULL AND wait_reason IS NULL
        AND GREATEST(created_at, available_at) <= $2::timestamptz
-       AND NOT EXISTS (SELECT 1 FROM job told
-                       WHERE told.thread_key = j.thread_key AND told.kind = 'run.notice'
-                         AND told.payload->>'waitingJobId' = j.id::text)
+       AND (SELECT count(*) < $4
+                   AND count(*) FILTER (WHERE told.state <> 'failed'
+                                           OR told.finished_at > $2::timestamptz) = 0
+            FROM job told
+            WHERE told.thread_key = j.thread_key AND told.kind = 'run.notice'
+              AND told.payload->>'waitingJobId' = j.id::text)
      ORDER BY id LIMIT $3`,
-    [WATCHED_KINDS, cutoff, limit],
+    [WATCHED_KINDS, cutoff, limit, MAX_ANNOUNCEMENTS],
   );
   if (steps.rows.length === 0) return { steps: [], servedThreads: [] };
   const served = await db.query<{ thread_key: string }>(

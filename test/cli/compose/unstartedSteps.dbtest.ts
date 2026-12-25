@@ -81,6 +81,30 @@ it("announces a step nobody started, once, and leaves it queued", async () => {
   assert.equal(step?.state, "queued");
 });
 
+it("announces a step again when its notice failed for good, three times in all", async () => {
+  await queue("run.internal-review");
+  const limit = START_WITHIN_MS / HOUR + 1;
+  await age(limit);
+  const fail = () =>
+    scratch.db.query(
+      "UPDATE job SET state = 'failed', finished_at = now() WHERE kind = 'run.notice' AND state = 'queued'",
+    );
+  for (const time of [1, 2, 3]) {
+    assert.equal(await sweep(), 1, `announcement ${String(time)}`);
+    assert.equal(await sweep(), 0, "one is queued");
+    await fail();
+    assert.equal(await sweep(), 0, "not at once");
+    await scratch.db.query(
+      "UPDATE job SET finished_at = finished_at - make_interval(hours => $1) WHERE state = 'failed'",
+      [limit],
+    );
+  }
+  assert.equal(await sweep(), 0, "never a stream of messages");
+  const told = await notices();
+  assert.equal(told.length, 3);
+  assert.match(JSON.stringify(told[0]?.payload), /--capabilities agent.*disk\.blocked/u);
+});
+
 it("says nothing while a worker with the capability is at work, here or on another pull request", async () => {
   await queue("run.fixer", "octo-org/widgets#8");
   await store().claim({ workerId: "w", includeKinds: ["run.fixer"] });

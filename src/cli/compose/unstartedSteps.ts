@@ -32,7 +32,7 @@ function waitingNotice(job: Job): NewJob {
       ...{ notice: "step-waiting", reason: `no-worker-for-${job.kind.replace(/^run\./u, "")}` },
       ...(typeof headSha === "string" ? { headSha } : {}),
       waitingJobId: job.id,
-      detail: `The step ${job.kind} has been queued for more than ${String(START_WITHIN_MS / 3_600_000)} hours, and in that time no worker that can run such steps started one. Ask the operator to run \`hail worker --capabilities agent\`. The step stays queued and starts by itself once a worker takes it.`,
+      detail: `The step ${job.kind} has been queued for more than ${String(START_WITHIN_MS / 3_600_000)} hours, and in that time no worker that can run such steps started one. There are two likely causes: no worker was started with \`hail worker --capabilities agent\`, or one runs but its disk is too full, and its log says \`disk.blocked\`. Ask the operator to check both. The step stays queued and starts by itself once a worker takes it.`,
     },
   };
 }
@@ -42,7 +42,8 @@ function waitingNotice(job: Job): NewJob {
  * many. A worker with short capabilities can do this for the missing one.
  *
  * Invariants:
- * - One message for each waiting job. The job stays queued: this ends
+ * - One message for each waiting job; a message that could not be posted is
+ *   tried again a bounded number of times. The job stays queued: this ends
  *   nothing and starts nothing.
  * - Only for repositories this instance holds, under the lease read now.
  * - Where such a worker did start something for one of these repositories in
