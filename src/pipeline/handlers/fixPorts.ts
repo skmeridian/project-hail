@@ -99,11 +99,11 @@ export interface FixCheckout extends Checkout {
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
   /**
-   * Runs the operator's checks on exactly the commit a push would send. It
+   * Runs the operator's checks on `commit`, the one a push would send. It
    * changes nothing in the checkout. Can take minutes: facts that guard the
    * push are read again afterwards.
    */
-  runChecks(): Promise<CheckRun>;
+  runChecks(commit: string): Promise<CheckRun>;
   /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
@@ -111,8 +111,10 @@ export interface FixCheckout extends Checkout {
    * handler asks for `send` only when the repository's write mode is `live`,
    * and the host's push asks the write guard once more: when the mode changed
    * in between, `send` answers `would-push` and nothing left the host.
+   *
+   * @param commit the commit the caller scanned and checked; any other head is refused.
    */
-  push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
+  push(mode: "send" | "dry-run", commit: string): Promise<FixPushOutcome>;
   /** Saves every unpushed and uncommitted change as a patch tied to the thread and the starting head. */
   preserve(reason: string): Promise<PreserveOutcome>;
   /**

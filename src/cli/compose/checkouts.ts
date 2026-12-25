@@ -183,8 +183,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
-      runChecks: async () => {
-        const commit = await hostGit.head(workspace, signal);
+      runChecks: async (commit) => {
         // Nothing was committed, so nothing would be pushed.
         if (commit === workspace.headSha) return { kind: "none" };
         const { jobId, onActivity } = request;
@@ -193,16 +192,22 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
         return runFixChecks({ workspace, commit, jobId, signal, ...more });
       },
-      push: async (mode) => {
+      push: async (mode, commit) => {
         let outcome: PushOutcome;
         try {
           if (mode === "dry-run") {
             const { remoteUrl } = workspace;
-            outcome = await hostGit.checkPush(workspace, { host, remoteUrl, baseTip, signal });
+            outcome = await hostGit.checkPush(workspace, {
+              host,
+              remoteUrl,
+              commit,
+              baseTip,
+              signal,
+            });
           } else {
             const credentials = await host.identity.pushCredentials(repo);
             const auth = { url: workspace.remoteUrl, credentials };
-            outcome = await hostGit.push(workspace, { host, auth, baseTip, signal });
+            outcome = await hostGit.push(workspace, { host, auth, commit, baseTip, signal });
           }
         } catch (error) {
           if (error instanceof PushOutcomeUnknownError) return { kind: "unknown" };

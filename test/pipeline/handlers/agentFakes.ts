@@ -286,6 +286,8 @@ export class FakeFixCheckouts {
   checkRuns: CheckRun[] = [{ kind: "none" }];
   /** Called while the checks run, for what a person does meanwhile. */
   duringChecks: () => void | Promise<void> = () => undefined;
+  /** The commit each check and each push was asked for. */
+  readonly commits: string[] = [];
   private pushes = 0;
 
   acquire(request: CheckoutRequest): Promise<FixCheckout> {
@@ -303,7 +305,8 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
-      runChecks: async () => {
+      runChecks: async (commit) => {
+        this.commits.push(commit);
         const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
         if (rest.length > 0) this.checkRuns = rest;
         if (next.kind !== "none") this.calls.push("runChecks");
@@ -316,7 +319,8 @@ export class FakeFixCheckouts {
         const scripted = next?.kind === "pushed" ? next.head : "";
         return Promise.resolve(scripted === "" ? String(this.pushes + 1).repeat(40) : scripted);
       },
-      push: (mode) => {
+      push: (mode, commit) => {
+        this.commits.push(commit);
         this.calls.push(`push:${mode}`);
         if (mode === "dry-run") {
           const scripted =

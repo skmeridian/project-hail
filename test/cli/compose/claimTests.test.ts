@@ -133,7 +133,7 @@ describe("the claim test runner", () => {
     try {
       const sha = await commitFiles(root.git, checkout.cwd, files, "agent commit");
       await options.plant?.(checkout.cwd);
-      assert.equal((await checkout.push("dry-run")).kind, "would-push");
+      assert.equal((await checkout.push("dry-run", await checkout.head())).kind, "would-push");
       const seen = await checkout.observeClaim({
         sha: options.claimBase === true ? baseSha : sha,
         ...{ test: options.test ?? TEST, testName: options.testName ?? "counts" },

@@ -51,6 +51,9 @@ test("the checks run after the secret scan and before the push", async () => {
   assert.deepEqual(w.fixCheckouts.calls, [
     ...["commitLeftovers", "pendingDiff", "runChecks", "push:send", "observeClaim"],
   ]);
+  const [checked, sent] = w.fixCheckouts.commits;
+  assert.equal(sent, checked, "the push names the commit that was checked");
+  assert.match(sent ?? "", /^[0-9a-f]{40}$/u);
 });
 
 test("a failed check is not pushed; the fixer corrects it in the same checkout, as a counted round", async () => {

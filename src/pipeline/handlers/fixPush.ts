@@ -172,7 +172,9 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - Consent, ownership and the head are read again before the push. Without
  *   consent, under another ownership epoch or on a moved head, nothing
  *   leaves the host.
- * - The operator's checks run on the commits about to be pushed, and only a
+ * - One commit is read once and is the one scanned, checked and pushed: the
+ *   push refuses any other.
+ * - The operator's checks run on it, and only a
  *   pass (or nothing configured) goes on to the push. They take time, so
  *   consent, ownership, the head and the holds are read again after them.
  * - Before every push the diff that would leave is scanned for secrets, and
@@ -235,6 +237,8 @@ export async function finishInCheckout(
   };
   // An agent may be unable to commit in its sandbox: the host commits what it left in the tree.
   await checkout.commitLeftovers();
+  /** What is scanned, checked, recorded and pushed. A head that is another commit by then is refused. */
+  const commit = await checkout.head();
 
   const replan = (head: string | null): OutcomeWithFollowUps => ({
     kind: "superseded",
@@ -270,7 +274,7 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
-  const checks = await checkout.runChecks();
+  const checks = await checkout.runChecks(commit);
   if (checks.kind !== "none") {
     ctx.log.event("fix.checks", {
       ...{ outcome: checks.kind, head: headSha },
@@ -302,11 +306,10 @@ export async function finishInCheckout(
   const live = writeModeOf(host, pr.repo) === "live";
   if (live) {
     await leaveMergeQueue(deps, scene);
-    const head = await checkout.head();
     // Nothing committed: the head is still somebody else's.
-    if (head !== headSha) await recordAuthors(deps, scope, threadKey, head, authors);
+    if (commit !== headSha) await recordAuthors(deps, scope, threadKey, commit, authors);
   }
-  const push = await checkout.push(live ? "send" : "dry-run");
+  const push = await checkout.push(live ? "send" : "dry-run", commit);
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
   switch (push.kind) {
     case "would-push": {

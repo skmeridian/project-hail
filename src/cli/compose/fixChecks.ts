@@ -11,6 +11,7 @@ import type { Workspace } from "../../workspace/types.js";
 import { bytes } from "./host.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
+import { ComposeError } from "./runtime.js";
 
 /** What is run before a fix is pushed to one repository. */
 export interface FixCheckSettings {
@@ -21,12 +22,20 @@ export interface FixCheckSettings {
   readonly maxOutputChars: number;
 }
 
-/** The checks of a repository (`checks.commands`); none when `fix.verify_checks` is off. */
+/**
+ * The checks of a repository (`checks.commands`); none when `fix.verify_checks` is off.
+ *
+ * @throws {ComposeError} for a repository that is not configured on this
+ * code host: "no checks" would let its push go out unchecked.
+ */
 export function fixChecksFor(config: HailConfig, repo: RepoRef): FixCheckSettings {
   const found = configFor(config, repo.slug);
-  if (found?.forge !== repo.forgeId || !found.fix.verify_checks) {
-    return { setup: [], commands: [], maxOutputChars: 0 };
+  if (found?.forge !== repo.forgeId) {
+    throw new ComposeError(
+      `no checks are known for ${repo.slug}: it is not configured on this forge`,
+    );
   }
+  if (!found.fix.verify_checks) return { setup: [], commands: [], maxOutputChars: 0 };
   const { setup, commands, failure_log_limit } = found.checks;
   const host = ({ name, run, timeout }: (typeof commands)[number]): HostCommand => ({
     ...{ name, run, timeoutMs: parseDuration(timeout) },

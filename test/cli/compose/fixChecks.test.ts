@@ -102,7 +102,7 @@ describe("the checks before a push", () => {
       if (files !== null) await commitFiles(root.git, checkout.cwd, files, "agent commit");
       await plant(checkout.cwd);
       const head = await checkout.head();
-      const run = await checkout.runChecks();
+      const run = await checkout.runChecks(head);
       assert.equal(await checkout.head(), head);
       return run;
     } finally {
@@ -185,15 +185,20 @@ it("reads the commands from the configuration, and none when verify_checks is of
     const [repo] = Object.values(config.repos);
     assert.ok(repo !== undefined);
     const ref = { forgeId: repo.forge, slug: repo.slug, id: "1" };
-    return [fixChecksFor(config, ref), fixChecksFor(config, { ...ref, forgeId: "other" })];
+    for (const other of [
+      { ...ref, forgeId: "other" },
+      { ...ref, slug: "octo-org/unlisted" },
+    ]) {
+      assert.throws(() => fixChecksFor(config, other), /not configured on this forge/u);
+    }
+    return fixChecksFor(config, ref);
   };
-  const [on, foreign] = settings({});
-  assert.deepEqual(on?.commands, [{ name: "lint", run: ["pnpm", "lint"], timeoutMs: 120_000 }]);
+  const on = settings({});
+  assert.deepEqual(on.commands, [{ name: "lint", run: ["pnpm", "lint"], timeoutMs: 120_000 }]);
   assert.deepEqual(
     on.setup.map(({ name }) => name),
     ["install"],
   );
   assert.equal(on.maxOutputChars, 4_096);
-  assert.deepEqual(foreign?.commands, []);
-  assert.deepEqual(settings({ verify_checks: false })[0]?.commands, []);
+  assert.deepEqual(settings({ verify_checks: false }).commands, []);
 });
