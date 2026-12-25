@@ -131,6 +131,29 @@ describe("hail status against Postgres", () => {
     assert.match(text, /#2 {2}needs-you, for 0 min: a maintainer must act\. The change is larger/u);
   });
 
+  it("names the step of the loop, not the notice, cleanup or event that is due before it", async () => {
+    const key = await thread(12);
+    const queue = (kind: string, state: string, due: string) =>
+      sql(
+        `INSERT INTO job (kind, dedupe_key, thread_key, state, available_at, claimed_at, heartbeat_at)
+         VALUES ($1, $1, $2, $3, now() + $4::interval, now(), now())`,
+        ...[kind, key, state, due],
+      );
+    const cause = async () => (await json(key)).pullRequests[0]?.["cause"];
+    await queue("run.cleanup-workspace", "claimed", "-3 minutes");
+    await queue("run.notice", "queued", "-2 minutes");
+    assert.equal(await cause(), "Hail is at work: cleaning up.");
+    await queue("pr.labeled", "queued", "-1 minute");
+    assert.equal(await cause(), "Next is reading an event.");
+    await queue("run.fixer", "queued", "0 minutes");
+    assert.equal(await cause(), "Next is a fix.");
+    await effect(key, EFFECTS.terminal, HEAD, { reason: "limit-pr-max-files" });
+    await sql("UPDATE effect SET updated_at = now() - interval '5 minutes'");
+    assert.equal(await cause(), "Next is a fix.", "asked for after the stop");
+    await sql("UPDATE effect SET updated_at = now() + interval '5 minutes'");
+    assert.match(String(await cause()), /changes more files/u);
+  });
+
   it("one pull request: the first two lines are the answer; what is about an older commit says so", async () => {
     const key = await thread(12);
     await effect(key, EFFECTS.terminal, HEAD, { reason: "limit-pr-max-files" });
