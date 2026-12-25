@@ -5,7 +5,7 @@
  * contracts and then removed from here.
  */
 import type { Job, JobKind, JobStore, Lease, NewJob, Outcome, PayloadMergers } from "./types.js";
-import type { FailOptions, ReapResult, RequeueOptions } from "./types.js";
+import type { ReapResult, RequeueOptions } from "./types.js";
 
 /**
  * How a "not now" re-queue ended.
@@ -18,15 +18,6 @@ import type { FailOptions, ReapResult, RequeueOptions } from "./types.js";
  */
 export type RequeueResult = "requeued" | "exhausted" | "superseded" | "lease-lost";
 
-/**
- * The contract's fail options plus the jobs to enqueue with a terminal
- * failure (the job that posts the one notice). They are enqueued in the same
- * transaction as the failure, only when `retry` is false and the lease holds.
- */
-export interface FailOptionsWithFollowUps extends FailOptions {
-  readonly followUps?: readonly NewJob[];
-}
-
 /** {@link JobStore} plus the behaviour the contracts are about to gain. */
 export interface JobStoreExt extends JobStore {
   /**
@@ -34,8 +25,6 @@ export interface JobStoreExt extends JobStore {
    * in the same transaction as the ending. The worker asks for this.
    */
   readonly transactionalFollowUps: true;
-
-  fail(lease: Lease, options: FailOptionsWithFollowUps): Promise<boolean>;
 
   /**
    * The contract's `finish` with follow-ups, under the name the worker's

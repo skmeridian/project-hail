@@ -35,7 +35,7 @@ export function singleHeader(headers: WebhookHeaders, name: string): string | nu
 export type Hint<T> = T;
 
 /** The payload fields that are hints about a person or their words; see {@link Hint}. */
-export const HINT_FIELDS = ["author", "body"] as const;
+export const HINT_FIELDS = ["author", "authorId", "body"] as const;
 
 /**
  * The small set of fields kept from an event. Deliberately not the raw
@@ -59,6 +59,12 @@ export interface NormalisedPayload {
   readonly reviewState?: string;
   /** Login of the account that caused the event. A hint: never the basis of a trust decision. */
   readonly author?: Hint<string>;
+  /**
+   * Stable account id of that account (`Actor.id`), when the forge reports
+   * one. A hint like `author`. Webhook adapters and the polling ingest both
+   * set it, so the self-event guard can compare accounts by id.
+   */
+  readonly authorId?: Hint<string>;
   /** Text of the comment or review. A hint: re-read it by `commentId` or `reviewId` before use. */
   readonly body?: Hint<string>;
   readonly label?: string;
@@ -139,12 +145,39 @@ export function jobOf(event: NormalisedEvent): NewJob {
   };
 }
 
+/** The effect kind under which a command's execution is recorded; see {@link commandEffectKey}. */
+export const COMMAND_EFFECT_KIND = "command";
+
+/**
+ * The effect key of the command a comment carries: one per comment id.
+ *
+ * A comment can reach the queue more than once: by webhook and by polling
+ * (their delivery ids differ, and the dedupe key only collapses jobs that
+ * are still queued), by a redelivery, or again when it is edited. The
+ * command handler records `(threadKey, COMMAND_EFFECT_KIND, this key)` in
+ * the effect store before acting and does nothing when it is already
+ * there, so one comment runs its command once however it arrived.
+ *
+ * The key holds the comment id only. The thread key of the job, which both
+ * ingest paths build the same way, scopes it to the forge and repository.
+ */
+export function commandEffectKey(commentId: string): string {
+  return `comment:${commentId}`;
+}
+
 function payloadOf(event: NormalisedEvent): JsonObject {
   const entries = Object.entries(event.payload).filter(
     (entry): entry is [string, string | number | boolean] => entry[1] !== undefined,
   );
+  const commentId = event.payload.commentId;
+  // Set here, the one place an event becomes a payload, so no ingest path can leave it out.
+  const command =
+    event.kind === "comment" && commentId !== undefined && commentId !== ""
+      ? { commandKey: commandEffectKey(commentId) }
+      : {};
   return {
     ...Object.fromEntries(entries),
+    ...command,
     forgeId: event.repo.forgeId,
     repo: event.repo.slug,
     action: event.action,

@@ -26,6 +26,49 @@ describe("isSelfCaused", () => {
   });
 });
 
+describe("isSelfCaused: account ids and login spellings", () => {
+  const bot = { logins: ["hail-bot[bot]"], accountIds: ["4100"] };
+
+  it("matches the bot's login with or without the [bot] suffix, on either side", () => {
+    // Polling and webhooks can report the same app account under both spellings.
+    assert.equal(isSelfCaused({ kind: "comment", payload: { author: "hail-bot" } }, self), true);
+    assert.equal(isSelfCaused({ kind: "comment", payload: { author: "HAIL-BOT" } }, self), true);
+    const bare = ["hail-bot"];
+    assert.equal(
+      isSelfCaused({ kind: "comment", payload: { author: "hail-bot[bot]" } }, bare),
+      true,
+    );
+    // Only the suffix is folded: another account is still another account.
+    assert.equal(isSelfCaused({ kind: "comment", payload: { author: "hail-bot2" } }, self), false);
+    assert.equal(isSelfCaused({ kind: "comment", payload: { author: "[bot]" } }, self), false);
+    assert.equal(isSelfCaused({ kind: "comment", payload: { author: "x" } }, ["[bot]", ""]), false);
+  });
+
+  it("lets the account id decide when both sides have one", () => {
+    const byId = { author: "renamed-bot", authorId: "4100" };
+    assert.equal(isSelfCaused({ kind: "comment", payload: byId }, bot), true);
+    // Someone who took the bot's old login is not the bot.
+    const impostor = { author: "hail-bot[bot]", authorId: "9999" };
+    assert.equal(isSelfCaused({ kind: "comment", payload: impostor }, bot), false);
+  });
+
+  it("falls back to the login when either side has no id", () => {
+    const noId = { author: "hail-bot" };
+    assert.equal(isSelfCaused({ kind: "comment", payload: noId }, bot), true);
+    const withId = { author: "hail-bot", authorId: "4100" };
+    assert.equal(
+      isSelfCaused({ kind: "comment", payload: withId }, { logins: ["hail-bot"] }),
+      true,
+    );
+    const empty = { logins: ["hail-bot"], accountIds: [""] };
+    assert.equal(
+      isSelfCaused({ kind: "comment", payload: { author: "x", authorId: "" } }, empty),
+      false,
+    );
+    assert.equal(isSelfCaused({ kind: "comment", payload: { authorId: 4100 } }, bot), false);
+  });
+});
+
 describe("selfEventPreflight", () => {
   it("returns an ignored outcome for a self-caused event and null otherwise", () => {
     const preflight = selfEventPreflight(() => self);

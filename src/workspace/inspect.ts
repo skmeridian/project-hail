@@ -1,0 +1,191 @@
+import { findSecrets } from "../util/redact.js";
+import type { GitRunner } from "./git.js";
+import { splitOutput } from "./git.js";
+import type { LineRef, PushedFile, PushFacts, SecretHit } from "./policy.js";
+
+const STATUS: Readonly<Record<string, PushedFile["status"]>> = {
+  A: "added",
+  M: "modified",
+  D: "deleted",
+  T: "type-changed",
+};
+
+/** What `readPushFacts` is told about the run. */
+export interface PushFactsInput {
+  /** The host's git directory and the working tree. */
+  readonly gitDir: string;
+  readonly workTree: string;
+  readonly cwd: string;
+  readonly expectedBranch: string;
+  /** The branch the agent's repository is on, or null. */
+  readonly branch: string | null;
+  readonly startHead: string;
+  readonly remoteHead: string;
+  /** The commit to push; its objects are already verified and in the host's git directory. */
+  readonly newHead: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Reads from the host's git directory everything the push policy judges.
+ * The comparison is between the remote head and the new head, without
+ * rename detection, so a renamed test counts as a deletion plus an addition
+ * and cannot slip past the test rules. Binary files are scanned as text.
+ * Any git failure throws: facts are never guessed.
+ */
+export async function readPushFacts(git: GitRunner, input: PushFactsInput): Promise<PushFacts> {
+  const local = {
+    cwd: input.cwd,
+    gitDir: input.gitDir,
+    workTree: input.workTree,
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  };
+  const newHead = input.newHead;
+  const range = [input.remoteHead, newHead];
+  const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
+
+  const raw = splitOutput(
+    (await git.run([...diff, "--raw", "--no-abbrev", "-z", ...range], local)).stdout,
+    "nul",
+  );
+  const numstat = new Map<string, { added: number | null; deleted: number | null }>();
+  for (const entry of splitOutput(
+    (await git.run([...diff, "--numstat", "-z", ...range], local)).stdout,
+    "nul",
+  )) {
+    const [added = "-", deleted = "-", ...rest] = entry.split("\t");
+    numstat.set(rest.join("\t"), {
+      added: added === "-" ? null : Number(added),
+      deleted: deleted === "-" ? null : Number(deleted),
+    });
+  }
+
+  const pending: { file: Omit<PushedFile, "bytes">; blob: string | null }[] = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const [oldField = "", newMode = "", , newBlob = "", letter = ""] = (raw[i] ?? "").split(" ");
+    const oldMode = oldField.replace(/^:/u, "");
+    const filePath = raw[i + 1] ?? "";
+    const status = STATUS[letter.charAt(0)] ?? "modified";
+    const counts = numstat.get(filePath);
+    pending.push({
+      file: {
+        path: filePath,
+        status,
+        mode: status === "deleted" ? null : newMode,
+        oldMode: status === "added" ? null : oldMode,
+        addedLines: counts?.added ?? null,
+        deletedLines: counts?.deleted ?? null,
+      },
+      // A submodule entry names a commit in another repository, not a blob here.
+      blob: status === "deleted" || newMode === "160000" ? null : newBlob,
+    });
+  }
+  const blobs = [...new Set(pending.flatMap((entry) => (entry.blob === null ? [] : [entry.blob])))];
+  const sizes = new Map<string, number>();
+  if (blobs.length > 0) {
+    const listed = await git.run(["cat-file", "--batch-check"], {
+      ...local,
+      stdin: `${blobs.join("\n")}\n`,
+    });
+    for (const line of splitOutput(listed.stdout, "line")) {
+      const [sha = "", , size = "0"] = line.split(" ");
+      sizes.set(sha, Number(size));
+    }
+  }
+
+  const patch = await git.run(
+    // `--text`: a file git considers binary is still scanned line by line.
+    [...diff, "--text", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", ...range],
+    local,
+  );
+  const scanned = scanAddedLines(patch.stdout);
+  return {
+    startHead: input.startHead,
+    remoteHead: input.remoteHead,
+    newHead,
+    descendsFromStart: await git.test(
+      ["merge-base", "--is-ancestor", input.startHead, newHead],
+      local,
+    ),
+    descendsFromRemote: await git.test(
+      ["merge-base", "--is-ancestor", input.remoteHead, newHead],
+      local,
+    ),
+    branch: input.branch,
+    expectedBranch: input.expectedBranch,
+    files: pending.map(({ file, blob }) => ({
+      ...file,
+      bytes: blob === null ? 0 : (sizes.get(blob) ?? 0),
+    })),
+    secrets: scanned.secrets,
+    disableMarkers: scanned.disableMarkers,
+  };
+}
+
+// Ways a test is switched off without deleting it: skip/only/todo markers of
+// common test frameworks, and a bare `return` that ends a test early.
+const DISABLE_MARKER =
+  /\b(?:it|test|describe|context|suite|specify)\.(?:skip|only|todo)\b|\b(?:xit|xtest|xdescribe|xcontext|fit|fdescribe)\s*\(|@(?:skip|ignore|disabled)\b|\bt\.Skip(?:Now|f)?\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bunittest\.skip|#\[ignore\]|^\s*return\s*;?\s*$/iu;
+
+/** What the added lines of a diff contain that the push policy cares about. */
+export interface AddedLineScan {
+  readonly secrets: SecretHit[];
+  /** Added lines that look like a way to disable a test, in any file; the policy keeps those in test paths. */
+  readonly disableMarkers: LineRef[];
+}
+
+/**
+ * Scans the added lines of a zero-context unified diff for secret-shaped
+ * text and for test-disabling markers. Hunk line counts are followed
+ * exactly, so an added line that itself looks like a diff header is still
+ * treated as content. Pure.
+ */
+export function scanAddedLines(patch: string): AddedLineScan {
+  const hits: SecretHit[] = [];
+  const disableMarkers: LineRef[] = [];
+  let file = "";
+  let oldLeft = 0;
+  let newLeft = 0;
+  let lineNo = 0;
+  for (const line of patch.split(/\r?\n/u)) {
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith("+") && newLeft > 0) {
+        const text = line.slice(1);
+        for (const secret of findSecrets(text)) {
+          hits.push({ path: file, line: lineNo, kind: secret.kind });
+        }
+        if (DISABLE_MARKER.test(text)) disableMarkers.push({ path: file, line: lineNo });
+        newLeft -= 1;
+        lineNo += 1;
+        continue;
+      }
+      if (line.startsWith("-") && oldLeft > 0) {
+        oldLeft -= 1;
+        continue;
+      }
+      if (line.startsWith("\\")) continue; // "\ No newline at end of file"
+      oldLeft = 0;
+      newLeft = 0;
+    }
+    if (line.startsWith("+++ ")) {
+      file = unquotePath(line.slice(4));
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line);
+    if (hunk !== null) {
+      oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      lineNo = Number(hunk[2]);
+      newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
+    }
+  }
+  return { secrets: hits, disableMarkers };
+}
+
+/** Turns the `b/path` of a diff header into a repository path; a C-quoted name is unquoted on a best effort. */
+function unquotePath(text: string): string {
+  let value = text.replace(/\t$/u, "");
+  if (value.startsWith('"') && value.endsWith('"')) {
+    value = value.slice(1, -1).replace(/\\(["\\])/gu, "$1");
+  }
+  return value.startsWith("b/") ? value.slice(2) : value;
+}

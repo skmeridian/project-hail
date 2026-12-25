@@ -156,7 +156,7 @@ describe("docs/configuration.md", () => {
 });
 
 describe("the published JSON Schema", () => {
-  it("is the one the code generates (run `node --import tsx scripts/write-config-schema.mjs` after a schema change)", () => {
+  it("is the one the code generates (run `pnpm schema:write` after a schema change)", () => {
     const published = JSON.parse(read("schema", "hail.config.schema.json")) as unknown;
     assert.deepEqual(published, JSON.parse(JSON.stringify(toJsonSchema())));
   });
