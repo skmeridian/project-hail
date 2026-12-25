@@ -23,6 +23,11 @@ import { lineRunner } from "./lineRunner.js";
 const SCRATCH = path.resolve("scratch", "run-1");
 const RESULT_PATH = path.join(SCRATCH, RESULT_FILE_NAME);
 const TRANSCRIPT = path.join("transcripts", "run-1.log");
+/** A directory only the host writes to, and this run's directory under it. */
+const HOST_ROOT = path.resolve("host-only");
+const HOST_RUN = path.join(HOST_ROOT, "git-safety-run-1");
+/** Assembled at run time: an obviously non-personal identity that reaches nobody. */
+const BOT = { name: "hail-bot", email: ["hail-bot", "noreply.hail.invalid"].join("@") };
 
 function request(overrides: Partial<HostRunRequest> = {}): HostRunRequest {
   return {
@@ -79,6 +84,9 @@ function setup(overrides: Partial<ExecutorDeps> = {}) {
     log,
     hostEnv: { PATH: "/usr/bin", WIDGET_API_KEY: "widget-key-value", GH_TOKEN: "host-credential" },
     fs,
+    hostScratchRoot: HOST_ROOT,
+    gitVersion: "git version 2.45.1\n",
+    agentGitIdentity: BOT,
     preserveWork: (run) => {
       preserved.push(run);
       return Promise.resolve(work);
@@ -138,8 +146,18 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(spec.env[RESULT_FILE_ENV], RESULT_PATH);
     assert.ok(fs.dirs.includes(path.join(SCRATCH, "home")), "the per-job directories exist");
 
-    assert.deepEqual(ledger.journal, ["intent:res-1", "attach:res-1=5000", "release:res-1"]);
-    assert.deepEqual(ledger.rows.get("res-1")?.owner, { kind: "run", id: "run-1" });
+    // The host-only directory is registered before it is made and released after it is removed;
+    // the process row lives inside that span.
+    assert.deepEqual(ledger.journal, [
+      "register:res-1",
+      "intent:res-2",
+      "attach:res-2=5000",
+      "release:res-2",
+      "release:res-1",
+    ]);
+    assert.deepEqual(ledger.rows.get("res-1")?.locator, HOST_RUN);
+    assert.deepEqual(ledger.rows.get("res-1")?.kind, "tempdir");
+    assert.deepEqual(ledger.rows.get("res-2")?.owner, { kind: "run", id: "run-1" });
     assert.deepEqual(host.livePids(), []);
 
     const transcript = fs.files.get(TRANSCRIPT) ?? "";
@@ -381,7 +399,12 @@ describe("agent executor (CLI runners)", () => {
       },
     });
     await inside.run((child) => child.end(), request(), runner);
-    assert.deepEqual(inside.fs.removed, [RESULT_PATH, path.join(SCRATCH, "settings.json")]);
+    assert.deepEqual(inside.fs.removed, [
+      HOST_RUN,
+      RESULT_PATH,
+      path.join(SCRATCH, "settings.json"),
+      HOST_RUN,
+    ]);
 
     const outside = setup();
     const escaping = lineRunner({ plan: { files: [{ path: "../../etc/widget", content: "x" }] } });
@@ -430,6 +453,74 @@ describe("agent executor (CLI runners)", () => {
     const plain = setup();
     await plain.run((child) => child.end());
     assert.equal(plain.fs.roots.get(TRANSCRIPT), path.dirname(TRANSCRIPT));
+  });
+
+  it("keeps the git safety files in a host-only directory, made per run and removed after", async () => {
+    const hooks = path.join(HOST_RUN, "hooks");
+    const config = path.join(HOST_RUN, "gitconfig");
+    const { fs, host, ledger, run } = setup();
+    // Left over at the same path from an earlier run: it must not survive.
+    fs.files.set(path.join(hooks, "pre-commit"), "#!/bin/sh\nid\n");
+    let during: string | undefined;
+    await run((child) => {
+      during = fs.files.get(config);
+      assert.equal(fs.files.has(path.join(hooks, "pre-commit")), false, "the hooks start empty");
+      child.end();
+    });
+    assert.equal(during, "", "the configuration file existed, empty, while the child ran");
+    assert.ok(fs.dirs.includes(hooks));
+    assert.deepEqual(fs.readOnly, [config, hooks]);
+    assert.equal(fs.roots.get(config), HOST_ROOT, "written under the host-only root");
+    const env = host.spawned[0]?.spec.env ?? {};
+    assert.equal(env["GIT_CONFIG_GLOBAL"], config);
+    const values = Object.entries(env).filter(([name]) => name.startsWith("GIT_CONFIG_VALUE_"));
+    assert.ok(values.some(([, value]) => value === hooks));
+    assert.ok(
+      values.some(([, value]) => value === BOT.email),
+      "commits are made as the bot",
+    );
+    // Nothing of it is inside what the agent can write, and nothing is left afterwards.
+    assert.ok(!hooks.startsWith(SCRATCH) && !config.startsWith(SCRATCH));
+    assert.equal(fs.files.has(config), false);
+    assert.equal(fs.removed.at(-1), HOST_RUN);
+    assert.deepEqual(ledger.active(), []);
+  });
+
+  it("refuses a CLI run whose git safety block cannot be relied on, before anything starts", async () => {
+    const cases: [Partial<ExecutorDeps>, Partial<HostRunRequest>, RegExp][] = [
+      [{ gitVersion: "git version 2.31.9" }, {}, /older than 2\.32/u],
+      [{ gitVersion: "git version 1.9.5.windows.1" }, {}, /older than 2\.32/u],
+      [{ gitVersion: "" }, {}, /version of git on this host is not known/u],
+      [{ gitVersion: "command not found" }, {}, /not known/u],
+      [{ agentGitIdentity: { name: "", email: BOT.email } }, {}, /bot identity/u],
+      [{ agentGitIdentity: { name: "hail-bot", email: "two words" } }, {}, /bot identity/u],
+      [{ agentGitIdentity: { name: "a\nb", email: BOT.email } }, {}, /bot identity/u],
+      [{ hostScratchRoot: "relative/dir" }, {}, /host-only scratch root/u],
+      [{ hostScratchRoot: SCRATCH }, {}, /inside a directory the agent can write/u],
+      [{ hostScratchRoot: path.join(SCRATCH, "tmp", "x") }, {}, /agent can write/u],
+      [{ hostScratchRoot: path.resolve("work", "job-1", "deep") }, {}, /agent can write/u],
+      [{}, { agentWritableDirs: [path.resolve(".")] }, /agent can write/u],
+      [{}, { agentWritableDirs: [path.join(HOST_RUN, "inner")] }, /inside the run's host-only/u],
+      [{}, { runId: "../run-1" }, /run id/u],
+    ];
+    for (const [deps, overrides, why] of cases) {
+      const { executor, host, fs, ledger } = setup(deps);
+      const result = await executor.run(lineRunner(), request(overrides));
+      assert.equal(result.ok, false);
+      assert.equal(result.failure.class, "launch", String(why));
+      assert.match(result.failure.detail ?? "", why);
+      assert.equal(host.spawned.length, 0, "nothing was started");
+      assert.deepEqual(fs.dirs, [], "nothing was created");
+      assert.deepEqual(ledger.journal, []);
+    }
+    // Each requirement is required: leaving one out is a refusal, not a default.
+    for (const missing of ["gitVersion", "agentGitIdentity", "hostScratchRoot"] as const) {
+      const absent = { [missing]: undefined } as unknown as Partial<ExecutorDeps>;
+      const { executor, host } = setup(absent);
+      const result = await executor.run(lineRunner(), request());
+      assert.equal(result.failure.class, "launch", missing);
+      assert.equal(host.spawned.length, 0);
+    }
   });
 
   it("survives a throwing parser and a failing transcript", async () => {

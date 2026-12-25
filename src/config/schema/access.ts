@@ -13,6 +13,7 @@ export const AUTHZ_ACTIONS = [
   "retry",
   "approve-merge",
   "override-finding",
+  "waive",
   "change-budget",
   "resume-breaker",
 ] as const;
@@ -39,6 +40,7 @@ export const DEFAULT_PERMISSIONS: Readonly<Record<(typeof AUTHZ_ACTIONS)[number]
     retry: "maintainer",
     "approve-merge": "maintainer",
     "override-finding": "maintainer",
+    waive: "maintainer",
     "change-budget": "operator",
     "resume-breaker": "operator",
   };
@@ -53,6 +55,7 @@ export const MAINTAINER_FLOOR: readonly string[] = [
   "unhold",
   "approve-merge",
   "override-finding",
+  "waive",
   "change-budget",
   "resume-breaker",
 ];

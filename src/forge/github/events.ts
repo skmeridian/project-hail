@@ -1,5 +1,6 @@
 import type { JobKind } from "../../core/types.js";
 import { formatDedupeKey, isValidRepoSlug } from "../../util/threadKey.js";
+import { reviewEditVersion } from "../reviewVersion.js";
 import { HostError, repoKeyFor, threadKeyFor } from "../types.js";
 import type { NormalisedEvent, NormalisedPayload, RepoRef } from "../types.js";
 import { canonicalLogin } from "./types.js";
@@ -206,14 +207,16 @@ function pullRequestReview(ctx: Context): NormalisedEvent | null {
   if (ctx.action !== "submitted" && ctx.action !== "dismissed") return null;
   const body = ctx.input.body;
   const reviewId = String(reqInt(body, "review.id", WHAT));
+  const reviewState = reqString(body, "review.state", WHAT).toLowerCase();
   return threadEvent(
     ctx,
     "review",
     reqInt(body, "pull_request.number", WHAT),
     compact({
       reviewId,
-      editVersion: optString(body, "review.submitted_at", WHAT),
-      reviewState: reqString(body, "review.state", WHAT).toLowerCase(),
+      // State and time together: a dismissal keeps the submission time, and must still be a new version.
+      editVersion: reviewEditVersion(reviewState, optString(body, "review.submitted_at", WHAT)),
+      reviewState,
       ...accountOf(body, "review.user"),
       body: optString(body, "review.body", WHAT) ?? "",
       headSha: reqSha(body, "pull_request.head.sha", WHAT),

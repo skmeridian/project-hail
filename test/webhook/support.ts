@@ -1,6 +1,7 @@
 import type {
   Clock,
   EnqueueResult,
+  IngestAdmission,
   IngestResult,
   JobStore,
   NewDelivery,
@@ -10,6 +11,7 @@ import type {
 import { HostError } from "../../src/forge/types.js";
 import type { NormalisedEvent, WebhookHeaders, WebhookSource } from "../../src/forge/types.js";
 import type { WebhookRequest } from "../../src/webhook/types.js";
+import { inMemoryTransaction } from "../fakes/memoryTx.js";
 
 /** Header the fake source authenticates with. Not a real forge's header. */
 export const FAKE_SIGNATURE_HEADER = "x-fake-signature";
@@ -30,18 +32,28 @@ export class FakeIngestStore implements Pick<JobStore, "ingest"> {
   readonly recorded = new Map<string, IngestCall>();
   failWith: Error | undefined;
 
-  ingest(delivery: NewDelivery, jobs: readonly NewJob[]): Promise<IngestResult> {
+  ingest(
+    delivery: NewDelivery,
+    jobs: readonly NewJob[],
+    admit?: IngestAdmission,
+  ): Promise<IngestResult> {
     this.calls.push({ delivery, jobs });
-    if (this.failWith !== undefined) return Promise.reject(this.failWith);
-    if (this.recorded.has(delivery.deliveryId)) {
-      return Promise.resolve({ duplicate: true, deliveryId: delivery.deliveryId, jobs: [] });
-    }
-    this.recorded.set(delivery.deliveryId, { delivery, jobs });
-    const results: EnqueueResult[] = jobs.map((_, index) => ({
-      jobId: `${delivery.deliveryId}-${String(index)}`,
-      created: true,
-    }));
-    return Promise.resolve({ duplicate: false, deliveryId: delivery.deliveryId, jobs: results });
+    const failWith = this.failWith;
+    if (failWith !== undefined) return Promise.reject(failWith);
+    return inMemoryTransaction(async (tx) => {
+      if (admit !== undefined && !(await admit(tx))) {
+        return { duplicate: true, deliveryId: delivery.deliveryId, jobs: [] };
+      }
+      if (this.recorded.has(delivery.deliveryId)) {
+        return { duplicate: true, deliveryId: delivery.deliveryId, jobs: [] };
+      }
+      this.recorded.set(delivery.deliveryId, { delivery, jobs });
+      const results: EnqueueResult[] = jobs.map((_, index) => ({
+        jobId: `${delivery.deliveryId}-${String(index)}`,
+        created: true,
+      }));
+      return { duplicate: false, deliveryId: delivery.deliveryId, jobs: results };
+    });
   }
 }
 
