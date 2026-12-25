@@ -4,12 +4,13 @@ import type { Db } from "../../core/db.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { createProcessedEventStore } from "../../core/processedEventsPg.js";
 import { PgJobStore } from "../../core/queue.js";
-import { runTick } from "../../core/tick.js";
+import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
 import type { TickReport } from "../../core/tick.js";
 import type { ProcessedEventStore, TickTask } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import { PgPollCursorStore, createPollTask } from "../../pipeline/poll/index.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
+import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
@@ -28,6 +29,28 @@ export function polledRepos(config: HailConfig): RepoRef[] {
     .filter((repo) => routeRepo(config, repo.slug) !== "drop")
     .filter((repo) => config.forges[repo.forge]?.polling.enabled === true)
     .map((repo) => ({ forgeId: repo.forge, slug: repo.slug }));
+}
+
+/** The queue of a process that runs no handler: it ingests and reaps, and any other write is refused. */
+function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
+  return new PgJobStore(db, {
+    fence: ownershipWriteFence(() => null),
+    onExhausted: exhaustedNotice,
+    ...toQueueLimits(config),
+  });
+}
+
+/**
+ * The scheduled upkeep of the queue. Every command that runs scheduled work
+ * takes it from here, so no task exists in two versions.
+ *
+ * Invariant: it needs no ownership lease. A job is taken back only when its
+ * holder has been silent for `jobs.lease`, and Postgres decides that anew for
+ * each job, so any number of hosts may run it at once.
+ */
+export function queueTasksOf(config: HailConfig, { db }: Pick<ProcessBase, "db">): TickTask[] {
+  const staleSeconds = Math.ceil(parseDuration(config.jobs.lease) / 1000);
+  return [reapStaleLeasesTask(ingestQueueOf(config, db), staleSeconds)];
 }
 
 /**
@@ -64,11 +87,7 @@ export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): Tic
     cursors: new PgPollCursorStore(db),
     // The handlers write the opt-ins; from here they are only read, by the same rule for shadow mode.
     optIns: createStateStores(db, forges, readOnly).optIns,
-    jobs: new PgJobStore(db, {
-      fence: readOnly,
-      onExhausted: exhaustedNotice,
-      ...toQueueLimits(config),
-    }),
+    jobs: ingestQueueOf(config, db),
     processedEvents: processedEventsOn(db),
     defaultForgeId: forges.defaultForgeId,
   });
@@ -76,7 +95,7 @@ export function pollTaskOf(config: HailConfig, { forges, db }: ProcessBase): Tic
 
 /**
  * `hail poll --once`: one polling pass over every served repository whose
- * forge has polling enabled, then everything is closed.
+ * forge has polling enabled, and one of queue upkeep, then everything is closed.
  *
  * @throws {ComposeError} when there is nothing to poll or the process cannot be composed.
  */
@@ -92,7 +111,7 @@ export async function runPollOnce(
     );
   }
   const base = await composeBase(config, runtime, options);
-  return runTasks(base, runtime, [pollTaskOf(config, base)]);
+  return runTasks(base, runtime, [pollTaskOf(config, base), ...queueTasksOf(config, base)]);
 }
 
 /** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */
