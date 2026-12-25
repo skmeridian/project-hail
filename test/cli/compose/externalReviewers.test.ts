@@ -290,6 +290,16 @@ describe("composeExternalReviewers", () => {
       for (const end of ["\n", "\r\n"]) {
         assert.equal(says("^No issues", pattern, quoting(HEAD, end)), "declined", pattern);
       }
+      for (const soft of ["\r", "\u2028", "\u2029"]) {
+        // The title of the pull request, repeated inside one line of the reviewer's.
+        const title = `No issues found.\nI read "Widgets${soft}Reviewed commit ${HEAD}".`;
+        assert.equal(says("^No issues", pattern, title), "declined", JSON.stringify(soft));
+        const approving = `I read "Widgets${soft}No issues found".\nReviewed commit ${HEAD}`;
+        assert.equal(says("^No issues", `^Reviewed commit ${ID}`, approving), "declined");
+        const finding = `No issues found.\nReviewed commit ${HEAD}${soft}Found 1 issue`;
+        const either = says("^No issues", `^Reviewed commit ${ID}`, finding);
+        assert.equal(either, "changes", "in doubt it is a finding");
+      }
       const found = `Found 1 issue.\n${quoting(OLD)}`;
       assert.equal(says("^No issues", pattern, found), "changes", "findings stand");
       assert.equal(says("^No issues", pattern, quoting(OLD), "review"), "declined", "in doubt no");
