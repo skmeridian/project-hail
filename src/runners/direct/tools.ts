@@ -105,7 +105,7 @@ export function toolSpecsFor(host: Pick<ToolHost, "canWrite" | "commands">): Too
   if (host.commands.length > 0) {
     specs.push({
       name: TOOL_NAMES.runCommand,
-      description: `Run one of the allowed commands in the repository root. No shell: give the command and its arguments separately. Allowed: ${host.commands.join("; ")}.`,
+      description: `Run one of the allowed commands in the repository root. No shell: give the command and its arguments separately. The whole command line must have one of these shapes, where {path} and {paths} are repository-relative paths and {text} is one free-text argument; none may start with a dash: ${host.commands.join("; ")}.`,
       parameters: schema(
         {
           command: { type: "string", description: "The command name, exactly as allowed." },

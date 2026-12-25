@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 
@@ -11,7 +12,8 @@ import { DescendantLog, createCwdReader, isInsideDir, sweepCandidates } from "./
 import type { CwdReader } from "./strays.js";
 import { createTreeKiller, nodeExec } from "./tree.js";
 import type { ProcessRow, TreeKiller } from "./tree.js";
-import { JOB_UNAVAILABLE_LINE, wrapInWindowsJob } from "./windowsJob.js";
+import { jobUnavailableLine, wrapInWindowsJob } from "./windowsJob.js";
+import type { JobMode } from "./windowsJob.js";
 
 /** The part of the clock the process host uses: "now" and one-shot timers. */
 export type ProcessClock = Pick<Clock, "now" | "setTimer">;
@@ -42,13 +44,26 @@ export interface NodeProcessHostOptions {
   readonly sweepCwdUnder?: readonly string[];
   readonly cwdReader?: CwdReader;
   /**
-   * Windows only: run every child inside a job object that kills all its
-   * members when the run ends. On by default; turn it off only where
-   * PowerShell is not available.
+   * Windows only: how children are tied to a job object that kills all its
+   * members when the run ends.
+   * - `required` (the default): a child whose job object cannot be created is
+   *   NOT started; the run ends with a launch error. Use this for agent work.
+   * - `best-effort`: the child runs anyway and `onJobUnavailable` is called.
+   * - `off`: no launcher at all; descendants that detach can survive.
    */
-  readonly windowsJob?: boolean;
-  /** Called when a child had to run without a job object because the host forbade creating one. */
+  readonly windowsJob?: JobMode | "off";
+  /** Called when the job object could not be created (the child was refused or, in `best-effort` mode, ran without one). */
   readonly onJobUnavailable?: () => void;
+  /** Replaces the launcher script. For tests of the refusal path only. */
+  readonly windowsJobScript?: string;
+  /**
+   * The longest a stop waits for a look at the process table before it kills,
+   * in milliseconds. The look is what lets a detached descendant be found
+   * after its parents are gone, but it must never hold a kill back for long.
+   * Zero kills at once. Default: 2000, and zero on Windows, where the job
+   * object removes descendants and listing processes is slow.
+   */
+  readonly lookBeforeKillMs?: number;
   /** The host's own environment, for locating Windows itself. Default: `process.env`. */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
 }
@@ -106,6 +121,10 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The launch error of a child that was not started because Windows would not give it a job object. */
+export const JOB_REFUSED_ERROR =
+  "the Windows job object could not be created; the command was not started";
+
 /** A process that never ran: nothing to listen to, nothing to kill. */
 function neverStarted(exit: Partial<ProcessExit>): SpawnedProcess {
   const result: ProcessExit = {
@@ -152,9 +171,13 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
   const commandFs = options.commandFs ?? realFs;
   const exitCloseGraceMs = options.exitCloseGraceMs ?? 5_000;
   const trackIntervalMs = options.trackIntervalMs ?? (platform === "win32" ? 30_000 : 10_000);
+  // Null on Windows: there is no sweep by working directory there.
   const cwdReader = options.cwdReader ?? createCwdReader(platform, nodeExec);
   const sweepRoots = (options.sweepCwdUnder ?? []).map(realPath);
-  const useJob = platform === "win32" && options.windowsJob !== false;
+  const jobMode: JobMode | "off" =
+    platform === "win32" ? (options.windowsJob ?? "required") : "off";
+  const useJob = jobMode !== "off";
+  const lookBeforeKillMs = options.lookBeforeKillMs ?? (platform === "win32" ? 0 : 2_000);
   const hostEnv = options.hostEnv ?? process.env;
 
   /** Processes started during the run whose working directory is still inside the job's own. */
@@ -167,7 +190,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     const perJob = sweepRoots.some(
       (root) => isInsideDir(root, jobDir, platform) && !isInsideDir(jobDir, root, platform),
     );
-    if (!perJob) return [];
+    if (!perJob || cwdReader === null) return [];
     const found = await cwdReader(sweepCandidates(rows, startedAt, process.pid));
     return [...found].filter(([, dir]) => isInsideDir(jobDir, dir, platform)).map(([pid]) => pid);
   }
@@ -180,6 +203,8 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       commandFs,
     );
     if (!resolved.ok) return neverStarted({ launchError: resolved.error });
+    const jobNonce = randomUUID();
+    const jobNotice = jobUnavailableLine(jobNonce);
     let start = {
       file: resolved.file,
       args: resolved.args,
@@ -190,7 +215,11 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       // The launcher would hide a missing command behind its own exit code; report it as a launch error here.
       const known = resolved.via !== "direct" || commandFs.isFile(resolved.file);
       if (!known) return neverStarted({ launchError: `spawn ${spec.command} ENOENT` });
-      start = wrapInWindowsJob(start, hostEnv);
+      start = wrapInWindowsJob(start, hostEnv, {
+        nonce: jobNonce,
+        mode: jobMode,
+        ...(options.windowsJobScript === undefined ? {} : { script: options.windowsJobScript }),
+      });
     }
 
     const startedAt = clock.now().getTime();
@@ -223,9 +252,14 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     };
     const stdoutLines = new LineSplitter((line) => deliver(stdoutListeners, line));
     const stderrLines = new LineSplitter((line) => {
-      // The launcher's own notice is the host's business, not the child's output.
-      if (useJob && line === JOB_UNAVAILABLE_LINE) options.onJobUnavailable?.();
-      else deliver(stderrListeners, line);
+      // The launcher's own notice is the host's business, not the child's output. It carries
+      // this run's nonce, which the child never sees, so a child cannot fake it.
+      if (!useJob || line !== jobNotice) {
+        deliver(stderrListeners, line);
+        return;
+      }
+      if (jobMode === "required") launchError = JOB_REFUSED_ERROR;
+      options.onJobUnavailable?.();
     });
 
     let reason: StopReason | null = null;
@@ -265,10 +299,16 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       const pid = child.pid;
       if (exitSeen || settled || pid === undefined) return;
       reason ??= why;
-      // Look first: once the tree is signalled, a detached descendant has no parent left to betray it.
-      killing ??= look()
-        .then(() => killer.killTree(pid))
-        .catch(() => false);
+      // A look first helps: once the tree is signalled, a detached descendant has no parent left
+      // to betray it. But the kill never waits for it beyond the bound, and not at all at zero.
+      const looked =
+        lookBeforeKillMs <= 0
+          ? Promise.resolve()
+          : Promise.race([
+              look().then(() => undefined),
+              new Promise<void>((resolve) => later(resolve, lookBeforeKillMs)),
+            ]);
+      killing ??= looked.then(() => killer.killTree(pid)).catch(() => false);
     };
 
     const track = (): void => {
@@ -300,7 +340,8 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       child.stderr?.destroy();
       if (child.pid !== undefined) active.delete(child.pid);
       resolveExited({
-        exitCode,
+        // A refused launch ran nothing; the launcher's own exit code is not the command's.
+        exitCode: launchError === JOB_REFUSED_ERROR ? null : exitCode,
         durationMs: clock.now().getTime() - startedAt,
         timedOut: reason === "timeout",
         idleKilled: reason === "idle",

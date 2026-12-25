@@ -25,23 +25,23 @@ Rules of normalisation:
 
 - **A result binds to a commit.** A result that names another commit is `stale`, whatever it says. The comparison is exact.
 - **Unusable is not success.** A completed result with no conclusion, or one the adapter could not interpret, is a `failure` marked `unknown-conclusion`. A result waiting for a person (for example a run that needs approval) is a `failure` marked `action-required`.
-- **One result per identity.** A check's identity is its name plus the source that produced it (the app, integration or CI service the code host reports). When several results share an identity:
+- **One result per identity.** A check's identity is its name plus the stable id of the producer (the app or integration id the code host reports), not the display name of the source, which whoever posts a result can choose. A result with no producer id has no identity: such results are never merged with each other and satisfy no requirement. A result that names no commit is stale. When several results share an identity:
   1. a higher run attempt replaces a lower one, whatever either says, so an old attempt's success does not outlive a newer attempt's failure at the same commit;
   2. otherwise an unfinished result beats a finished one (a re-run is under way);
   3. otherwise the latest completed result wins;
   4. where no order can be established, the worse state wins.
-- Results from different sources never replace each other.
+- Results from different producers never replace each other.
 
 ## Which checks are required
 
 The required set for a head is:
 
-> the code host's required checks (when the adapter can read branch protection) ∪ `checks.required` − `checks.ignore`
+> the code host's required checks (when the adapter can read branch protection) ∪ (`checks.required` − `checks.ignore`)
 
 - An entry is a check name, or a glob where `*` matches any run of characters and `?` exactly one. Nothing else is special. Names the code host reports as required are always taken literally.
-- **An entry can be bound to a source.** A bound requirement is satisfied only by a result from that source. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that is not bound needs every source reporting under that name to pass: a second result can block, never unblock. Bind the checks you rely on.
+- **Every entry is bound to a producer.** A requirement is satisfied only by a result from the producer id it names. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that names no producer is never satisfied: the verdict is `missing` with reason `required-unbound` and a merge stops with a notice asking the operator to bind it. `checks.ignore` never removes a check the code host itself requires.
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
-- With `checks.scope: all`, every reported check that is not ignored is required too.
+- With `checks.scope: all`, every reported check that is not ignored is required too, from the producer that reported it.
 - If the code host can report its required checks but the read fails, the whole set is unreadable. It is never quietly replaced by a smaller one.
 
 ## The verdict for a head
@@ -127,8 +127,8 @@ These are the keys the logic expects. The configuration loader is a separate mod
 
 | Key                                | Meaning                                                            |
 | ---------------------------------- | ------------------------------------------------------------------ |
-| `checks.required`                  | Names or globs, each optionally bound to a source.                 |
-| `checks.ignore`                    | Names or globs removed from the required set.                      |
+| `checks.required`                  | Names or globs, each bound to a producer id.                       |
+| `checks.ignore`                    | Names or globs removed from the configured required set.           |
 | `checks.scope`                     | `required` or `all`.                                               |
 | `checks.allow_no_checks`           | Whether an empty required set is green. Keep it `false`.           |
 | `checks.skipped_passes`            | Whether `skipped` counts as passed.                                |

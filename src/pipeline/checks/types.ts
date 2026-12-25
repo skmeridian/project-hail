@@ -27,14 +27,22 @@ export interface RawCheck {
     | "neutral"
     | "action_required"
     | "unknown";
-  /** The commit the result was produced for, when the forge reports it. A result for another commit is stale. */
-  readonly headSha?: string;
   /**
-   * The identity of the system that produced it (an app, an integration, a CI
-   * service), as the forge reports it. A required check can be bound to one, so
-   * a result posted under the same name by something else does not satisfy it.
+   * The commit the result was produced for. A result for another commit is
+   * stale, and so is a result that names no commit: "the forge was asked for
+   * this head" proves nothing about what came back, and a verdict binds to
+   * one commit.
    */
+  readonly headSha?: string;
+  /** Display name of the system that produced it. For people and logs only: anyone posting a status chooses it. */
   readonly source?: string;
+  /**
+   * Stable identity of the producer (an app or integration id), as the forge
+   * reports it. A required check is bound to this, never to the display
+   * `source`, so a result posted under the same name by something else does
+   * not satisfy it.
+   */
+  readonly sourceId?: string;
   /** The pipeline or workflow run it belongs to; needed to ask for a re-run. */
   readonly pipelineId?: string;
   /** Which attempt of the run this is, counting from 1. A higher attempt at the same commit replaces a lower one. */
@@ -48,13 +56,34 @@ export interface RawCheck {
   readonly completedAt?: string;
 }
 
-/** A required check: a name or glob, optionally bound to the identity that must produce it. */
+/** A required check: a name or glob, bound to the identity that must produce it. */
 export interface RequiredSpec {
   /** A check name, or a glob (`*`, `?`). */
   readonly name: string;
-  /** When set, only a result from this source satisfies the requirement. */
-  readonly source?: string;
+  /**
+   * The producer id (`RawCheck.sourceId`) whose result satisfies the
+   * requirement. A requirement must name one. Without it the requirement is
+   * unbound and is never satisfied (the verdict says `required-unbound`):
+   * any account with status permission can post a passing result under a
+   * known name, so "whoever reports" is not an acceptable producer.
+   */
+  readonly sourceId?: string;
 }
+
+/**
+ * A read that failed for a reason expected to pass by itself (a timeout, a
+ * dropped connection, a server error). It still counts as unreadable for the
+ * decision at hand, but the right reaction is to retry, not to stop and tell
+ * a person.
+ */
+export interface TransientRead {
+  readonly ok: false;
+  readonly why: "transient";
+  readonly detail?: string;
+}
+
+/** A {@link Readable} whose failure may also be transient. */
+export type Read<T> = Readable<T> | TransientRead;
 
 /**
  * The state of one check for one head commit. Only `success` (and, by
@@ -76,16 +105,22 @@ export type CheckState =
   | "stale"
   | "missing";
 
-/** Why a `failure` is a failure when the forge said something more specific than "failed". */
-export type FailureDetail = "action-required" | "unknown-conclusion";
+/**
+ * Why a check is in its state when there is more to say than the state:
+ * a `failure` the forge qualified, a `stale` result that named no commit, or
+ * a `missing` requirement that no producer is allowed to satisfy.
+ */
+export type FailureDetail = "action-required" | "unknown-conclusion" | "no-commit" | "unbound";
 
 /** One check, normalised. At most one exists per name for a head. */
 export interface NormalisedCheck {
   readonly name: string;
   readonly state: CheckState;
-  /** Set when `state` is `failure` for a reason a code fix cannot address. */
+  /** Set when the state alone does not say why; see {@link FailureDetail}. */
   readonly detail?: FailureDetail;
   readonly source?: string;
+  /** The producer's stable id; with `name` it is the identity a result is kept under. */
+  readonly sourceId?: string;
   readonly pipelineId?: string;
   readonly runAttempt?: number;
   readonly url?: string;
@@ -142,6 +177,8 @@ export interface ChecksVerdict {
   readonly head: string;
   /** Stable lowercase code for logs and notices. */
   readonly reason: string;
+  /** Set on an `unreadable` verdict whose cause should pass by itself: retry rather than tell a person. */
+  readonly transient?: boolean;
   /** The result that decided each requirement, sorted by name. */
   readonly checks: readonly NormalisedCheck[];
   /** Subsets of `checks`, sorted by name. */

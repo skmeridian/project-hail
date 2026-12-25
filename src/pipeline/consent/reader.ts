@@ -1,5 +1,6 @@
 import { RateLimited, isHostError } from "../../forge/types.js";
-import type { Comment, ConsentPolicy, PrRef, PullRequest, Target } from "../../forge/types.js";
+import type { Comment, ConsentGrant, ConsentPolicy } from "../../forge/types.js";
+import type { PrRef, PullRequest, Target } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
 import { deriveCommandConsent } from "./command.js";
@@ -17,6 +18,12 @@ export interface ConsentReaderDeps extends ConsentContext {
   threadKeyOf(pr: PrRef): string;
   /** Required for `command` consent; without it that mode reads as unreadable. */
   readonly commandStore?: CommandConsentStore;
+  /**
+   * Who applied a label that is on the pull request now
+   * (`EditHistory.labelAppliedBy`). Required for `label` consent; without it
+   * that mode reads as unreadable and grants nothing.
+   */
+  labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
 }
 
 /**
@@ -44,7 +51,10 @@ function failureOf(err: unknown, what: string): Failure {
  * Invariants:
  * - No cache. Each call reads the pull request again, so consent withdrawn a
  *   moment ago is seen by the next side effect.
- * - The author allowlist is applied before the command store is consulted.
+ * - The author allowlist is applied before the command store is consulted
+ *   and before the forge is asked who applied the label.
+ * - Under `label`, who applied the label is read from the forge on every
+ *   call, and only when the label is present. It is never taken from an event.
  * - Every failure (forge error, rate limit, store error, stale command state)
  *   yields "no consent"; a rate limit keeps its reset time in `retryAt`.
  */
@@ -60,12 +70,39 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
       return failure.retryAt === undefined ? decision : { ...decision, retryAt: failure.retryAt };
     }
     const pullRead = readable(pull);
+    if (policy.mode === "label" && deps.isTrustedAuthor(pull.author.login)) {
+      if (!pull.labels.includes(policy.label)) {
+        return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
+      }
+      const grant = await readLabelGrant(deps, pr, policy.label);
+      const decision = evaluateConsent(
+        policy,
+        consentFactsFrom(pullRead, undefined, grant.read),
+        deps,
+      );
+      return grant.retryAt === undefined ? decision : { ...decision, retryAt: grant.retryAt };
+    }
     if (policy.mode !== "command" || !deps.isTrustedAuthor(pull.author.login)) {
       return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
     }
     const command = await readCommandState(deps.commandStore, deps.threadKeyOf(pr));
     return evaluateConsent(policy, consentFactsFrom(pullRead, command), deps);
   };
+}
+
+async function readLabelGrant(
+  deps: ConsentReaderDeps,
+  pr: PrRef,
+  label: string,
+): Promise<{ readonly read: Readable<ConsentGrant | null>; readonly retryAt?: Date }> {
+  if (deps.labelAppliedBy === undefined) {
+    return { read: unreadable("unreadable", "label grant: the forge cannot say who applied it") };
+  }
+  try {
+    return { read: readable(await deps.labelAppliedBy({ kind: "pr", ...pr }, label)) };
+  } catch (err) {
+    return failureOf(err, "label grant");
+  }
 }
 
 async function readCommandState(

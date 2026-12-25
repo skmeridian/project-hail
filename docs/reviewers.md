@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) can ask one or more external reviewers for a second opinion after its own review has passed. An external reviewer is anything that reviews a pull request outside Hail's own agent run and answers on the pull request: a hosted review service, a person or team, a required check.
 
-Status: pre-alpha. The reviewer logic described here is implemented and unit-tested as pure functions. The pipeline step that calls it (`run.external-review`) and the configuration loader do not exist yet, so nothing on this page can be switched on today.
+Status: pre-alpha. The reviewer logic described here is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (`run.external-review`) and the configuration loader do not exist yet, so nothing on this page can be switched on today.
 
 Hail ships no preset for any product. A reviewer is recognised only by what you configure. The files in [`examples/reviewers/`](../examples/reviewers/README.md) are illustrations with invented names and phrases; verify every phrase against the product's current behaviour before relying on it.
 
@@ -76,6 +76,53 @@ When the host passes the receipt of a summon, only answers strictly after that r
 ### Silence
 
 A reviewer is silent when its silence window (`silenceMinutes`) has passed since the request with no answer. A verdict or a decline is an answer. "Still working" is an answer only while fresh: the window restarts at the reviewer's last sign of life. A window of `0` switches silence handling off. Silence is treated like a decline and is never an approval.
+
+## The native-review reviewer
+
+Approval by people (or any accounts) through the code host's own review feature. `createNativeReviewReviewer` takes the accounts (`users`), optionally `teams` whose membership the host resolves when it builds the reviewer, and `minApprovals` (default 1).
+
+- Each account's newest position decides for that account. A plain comment review changes nobody's position; a dismissed review withdraws it.
+- An approval counts only when the code host recorded it against the head commit. Where the host records no commit, the approval binds to nothing unless `allowTimeBoundApproval` is set and it came after the head was pushed. An approval recorded for an older commit never counts.
+- "Changes requested" stands until that account reviews again or the review is dismissed, and blocks approval. Open, current review threads by the listed accounts block too (switch off with `unresolvedThreads: false` to leave threads to the merge gate).
+- The same person approving twice is one approval.
+- These positions are state the code host ties to a commit, so an approval of the head given before Hail asked still stands.
+- A team that was not resolved to its members is refused when the reviewer is built: an unknown team approves nothing.
+
+By default people are not asked (`requestReview` is empty) and are never treated as silent (`silence_minutes: 0`).
+
+## The status-check reviewer
+
+A named check at the head commit acting as a reviewer. `createStatusCheckReviewer` takes the exact check name, optionally the `source` that must have produced it, and the conclusions that pass (`accept`, default only `success`).
+
+| Check at the head                                                          | Verdict                         |
+| -------------------------------------------------------------------------- | ------------------------------- |
+| never reported                                                             | `none` (never a pass)           |
+| queued or running                                                          | `pending`                       |
+| a conclusion listed in `accept`                                            | `approved`, bound to the commit |
+| `failure`, `action_required`                                               | `changes`                       |
+| `cancelled`, `timed_out`                                                   | `declined`, retryable           |
+| anything else, including `skipped`, `neutral` and an unreadable conclusion | `declined`, not retryable       |
+
+`skipped` and `neutral` pass only if you list them. Failing conclusions cannot be listed. Set `source` where anyone able to post a status could otherwise post one with the right name; a check with the right name from another source, or from no stated source, is then ignored. If several results share the name, every one must pass. A check is never summoned; one that never appears or never finishes becomes silence after `silence_minutes`.
+
+## The agent reviewer (placeholder)
+
+A second local agent could act as a reviewer: the host would run it read-only and record its validated result as an `AgentReviewRecord`, which reaches the reviewer through `PrActivity.agentReviews`. The interface (`createAgentReviewer`, `AgentReviewLauncher`) exists so a chain can name such a reviewer, and its verdict rule is implemented and tested: the newest record for this reviewer and head decides, and no record is no verdict. **Nothing launches the agent or writes the record yet**, and `buildReviewer` refuses an `agent` reviewer unless the host supplies a launcher.
+
+## Writing a definition
+
+In configuration a reviewer is written with snake_case keys (`request_review`, `commit_from_review`, `unresolved_threads`, `changes_requested_reviews`, `min_approvals`, and under `policy`: `max_summons_per_head`, `silence_minutes`, `summon_identity`, `auto_reviews_on_push`, `allow_time_bound_approval`). `parseReviewerSpec` validates one definition and refuses unknown keys, so a misspelt option cannot silently weaken a reviewer. `buildReviewer` then runs the definition checks (patterns compile, an approval can bind, a quorum can be met). `chainProblems` lists what is wrong with a chain before any pull request waits on it.
+
+Policy defaults when a key is left out:
+
+| Kind               | `max_summons_per_head` | `silence_minutes` | `auto_reviews_on_push` |
+| ------------------ | ---------------------- | ----------------- | ---------------------- |
+| `comment-summoned` | 3                      | 20                | false                  |
+| `native-review`    | 1                      | 0 (never silent)  | false                  |
+| `status-check`     | 0                      | 60                | always true            |
+| `agent`            | 2                      | 120               | false                  |
+
+`summon_identity` defaults to `bot` and `allow_time_bound_approval` to `false` for every kind.
 
 ## Asking, and asking again
 

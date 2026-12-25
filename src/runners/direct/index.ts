@@ -25,9 +25,17 @@ export {
   type ProbeDeps,
 } from "./runner.js";
 export * from "./toolHost.js";
-export { isInside, isVcsSegment, resolveWorkspacePath, type WorkspacePath } from "./paths.js";
+export {
+  DEPENDENCY_STORE_DIRS,
+  isDependencyStoreSegment,
+  isInside,
+  isVcsSegment,
+  resolveWorkspacePath,
+  type WorkspacePath,
+} from "./paths.js";
 export { executeTool, TOOL_NAMES, toolSpecsFor } from "./tools.js";
 export {
+  assertToolLoopLimits,
   DEFAULT_TOOL_LOOP_LIMITS,
   runToolLoop,
   RunTokenLimitError,
@@ -42,10 +50,15 @@ export {
   type WorkspaceToolLimits,
   type WorkspaceToolOptions,
 } from "./workspaceToolHost.js";
+export { runAllowedCommand, type CommandRunSettings } from "./commands.js";
 export {
+  COMMAND_PLACEHOLDERS,
   describeCommand,
-  runAllowedCommand,
+  matchCommandArgs,
+  parseAllowedCommand,
+  runsArbitraryCode,
   type AllowedCommand,
-  type CommandRunSettings,
-} from "./commands.js";
+  type CommandArgPattern,
+  type SandboxWrapper,
+} from "./commandPolicy.js";
 export { fetchThroughModelClient } from "./hostTransport.js";
