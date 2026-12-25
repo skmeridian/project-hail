@@ -6,7 +6,7 @@ import type { ShadowOutcome, ShadowReason, StoredShadowDecision } from "./shadow
  *
  * - `job`: a queued or running job will go on with it.
  * - `wait`: it waits, at the latest until a time.
- * - `ended`: it left Hail (closed, or no longer opted in), so nothing will come.
+ * - `ended`: it left Hail (closed, or no longer opted in), so nothing more will come.
  * - `nothing`: none of these. That is a fault: nobody will go on with it.
  */
 export type Due =
@@ -22,6 +22,8 @@ export interface ShadowListEntry {
   readonly number: number;
   /** The newest head Hail has seen, or null when it recorded none. */
   readonly currentHead: string | null;
+  /** Since when it has been closed or merged, as Hail last read it; null: open, or nobody saw it closed. */
+  readonly closedAt: Date | null;
   /** The decision at the current head, or null when there is none yet. */
   readonly decision: StoredShadowDecision | null;
   /**
@@ -71,6 +73,7 @@ interface Row {
   readonly repo: string;
   readonly pr: number;
   readonly current_head: string | null;
+  readonly closed_at: Date | null;
   readonly head_sha: string | null;
   readonly commit_sha: string;
   readonly outcome: ShadowOutcome;
@@ -113,7 +116,7 @@ function dueOf(row: Row): Due | null {
     case "wait":
       return { kind: "wait", reason: row.wait_reason ?? "", until: row.wait_until };
     case "ended":
-      return { kind: "ended", reason: row.last_reason ?? "" };
+      return { kind: "ended", reason: row.closed_at === null ? (row.last_reason ?? "") : "closed" };
     case "nothing":
       return { kind: "nothing", lastJob: row.last_kind };
   }
@@ -143,12 +146,13 @@ export async function listShadowDecisions(
 ): Promise<ShadowList> {
   const { rows } = await db.query<Row>(
     `WITH seen AS (
-       SELECT t.thread_key, t.repo, t.pr, t.head_sha AS current_head,
+       SELECT t.thread_key, t.repo, t.pr, t.head_sha AS current_head, t.closed_at,
               d.head_sha, d.commit_sha, d.outcome, d.detail, d.first_at, d.decided_at, d.decisions,
               j.kind AS job_kind, j.available_at AS job_at,
               w.reason AS wait_reason, w.expires_at AS wait_until,
               f.kind AS last_kind, f.outcome->>'reason' AS last_reason, h.at_head,
               CASE WHEN h.at_head THEN NULL
+                   WHEN t.closed_at IS NOT NULL THEN 'ended'
                    WHEN j.kind IS NOT NULL THEN 'job'
                    WHEN w.reason IS NOT NULL THEN 'wait'
                    WHEN f.outcome->>'reason' = ANY ($3::text[]) THEN 'ended'
@@ -204,7 +208,7 @@ export async function listShadowDecisions(
   return {
     entries: rows.map((row) => ({
       ...{ threadKey: row.thread_key, repo: row.repo, number: row.pr },
-      currentHead: row.current_head,
+      ...{ currentHead: row.current_head, closedAt: row.closed_at },
       decision: row.at_head ? decisionOf(row) : null,
       outdated: row.at_head ? null : decisionOf(row),
       due: dueOf(row),

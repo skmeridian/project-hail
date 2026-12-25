@@ -64,6 +64,13 @@ const isStoredFix = ({ headSha, commitSha }: StoredShadowDecision): boolean =>
 const judged = (decision: StoredShadowDecision): string =>
   isStoredFix(decision) ? `stored fix ${short(decision.commitSha)}` : "pushed head";
 
+/** When a decision was made, and since when the pull request has been closed. */
+const when = (decidedAt: Date | null, { closedAt }: ShadowListEntry): string =>
+  [
+    ...(decidedAt === null ? [] : [time(decidedAt)]),
+    ...(closedAt === null ? [] : [`closed ${time(closedAt)}`]),
+  ].join(", ");
+
 /**
  * The columns of one line. Pure.
  *
@@ -82,13 +89,20 @@ export function columnsOf(entry: ShadowListEntry): string[] {
     ].join(", ");
     const { outcome } = decision;
     const said = outcome === "would-merge-if" ? `${outcome} ${NO_YES}` : outcome;
-    return [pr, short(decision.headSha), judged(decision), said, why, time(decision.decidedAt)];
+    return [
+      pr,
+      short(decision.headSha),
+      judged(decision),
+      said,
+      why,
+      when(decision.decidedAt, entry),
+    ];
   }
   const line = [pr, short(currentHead), "-"];
-  if (outdated === null) return [...line, "no decision yet", next, ""];
+  if (outdated === null) return [...line, "no decision yet", next, when(null, entry)];
   const was = `${outdated.outcome} was for ${short(outdated.headSha)} (${judged(outdated)})`;
   const state = currentHead === null ? "head unknown" : "outdated";
-  return [...line, state, `${next}; ${was}`, time(outdated.decidedAt)];
+  return [...line, state, `${next}; ${was}`, when(outdated.decidedAt, entry)];
 }
 
 function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
@@ -110,9 +124,11 @@ const NO_DECISION = {
 
 /** One entry of `--json`. Pure. The shape is a contract with scripts. */
 export function jsonOf(entry: ShadowListEntry): Record<string, unknown> {
-  const { threadKey, repo, number, currentHead, decision, outdated, due } = entry;
+  const { threadKey, repo, number, currentHead, closedAt, decision, outdated, due } = entry;
   return {
     ...{ thread: threadKey, repo, number },
+    /** Hail does not know whether it was merged or only closed. */
+    closedAt,
     ...(decision === null ? { head: currentHead, ...NO_DECISION } : jsonDecision(decision)),
     /**
      * The newest decision at an earlier head, or any one while `head` is null
