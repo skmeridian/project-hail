@@ -7,6 +7,14 @@ export interface AddedLine {
   /** 1-based line number in the new file. */
   readonly line: number;
   readonly text: string;
+  /** The commit that adds the line, when the text is a history (see {@link parseUnifiedDiff}). */
+  readonly commit?: string;
+}
+
+/** A file a diff creates or modifies, and the commit that does it when the text is a history. */
+export interface TouchedFile {
+  readonly path: string;
+  readonly commit?: string;
 }
 
 /** What a unified diff adds. */
@@ -14,8 +22,21 @@ export interface ParsedDiff {
   readonly added: readonly AddedLine[];
   /** Every file the diff creates or modifies (not deleted ones), including binary and renamed files. */
   readonly files: readonly string[];
+  /** The same files, once per commit that touches them. */
+  readonly touched: readonly TouchedFile[];
+  /**
+   * False when the text does not show every added line: it ends inside a
+   * hunk, a hunk holds something that is no diff line, or git left the
+   * content of a file out ("Binary files ... differ"). Nothing that is
+   * missing may be taken for harmless.
+   */
+  readonly complete: boolean;
 }
 
+/** The line `git log --format="commit %H"` prints before each commit's diff. */
+const COMMIT = /^commit ([0-9a-f]{40}|[0-9a-f]{64})$/u;
+/** What git prints in place of content it does not show. */
+const LEFT_OUT = /^(?:Binary files .* differ|GIT binary patch)$/u;
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
 
 /** Reads the path from a `+++ ` header, handling the `b/` prefix, a trailing tab and C-style quoting. */
@@ -34,21 +55,34 @@ function headerPath(raw: string): string | null {
  * Extracts the added lines of a unified diff (as printed by `git diff`).
  * Hunk line counts are honoured, so file content that looks like a diff
  * header is never mistaken for one. Accepts `\n` and `\r\n`.
+ *
+ * The text may also be a history, `git log -p` with the format `commit %H`:
+ * each added line then names its commit. The commit line is read outside
+ * hunks only, so file content cannot forge one.
  */
 export function parseUnifiedDiff(diff: string): ParsedDiff {
   const added: AddedLine[] = [];
   const files = new Set<string>();
+  const touched: TouchedFile[] = [];
   let path: string | null = null;
+  let commit: { readonly commit: string } | undefined;
+  let complete = true;
+  const touch = (file: string): void => {
+    files.add(file);
+    touched.push({ path: file, ...commit });
+  };
   let oldLeft = 0;
   let newLeft = 0;
   let lineNo = 0;
 
-  for (const rawLine of diff.split("\n")) {
+  const lines = diff.split("\n");
+  if (lines.at(-1) === "") lines.pop(); // the end of the last line, not a line
+  for (const rawLine of lines) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     if (oldLeft > 0 || newLeft > 0) {
       const marker = line.charAt(0);
       if (marker === "+" && newLeft > 0) {
-        if (path !== null) added.push({ path, line: lineNo, text: line.slice(1) });
+        if (path !== null) added.push({ path, line: lineNo, text: line.slice(1), ...commit });
         lineNo += 1;
         newLeft -= 1;
         continue;
@@ -67,14 +101,25 @@ export function parseUnifiedDiff(diff: string): ParsedDiff {
       // Anything else ends the hunk early; fall through and read it as a header.
       oldLeft = 0;
       newLeft = 0;
+      complete = false;
+    }
+    const header = COMMIT.exec(line);
+    if (header?.[1] !== undefined) {
+      commit = { commit: header[1] };
+      path = null;
+      continue;
+    }
+    if (LEFT_OUT.test(line)) {
+      complete = false;
+      continue;
     }
     if (line.startsWith("+++ ")) {
       path = headerPath(line.slice(4));
-      if (path !== null) files.add(path);
+      if (path !== null) touch(path);
       continue;
     }
     if (line.startsWith("rename to ") || line.startsWith("copy to ")) {
-      files.add(normalisePath(line.slice(line.indexOf(" to ") + 4)));
+      touch(normalisePath(line.slice(line.indexOf(" to ") + 4)));
       continue;
     }
     const hunk = HUNK.exec(line);
@@ -84,5 +129,6 @@ export function parseUnifiedDiff(diff: string): ParsedDiff {
       newLeft = Number(hunk[3] ?? "1");
     }
   }
-  return { added, files: [...files] };
+  if (oldLeft > 0 || newLeft > 0) complete = false;
+  return { added, files: [...files], touched, complete };
 }
