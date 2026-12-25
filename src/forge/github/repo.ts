@@ -2,7 +2,7 @@ import { HostError, isHostError } from "../types.js";
 import type { PrRef, RepoMeta, RepoRef, Sha, WebTarget } from "../types.js";
 import { encodeRefPath, ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { reqSha, reqString } from "./json.js";
+import { reqInt, reqSha, reqString } from "./json.js";
 import type { WritePacer } from "./pacing.js";
 import { ProtectedBranchRefused } from "./types.js";
 
@@ -13,7 +13,8 @@ export const DEFAULT_WEB_URL = "https://github.com";
 export type GitHubRepoReads = Pick<
   RepoMeta,
   "defaultBranch" | "branchHead" | "cloneUrl" | "prHeadRefspec" | "webUrl"
->;
+> &
+  Required<Pick<RepoMeta, "stableId">>;
 
 /**
  * Builds the repository reads.
@@ -31,6 +32,11 @@ export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL
   };
 
   return {
+    async stableId(repo: RepoRef): Promise<string> {
+      const json = await api.json({ method: "GET", path: repoPath(repo), repo });
+      return String(reqInt(json, "id", "GitHub response"));
+    },
+
     async defaultBranch(repo: RepoRef): Promise<string> {
       const json = await api.json({ method: "GET", path: repoPath(repo), repo });
       return reqString(json, "default_branch", "GitHub response");
