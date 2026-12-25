@@ -9,17 +9,18 @@ import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifac
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
-import type { Clock, Logger, TwoPhaseResourceTracker } from "../../core/types.js";
+import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
-import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
-import { prRefFromThreadKey } from "../../forge/types.js";
+import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
+import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
-import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
+import { assessBody, DEFAULT_BODY_MARKERS, isSelf } from "../../pipeline/trust.js";
+import type { StoredBodyState } from "../../pipeline/trust.js";
 import { pauseFor, readBreakers } from "../../runners/breakers.js";
 import { createAgentExecutor } from "../../runners/process/executor.js";
 import type { HostRunRequest } from "../../runners/process/executorTypes.js";
@@ -91,6 +92,42 @@ export function commitIdentity(config: HailConfig): CommitIdentity {
   return { name, email: [forge?.bot_id ?? "hail", "bot.invalid"].join("@") };
 }
 
+/** The last recorded trusted `Spec:` lines of a thread, as the body assessment to carry over. */
+export function storedBodyOf(history: readonly VerdictRecord[]): StoredBodyState | null {
+  const last = [...history].reverse().find((record) => record.specLines !== undefined);
+  const specLines = last?.specLines ?? [];
+  return last === undefined ? null : { trusted: specLines.length > 0, specLines, holds: [] };
+}
+
+/**
+ * Reads what may instruct the agent for a pull request. The handlers ask once
+ * per job, and that is the only place the body's editor is read.
+ *
+ * When Hail itself edited the body last, the lines recorded with the last
+ * verdict stay in force and nothing new is taken from the text.
+ */
+export async function readInstructions(
+  config: HailConfig,
+  repo: RepoConfig,
+  pull: PullRequest,
+  from: {
+    readonly host: Pick<CodeHost, "editHistory">;
+    readonly history: (threadKey: string) => Promise<readonly VerdictRecord[]>;
+    readonly defaultForgeId: string;
+  },
+): Promise<TrustedInstructions> {
+  const editor =
+    pull.bodyLastEditor === undefined
+      ? await from.host.editHistory?.bodyEditor?.(pull)
+      : pull.bodyLastEditor;
+  if (editor === undefined) return instructionsOf(config, repo, pull);
+  const byHail = isSelf(editor ?? pull.author, toTrustPolicy(config, repo));
+  const stored = byHail
+    ? storedBodyOf(await from.history(threadKeyFor(pull.ref, from.defaultForgeId)))
+    : null;
+  return instructionsOf(config, repo, { ...pull, bodyLastEditor: editor }, stored);
+}
+
 /**
  * What may instruct the agent for a pull request. Pure.
  *
@@ -103,11 +140,12 @@ export function instructionsOf(
   config: HailConfig,
   repo: RepoConfig,
   pull: PullRequest,
+  stored: StoredBodyState | null = null,
 ): TrustedInstructions {
   const { body, author, bodyLastEditor } = pull;
-  const { specLines } = assessBody(
+  const { specLines, ignoredSpecLines } = assessBody(
     {
-      ...{ body, author, stored: null },
+      ...{ body, author, stored },
       lastEditor: bodyLastEditor ?? null,
       editHistoryKnown: bodyLastEditor !== undefined,
     },
@@ -118,7 +156,7 @@ export function instructionsOf(
       requireEvidence: repo.commands.require_evidence,
     },
   );
-  return { specLines };
+  return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
 /** The budget ledger. A reservation asks the ownership fence in its own transaction. */
@@ -240,11 +278,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (repoOf(repo)?.fix.enabled !== true) return null;
       throw new AgentPortUnavailableError("the fix role");
     },
-    instructionsFor: (pull) => {
+    instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
-      return Promise.resolve(
-        repo === null ? { specLines: [] } : instructionsOf(config, repo, pull),
-      );
+      if (repo === null) return { specLines: [] };
+      return readInstructions(config, repo, pull, {
+        host: forges.get(pull.ref.repo.forgeId),
+        history: (threadKey) => stores.verdicts.history(threadKey),
+        defaultForgeId: forges.defaultForgeId,
+      });
     },
     steps: stores.steps,
     verdicts: stores.verdicts,

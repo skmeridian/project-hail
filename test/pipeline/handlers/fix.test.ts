@@ -807,6 +807,16 @@ async function answering(
   return w;
 }
 
+test("a fix says in the log that `Spec:` lines were not used", async () => {
+  const w = await answering(decline(SPEC));
+  w.agent.instructions = {
+    specLines: [],
+    ignoredSpecLines: { count: 1, reason: "last-editor-not-trusted" },
+  };
+  await run(w);
+  assert.ok(w.log.names().includes("instructions.ignored"));
+});
+
 test("accepted declines are that head's pass, and the head is not handed to a model again", async () => {
   const w = await answering(decline(SPEC));
   const head = w.head();

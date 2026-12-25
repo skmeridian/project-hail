@@ -54,12 +54,21 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
+- **Stages**: for each repository, which reviews run, whether the fixer runs and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
 
 ```text
 configuration is valid
+
+stages:
+  octo-org/gadgets
+    internal review: required: it runs, and a merge needs its pass
+    external review: off: never runs
+    fixer: on
+    merge: a person merges; Hail says when the pull request is ready
 
 installation:
   version = 1
@@ -542,7 +551,9 @@ Each stage is `required`, `advisory` or `off`:
 
 Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. When no stage is `required` (both `off`, both `advisory`, or one of each), no review can block a merge: an `advisory` verdict is posted and nothing more. Hail would then merge on checks and the other gate conditions alone, so such a configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`, and the merge gate refuses by the same rule.
 
-`hail config check` prints one warning, starting `NO REVIEW IS REQUIRED`, for every repository in which no stage is required. The default (internal `required`, no external reviewer configured) prints nothing. A stage you set to `advisory` or `off` while the other is still required is listed under `notes`, which never fail `--strict`.
+[stages.md](stages.md#every-combination) lists every combination with the fixer and the merge.
+
+`hail config check` prints one line, starting `NO REVIEW IS REQUIRED`, for every repository in which no stage is required: a warning when Hail merges, and a note when a person does. The default (internal `required`, no external reviewer configured) prints nothing. A stage you set to `advisory` or `off` while the other is still required is listed under `notes`, which never fail `--strict`.
 
 | Key                     | Default                                       | Meaning                                                                                                                                                                                                                                 |
 | ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -568,7 +579,7 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 
 | Key                 | Default | Meaning                                                                                                 |
 | ------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `enabled`           | `true`  | Run the fixer on findings.                                                                              |
+| `enabled`           | `true`  | Run the fixer on findings. `false`: findings go to a person.                                            |
 | `auto_retry`        | `1`     | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.              |
 | `verify_checks`     | `true`  | Run `checks.commands` before pushing, and refuse the push when they fail.                               |
 | `protected_paths`   | `[]`    | Globs a fixer commit may never touch. A commit that does is not pushed.                                 |
