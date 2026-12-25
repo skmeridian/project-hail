@@ -221,10 +221,87 @@ describe("checks and merge", () => {
     );
   });
 
+  it("binds a status-check reviewer to a stable producer id, never to a name", () => {
+    const load = (source?: string): unknown =>
+      parseConfig(
+        minimal({
+          reviewers: {
+            ci: {
+              type: "status-check",
+              check: "review",
+              ...(source === undefined ? {} : { source }),
+            },
+          },
+        }),
+      );
+    for (const good of [
+      "app:4242",
+      "app:4242:workflow:.github/workflows/review.yml",
+      "user:77",
+      "user:01234567-89ab-4def-8123-456789abcdef",
+    ]) {
+      assert.ok(load(good), good);
+    }
+    for (const bad of [undefined, "", "4242", "review-service", "app:review-service", "user:bob"]) {
+      assert.throws(() => load(bad), /reviewers\.ci\.source/u, String(bad));
+    }
+  });
+
+  it("adds a hidden marker to a summon unless told not to", () => {
+    const load = (extra: Raw): unknown =>
+      parseConfig(
+        minimal({
+          reviewers: {
+            second: {
+              type: "comment-pattern",
+              accounts: [{ id: "77" }],
+              approve_pattern: "^ok",
+              ...extra,
+            },
+          },
+        }),
+      ).reviewers["second"];
+    assert.equal((load({}) as Raw)["summon_marker"], "hidden");
+    assert.equal((load({ summon_marker: "none" }) as Raw)["summon_marker"], "none");
+    assert.throws(() => load({ summon_marker: "off" }), /summon_marker/u);
+  });
+
+  it("refuses a summon that is only a mention, which can start work instead of a review", () => {
+    const load = (summon_comment: string): unknown =>
+      parseConfig(
+        minimal({
+          reviewers: {
+            second: {
+              type: "comment-pattern",
+              accounts: [{ id: "77" }],
+              approve_pattern: "^ok",
+              summon_comment,
+            },
+          },
+        }),
+      );
+    for (const bare of ["@helper", " @helper\n", "@helper {head}", "@helper, @other-bot!"]) {
+      assert.throws(() => load(bare), /reviewers\.second\.summon_comment/u, bare);
+    }
+    for (const good of [
+      "@helper review",
+      "@helper\r\nreview {head}",
+      "/helper review",
+      "bugbot run",
+    ]) {
+      assert.ok(load(good), good);
+    }
+  });
+
   it("checks the external reviewer chain against the configured reviewers", () => {
     const reviewers = {
       second: { type: "native-review", accounts: [{ id: "77", login: "bob" }] },
-      ci: { type: "status-check", check: "example/review", summon_identity: "operator" },
+      ci: {
+        type: "status-check",
+        check: "example/review",
+        source: "app:4242",
+        summon_identity: "operator",
+      },
     };
     const chain = (external_review: Raw): Raw => ({
       ...inDefaults({ external_review }),
