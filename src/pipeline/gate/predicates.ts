@@ -566,9 +566,13 @@ function scanPredicate(
           "wait",
         );
       }
-      return scan.outcome === "clean" || scan.outcome === "not-scanned"
-        ? "pass"
-        : block(id, blockedReason, blockedMessage, "refuse");
+      if (scan.outcome === "clean" || scan.outcome === "not-scanned") return "pass";
+      const found = scan.found ?? [];
+      const message =
+        found.length === 0
+          ? blockedMessage
+          : [`The ${name} stops this pull request:`, ...found].join("\n");
+      return block(id, blockedReason, message, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",
