@@ -119,9 +119,17 @@ async function findByMarker(roots: readonly string[], marker: string): Promise<s
  * matches). A path that was reused by something else is left in place and
  * the row is closed with a note. An intent that never got a locator is found
  * by its marker.
+ *
+ * It also checks for itself that the row belongs to this host. A path names
+ * a different thing on every machine, so a row registered elsewhere is
+ * refused here whoever asked: the remover does not rely on its callers
+ * having filtered by host.
+ *
+ * @param localHost the machine identity of this process, as rows record it.
  */
 export function pathRemover(
   roots: readonly string[],
+  localHost: string,
   options: Omit<RemoveTreeOptions, "root"> = {},
 ): ResourceRemover {
   const remove = async (root: string, target: string): Promise<RemoveOutcome> => {
@@ -135,6 +143,12 @@ export function pathRemover(
     };
   };
   return async (resource) => {
+    if (resource.host !== localHost) {
+      return {
+        removed: false,
+        error: "registered on another host; refusing to delete a path of the same name here",
+      };
+    }
     if (resource.locator === "") {
       if (resource.marker === undefined) return { removed: true, note: "nothing to find" };
       let bytes = 0;
@@ -167,9 +181,10 @@ export function pathRemover(
 /** Path removers for every path kind over the given roots. */
 export function pathRemovers(
   roots: readonly string[],
+  localHost: string,
   options: Omit<RemoveTreeOptions, "root"> = {},
 ): Removers {
-  const remover = pathRemover(roots, options);
+  const remover = pathRemover(roots, localHost, options);
   const removers: Removers = {};
   for (const kind of PATH_KINDS) removers[kind] = remover;
   return removers;
