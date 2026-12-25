@@ -1,6 +1,6 @@
 import { TransientError } from "../../core/types.js";
 import type { Clock, Logger, VerdictLog } from "../../core/types.js";
-import type { LimitGrant, LoopVerdict, OptInStore } from "../handlers/deps.js";
+import type { LimitGrant, LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { FindingFingerprint } from "../types.js";
 import { decideLoop } from "./governor.js";
@@ -16,13 +16,6 @@ import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loo
 import type { LoopState, LoopStep } from "./loopTypes.js";
 import type { SizeFacts } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
-
-/** What a handler asks: may this thread start one more round of `step` at `headSha`? */
-export interface LoopQuestion {
-  readonly threadKey: string;
-  readonly headSha: string;
-  readonly step: LoopStep;
-}
 
 /** What a grant was spent on. */
 export interface GrantUseRecord {

@@ -1,0 +1,303 @@
+import { assertCoverage } from "../../core/coverage.js";
+import { selfEventPreflight } from "../../core/selfEvents.js";
+import { TransientError } from "../../core/types.js";
+import type { HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
+import { threadKeyFor } from "../../forge/types.js";
+import { limitNoticeKind } from "../limits/verdict.js";
+import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+
+import { ignore, isOutcome, noticeJob, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT } from "./common.js";
+import type { Scope } from "./common.js";
+import type { HandlerDeps } from "./deps.js";
+import { isDone } from "./effect.js";
+import { ConsentWithdrawnError, requireConsent } from "./post.js";
+import type { HandlerFactory } from "./registry.js";
+import { firstStage, loopStepOf, stepJob } from "./stages.js";
+
+/** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
+export const ROUTED_KINDS = [
+  "pr.opened",
+  "pr.synchronize",
+  "pr.reopened",
+  "pr.edited",
+  "pr.labeled",
+  "pr.unlabeled",
+  "pr.closed",
+  "review",
+  "check_suite",
+  "workflow_run",
+] as const satisfies readonly JobKind[];
+
+/** Agent job kinds ended when a pull request closes or loses consent. */
+const WORK_KINDS: readonly JobKind[] = [
+  "run.internal-review",
+  "run.fixer",
+  "run.external-review",
+  "run.merge",
+  "run.resolve-conflict",
+  "run.update-branch",
+];
+
+/** The wait trigger an event stands for, when it can wake a parked thread. */
+const TRIGGERS: Readonly<Partial<Record<JobKind, WaitTrigger>>> = {
+  review: "review",
+  check_suite: "checks",
+  workflow_run: "checks",
+  "pr.labeled": "label",
+  "pr.unlabeled": "label",
+  "pr.edited": "consent",
+};
+
+/** Ends everything that would carry a thread forward: the pull request closed or consent is gone. */
+export async function standDown(
+  deps: HandlerDeps,
+  threadKey: string,
+  reason: string,
+): Promise<void> {
+  await deps.waits.clear(threadKey);
+  await deps.jobs.supersedeQueued(threadKey, reason, WORK_KINDS);
+  await deps.optIns.close(threadKey);
+}
+
+/** When the current opt-in began: the forge's label time where it has one, otherwise now. */
+export async function optInTime(deps: HandlerDeps, scope: Scope): Promise<string> {
+  const { consent } = scope.settings;
+  if (consent.mode === "label" && scope.host.editHistory !== undefined) {
+    try {
+      const at = await scope.host.editHistory.labelAddedAt(
+        { kind: "pr", ...scope.pr },
+        consent.label,
+      );
+      if (at !== null && !Number.isNaN(Date.parse(at))) return at;
+    } catch {
+      // The later time is the stricter one: fewer comments count as commands.
+    }
+  }
+  return deps.clock.now().toISOString();
+}
+
+/**
+ * Plans one step of a thread at `head`, subject to the loop governor.
+ * Returns the follow-up jobs; a `park` writes its wait here.
+ *
+ * Invariants:
+ * - No review or fix round is enqueued without asking the governor, so every
+ *   loop is bounded by configuration. The gate is not a round and is never
+ *   held back.
+ * - A stop yields exactly one notice job. A park yields a wait with an
+ *   expiry AND exactly one notice job, at park time, so nobody learns of a
+ *   parked pull request only when the wait runs out. Once posted it is the
+ *   terminal notice at this head, so the expiry of the wait posts no second
+ *   one (see `noticeHandler`).
+ * - `allowed` is called immediately before the wait is written and throws
+ *   when the pull request may no longer be acted on.
+ */
+export async function planStep(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  threadKey: string,
+  head: string,
+  kind: JobKind,
+  allowed: () => Promise<void>,
+): Promise<NewJob[]> {
+  const step = loopStepOf(kind);
+  if (step !== null) {
+    const verdict = await deps.loopGovernor({ threadKey, headSha: head, step });
+    if (verdict.action !== "continue") {
+      const { reason, detail } = verdict;
+      const notice = noticeJob(threadKey, {
+        kind: limitNoticeKind(verdict.action),
+        reason,
+        head,
+        detail,
+      });
+      if (verdict.action === "park") {
+        await allowed();
+        await deps.waits.wait(threadKey, head, reason, ["command", "push"], verdict.until, {
+          onExpiry: "notice",
+        });
+        ctx.log.event("route.parked", { reason, head, until: verdict.until });
+      } else {
+        ctx.log.event("route.stopped", { reason, head });
+      }
+      return [notice];
+    }
+  }
+  ctx.log.event("route.enqueued", { next: kind, head });
+  return [stepJob(kind, threadKey, head)];
+}
+
+async function routeOpen(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  scope: Scope,
+  pr: PullRequest,
+): Promise<OutcomeWithFollowUps> {
+  const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
+
+  // Consent is re-read from the forge immediately before EACH state change below, not once: a
+  // label removed while this job runs stops it at the next step, with the thread stood down.
+  const allowed = (): Promise<void> => requireConsent(deps, scope.pr);
+  try {
+    return await routeConsented(deps, ctx, scope, pr, threadKey, allowed);
+  } catch (error) {
+    if (!(error instanceof ConsentWithdrawnError)) throw error;
+    await standDown(deps, threadKey, "no-consent");
+    ctx.log.event("route.ignored", { reason: "no-consent", consent: error.consent.reason });
+    return {
+      kind: "ignored",
+      summary: "the pull request is not opted in",
+      reason: "no-consent",
+      blockers: [{ id: "consent", detail: error.consent.reason }],
+    };
+  }
+}
+
+async function routeConsented(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  scope: Scope,
+  pr: PullRequest,
+  threadKey: string,
+  allowed: () => Promise<void>,
+): Promise<OutcomeWithFollowUps> {
+  const head = pr.headSha;
+  await allowed();
+  const thread = await deps.threads.ensure(
+    threadKey,
+    scope.repo.slug,
+    scope.pr.number,
+    pr.ref.repo.id,
+  );
+  const fresh = (await deps.optIns.get(threadKey)) === null;
+  if (fresh) {
+    const since = await optInTime(deps, scope);
+    await allowed();
+    await deps.optIns.open(threadKey, since);
+  }
+  const moved = thread.headSha !== head;
+  if (moved) {
+    await allowed();
+    if (!(await deps.threads.setHead(threadKey, head, thread.headSha))) {
+      throw new TransientError("the recorded head changed while routing");
+    }
+  }
+
+  // A wait decided on another head is void. The store drops it (without its follow-up) when one
+  // of its triggers is resumed at the current head; a wait at this head hands its follow-up over.
+  const triggers = new Set<WaitTrigger>();
+  // An event with no author (polled events carry none) still wakes what waits for it. Waking is
+  // idempotent: the follow-up is handed over once and a duplicate finds the thread covered.
+  const own = TRIGGERS[ctx.job.kind];
+  if (own !== undefined) triggers.add(own);
+  if (moved) {
+    triggers.add("push");
+    for (const wait of await deps.waits.list(threadKey)) {
+      if (wait.head !== head) wait.resumeOn.forEach((trigger) => triggers.add(trigger));
+    }
+  }
+  let resumed = 0;
+  for (const trigger of triggers) {
+    await allowed();
+    resumed += (await deps.waits.resume(threadKey, trigger, head)).length;
+  }
+
+  const covered = async (planned: readonly NewJob[]): Promise<string> => {
+    const jobs = [
+      ...(await otherLiveJobs(deps, ctx.job)),
+      ...planned.map(() => ({ threadKey, state: "queued" as const })),
+    ];
+    const terminal = await isDone(deps, scope, {
+      threadKey,
+      kind: TERMINAL_NOTICE_EFFECT,
+      key: head,
+      head,
+    });
+    const report = assertCoverage({
+      threads: [{ threadKey, head }],
+      jobs,
+      waits: await deps.waits.list(threadKey),
+      notices: terminal ? [{ threadKey, head, terminal: true }] : [],
+      now: deps.clock.now(),
+    });
+    return report.threads[0]?.state ?? "uncovered";
+  };
+
+  let followUps: NewJob[] = [];
+  const before = await covered([]);
+  // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
+  if (moved || fresh || before === "uncovered") {
+    const stage = firstStage(deps.stages(scope.repo));
+    followUps = await planStep(deps, ctx, threadKey, head, stage, allowed);
+  }
+  const state = await covered(followUps);
+  if (state === "uncovered") {
+    // Every opted-in open pull request is carried by a job, a wait with an expiry or a terminal notice.
+    throw new Error("routing left an opted-in pull request with no job, wait or notice");
+  }
+  // The follow-ups are stored with this job's ending: the last look before they exist.
+  await allowed();
+  ctx.log.event("route.done", { head, state, moved, fresh, resumed });
+  return {
+    kind: "done",
+    summary:
+      followUps.length > 0 ? `enqueued ${followUps[0]?.kind ?? ""}` : `carried by a ${state}`,
+    reason: state,
+    followUps,
+  };
+}
+
+/**
+ * The router: turns an event about a pull request into the next step.
+ *
+ * Invariants:
+ * - Ownership comes first: nothing is read from the forge and nothing is
+ *   written for a repository this installation does not own (`mayAct`,
+ *   deny when it cannot answer).
+ * - An event the bot's own account caused is dropped, judged by account id.
+ *   An event that names no author (a polled one) is routed like any other:
+ *   routing re-derives everything from the forge and is idempotent.
+ * - Consent is re-read from the forge immediately before every state change
+ *   (thread row, opt-in record, head, each wait, the enqueue) and fails
+ *   closed: withdrawn consent stands the thread down at that point, and an
+ *   unreadable answer enqueues nothing and the job is retried.
+ * - The head is the one the forge reports now, never the payload's.
+ * - After routing, an opted-in open pull request is in exactly one state:
+ *   a job, a wait with an expiry, or a terminal notice at its head. The
+ *   handler asserts it and fails loudly rather than leave a thread stranded.
+ * - A duplicated or late event is harmless: it finds the thread covered and
+ *   enqueues nothing.
+ */
+export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
+  const scope = await scopeOf(deps, ctx, "route.ignored");
+  if (isOutcome(scope)) return scope;
+  const self = selfEventPreflight(() => deps.self(scope.repo.forgeId))(ctx);
+  if (self !== null) {
+    ctx.log.event("route.ignored", { reason: self.reason });
+    return self;
+  }
+  const pr = await readPr(scope);
+  if (pr === null)
+    return ignore(ctx, "route.ignored", "pr-gone", "the pull request no longer exists");
+  if (pr.state !== "open") {
+    const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
+    await standDown(deps, threadKey, "pr-closed");
+    ctx.log.event("route.closed", { state: pr.state });
+    const cleanup: NewJob = {
+      kind: "run.cleanup-workspace",
+      threadKey,
+      dedupeKey: `${threadKey}:run.cleanup-workspace`,
+      payload: {},
+    };
+    const outcome: OutcomeWithFollowUps = {
+      kind: "done",
+      summary: `the pull request is ${pr.state}`,
+      reason: "pr-closed",
+      followUps: [cleanup],
+    };
+    return outcome;
+  }
+  return routeOpen(deps, ctx, scope, pr);
+};
