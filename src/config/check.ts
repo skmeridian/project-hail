@@ -53,8 +53,24 @@ export function isSecretLike(path: readonly PropertyKey[]): boolean {
   return (typeof leaf === "string" && SECRET_LIKE.test(leaf)) || path.includes("headers");
 }
 
+/**
+ * A URL as it may be printed: scheme, host and path only. User, password,
+ * query string and fragment are dropped, because any of them can carry a
+ * credential. Text that is not an http(s) URL is returned unchanged.
+ */
+export function printableUrl(value: string): string {
+  if (!/^https?:\/\//iu.test(value)) return value;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return value;
+  }
+  return `${url.protocol}//${url.host}${url.pathname}`;
+}
+
 function render(value: unknown): string {
-  return typeof value === "string" ? JSON.stringify(value) : String(value);
+  return typeof value === "string" ? JSON.stringify(printableUrl(value)) : String(value);
 }
 
 /**
