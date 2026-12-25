@@ -83,7 +83,7 @@ Two limits: a budget for everything under the managed directories together, and 
 
 ## Database retention
 
-`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effect and audit rows, commits of shadow mode, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped.
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effect and audit rows, commits of shadow mode, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
 
 Deleting old deliveries also forgets their ids. Keep the delivery limit at least as long as your code host may redeliver a webhook.
 

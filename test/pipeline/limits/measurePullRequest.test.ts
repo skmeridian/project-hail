@@ -38,6 +38,7 @@ const stat = (path: string, addedLines: number, linesAfter: number) => ({
   linesAfter,
 });
 const FACTS: CheckoutFacts = {
+  baseSha: "base1",
   files: [stat("src/a.ts", 10, 12), stat("yarn.lock", 900, 1200)],
   tree: { ...TREE, manifestPaths: ["package.json"], baseManifestPaths: ["package.json"] },
 };

@@ -14,8 +14,10 @@ import type {
   LoopWarning,
 } from "./loopTypes.js";
 import { detectNoProgress } from "./progress.js";
-import { evaluateSizeLimits, SIZE_CEILING } from "./size.js";
-import type { UnmeasuredSize } from "./sizeTypes.js";
+import { evaluateSizeLimits, lineBounds, linesPerRound, SIZE_CEILING } from "./size.js";
+import { NOT_MEASURED_YET } from "./sizeTypes.js";
+import type { SizeFacts, SizeLimitsConfig, UnmeasuredSize } from "./sizeTypes.js";
+import { workingMs } from "./workingTime.js";
 
 const whole = (value: number): number =>
   Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
@@ -67,6 +69,18 @@ class Grants {
     );
   }
 
+  /** Grants of the limit that were used earlier. */
+  usedFor(limit: LimitId): ExtendGrant[] {
+    return this.matching(limit).filter((grant) => whole(grant.used) > 0);
+  }
+
+  /** Uses the rest of the first unexpired grant with any left, and returns that grant. */
+  takeWhole(limit: LimitId): ExtendGrant | null {
+    const before = new Map(this.spent);
+    if (this.take(limit, Number.MAX_SAFE_INTEGER) === 0) return null;
+    return this.matching(limit).find(({ id }) => this.spent.get(id) !== before.get(id)) ?? null;
+  }
+
   /** Uses up to `units` from the first unexpired grant with any left; returns what was used. */
   take(limit: LimitId, units: number): number {
     for (const grant of this.matching(limit)) {
@@ -112,18 +126,42 @@ function check(
   actual: number,
   base: number,
   ceiling: number,
-  mode: { readonly counter: boolean; readonly unit?: number },
+  mode: { readonly counter: boolean },
 ): Omit<Halt, "action"> | null {
-  const unit = mode.unit ?? 1;
   const within = (max: number): boolean => (mode.counter ? actual < max : actual <= max);
-  let max = Math.min(ceiling, base + grants.inForce(limit) * unit);
+  let max = Math.min(ceiling, base + grants.inForce(limit));
   while (!within(max) && max < ceiling) {
     const used = grants.take(limit, mode.counter ? 1 : Number.MAX_SAFE_INTEGER);
     if (used === 0) break;
-    max = Math.min(ceiling, max + used * unit);
+    max = Math.min(ceiling, max + used);
   }
   return within(max) ? null : { limit, actual, max, atCeiling: !within(ceiling) };
 }
+
+/**
+ * Checks the working time of the loop: the time since it started in which one
+ * of its jobs was running. A grant allows its amount of working time from the moment it was
+ * given, however long the loop had run by then. The ceiling is on the whole.
+ */
+function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt, "action"> | null {
+  const limit = "max_elapsed";
+  const { ceiling } = LIMIT_BOUNDS[limit];
+  const workedAt = (at: Date): number => workingMs(state.loopStartedAt, at, state.work);
+  const worked = workedAt(state.now);
+  const actual = Number.isFinite(worked) ? worked : Infinity;
+  const raised = (grant: ExtendGrant): number =>
+    Math.min(ceiling, workedAt(grant.grantedAt) + whole(grant.amount) * 60_000);
+  let max = Math.max(base, ...grants.usedFor(limit).map(raised));
+  while (actual > max && max < ceiling) {
+    const grant = grants.takeWhole(limit);
+    if (grant === null) break;
+    max = Math.max(max, raised(grant));
+  }
+  return actual <= max ? null : { limit, actual, max, atCeiling: actual > ceiling };
+}
+
+/** Reasons an extension can always answer, however often they came up. */
+const UNCAPPED: readonly string[] = ["oscillation", "claims-untestable"];
 
 /** The highest thresholds configuration can set. A loop stuck by these is stuck whatever was configured or granted. */
 const NO_PROGRESS_CEILING = {
@@ -131,6 +169,32 @@ const NO_PROGRESS_CEILING = {
   stalledRounds: LIMIT_BOUNDS["no_progress.stalled_rounds"].ceiling,
   flipFlopRounds: LIMIT_BOUNDS["no_progress.flip_flop_rounds"].ceiling,
 };
+
+/**
+ * The room a fix has before it would pass a size limit: a fix that is stopped
+ * after its run has spent its tokens for nothing. Returns the limits with no
+ * room left, or else the lines the fix may change.
+ */
+function fixRoom(
+  grants: Grants,
+  size: SizeFacts,
+  config: SizeLimitsConfig,
+): { readonly halts: readonly Halt[]; readonly lines: number } {
+  const halts: Halt[] = [];
+  let lines = linesPerRound(config);
+  for (const { limit, action, actual, max } of lineBounds(size, config)) {
+    const ceiling = SIZE_CEILING[limit];
+    const halt = check(grants, limit, actual + 1, max, ceiling, { counter: false });
+    if (halt === null) {
+      lines = Math.min(lines, Math.min(ceiling, max + grants.inForce(limit)) - actual);
+      continue;
+    }
+    const configured = action === "park" ? "park" : "stop";
+    const finding = { limit, action: configured, fixable: false, actual, max } as const;
+    halts.push({ ...halt, actual, action: actionOf(halt, configured), finding, noRoom: true });
+  }
+  return { halts, lines };
+}
 
 /** At a hard ceiling the answer is `stop`: parking would wait for an extension that can never be granted. */
 function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAction {
@@ -166,7 +230,7 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
 /**
  * The loop governor: the one decision made before every review, fix and
  * external-review round. It combines the round counts of the step (at this
- * head and over the pull request's life), elapsed time, the size limits and
+ * head and over the pull request's life), working time, the size limits and
  * the no-progress detector, and answers continue, stop or park.
  *
  * Invariants:
@@ -180,9 +244,13 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
  *   action `stop`, or else the first with `park`, in a fixed order.
  * - A fix and the review that checks it are one unit: a fix is refused when
  *   no round is left for that review.
+ * - No fix starts without room for one more line under the size limits, and
+ *   a `continue` for a fix says how many lines it may change.
  * - A size finding never routes to a fixer: it stops, parks or warns.
  * - A change that could not be measured never continues: it stops when no
- *   later attempt could measure it, and is otherwise `unmeasured`.
+ *   later attempt could measure it, and is otherwise `unmeasured`. The one
+ *   exception is `NOT_MEASURED_YET`, which only a planning question gets: the
+ *   job that runs the step asks again and is not given it.
  * - Grant units are used only by a `continue`; a stop or park uses none.
  * - An unreadable clock or count fails closed: it counts as past the ceiling, so the loop stops.
  * - Pure: same state and configuration, same decision.
@@ -195,7 +263,7 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     key: LimitBoundKey & LimitId,
     actual: number,
     configured: LoopBound,
-    mode: { readonly counter: boolean; readonly unit?: number },
+    mode: { readonly counter: boolean },
   ): void => {
     const base = clampToBound(key, configured.max);
     const halt = check(grants, key, actual, base, LIMIT_BOUNDS[key].ceiling, mode);
@@ -203,14 +271,21 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     halts.push({ ...halt, step: state.step, action: actionOf(halt, configured.action) });
   };
 
-  const rounds = config.rounds[state.step];
+  const { step } = state;
   const count = (value: number): number => (Number.isFinite(value) ? whole(value) : Infinity);
-  bounded(`${state.step}.max_rounds_per_pr`, count(state.roundsForPr), rounds.perPr, {
-    counter: true,
-  });
-  bounded(`${state.step}.max_rounds_per_head`, count(state.roundsAtHead), rounds.perHead, {
-    counter: true,
-  });
+  const rounds = { counter: true };
+  bounded(`${step}.max_rounds_per_pr`, count(state.roundsForPr), config.rounds[step].perPr, rounds);
+  if (step !== "update") {
+    const { perHead } = config.rounds[step];
+    bounded(`${step}.max_rounds_per_head`, count(state.roundsAtHead), perHead, rounds);
+  }
+  if (state.step === "external") {
+    const { unanswered } = state;
+    const { perHead, perPr } = config.unanswered;
+    const mode = { counter: true };
+    bounded("external.max_unanswered_per_pr", count(unanswered.forPr), perPr, mode);
+    bounded("external.max_unanswered_per_head", count(unanswered.atHead), perHead, mode);
+  }
   if (state.step === "fix") {
     // A fix nobody may check is not worth its tokens: both rounds are there, or neither starts.
     for (const check of ["review", "external"] as const) {
@@ -221,16 +296,8 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     }
   }
 
-  const elapsed = state.now.getTime() - state.loopStartedAt.getTime();
-  bounded(
-    "max_elapsed",
-    Number.isFinite(elapsed) ? Math.max(0, elapsed) : Infinity,
-    config.maxElapsedMs,
-    {
-      counter: false,
-      unit: 60_000,
-    },
-  );
+  const late = checkElapsed(grants, state, clampToBound("max_elapsed", config.maxElapsedMs.max));
+  if (late !== null) halts.push({ ...late, action: actionOf(late, config.maxElapsedMs.action) });
 
   const unmeasured = "unmeasured" in state.size ? state.size : null;
   if ("unmeasured" in state.size) {
@@ -249,11 +316,18 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     }
   }
 
+  let lineAllowance: number | undefined;
+  if (state.step === "fix" && !("unmeasured" in state.size)) {
+    const room = fixRoom(grants, state.size, config.size);
+    halts.push(...room.halts.filter(({ limit }) => !halts.some((halt) => halt.limit === limit)));
+    lineAllowance = room.lines;
+  }
+
   const progress = detectNoProgress(state.history, config.noProgress);
   if (progress.kind === "no-progress") {
-    // Oscillation has no threshold and so no ceiling; the round limits bound it.
+    // Oscillation has no threshold, and a missing setting can be added: neither has a ceiling. The round limits bound both.
     const worst = detectNoProgress(state.history, { ...config.noProgress, ...NO_PROGRESS_CEILING });
-    const atCeiling = worst.kind === "no-progress" && worst.reason !== "oscillation";
+    const atCeiling = worst.kind === "no-progress" && !UNCAPPED.includes(worst.reason);
     if (atCeiling || (!grants.coversLap() && grants.take("no_progress", 1) === 0)) {
       const halt = { limit: "no_progress", actual: 0, max: 0, atCeiling, progress } as const;
       halts.push({ ...halt, action: actionOf(halt, config.noProgress.action) });
@@ -261,10 +335,13 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   }
 
   const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];
-  if (decisive === undefined && unmeasured !== null) {
+  if (decisive === undefined && unmeasured !== null && unmeasured !== NOT_MEASURED_YET) {
     return { kind: "unmeasured", reason: unmeasured.unmeasured, warnings };
   }
-  if (decisive === undefined) return { kind: "continue", warnings, consume: grants.uses() };
+  if (decisive === undefined) {
+    const room = lineAllowance === undefined ? {} : { lineAllowance };
+    return { kind: "continue", warnings, consume: grants.uses(), ...room };
+  }
   return {
     kind: decisive.action,
     limit: decisive.limit,
