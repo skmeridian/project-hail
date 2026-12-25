@@ -32,7 +32,7 @@
     "**No full loop has ever run end to end.** `hail worker` exists, in shadow mode only, and one end-to-end test takes an invented webhook through it. Every job handler except the ones that route events, run commands, post notices, run the internal review, run the fixer, ask for an external review, evaluate the merge gate and carry out the merge is a placeholder that ends a job as unhandled, and the worker composes no source for the scans the merge gate asks for and pushes no fix. The only reviews were made by a scripted stand-in on a fake code host: no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
-    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
+    "**The only commands that do anything are `hail config check`, `hail migrate`, `hail breaker`, `hail kill-switch`, `hail poll --once`, `hail tick` and, in shadow mode only, `hail worker`** (besides `--version` and `--help`). There is no `serve`, `gc`, `status`, `supervise` or `reload` command, so no deployment under `deploy/` can run as a whole.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
     "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
     "**macOS is not covered by CI at all.**"
@@ -576,7 +576,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["deploy/README.md", "docs/deployment.md"],
-          "limits": "The units run `hail serve`, `hail worker` and `hail tick`, which do not exist. Never installed on a host. No test reads the unit files.",
+          "limits": "`hail serve`, which one unit runs, does not exist. Never installed on a host. No test reads the unit files.",
           "covers": ["deploy:systemd"]
         },
         {
@@ -1563,12 +1563,12 @@
         },
         {
           "item": "`hail tick`",
-          "level": "not-built",
-          "wired": "no",
-          "date": "2026-12-24",
-          "evidence": ["src/cli/README.md"],
-          "limits": "Would run scheduled work (reaping, polling, reconcile).",
-          "covers": ["planned-command:tick"]
+          "level": "integration",
+          "wired": "yes",
+          "date": "2026-12-25",
+          "evidence": ["test/cli/tick.dbtest.ts", "docs/deployment.md"],
+          "limits": "Polls where a forge has polling enabled, takes back jobs of dead workers and applies database retention. It cleans no disk and does not reconcile lost webhooks. Tested against Postgres 17 with an in-memory network; no timer has ever run it.",
+          "covers": ["command:tick"]
         },
         {
           "item": "`hail gc`",

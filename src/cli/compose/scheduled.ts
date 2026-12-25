@@ -1,9 +1,11 @@
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
-import type { Db } from "../../core/db.js";
+import type { Db, SqlParam } from "../../core/db.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { createProcessedEventStore } from "../../core/processedEventsPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { retentionRules } from "../../core/retention.js";
+import { retentionTask } from "../../core/retentionTask.js";
 import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
 import type { TickReport } from "../../core/tick.js";
 import type { ProcessedEventStore, TickTask } from "../../core/types.js";
@@ -14,6 +16,7 @@ import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
+import { toRetentionDays } from "./host.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 
@@ -50,6 +53,15 @@ function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
 export function queueTasksOf(config: HailConfig, { db }: Pick<ProcessBase, "db">): TickTask[] {
   const staleSeconds = Math.ceil(parseDuration(config.jobs.lease) / 1000);
   return [reapStaleLeasesTask(ingestQueueOf(config, db), staleSeconds)];
+}
+
+/** Database retention as the configuration sets it (`retention`, `cleanup.batch_size`). */
+export function retentionTaskOf(config: HailConfig, { db }: Pick<ProcessBase, "db">): TickTask {
+  // The rules pass dates and numbers only, which is what the driver accepts.
+  const rows = {
+    query: (text: string, values: unknown[] = []) => db.query(text, values as readonly SqlParam[]),
+  };
+  return retentionTask(rows, retentionRules(toRetentionDays(config)), config.cleanup.batch_size);
 }
 
 /**
@@ -111,6 +123,34 @@ export async function runPollOnce(
   }
   const base = await composeBase(config, runtime, options);
   return runTasks(base, runtime, [pollTaskOf(config, base), ...queueTasksOf(config, base)]);
+}
+
+/**
+ * `hail tick`: everything that needs a schedule, once, then everything is
+ * closed: polling where a forge has it enabled, queue upkeep, and database
+ * retention. A new kind of scheduled work is added here.
+ *
+ * Invariant: every task is idempotent and safe to run at the same time on
+ * several hosts, so a tick may come late, twice or not at all.
+ *
+ * @throws {ComposeError} when the process cannot be composed.
+ */
+export async function runScheduled(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): Promise<TickReport> {
+  const base = await composeBase(config, runtime, options);
+  return runTasks(base, runtime, [
+    ...(polledRepos(config).length === 0 ? [] : [pollTaskOf(config, base)]),
+    ...queueTasksOf(config, base),
+    retentionTaskOf(config, base),
+  ]);
+}
+
+/** True when every task did all of its work; a repository that could not be polled counts as a failure. */
+export function allDone(report: TickReport): boolean {
+  return report.ok && report.tasks.every((task) => (task.counts?.["failed"] ?? 0) === 0);
 }
 
 /** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */

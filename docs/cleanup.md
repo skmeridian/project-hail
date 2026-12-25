@@ -2,7 +2,7 @@
 
 Project Hail creates things outside its database while it works: checkouts, temporary directories, transcripts, child processes, branches. A bot that forgets them fills the disk. Hail's rule is that nothing is created without a record, and that one component, the janitor, can always remove everything.
 
-**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. The `hail gc` command and the `hail tick` task that call them are wiring in `src/cli` and are not in the tree yet; this page describes the behaviour they will expose.
+**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. `hail tick` runs database retention. The `hail gc` command, which runs the janitor on the disk, is not in the tree yet; where this page names it, it describes the behaviour it will expose.
 
 ## The three rules
 
@@ -104,7 +104,7 @@ In shadow mode a fix is not pushed. The commit it would have pushed is kept in P
 - Only a commit that passed the secret scan and the push policy is stored, and only while the repository is in shadow mode. Once the repository is live, no stored commit is read.
 - A row holds a git bundle of what the code host does not have, at most 5 MiB. A larger fix is not stored, and the round ends in one notice.
 - Nothing reads the stored commit yet; the review of it is planned.
-- **All rows of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). Removal by age is part of database retention, which no command runs yet.
+- **All rows of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). `hail tick` removes by age.
 - A commit that a waiting or running job names is kept, whatever its age, until that job has ended or the pull request is closed.
 - When a commit is read, its checksum, its id, its parent and all its objects are checked. A damaged one is not used.
 
