@@ -173,6 +173,7 @@ describe("core contracts", () => {
     };
     const runs: AgentRunStore = {
       start: never,
+      startWithin: () => Promise.resolve(null),
       touch: () => Promise.resolve(true),
       finish: () => Promise.resolve(),
       get: () => Promise.resolve(null),
