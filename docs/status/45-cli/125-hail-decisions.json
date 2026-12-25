@@ -1,0 +1,9 @@
+{
+  "item": "`hail decisions`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/decisions.dbtest.ts", "test/cli/decisions.test.ts"],
+  "limits": "Reads Postgres 17 in tests over invented rows: one line per pull request in shadow mode, the filters and the limit, `--json`, decisions of an earlier head apart, and pull requests that are stuck. It knows that a pull request was closed only from the last job Hail ran for it.",
+  "covers": ["command:decisions"]
+}
