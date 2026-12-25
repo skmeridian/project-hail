@@ -9,9 +9,13 @@ import {
   jobDirsUnder,
   withoutUserinfo,
 } from "../../../src/runners/process/envPolicy.js";
+import { gitSafetyFilesUnder, isGitSafetyName } from "../../../src/runners/process/gitSafety.js";
 import type { ChildEnvPlan, RunnerAuth } from "../../../src/runners/types.js";
 
 const dirs = jobDirsUnder(path.join("scratch", "run-1"));
+/** Assembled at run time: an obviously non-personal identity that reaches nobody. */
+const identity = { name: "hail-bot", email: ["hail-bot", "noreply.hail.invalid"].join("@") };
+const gitSafety = gitSafetyFilesUnder(path.join("host-only", "git-safety-run-1"), identity);
 const NO_PLAN: ChildEnvPlan = { inherit: [], set: {}, strip: [] };
 const hostEnv = {
   PATH: "/usr/bin",
@@ -30,7 +34,7 @@ const hostEnv = {
 };
 
 function build(plan: Partial<ChildEnvPlan>, auth: RunnerAuth, platform: NodeJS.Platform = "linux") {
-  return buildChildEnv({ plan: { ...NO_PLAN, ...plan }, auth, hostEnv, platform, dirs });
+  return buildChildEnv({ plan: { ...NO_PLAN, ...plan }, auth, hostEnv, platform, dirs, gitSafety });
 }
 
 describe("buildChildEnv", () => {
@@ -94,6 +98,7 @@ describe("buildChildEnv", () => {
       hostEnv: { UPSTREAM: ["https://alice:", "hunter2hunter2", "@proxy.example.com"].join("") },
       platform: "linux",
       dirs,
+      gitSafety,
     });
     assert.equal(result.env["UPSTREAM"], undefined);
     assert.deepEqual(result.refused, ["UPSTREAM"]);
@@ -133,6 +138,7 @@ describe("buildChildEnv", () => {
       hostEnv,
       platform: "linux",
       dirs,
+      gitSafety,
       hostSet: { HAIL_RESULT_FILE: "result.txt" },
     });
     assert.equal(result.env["GCM_INTERACTIVE"], "never");
@@ -146,6 +152,7 @@ describe("buildChildEnv", () => {
       hostEnv,
       platform: "linux",
       dirs,
+      gitSafety,
       hostSet: {
         HAIL_RESULT_FILE: "result.txt",
         HAIL_DATABASE_URL: "postgres://localhost/hail",
@@ -183,9 +190,10 @@ describe("buildChildEnv", () => {
       hostEnv: { ...hostEnv, ...host },
       platform: "linux",
       dirs,
+      gitSafety,
     });
     // Refused from the host and from the plan; what is present is the host's own block.
-    const block = gitSafetyEnv(dirs);
+    const block = gitSafetyEnv(gitSafety);
     for (const name of names) assert.equal(result.env[name], block[name], name);
     assert.deepEqual(result.refused, [...names].sort());
   });
@@ -201,20 +209,18 @@ describe("buildChildEnv", () => {
             env[`GIT_CONFIG_VALUE_${String(i)}`] ?? "",
           );
         }
-        assert.deepEqual(Object.fromEntries(settings), {
-          "core.fsmonitor": "false",
-          "protocol.ext.allow": "never",
-          "core.hooksPath": dirs.gitHooks,
-        });
+        assert.equal(settings.get("core.fsmonitor"), "false");
+        assert.equal(settings.get("protocol.ext.allow"), "never");
+        assert.equal(settings.get("user.email"), identity.email);
+        assert.equal(settings.get("core.hooksPath"), gitSafety.hooksDir);
         assert.equal(env["GIT_CONFIG_NOSYSTEM"], "1");
-        assert.equal(env["GIT_CONFIG_GLOBAL"], dirs.gitConfig);
+        assert.equal(env["GIT_CONFIG_GLOBAL"], gitSafety.globalConfig);
         // Nothing that could carry core.sshCommand or its like in from the host.
         for (const name of ["GIT_SSH_COMMAND", "GIT_SSH", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG"]) {
           assert.equal(env[name], undefined, name);
         }
       }
     }
-    assert.equal(dirs.gitHooks, path.join("scratch", "run-1", "git-safety", "hooks"));
   });
 
   it("lets nobody override, extend or strip the git safety block", () => {
@@ -231,12 +237,15 @@ describe("buildChildEnv", () => {
       GIT_CONFIG_NOSYSTEM: "0",
       GIT_CONFIG: "/tmp/evil-gitconfig",
       GIT_CONFIG_PARAMETERS: "'core.fsmonitor=/tmp/evil'",
+      GIT_EDITOR: "/tmp/evil",
+      GIT_SEQUENCE_EDITOR: "/tmp/evil",
+      GIT_PAGER: "/tmp/evil",
     };
     const names = Object.keys(hostile);
     const lower = Object.fromEntries(
       names.map((name) => [name.toLowerCase(), hostile[name] ?? ""]),
     );
-    const expected = gitSafetyEnv(dirs);
+    const expected = gitSafetyEnv(gitSafety);
     const sources: Partial<Parameters<typeof buildChildEnv>[0]>[] = [
       { hostEnv: { ...hostEnv, ...hostile }, plan: { ...NO_PLAN, inherit: names } },
       { plan: { ...NO_PLAN, set: hostile } },
@@ -253,11 +262,12 @@ describe("buildChildEnv", () => {
         hostEnv,
         platform: "linux",
         dirs,
+        gitSafety,
         ...source,
       });
       const git = Object.fromEntries(
         Object.entries(env)
-          .filter(([name]) => /^GIT_CONFIG/iu.test(name))
+          .filter(([name]) => isGitSafetyName(name))
           .map(([name, value]) => [name.toUpperCase(), value]),
       );
       assert.deepEqual(git, expected, JSON.stringify(source));
@@ -271,11 +281,16 @@ describe("buildChildEnv", () => {
       hostEnv,
       platform: "linux",
       dirs,
+      gitSafety,
       agentGitHooks: "repo",
     });
-    assert.deepEqual(env["GIT_CONFIG_COUNT"], "2");
-    const keys = [env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_KEY_2"]];
-    assert.deepEqual(keys, ["core.fsmonitor", "protocol.ext.allow", undefined]);
+    const keys: (string | undefined)[] = [];
+    for (let i = 0; i < Number(env["GIT_CONFIG_COUNT"]); i += 1) {
+      keys.push(env[`GIT_CONFIG_KEY_${String(i)}`]);
+    }
+    assert.ok(!keys.includes("core.hooksPath"));
+    assert.ok(keys.includes("core.fsmonitor") && keys.includes("core.editor"));
+    assert.equal(env[`GIT_CONFIG_KEY_${String(keys.length)}`], undefined);
     assert.equal(env["GIT_CONFIG_NOSYSTEM"], "1");
   });
 
@@ -291,6 +306,7 @@ describe("buildChildEnv", () => {
       },
       platform: "linux",
       dirs,
+      gitSafety,
     });
     assert.equal(result.env["HTTPS_PROXY"], "http://proxy.example.com:8080/");
     assert.equal(result.env["http_proxy"], "proxy.example.com:8080");
@@ -310,6 +326,7 @@ describe("buildChildEnv", () => {
       hostEnv: { PATH: "/usr/bin::bin:.:/opt/tools" },
       platform: "linux",
       dirs,
+      gitSafety,
     });
     assert.equal(linux.env["PATH"], "/usr/bin:/opt/tools", "only absolute directories are kept");
     for (const name of ["HOME", "TMPDIR", "TMP", "TEMP"]) assert.ok(linux.env[name], name);
@@ -323,6 +340,7 @@ describe("buildChildEnv", () => {
       },
       platform: "win32",
       dirs,
+      gitSafety,
     });
     // A drive letter or a UNC root is required: "\\dir" is relative to the current drive.
     assert.equal(windows.env["Path"], "C:\\tools;\\\\server\\share\\bin;C:\\node");
@@ -339,6 +357,7 @@ describe("buildChildEnv", () => {
       auth: { mode: "api-key", apiKeyEnv: ["WIDGET_API_KEY"] } as const,
       hostEnv: host,
       dirs,
+      gitSafety,
     };
     const windows = buildChildEnv({ ...input, platform: "win32" });
     assert.equal(windows.env["Path"], "C:\\tools");
