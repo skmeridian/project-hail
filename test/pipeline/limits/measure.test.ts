@@ -17,7 +17,13 @@ const file = (path: string, added: number | null, deleted: number | null = 0): D
   deletedLines: deleted,
 });
 
-const TREE: SizeTreeFacts = { baseGeneratedPaths: [], manifestPaths: [] };
+/** Manifests that exist on both sides of the change. */
+const bothTrees = (manifests: readonly string[]): SizeTreeFacts => ({
+  baseGeneratedPaths: [],
+  manifestPaths: manifests,
+  baseManifestPaths: manifests,
+});
+const TREE: SizeTreeFacts = { baseGeneratedPaths: [], manifestPaths: [], baseManifestPaths: [] };
 const NONE: SizeExclusions = { lockfiles: [], excludedPaths: [] };
 const DEFAULTS: SizeExclusions = { lockfiles: DEFAULT_LOCKFILES, excludedPaths: [] };
 
@@ -65,7 +71,7 @@ describe("measureChange", () => {
     const measure = measureChange(
       [file("src/a.ts", 3, 1), file("pnpm-lock.yaml", 9000, 8000), file("svc/api/go.sum", 500)],
       DEFAULTS,
-      { baseGeneratedPaths: [], manifestPaths: ["package.json", "svc/api/go.mod"] },
+      bothTrees(["package.json", "svc/api/go.mod"]),
     );
     assert.equal(measure.changedLines, 4);
     assert.equal(measure.files, 1);
@@ -74,8 +80,23 @@ describe("measureChange", () => {
     assert.deepEqual(measure.largestFile, { path: "src/a.ts", changedLines: 4 });
   });
 
+  it("counts a lockfile whose manifest only the pull request adds, or removes", () => {
+    const files = [file("tools/yarn.lock", 900, 0), file("tools/package.json", 5, 0)];
+    const exclusions = { lockfiles: DEFAULT_LOCKFILES, excludedPaths: [] };
+    const manifest = ["tools/package.json"];
+    const lines = (head: string[], base: string[]): number =>
+      measureChange(files, exclusions, {
+        baseGeneratedPaths: [],
+        manifestPaths: head,
+        baseManifestPaths: base,
+      }).changedLines;
+    assert.equal(lines(manifest, []), 905);
+    assert.equal(lines([], manifest), 905);
+    assert.equal(lines(manifest, manifest), 5);
+  });
+
   it("counts a lockfile name that has no manifest beside it", () => {
-    const tree = { baseGeneratedPaths: [], manifestPaths: ["package.json", "svc/go.mod"] };
+    const tree = bothTrees(["package.json", "svc/go.mod"]);
     const files = [
       file("hidden/yarn.lock", 4000),
       file("svc/api/go.sum", 3000),
@@ -105,6 +126,7 @@ describe("measureChange", () => {
     const measure = measureChange(hidden, DEFAULTS, {
       baseGeneratedPaths: [],
       manifestPaths: ["package.json", "src/package.json"],
+      baseManifestPaths: ["package.json", "src/package.json"],
     });
     assert.equal(measure.changedLines, 11200);
     assert.equal(measure.files, 7);
@@ -123,6 +145,7 @@ describe("measureChange", () => {
     const base = measureChange(files, NONE, {
       baseGeneratedPaths: ["./src/schema.gen.ts"],
       manifestPaths: [],
+      baseManifestPaths: [],
     });
     assert.equal(base.changedLines, 4025);
     assert.equal(base.excludedLines, 3000);

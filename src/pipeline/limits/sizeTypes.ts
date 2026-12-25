@@ -24,7 +24,7 @@ export interface GrowthLimit {
 /** A lockfile and the manifests that justify it. Names are file names, matched exactly. */
 export interface LockfileRule {
   readonly lockfile: string;
-  /** The lockfile is left out only when one of these exists in the same directory. */
+  /** The lockfile is left out only when one of these is in the same directory, in the base tree and in the head tree. */
   readonly manifests: readonly string[];
 }
 
@@ -51,6 +51,12 @@ export interface SizeTreeFacts {
   readonly baseGeneratedPaths: readonly string[];
   /** Paths of package manifests that exist in the head tree, at least those beside a changed lockfile. */
   readonly manifestPaths: readonly string[];
+  /**
+   * The same for the BASE tree. A lockfile is left out only when its manifest
+   * is in both: the author writes the head tree, so a manifest added by the
+   * pull request itself excuses nothing.
+   */
+  readonly baseManifestPaths: readonly string[];
 }
 
 /** The size limits of one repository. Every number is host-computed from the diff, never judged by a model. */

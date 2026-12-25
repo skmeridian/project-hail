@@ -69,8 +69,9 @@ export interface NormalisedPayload {
    * Version of the comment or review the event reports: the object's
    * last-modified time as the forge states it (a comment's update time, or
    * its creation time when it was never edited), and for a review its
-   * state together with its submission time, built by `reviewEditVersion`,
-   * because dismissing a review changes the state and not the time).
+   * state, its submission time and a digest of its text, built by
+   * `reviewEditVersion`, because dismissing or editing a review does not
+   * change the time.
    * Webhook adapters and the polling ingest take it from the same
    * forge fields, so one edit of one object has one version however it
    * arrived, and ingest takes each version in once. Absent: the event is

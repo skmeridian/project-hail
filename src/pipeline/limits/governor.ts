@@ -1,0 +1,197 @@
+import { clampToBound, LIMIT_BOUNDS } from "../../util/limitBounds.js";
+import type { LimitBoundKey } from "../../util/limitBounds.js";
+import { noticeFor } from "./loopNotice.js";
+import type { Halt } from "./loopNotice.js";
+import type {
+  BoundAction,
+  ExtendGrant,
+  GrantUse,
+  LimitId,
+  LoopBound,
+  LoopDecision,
+  LoopLimitsConfig,
+  LoopState,
+  LoopWarning,
+} from "./loopTypes.js";
+import { detectNoProgress } from "./progress.js";
+import { evaluateSizeLimits, SIZE_CEILING } from "./size.js";
+
+const whole = (value: number): number =>
+  Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+
+/** Reads grants and keeps what this decision has used, so one unit is never used twice. */
+class Grants {
+  private readonly spent = new Map<string, number>();
+
+  constructor(private readonly state: LoopState) {}
+
+  private matching(limit: LimitId): ExtendGrant[] {
+    const perHead = limit.endsWith("per_head");
+    return this.state.grants.filter(
+      (grant) => grant.limit === limit && (!perHead || grant.headSha === this.state.headSha),
+    );
+  }
+
+  /** Units in force for a limit: used earlier, or used by this decision. */
+  inForce(limit: LimitId): number {
+    return this.matching(limit).reduce(
+      (sum, grant) =>
+        sum + Math.min(whole(grant.used), whole(grant.amount)) + (this.spent.get(grant.id) ?? 0),
+      0,
+    );
+  }
+
+  /** Uses up to `units` from the first unexpired grant with any left; returns what was used. */
+  take(limit: LimitId, units: number): number {
+    for (const grant of this.matching(limit)) {
+      const expiry = grant.expiresAt.getTime();
+      if (!(this.state.now.getTime() < expiry)) continue;
+      const left = whole(grant.amount) - whole(grant.used) - (this.spent.get(grant.id) ?? 0);
+      if (left <= 0) continue;
+      const used = Math.min(left, units);
+      this.spent.set(grant.id, (this.spent.get(grant.id) ?? 0) + used);
+      return used;
+    }
+    return 0;
+  }
+
+  uses(): GrantUse[] {
+    return [...this.spent].map(([grantId, units]) => ({ grantId, units }));
+  }
+}
+
+/**
+ * Checks one measured value against a limit, using grants when it is over.
+ * `counter`: the value counts completed rounds, the limit is reached when
+ * they equal it, and one grant unit buys one round. Otherwise the value may
+ * equal the limit and a grant is used whole. Returns null when within.
+ *
+ * `atCeiling` is judged on the measured value, not on the limit in force: a
+ * value the ceiling itself does not allow is one no extension can cover,
+ * however low the configured limit is.
+ */
+function check(
+  grants: Grants,
+  limit: LimitId,
+  actual: number,
+  base: number,
+  ceiling: number,
+  mode: { readonly counter: boolean; readonly unit?: number },
+): Omit<Halt, "action"> | null {
+  const unit = mode.unit ?? 1;
+  const within = (max: number): boolean => (mode.counter ? actual < max : actual <= max);
+  let max = Math.min(ceiling, base + grants.inForce(limit) * unit);
+  while (!within(max) && max < ceiling) {
+    const used = grants.take(limit, mode.counter ? 1 : Number.MAX_SAFE_INTEGER);
+    if (used === 0) break;
+    max = Math.min(ceiling, max + used * unit);
+  }
+  return within(max) ? null : { limit, actual, max, atCeiling: !within(ceiling) };
+}
+
+/** The highest thresholds configuration can set. A loop stuck by these is stuck whatever was configured or granted. */
+const NO_PROGRESS_CEILING = {
+  maxRepeatedFindings: LIMIT_BOUNDS["no_progress.max_repeated_findings"].ceiling,
+  stalledRounds: LIMIT_BOUNDS["no_progress.stalled_rounds"].ceiling,
+  flipFlopRounds: LIMIT_BOUNDS["no_progress.flip_flop_rounds"].ceiling,
+};
+
+/** At a hard ceiling the answer is `stop`: parking would wait for an extension that can never be granted. */
+function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAction {
+  return halt.atCeiling ? "stop" : configured;
+}
+
+/**
+ * The loop governor: the one decision made before every review, fix and
+ * external-review round. It combines the round counts of the step (at this
+ * head and over the pull request's life), elapsed time, the size limits and
+ * the no-progress detector, and answers continue, stop or park.
+ *
+ * Invariants:
+ * - The loop always ends. Every count is checked against a limit that is
+ *   clamped to a hard ceiling, and no grant lifts a limit past its ceiling.
+ * - At or past a hard ceiling the answer is always `stop`: never `continue`
+ *   (a size limit set to `warn` stops there too) and never `park`.
+ * - The life-time count is separate from the per-head count, so a new head
+ *   cannot reset it.
+ * - A stop or park carries exactly one notice, about the first limit with
+ *   action `stop`, or else the first with `park`, in a fixed order.
+ * - A size finding never routes to a fixer: it stops, parks or warns.
+ * - Grant units are used only by a `continue`; a stop or park uses none.
+ * - An unreadable clock or count fails closed: it counts as past the ceiling, so the loop stops.
+ * - Pure: same state and configuration, same decision.
+ */
+export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDecision {
+  const grants = new Grants(state);
+  const halts: Halt[] = [];
+  const warnings: LoopWarning[] = [];
+  const bounded = (
+    key: LimitBoundKey & LimitId,
+    actual: number,
+    configured: LoopBound,
+    mode: { readonly counter: boolean; readonly unit?: number },
+  ): void => {
+    const base = clampToBound(key, configured.max);
+    const halt = check(grants, key, actual, base, LIMIT_BOUNDS[key].ceiling, mode);
+    if (halt !== null) halts.push({ ...halt, action: actionOf(halt, configured.action) });
+  };
+
+  const rounds = config.rounds[state.step];
+  const count = (value: number): number => (Number.isFinite(value) ? whole(value) : Infinity);
+  bounded(`${state.step}.max_rounds_per_pr`, count(state.roundsForPr), rounds.perPr, {
+    counter: true,
+  });
+  bounded(`${state.step}.max_rounds_per_head`, count(state.roundsAtHead), rounds.perHead, {
+    counter: true,
+  });
+
+  const elapsed = state.now.getTime() - state.loopStartedAt.getTime();
+  bounded(
+    "max_elapsed",
+    Number.isFinite(elapsed) ? Math.max(0, elapsed) : Infinity,
+    config.maxElapsedMs,
+    {
+      counter: false,
+      unit: 60_000,
+    },
+  );
+
+  if (state.size === null) {
+    warnings.push({ key: "size.unmeasured" });
+  } else {
+    for (const finding of evaluateSizeLimits(state.size, config.size).findings) {
+      if (finding.action === "warn") {
+        warnings.push({ key: `limit.${finding.limit}`, finding });
+        continue;
+      }
+      const ceiling = SIZE_CEILING[finding.limit];
+      const halt = check(grants, finding.limit, finding.actual, finding.max, ceiling, {
+        counter: false,
+      });
+      if (halt !== null) halts.push({ ...halt, action: actionOf(halt, finding.action), finding });
+    }
+  }
+
+  const progress = detectNoProgress(state.history, config.noProgress);
+  if (progress.kind === "no-progress") {
+    // Oscillation has no threshold and so no ceiling; the round limits bound it.
+    const worst = detectNoProgress(state.history, { ...config.noProgress, ...NO_PROGRESS_CEILING });
+    const atCeiling = worst.kind === "no-progress" && worst.reason !== "oscillation";
+    if (atCeiling || grants.take("no_progress", 1) === 0) {
+      const halt = { limit: "no_progress", actual: 0, max: 0, atCeiling, progress } as const;
+      halts.push({ ...halt, action: actionOf(halt, config.noProgress.action) });
+    }
+  }
+
+  const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];
+  if (decisive === undefined) return { kind: "continue", warnings, consume: grants.uses() };
+  return {
+    kind: decisive.action,
+    limit: decisive.limit,
+    reached: [decisive.limit, ...halts.filter((halt) => halt !== decisive).map((h) => h.limit)],
+    notice: noticeFor(decisive, config.extendCommand),
+    ...(decisive.progress === undefined ? {} : { progress: decisive.progress }),
+    ...(decisive.finding === undefined ? {} : { finding: decisive.finding }),
+    warnings,
+  };
+}

@@ -25,7 +25,7 @@
 | Title, body, base or draft changed    | `pr.edited`                   | `<threadKey>:pr.edited`                     | its update time         |
 | Label added / removed                 | `pr.labeled` / `pr.unlabeled` | `<threadKey>:pr.labeled` / `…:pr.unlabeled` | label and update time   |
 | Comment created or edited             | `comment`                     | `<threadKey>:comment:<commentId>`           | the comment's edit time |
-| Review submitted                      | `review`                      | `<threadKey>:review:<reviewId>`             | state and submit time   |
+| Review submitted, edited or dismissed | `review`                      | `<threadKey>:review:<reviewId>`             | the review's version    |
 
 The delivery id is `poll:<dedupeKey>:<pin>`, prefixed with `<forgeId>:` on a non-default forge. The same change observed twice has the same delivery id and is recorded once.
 
@@ -37,12 +37,13 @@ Webhook adapters must use the same dedupe keys for the same changes. While a job
 - The cursor is stored after every event of a poll was ingested, with compare-and-set. A crash in between, or two hosts polling at once, replays duplicates and loses nothing.
 - A pull request whose comments and reviews could not be read produces no event and is not marked as seen; `since` does not move past it.
 - The first pass over a repository announces its open pull requests (configurable) and does not replay their existing comments and reviews.
+- The cursor keeps the version of every review it read, because a dismissed or edited review keeps its submission time. A review older than the first read has no recorded version; if it is dismissed by then it is reported once.
 - The cursor holds no pull request text and no credential.
 
 ## Not covered
 
 - Pushes to branches, check results and workflow runs are not synthesised. Waits on checks are swept by their own deadline tick.
-- A pull request is noticed only when the forge moves its update time. An adapter whose forge does not do that for labels, comments or new commits must say so in its documentation.
+- A pull request is noticed only when the forge moves its update time. An adapter whose forge does not do that for labels, comments, reviews (submitted, edited, dismissed) or new commits must say so in its documentation.
 
 ## Who caused an event
 
@@ -52,7 +53,7 @@ A listing does not say who moved a head, changed a label or edited the descripti
 
 ## A comment or review is taken in once
 
-A comment seen by a webhook and by a poll has two delivery ids, and the dedupe key only collapses jobs that are still queued. Both ingest paths therefore go through `ingestOnce` (`src/core/processedEvents.ts`), which consults one durable record (`ProcessedEventStore`, table `processed_event`) keyed by forge, repository, object (`comment:<id>` or `review:<id>`) and edit version. The edit version is `payload.editVersion`: the comment's update time (its creation time when it was never edited) or the review's state together with its submission time (`reviewEditVersion` in `src/forge/reviewVersion.ts`, so a dismissal, which keeps the time, is a new version), taken from the same forge fields on both paths and normalised to one spelling. The second arrival of the same version is counted under `duplicates` and enqueues nothing; an edit is a new version and is taken in again.
+A comment seen by a webhook and by a poll has two delivery ids, and the dedupe key only collapses jobs that are still queued. Both ingest paths therefore go through `ingestOnce` (`src/core/processedEvents.ts`), which consults one durable record (`ProcessedEventStore`, table `processed_event`) keyed by forge, repository, object (`comment:<id>` or `review:<id>`) and edit version. The edit version is `payload.editVersion`: the comment's update time (its creation time when it was never edited) or the review's state, its submission time and a digest of its text (`reviewEditVersion` in `src/forge/reviewVersion.ts`, so a dismissal or an edit, which keep the time, is a new version), taken from the same forge fields on both paths and normalised to one spelling. The second arrival of the same version is counted under `duplicates` and enqueues nothing; an edit is a new version and is taken in again.
 
 The record is written in the same transaction that enqueues the job (inserted, doing nothing on conflict; the job is enqueued only when the insert was new), so a webhook and a poll arriving together enqueue a version once, and a failure records nothing and enqueues nothing. An event without a version (an adapter that does not report one, a deletion) is ingested as before. If the record cannot be read or written the poll fails without advancing its cursor and replays. Rows are pruned by `hail gc` after 30 days (retention rule `processed_event`); a version delivered again after that is taken in again.
 
