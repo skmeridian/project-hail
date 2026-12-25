@@ -125,7 +125,7 @@ export async function finishShadowed(run: MergeRun, reason: string): Promise<Sta
     }
   }
   assertStillShadow(run);
-  ctx.log.event("merge.done", { head, shadow: true });
+  ctx.log.event("merge.done", { head, shadow: true, mode: setup.merge.mode });
   return ended(reason, "shadow mode: the merge was planned and held back");
 }
 
@@ -174,7 +174,7 @@ export async function leaveQueue(run: MergeJob, row: EffectRecord | null): Promi
  */
 const UNREADABLE_LIMIT_MS = 30 * 60_000;
 
-/** Goes on following an entry whose state is not known now, and says so once when that lasts. */
+/** Goes on following an entry (`row`: null for one somebody else made) whose state is not known now, and says so once when that lasts. */
 export async function entryUnknown(run: MergeJob, row: EffectRecord | null): Promise<StageOutcome> {
   const at = row?.detail?.["enqueuedAt"];
   const lasted = await clockOf(run, UNREADABLE_CLOCK, typeof at === "string" ? at : "");
@@ -187,7 +187,7 @@ export async function entryUnknown(run: MergeJob, row: EffectRecord | null): Pro
     head: run.head,
     reason: "queue-entry-unreadable",
     what: "The pull request may still be in the merge queue.",
-    why: "Hail put the pull request into the merge queue and has not been able to read what became of it for half an hour.",
+    why: `The pull request was in the merge queue${row === null ? ", not by a request on Hail's record" : " because Hail put it there"}, and Hail has not been able to read what became of it for half an hour.`,
     actions: ["Look at the merge queue on the code host. Hail keeps looking too."],
   });
   return ended("merge-queue-unknown", summary, [stopJob(notice), next]);
