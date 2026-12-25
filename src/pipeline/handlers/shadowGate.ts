@@ -47,6 +47,12 @@ const UNIVERSAL: ReadonlySet<string> = new Set(UNIVERSAL_PREDICATES.map(({ id })
  * The universal conditions for which this file knows what becomes of their
  * facts at a commit that was not pushed. Whoever adds a condition to the gate
  * decides here too; until then a pass of it proves nothing for this commit.
+ *
+ * A condition may stand here only when `factsAt` carries its facts over,
+ * replaces them or names them as missing. One that is listed without them
+ * passes in silence, because the gate sees no fact against it. A test holds
+ * this list to that: it makes each condition unmet once and looks for it in
+ * the decision.
  */
 export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
   ...["trusted-author", "consent", "open", "hold", "human-review", "review-policy"],

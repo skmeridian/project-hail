@@ -51,6 +51,7 @@ interface Scene {
 async function scene(
   change: (h: StageHarness) => void = () => undefined,
   verdict: "pass" | "changes" | null = "pass",
+  own: Parameters<StageHarness["addOptedInPr"]>[0] = {},
 ): Promise<Scene> {
   const h = createStageHarness({ stages: { internal: "required", external: "required" } });
   h.mode = "shadow";
@@ -59,7 +60,7 @@ async function scene(
     ...{ internalReview: "required", externalReview: "required", allowUnreviewed: false },
   };
   change(h);
-  const pr = h.addOptedInPr();
+  const pr = h.addOptedInPr(own);
   const key = h.threadKey(pr.ref);
   const fact = async (kind: string, name: string, detail = {}): Promise<void> => {
     await h.effects.reserve(key, kind, name);
@@ -275,6 +276,68 @@ describe("the gate at a commit that was not pushed", () => {
     };
     assert.deepEqual(undecidedConditions([refusal], later), [], "it is named once");
     assert.equal(standing(refusal, new Map()).stop, "refuse");
+  });
+
+  it("each condition that is decided about here is named when it is not met", async () => {
+    // How each listed condition fails. One without a line here has not been shown to be seen.
+    const unmet: Readonly<Record<string, () => Promise<Scene>>> = {
+      "trusted-author": () => scene(undefined, "pass", { author: "stranger" }),
+      consent: async () => {
+        const s = await scene();
+        s.h.host.editPr(s.pr.ref, { labels: [] }, { ...MONA });
+        return s;
+      },
+      open: () => scene(undefined, "pass", { state: "closed" }),
+      hold: async () => {
+        const s = await scene();
+        await s.h.holds.place(s.key, "comment:1", "wait", MONA);
+        return s;
+      },
+      "human-review": async () => {
+        const s = await scene();
+        s.h.host.addReview(s.pr.ref, { author: "mona", state: "changes_requested" });
+        return s;
+      },
+      "review-policy": () =>
+        scene((h) => {
+          const off = { internalReview: "off", externalReview: "off" } as const;
+          h.gateConfig = { ...h.gateConfig, ...off, allowUnreviewed: false };
+        }),
+      "approval-at-head": () => scene(undefined, "changes"),
+      "external-review": () => scene(),
+      "threads-resolved": async () => {
+        const s = await scene();
+        s.h.host.addThread(s.pr.ref, { author: "mona", body: "Please explain." });
+        return s;
+      },
+      "pending-instruction": () =>
+        scene((h) =>
+          Object.assign(h.stage.facts, { pendingInstruction: () => Promise.resolve(true) }),
+        ),
+      "checks-green": () => scene(),
+      "secrets-clean": () => scene((h) => (h.world.secrets = "blocked")),
+      "vulns-within-policy": () => scene(),
+      mergeable: async () => {
+        const s = await scene();
+        s.h.host.setMergeability(s.pr.ref, { conflicts: "conflicting" });
+        return s;
+      },
+      budget: () => scene((h) => (h.world.budgetStopped = true)),
+    };
+    for (const condition of DECIDED_CONDITIONS) {
+      const make = unmet[condition];
+      assert.ok(make, `show that ${condition} is seen when it is not met`);
+      const s = await make();
+      const { reason } = await s.run();
+      const row = await s.row();
+      if (["trusted-author", "consent", "open"].includes(condition)) {
+        assert.notEqual(reason, "shadow-decided", condition);
+        assert.equal(row, null, `${condition} ends the job before the gate`);
+        continue;
+      }
+      const named = [...(row?.because ?? []), ...(row?.onlyIf ?? [])].map((o) => o.condition);
+      assert.ok(named.includes(condition), `${condition}: ${named.join(", ")}`);
+    }
   });
 
   it("a refusal that rests on a rule and not on the commit is never shown as an open condition", async () => {
