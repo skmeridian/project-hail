@@ -15,10 +15,11 @@ import { finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
-import { QUEUE_POLL_MS, RECHECK_MS, ended, later, replan } from "./mergeRun.js";
+import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
 import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
+import { leaveQueueWhenStopped } from "./queueStop.js";
 import { stepJob } from "./stages.js";
 import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -66,6 +67,9 @@ export function mergeHandler(deps: GateDeps): Handler {
     if (typeof head !== "string" || head === "") {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");
     }
+    // Before anything else: an entry already in the merge queue would merge after the stop.
+    const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
+    if (stopped !== null) return stopped;
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
     // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
     const fresh = await readGateFacts(deps, scope, threadKey);
@@ -246,7 +250,7 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
       return ended(
         `merge-${outcome.what}`,
         `the merge was requested (${outcome.what})`,
-        outcome.what === "enqueued" ? [later(run, QUEUE_POLL_MS)] : [],
+        outcome.what === "enqueued" ? [followQueue(deps, threadKey, head, QUEUE_POLL_MS)] : [],
       );
     case "unconfirmed":
       await deps.effects.reserve(threadKey, MERGE_READ_EFFECT, rowKey, head);

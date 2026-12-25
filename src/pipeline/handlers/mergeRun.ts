@@ -1,3 +1,4 @@
+import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
 import type { HandlerContext, JsonObject, NewJob } from "../../core/types.js";
 import type { MergeMode } from "../merge/types.js";
 import { buildNotice } from "../notices.js";
@@ -57,6 +58,21 @@ export function later(run: MergeRun, ms: number): NewJob {
   return {
     ...executeJob(run.threadKey, run.head),
     availableAt: new Date(run.deps.clock.now().getTime() + ms),
+  };
+}
+
+/** The job that looks after `ms` at Hail's merge-queue entry of `head`. The kill switch wakes it. */
+export function followQueue(
+  deps: Pick<GateDeps, "clock">,
+  threadKey: string,
+  head: string,
+  ms: number,
+): NewJob {
+  const job = executeJob(threadKey, head);
+  return {
+    ...job,
+    payload: { ...job.payload, waitsFor: FOLLOWS_QUEUE },
+    availableAt: new Date(deps.clock.now().getTime() + ms),
   };
 }
 

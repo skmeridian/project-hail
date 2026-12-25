@@ -1,4 +1,5 @@
-import type { JsonObject, NewJob } from "../../core/types.js";
+import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
+import type { EffectRecord, NewJob } from "../../core/types.js";
 import type { Readable } from "../types.js";
 
 import type { Scope } from "./common.js";
@@ -8,19 +9,21 @@ import { executeJob } from "./gate.js";
 import { attempt } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
-import { RECHECK_MS, ended, later, replan } from "./mergeRun.js";
+import { RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Whether a merge record says that Hail put the head into the merge queue and still follows it. */
-function followsQueue(detail: JsonObject | null | undefined): boolean {
-  return detail?.["state"] === "requested" && detail["mode"] === "queue";
+export function isFollowed(row: Pick<EffectRecord, "state" | "detail">): boolean {
+  const { state, detail } = row;
+  return state === "confirmed" && detail?.["state"] === "requested" && detail["mode"] === "queue";
 }
 
 /**
- * The job that looks at Hail's merge-queue entry of `head` now, in place of
- * the look planned for later. Empty when Hail has no entry there. For the
- * moment a hold appears: the queue may merge at any time.
+ * The job that looks at Hail's merge-queue entry now, in place of the look
+ * planned for later. Empty when Hail follows no entry. For the moment a hold
+ * appears or consent ends: the queue may merge at any time. The entry is that
+ * of the planned look, whose head may be older than `head`.
  *
  * Invariant: safe to repeat. Only a planned look is replaced, and by the
  * same look, so the entry is always followed by one job.
@@ -30,11 +33,16 @@ export async function lookAtQueueNow(
   threadKey: string,
   head: string,
 ): Promise<NewJob[]> {
-  const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
+  const planned = (await deps.jobs.list({ threadKey, states: ["queued"] })).find(
+    (job) => job.kind === "run.merge" && job.payload["waitsFor"] === FOLLOWS_QUEUE,
+  );
+  const named = planned?.payload["headSha"];
+  const at = typeof named === "string" ? named : head;
+  const key = { threadKey, kind: MERGE_EFFECT, key: at };
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
-  if (row?.state !== "confirmed" || !followsQueue(row.detail)) return [];
-  await deps.jobs.supersedeQueued(threadKey, "hold", ["run.merge"]);
-  return [executeJob(threadKey, head)];
+  if (row === null || !isFollowed(row)) return [];
+  await deps.jobs.supersedeQueued(threadKey, "queue-look", ["run.merge"]);
+  return [executeJob(threadKey, at)];
 }
 
 /** What {@link leaveQueueWhenHeld} needs from the code that follows the entry. */
@@ -70,7 +78,7 @@ export async function leaveQueueWhenHeld(
   const { deps, ctx, threadKey, head } = run;
   const holds = await attempt(() => holdsInForce(deps, scope, threadKey, queue.pull));
   const again = (why: string): StageOutcome =>
-    ended("merge-queue-unknown", why, [later(run, RECHECK_MS)]);
+    ended("merge-queue-unknown", why, [followQueue(deps, threadKey, head, RECHECK_MS)]);
   if (!holds.ok) return again("the holds could not be read; looking again soon");
   if (holds.value.byCommand.length + holds.value.inBody.length === 0) return null;
 

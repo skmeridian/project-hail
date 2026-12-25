@@ -60,15 +60,23 @@ const TRIGGERS: Readonly<Partial<Record<JobKind, WaitTrigger>>> = {
   "pr.edited": "consent",
 };
 
-/** Ends everything that would carry a thread forward: the pull request closed or consent is gone. */
+/**
+ * Ends everything that would carry a thread forward: the pull request closed or consent is gone.
+ *
+ * Returns what must still run, for the caller to store with its ending: with a `head`, the look
+ * that takes Hail's own entry out of the merge queue, which would merge after the stop.
+ */
 export async function standDown(
   deps: HandlerDeps,
   threadKey: string,
   reason: string,
-): Promise<void> {
+  head?: string,
+): Promise<NewJob[]> {
+  const look = head === undefined ? [] : await lookAtQueueNow(deps, threadKey, head);
   await deps.waits.clear(threadKey);
   await deps.jobs.supersedeQueued(threadKey, reason, WORK_KINDS);
   await deps.optIns.close(threadKey);
+  return look;
 }
 
 /** The facts of an opt-in: when it began and, where the forge names one, the account id that gave it. */
@@ -192,13 +200,14 @@ async function routeOpen(
     return await routeConsented(deps, ctx, scope, pr, threadKey, allowed);
   } catch (error) {
     if (!(error instanceof ConsentWithdrawnError)) throw error;
-    await standDown(deps, threadKey, "no-consent");
+    const followUps = await standDown(deps, threadKey, "no-consent", pr.headSha);
     ctx.log.event("route.ignored", { reason: "no-consent", consent: error.consent.reason });
     return {
       kind: "ignored",
       summary: "the pull request is not opted in",
       reason: "no-consent",
       blockers: [{ id: "consent", detail: error.consent.reason }],
+      followUps,
     };
   }
 }

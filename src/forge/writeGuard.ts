@@ -1,8 +1,16 @@
 import { EffectNotSentError, TransientError } from "../core/types.js";
-import type { ClassifiedError, Clock, EffectLedger, EffectStore, Logger } from "../core/types.js";
+import type {
+  ClassifiedError,
+  Clock,
+  EffectLedger,
+  EffectRecord,
+  EffectStore,
+  Logger,
+} from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
-import type { CodeHost, RepoRef } from "./types.js";
+import { prRefFromThreadKey } from "./types.js";
+import type { CodeHost, PrRef, RepoRef } from "./types.js";
 import { FORGE_METHOD_ACCESS, WRITE_SPECS } from "./writeOps.js";
 import type { ForgeAccess, ServiceKey, ShadowContext, WouldValue, WouldWrite } from "./writeOps.js";
 
@@ -185,6 +193,49 @@ export function assertWritable(host: CodeHost, repo: RepoRef, op: string): "live
   return decideOrRefuse(op, repo, state);
 }
 
+/** Why an entry that Hail made must leave the merge queue although Hail may not write otherwise. */
+export type QueueStop = "no-consent" | "shadow" | "kill-switch";
+
+/** True for the ledger row of a merge that Hail really requested through the queue, for this pull request. */
+function requestedInQueue(made: EffectRecord, pr: PrRef): boolean {
+  const { detail } = made;
+  if (made.state !== "confirmed" || detail?.[SHADOW_EFFECT_FLAG] === true) return false;
+  const of = prRefFromThreadKey(made.threadKey, pr.repo.forgeId);
+  const same = of?.number === pr.number && repoKey(of.repo) === repoKey(pr.repo);
+  return same && detail?.["mode"] === "queue" && detail["state"] === "requested";
+}
+
+/**
+ * The single exception to the write mode (ADR 0009): takes a pull request
+ * out of the merge queue after the permission to merge ended, in shadow mode
+ * too. It can do nothing else: the operation is fixed, and `made` must be the
+ * ledger row that says Hail itself put this pull request into the queue.
+ *
+ * Invariants: a repository whose writes are off, a mode that cannot be
+ * decided, an unguarded host and any other row are refused with
+ * {@link WriteRefusedError}. Each use is logged as `effect.after_stop`. The
+ * caller checks ownership, and that the entry in the queue is Hail's.
+ */
+export async function leaveQueueAfterStop(
+  host: CodeHost,
+  pr: PrRef,
+  made: EffectRecord,
+  stop: QueueStop,
+): Promise<void> {
+  const op = "mergeQueue.dequeue";
+  const mode = assertWritable(host, pr.repo, op);
+  const leave = guards.get(host)?.leaveQueue;
+  if (leave === undefined || !requestedInQueue(made, pr)) {
+    guards
+      .get(host)
+      ?.deps.log.event("effect.refused", { op, repo: pr.repo.slug, reason: "origin" });
+    throw new WriteRefusedError(op, pr.repo.slug, "the queue entry is not on record as Hail's");
+  }
+  const fields = { op, repo: pr.repo.slug, pr: pr.number, stop, mode };
+  guards.get(host)?.deps.log.event("effect.after_stop", fields);
+  await leave(pr);
+}
+
 /** {@link OnceResult}, or the statement that the effect was held back by shadow mode. */
 export type GuardedOnceResult<T> = OnceResult<T> | { readonly ran: false; readonly shadowed: true };
 
@@ -324,6 +375,8 @@ type Spec = (...args: readonly unknown[]) => WouldWrite<unknown> & {
 };
 
 interface GuardState {
+  /** The unguarded removal from the merge queue, for {@link leaveQueueAfterStop} alone. */
+  readonly leaveQueue: ((pr: PrRef) => Promise<void>) | undefined;
   readonly forgeId: string;
   readonly decide: WriteDecider;
   readonly deps: WriteGuardDeps;
@@ -448,7 +501,9 @@ export function guardWrites(host: CodeHost, decide: WriteDecider, deps: WriteGua
     id: () => `${SHADOW_ID_PREFIX}${String((issued += 1))}`,
     now: () => now.now().toISOString(),
   };
-  const state: GuardState = { forgeId: host.forgeId, decide, deps, context };
+  const queue = host.mergeQueue;
+  const leaveQueue = queue === undefined ? undefined : (pr: PrRef) => queue.dequeue(pr);
+  const state: GuardState = { forgeId: host.forgeId, decide, deps, context, leaveQueue };
   const services: Record<string, object> = {};
   for (const name of Object.keys(FORGE_METHOD_ACCESS) as ServiceKey[]) {
     const service = host[name];

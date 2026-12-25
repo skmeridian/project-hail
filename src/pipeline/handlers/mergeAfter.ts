@@ -10,10 +10,11 @@ import type { Readable } from "../types.js";
 import { effect, recordShadow } from "./effect.js";
 import { attempt } from "./gateFacts.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.js";
-import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
+import { QUEUE_POLL_MS, ended, followQueue, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { readConsentOrRetry } from "./post.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
+import { madeByHail } from "./queueStop.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */
@@ -154,7 +155,9 @@ export async function trackQueue(
   const pr = await look();
   const entry = await attempt(async () => {
     const found = (await scope.host.mergeQueue?.entry(scope.pr)) ?? null;
-    return found === null ? null : { state: found.state, headSha: found.headSha };
+    if (found === null) return null;
+    const { state, headSha, enqueuedBy } = found;
+    return { state, headSha, enqueuedBy, ours: madeByHail(deps, scope.repo.forgeId, found) };
   });
   const prAfter = entry.ok && entry.value === null ? await look() : undefined;
   const step = nextQueueStep(
@@ -179,7 +182,15 @@ export async function trackQueue(
     );
   };
   const { mergeQueue } = scope.host;
-  if (mergeQueue !== undefined && pr.ok && pr.value.state === "open" && pr.value.headSha === head) {
+  // An entry somebody else made is their decision; Hail follows it and leaves it alone.
+  const foreign = entry.ok && entry.value?.enqueuedBy !== undefined && !entry.value.ours;
+  if (
+    !foreign &&
+    mergeQueue !== undefined &&
+    pr.ok &&
+    pr.value.state === "open" &&
+    pr.value.headSha === head
+  ) {
     const held = await leaveQueueWhenHeld(run, scope, {
       pull: pr.value,
       dequeue,
@@ -194,13 +205,15 @@ export async function trackQueue(
   switch (step.kind) {
     case "waiting":
       if (absentBefore > 0) await storeMergeState(run, "queue", "requested", seen(0));
-      return ended("merge-queued", "still in the merge queue", [later(run, QUEUE_POLL_MS)]);
+      return ended("merge-queued", "still in the merge queue", [
+        followQueue(deps, threadKey, head, QUEUE_POLL_MS),
+      ]);
     case "unknown":
       if (step.absentObservations !== undefined) {
         await storeMergeState(run, "queue", "requested", seen(step.absentObservations));
       }
       return ended("merge-queue-unknown", "the queue entry could not be established", [
-        later(run, QUEUE_POLL_MS),
+        followQueue(deps, threadKey, head, QUEUE_POLL_MS),
       ]);
     case "merged":
       if (!step.atTrackedHead) return settle();
@@ -222,7 +235,7 @@ export async function trackQueue(
           "The pull request has been in the merge queue longer than the configured limit.",
           ["Check the merge queue on the code host. Hail keeps watching the entry."],
         ),
-        later(run, QUEUE_POLL_MS),
+        followQueue(deps, threadKey, head, QUEUE_POLL_MS),
       ]);
     case "evicted": {
       const { reason } = step.failure;

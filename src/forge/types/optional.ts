@@ -76,6 +76,8 @@ export interface MergeQueueEntry {
   readonly headSha: Sha;
   readonly state: "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked" | "unknown";
   readonly enqueuedAt?: string;
+  /** The account that queued it. Absent when the forge does not say or the account is gone. */
+  readonly enqueuedBy?: Actor;
 }
 
 /** A forge-side merge queue (or merge train). */
