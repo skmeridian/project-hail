@@ -77,8 +77,12 @@ export const forge = z.strictObject({
   auth: forgeAuth,
   /** The bot account's login, needed to recognise its own activity and for `reviewer` consent. */
   bot_login: text.optional(),
-  /** The bot account's stable id. Authorization recognises the bot by this, never by `bot_login`. */
-  bot_id: accountId.optional(),
+  /**
+   * The bot account's stable id. Required: Hail recognises its own writes,
+   * comments and review requests by this and never by `bot_login`, so
+   * without it the bot could not tell its own activity from anyone else's.
+   */
+  bot_id: accountId,
   /** A human account's token, used only where a forge or an external reviewer ignores bot accounts. */
   operator_token: secretRef.optional(),
   /**

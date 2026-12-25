@@ -1,6 +1,9 @@
 import type { CodeHost, ForgeCapabilities } from "../types.js";
 import { createGiteaContext } from "./context.js";
 import type { GiteaFlavor, GiteaOptions } from "./context.js";
+import { createPermissionLookup } from "./permissions.js";
+import type { GiteaPermissionLookup } from "./permissions.js";
+import { createLabelProvenance } from "./provenance.js";
 import { createGiteaReads } from "./reads.js";
 import { createGiteaWebhookSource } from "./webhooks.js";
 import { createCommentWrites, createLabelWrites, createReviewWrites } from "./writeMisc.js";
@@ -26,6 +29,8 @@ export const GITEA_CAPABILITIES: ForgeCapabilities = {
   checks: true,
   approvals: "commit-bound",
   webhookAuth: "hmac-sha256",
+  // No documented route reports who last edited a body. The `editHistory` member
+  // exists all the same, for label provenance only (who applied a label).
   editHistory: false,
   reviewerRequest: true,
   branchSync: true,
@@ -36,6 +41,12 @@ export interface GiteaCodeHost extends CodeHost {
   readonly flavor: GiteaFlavor;
   /** Publishes Hail's own commit statuses. */
   readonly statuses: StatusWrites;
+  /**
+   * Live permission and team reads for the authorization module. `CodeHost`
+   * has no member for it, so it is added here; composition code passes it on
+   * as the `PermissionLookup`.
+   */
+  readonly permissionLookup: GiteaPermissionLookup;
 }
 
 /**
@@ -71,5 +82,7 @@ export function createGiteaCodeHost(options: GiteaOptions): GiteaCodeHost {
     ),
     branchSync: createBranchSync(context),
     statuses: createStatusWrites(context),
+    editHistory: createLabelProvenance(context),
+    permissionLookup: createPermissionLookup(context),
   };
 }

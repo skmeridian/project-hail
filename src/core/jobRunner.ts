@@ -3,6 +3,8 @@ import { DEFAULT_RETRY_POLICY, decideAfterError, errorText } from "./retry.js";
 import type { ErrorDisposition, RetryPolicy } from "./retry.js";
 import { resolveRetryScope } from "./retryBudget.js";
 import type { HeadReader, RetryBudgetStore, RetryCounter, RetryScope } from "./retryBudget.js";
+import { defaultFailureNotice, defaultReplanJob, fallbackFailureNotice } from "./jobEndings.js";
+import type { FailureNoticeOf, ReplanJobOf } from "./jobEndings.js";
 import { classifyError, LeaseLostError, LONG_KINDS } from "./types.js";
 import type {
   ClaimedJob,
@@ -32,60 +34,16 @@ export type JobLeaseStore = Pick<
   "heartbeat" | "finish" | "fail" | "requeueWithoutAttempt"
 > & { readonly transactionalFollowUps: true };
 
-/**
- * Builds the job that posts the one notice for a job that ended as failed,
- * or returns null when no notice is due. The worker stores it in the same
- * transaction as the failure.
- */
-/**
- * Builds the job that plans a thread again after `claimed` found its plan
- * stale (`replan`), or null for none. Must not throw and must not do IO.
- */
-export type ReplanJobOf = (claimed: ClaimedJob) => NewJob | null;
-
-/**
- * The default {@link ReplanJobOf}: the same work again, as a new job on the
- * same thread, so its handler starts from a fresh read. One per thread and
- * kind (the dedupe key), however many stale plans there were.
- */
-export const defaultReplanJob: ReplanJobOf = ({ job }) => ({
-  kind: job.kind,
-  threadKey: job.threadKey,
-  dedupeKey: `${job.threadKey}:${job.kind}:replan`,
-  payload: job.payload,
-});
-
-export type FailureNoticeOf = (claimed: ClaimedJob, outcome: Outcome) => NewJob | null;
-
-/** The reason code a failure-notice job carries in its payload. */
-export const JOB_FAILED_NOTICE = "job-failed";
-
-/**
- * The default {@link FailureNoticeOf}: a `run.notice` job on the failed
- * job's thread.
- *
- * Invariants:
- * - The dedupe key names the failed kind and the failure reason, so a step
- *   that fails again while its notice is still queued yields one notice.
- * - The payload carries identifiers and stable codes only, never error text:
- *   the notice handler reads the failed row and guards what it posts.
- * - A failed notice job gets no notice of its own, so notices cannot loop.
- */
-export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) => {
-  if (job.kind === "run.notice") return null;
-  const reason = outcome.reason ?? "failed";
-  return {
-    kind: "run.notice",
-    threadKey: job.threadKey,
-    dedupeKey: `${job.threadKey}:run.notice:${JOB_FAILED_NOTICE}:${job.kind}:${reason}`,
-    payload: {
-      notice: JOB_FAILED_NOTICE,
-      failedJobId: job.id,
-      failedKind: job.kind,
-      reason,
-    },
-  };
-};
+export {
+  defaultFailureNotice,
+  defaultReplanJob,
+  fallbackFailureNotice,
+  JOB_FAILED_NOTICE,
+  NOTICE_BUILD_FAILED,
+  PAYLOAD_HEAD_KEY,
+  replanJobWith,
+} from "./jobEndings.js";
+export type { FailureNoticeOf, FreshHead, HeadBoundFields, ReplanJobOf } from "./jobEndings.js";
 
 /** Dependencies of {@link runJob}. */
 export interface JobRunnerDeps {
@@ -99,7 +57,10 @@ export interface JobRunnerDeps {
    * transaction, never a call made afterwards.
    */
   readonly failureNotice?: FailureNoticeOf;
-  /** The job that plans the thread again after a stale plan. Default {@link defaultReplanJob}. */
+  /**
+   * The job that plans the thread again after a stale plan. Default
+   * {@link defaultReplanJob}. It is handed the head read through `headReader`.
+   */
   readonly replanJob?: ReplanJobOf;
   /**
    * Called once after a job and its notice job were durably recorded as
@@ -115,7 +76,10 @@ export interface JobRunnerDeps {
    * number is the only budget.
    */
   readonly retryBudget?: RetryBudgetStore;
-  /** Reads a thread's head from the host's snapshot; the retry scope is never taken from a payload. */
+  /**
+   * Reads a thread's head from the host's snapshot; the retry scope and the
+   * head of a re-plan are never taken from a payload.
+   */
   readonly headReader?: HeadReader;
   /**
    * A rule that may end the job before its handler runs (for example an
@@ -292,11 +256,13 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
     error: string,
     cause: unknown,
   ): Promise<JobRunResult> => {
-    let notice: NewJob | null = null;
+    let notice: NewJob | null;
     try {
       notice = (deps.failureNotice ?? defaultFailureNotice)(claimed, outcome);
     } catch (err) {
+      // A stop never ends with zero notices: the generic one rides in the same write.
       log.event("job.notice.build-failed", { error: errorText(err) });
+      notice = fallbackFailureNotice(claimed, err);
     }
     const followUps = notice === null ? [] : [notice];
     // One write: the failed state and the job that tells a person about it.
@@ -417,11 +383,31 @@ export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<
       // Not a failure and not a notice: the head moved under the plan. One write ends this
       // job and queues the one that plans again; a crash can never leave only one of them.
       const outcome = disposition.outcome;
-      let again: NewJob | null = null;
+      let fresh: string | null = null;
+      if (deps.headReader !== undefined) {
+        try {
+          fresh = await deps.headReader.headOf(job.threadKey);
+        } catch (err) {
+          log.event("job.replan.head-unreadable", { error: errorText(err) });
+        }
+      }
+      let again: NewJob | null;
       try {
-        again = (deps.replanJob ?? defaultReplanJob)(claimed);
+        again = (deps.replanJob ?? defaultReplanJob)(claimed, {
+          head: typeof fresh === "string" && fresh !== "" ? fresh : null,
+        });
       } catch (err) {
+        // Ending as superseded with no follow-up would stall the thread silently.
         log.event("job.replan.build-failed", { error: errorText(err) });
+        return recordFailure(
+          {
+            kind: "failed",
+            summary: "the job that plans this thread again could not be built",
+            reason: "replan-build-failed",
+          },
+          "the job that plans this thread again could not be built",
+          err,
+        );
       }
       const next = again === null ? [] : [again];
       const written = await write(() => store.finish(lease, outcome, next));

@@ -32,6 +32,8 @@ export const MONA: Actor = { login: "mona", id: "u-mona" };
 export const BOB: Actor = { login: "bob", id: "u-bob" };
 /** The bot's own account. */
 export const BOT: Actor = { login: "hail-bot[bot]", id: "u-bot", isBot: true };
+const BOT_ID = "u-bot";
+const MONA_ID = "u-mona";
 
 /** What one job did, as the store recorded it. */
 export interface RunReport {
@@ -95,16 +97,16 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const clock = new FakeClock();
   const now = (): Date => clock.now();
   const log = new MemoryLogger();
-  const host = new FakeCodeHost({ now, botId: "u-bot", ...options.host });
+  const host = new FakeCodeHost({ now, botId: BOT_ID, ...options.host });
   const store = new MemoryJobStore(clock);
   const commandConsent = new MemoryCommandConsentStore();
   const permissions = new FakePermissionLookup();
   const metrics: string[] = [];
   const threadKey = (pr: PrRef): string => threadKeyFor(pr, host.forgeId);
-  const trusted = (login: string): boolean => login === ALICE.login || login === MONA.login;
   const consentContext = {
-    isTrustedAuthor: trusted,
-    isSelf: (login: string) => host.identity.isSelf(login),
+    isTrustedAuthor: (actor: { readonly id: string }) =>
+      actor.id === ALICE.id || actor.id === MONA.id,
+    selfAccountIds: [BOT_ID],
     mayOptIn: (actor: { readonly id: string }) => actor.id === MONA.id,
   };
   const harness: Harness = {
@@ -130,8 +132,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       authz: {
         sources: {
           ...NO_ROLE_SOURCES,
-          users: { contributor: [], maintainer: [MONA.id ?? ""], operator: [] },
-          botIds: [BOT.id ?? ""],
+          users: { contributor: [], maintainer: [MONA_ID], operator: [] },
+          botIds: [BOT_ID],
         },
         matrix: DEFAULT_PERMISSION_MATRIX,
         edited: "ignore",
@@ -222,7 +224,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       settingsFor: () => harness.settings,
       stages: () => harness.stages,
       loopGovernor: (state) => Promise.resolve(harness.governor(state)),
-      self: () => ({ logins: [BOT.login], accountIds: [BOT.id ?? ""] }),
+      self: () => ({ accountIds: [BOT_ID] }),
       clock,
       log,
       metrics: {
