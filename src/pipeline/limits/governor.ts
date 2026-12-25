@@ -157,8 +157,8 @@ function check(
 }
 
 /**
- * Checks the working time of the loop: the time since it started in which one
- * of its jobs was running. A grant allows its amount of working time from the moment it was
+ * Checks the working time over the life of the pull request: the time since its
+ * first opt-in in which one of its jobs was running. A grant allows its amount of working time from the moment it was
  * given, however long the loop had run by then. The ceiling is on the whole.
  */
 function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt, "action"> | null {

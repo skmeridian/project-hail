@@ -288,7 +288,7 @@ export function storeGovernor(
       history: reviewHistory(log, answers, blockingSeverities, checksConfigured),
       size,
       work,
-      loopStartedAt: new Date(optIn.at),
+      loopStartedAt: new Date(optIn.since),
       now,
     };
     const { decision, uses } = decideWithGrants(state, limits, grants);

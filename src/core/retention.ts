@@ -33,6 +33,13 @@ export interface RetentionRule {
    */
   readonly pullRequest?: "must-be-closed" | "not-open";
   /**
+   * For a table whose rows add up to something a limit still needs when the
+   * pull request is opened again: SQL that takes the rows named in `doomed`
+   * down to that, instead of deleting them. It returns one row for each, and
+   * `where` leaves out what it made.
+   */
+  readonly instead?: string;
+  /**
    * A setting that lifts the table's append-only trigger. The deleting
    * statement sets it and takes it back itself, so nothing else can delete
    * with it, not even what follows in a transaction of the caller.
@@ -77,6 +84,32 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   preservedWork: 30,
 };
 
+/** The `kind` of a row of `work_log` that stands for many. */
+const WORK_SUM = "sum";
+
+/**
+ * One stretch as long as all the rows together, from where the first began.
+ * The jobs of a pull request run one at a time, so it ends no later than the
+ * last did. Rows on two sides of a first opt-in (`loop_start`: one for shadow
+ * mode, one for live) are kept apart, because time counts from there.
+ */
+const SUM_OF_WORK = `, gone AS (
+  DELETE FROM work_log WHERE ctid IN (SELECT ctid FROM doomed) RETURNING *
+), kept AS (
+  INSERT INTO work_log (thread_key, kind, started_at, ended_at)
+  SELECT thread_key, '${WORK_SUM}', min(started_at), min(started_at) + sum(ended_at - started_at)
+  FROM (SELECT g.*, (SELECT count(*) FROM loop_start l
+                     WHERE l.thread_key = g.thread_key AND l.started_at <= g.started_at) AS part
+        FROM gone g) AS parted
+  GROUP BY thread_key, part
+) SELECT 1 FROM gone`;
+
+/** That there was an attempt, and which extension it used; not at which commits and files. */
+const BARE_ATTEMPT = `UPDATE conflict_try
+  SET head = '', base = '', files = '[{"path": ""}]',
+      made_head = CASE WHEN made_head IS NOT NULL THEN '' END
+  WHERE ctid IN (SELECT ctid FROM doomed)`;
+
 /**
  * The per-table rules. Agent runs come before jobs so that a run row never
  * outlives the job row it refers to by more than one pass.
@@ -119,6 +152,8 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "work_log",
       timeColumn: "ended_at",
+      where: `kind <> '${WORK_SUM}'`,
+      instead: SUM_OF_WORK,
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
@@ -143,6 +178,8 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "conflict_try",
       timeColumn: "started_at",
+      where: "head <> ''",
+      instead: BARE_ATTEMPT,
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
@@ -271,9 +308,10 @@ async function prune(
          SELECT ctid FROM ${table} WHERE ${condition}
          ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
        )`;
+  const remove = rule.instead ?? `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`;
   const statement =
     rule.lift === undefined
-      ? `WITH ${doomed} DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`
+      ? `WITH ${doomed} ${remove}`
       : // The count is only known when every row is deleted, so the setting is taken back after that.
         `WITH ${doomed}, gone AS (
            DELETE FROM ${table} USING (SELECT set_config('${rule.lift}', 'on', true) AS flag) AS lifted

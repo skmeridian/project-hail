@@ -146,8 +146,11 @@ export type OwnershipGrant =
  * before a maintainer opted the pull request in can never start work.
  */
 export interface OptInStore {
-  /** The opt-in in force, or null when the pull request is not opted in. Throws when unreadable. */
-  get(threadKey: string): Promise<{ readonly at: IsoTime } | null>;
+  /**
+   * The opt-in in force, or null when the pull request is not opted in. Throws when unreadable.
+   * `since` is when it was opted in for the first time, whatever was taken back since.
+   */
+  get(threadKey: string): Promise<{ readonly at: IsoTime; readonly since: IsoTime } | null>;
   /**
    * Records an opt-in. Idempotent: an opt-in already in force keeps its time
    * and its actor. `byId` is the stable account id of who opted the pull

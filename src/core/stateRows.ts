@@ -51,7 +51,7 @@ export async function writeState<T>(
  * Moves a thread's state rows to a new key after a rename. Unlike the other
  * tables, these may already hold rows under the new key: consent is refreshed
  * before the thread itself is looked up. What was read under the new key is
- * newer and stands, except that a spent grant stays spent; counters add up; the two verdict logs become one, oldest
+ * newer and stands, except that a spent grant stays spent and the earlier start of the loop counts; counters add up; the two verdict logs become one, oldest
  * first.
  */
 export async function rekeyState(tx: Queryable, from: string, to: string): Promise<void> {
@@ -60,6 +60,16 @@ export async function rekeyState(tx: Queryable, from: string, to: string): Promi
   await tx.query(
     `DELETE FROM opt_in o WHERE o.thread_key = $1
        AND EXISTS (SELECT 1 FROM opt_in n WHERE n.thread_key = $2 AND n.shadow = o.shadow)`,
+    keys,
+  );
+  await tx.query(
+    `UPDATE loop_start n SET started_at = LEAST(n.started_at, o.started_at)
+     FROM loop_start o WHERE o.thread_key = $1 AND n.thread_key = $2 AND n.shadow = o.shadow`,
+    keys,
+  );
+  await tx.query(
+    `DELETE FROM loop_start o WHERE o.thread_key = $1
+       AND EXISTS (SELECT 1 FROM loop_start n WHERE n.thread_key = $2 AND n.shadow = o.shadow)`,
     keys,
   );
   await tx.query(
@@ -106,6 +116,7 @@ export async function rekeyState(tx: Queryable, from: string, to: string): Promi
   );
   for (const table of [
     "opt_in",
+    "loop_start",
     "command_consent",
     "limit_grant",
     "verdict",

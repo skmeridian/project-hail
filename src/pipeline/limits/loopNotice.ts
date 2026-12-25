@@ -111,9 +111,9 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
   }
   if (halt.limit === "max_elapsed") {
     return {
-      what: "The loop has worked longer than its time limit.",
+      what: "The loop has worked on this pull request longer than its time limit.",
       why: Number.isFinite(halt.actual)
-        ? `${Math.floor(halt.actual / 60_000)} working minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed). Only time in which a job was running is counted.`
+        ? `${Math.floor(halt.actual / 60_000)} working minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed). Only time in which a job was running is counted, over the whole life of the pull request. A new commit, closing and reopening it, or a new opt-in does not start it anew.`
         : "The time the loop started could not be read, which counts as the limit reached (limits.max_elapsed).",
       first: ["Check why so much work was needed: repeated rounds, or runs that take very long."],
     };
