@@ -22,6 +22,7 @@ import {
 import { ModelSession } from "./session.js";
 import { settleFinalAnswer, type RepairMode, type SettleOptions } from "./settle.js";
 import {
+  assertToolLoopLimits,
   DEFAULT_TOOL_LOOP_LIMITS,
   runToolLoop,
   TOOL_LOOP_GUIDE,
@@ -67,8 +68,16 @@ export interface DirectRunnerOptions {
   readonly mode: "single-shot" | "tool-loop";
   /** Builds the tool host for a run. Required for `tool-loop`. */
   readonly toolHost?: ToolHostFactory;
-  /** Bounds of the tool loop; defaults apply to whatever is left out. */
+  /** Bounds of the tool loop; defaults apply to whatever is left out. None can be turned off. */
   readonly toolLimits?: Partial<ToolLoopLimits>;
+  /**
+   * True when the host commits to giving every run its mediated model client
+   * ({@link InProcessContext.model}). The runner then refuses a run that
+   * arrives without one, and only then is `single-shot` declared `sandboxed`:
+   * with a raw `fetch` and a readable key, nothing but this code's own
+   * behaviour keeps a run from reaching another address.
+   */
+  readonly hostMediatedModel?: boolean;
   /** Default model id. Always configuration; a request's own model wins. */
   readonly model?: string;
   readonly effort?: string;
@@ -129,6 +138,11 @@ export function openDirectRun(
   const model = request.model ?? options.model;
   if (model === undefined || model === "") {
     throw new Error(`runner ${options.id}: no model is configured`);
+  }
+  if (options.hostMediatedModel === true && context.model === undefined) {
+    throw new Error(
+      `runner ${options.id}: this runner is declared host-mediated, but the host supplied no model client`,
+    );
   }
   // Contract v2: the host mediates the network and attaches the credential, so
   // this code reads no secret. The raw `fetch` and `secret` are the v1 fallback.
@@ -237,13 +251,16 @@ export function probeFor(
  * Creates an in-process runner that calls a model API directly, with no CLI.
  *
  * In `single-shot` mode the model has no tools at all: it receives the prompt
- * and returns text. Nothing it writes can touch the workspace, the host or a
- * code host, which is why the `read-only` profile is declared `sandboxed`
- * and `workspace-write` is not offered.
+ * and returns text, so `workspace-write` is not offered. The `read-only`
+ * profile is declared `sandboxed` only with `hostMediatedModel`, where the
+ * host's pinned model client is the one network door and this code holds no
+ * key. Otherwise the run has a general `fetch` and reads a key by name, and
+ * what keeps it in bounds is this code's own conduct: `tool-policy`.
  *
  * In `tool-loop` mode both profiles are offered at `tool-policy`: the host's
  * tool layer refuses anything outside the profile, but an allow-listed
- * command is an ordinary process, not an operating-system sandbox.
+ * command is an ordinary process running as the host user, not an
+ * operating-system sandbox.
  */
 export function createDirectRunner(options: DirectRunnerOptions): InProcessRunner {
   const client = createProviderClient(options.provider);
@@ -253,13 +270,18 @@ export function createDirectRunner(options: DirectRunnerOptions): InProcessRunne
     throw new Error(`runner ${options.id}: tool-loop mode needs a tool host`);
   }
   const limits: ToolLoopLimits = { ...DEFAULT_TOOL_LOOP_LIMITS, ...options.toolLimits };
-  if (!Number.isInteger(limits.maxTurns) || limits.maxTurns < 1) {
-    throw new Error(`runner ${options.id}: maxTurns must be a positive integer`);
+  try {
+    assertToolLoopLimits(limits);
+  } catch (error) {
+    throw new Error(
+      `runner ${options.id}: ${error instanceof Error ? error.message : "bad limits"}`,
+      { cause: error },
+    );
   }
   const profiles: Partial<Record<CapabilityProfile, Enforcement>> =
     options.mode === "tool-loop"
       ? { "read-only": "tool-policy", "workspace-write": "tool-policy" }
-      : { "read-only": "sandboxed" };
+      : { "read-only": options.hostMediatedModel === true ? "sandboxed" : "tool-policy" };
   return {
     family: "in-process",
     id: options.id,
