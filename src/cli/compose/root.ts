@@ -36,6 +36,7 @@ import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
+import { unstartedStepsSweep } from "./unstartedSteps.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
@@ -260,6 +261,13 @@ export async function composeWorker(
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
   let failed = 0;
+  const held = {
+    ...{ decisions, repos, instanceId, decide, now },
+    defaultForgeId: forges.defaultForgeId,
+    leaseKeyOf: (repo: RepoRef) => identities.leaseKeyOf(repo),
+  };
+  const takeExpired = expiredWaitsSweep({ ...held, waits });
+  const announceUnstarted = unstartedStepsSweep({ ...held, db, jobs });
 
   return {
     deps,
@@ -324,11 +332,7 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            takeExpiredWaits: expiredWaitsSweep({
-              ...{ decisions, waits, repos, instanceId, decide, now },
-              defaultForgeId: forges.defaultForgeId,
-              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
-            }),
+            takeExpiredWaits: async () => (await takeExpired()) + (await announceUnstarted()),
             onJobError: (...failure) => {
               failed += 1;
               return lostNotices.onJobError(...failure);

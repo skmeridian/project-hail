@@ -47,6 +47,7 @@ const ALL_KINDS: NoticeKind[] = [
   "wait-expired",
   "merged",
   "resumed",
+  "step-waiting",
 ];
 
 describe("buildNotice", () => {

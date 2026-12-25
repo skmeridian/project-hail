@@ -9,6 +9,7 @@ export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
   "limit-warning",
   "merged",
   "resumed",
+  "step-waiting",
 ];
 
 /**
@@ -130,6 +131,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "wait-expired": "Waiting ended without an answer",
   merged: "Merged",
   resumed: "Work resumed",
+  "step-waiting": "A step waits for a worker",
 };
 
 /**

@@ -20,7 +20,8 @@ export type NoticeKind =
   | "job-failed"
   | "wait-expired"
   | "merged"
-  | "resumed";
+  | "resumed"
+  | "step-waiting";
 
 /**
  * One message to the humans on a pull request. A stop posts exactly one: the
