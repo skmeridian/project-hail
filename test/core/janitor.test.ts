@@ -513,8 +513,16 @@ describe("evaluateDisk", () => {
     assert.deepEqual([verdict.acceptAgentJobs, verdict.reason], [false, "max-disk"]);
   });
 
-  it("does not block on a measurement it does not have, or a limit that is off", () => {
-    assert.equal(evaluateDisk(null, null, limits).acceptAgentJobs, true);
+  it("blocks when free space is unknown, and says over budget first", () => {
+    assert.equal(evaluateDisk(null, null, limits).reason, "disk-unreadable");
+    assert.equal(evaluateDisk(null, 101, limits).reason, "max-disk");
+    assert.equal(evaluateDisk(disk(0), 101, limits).reason, "max-disk");
+  });
+
+  it("does not block on a use it does not know, or a limit that is off", () => {
+    assert.equal(evaluateDisk(disk(50), null, limits).acceptAgentJobs, true);
+    const off = { maxBytes: null, minFreeBytes: null };
+    assert.equal(evaluateDisk(null, null, off).acceptAgentJobs, true);
     assert.equal(
       evaluateDisk(disk(0), 10 ** 12, { maxBytes: null, minFreeBytes: null }).acceptAgentJobs,
       true,

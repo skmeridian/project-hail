@@ -92,6 +92,11 @@ export interface JanitorDeps {
   readonly now?: () => Date;
   /** Reads free space; injectable for tests. */
   readonly readDisk?: (target: string) => Promise<DiskSpace | null>;
+  /**
+   * Reads the free space that the verdict stored for this host is judged on,
+   * which must be what its workers read too. Absent: `readDisk`.
+   */
+  readonly readHostDisk?: () => Promise<DiskSpace | null>;
 }
 
 /** Options for one run. */
@@ -414,7 +419,8 @@ export async function runJanitor(
       });
     }
     const used = plan.disk.usedBytes === null ? null : Math.max(plan.disk.usedBytes - bytes, 0);
-    const free = diskPath === undefined ? null : await readDisk(diskPath);
+    const readAfter = deps.readHostDisk ?? (() => readDisk(diskPath ?? ""));
+    const free = await readAfter();
     diskAfter = evaluateDisk(free, used, deps.policy.disk);
     await announceDisk(deps, diskAfter);
   }
@@ -455,15 +461,13 @@ export async function checkDiskForAgentJobs(
     readonly diskPath: string;
   },
 ): Promise<AgentDiskCheck> {
-  const disk = await (deps.readDisk ?? readDiskSpace)(deps.diskPath);
-  let verdict = evaluateDisk(disk, null, deps.policy.disk);
-  if (verdict.acceptAgentJobs) {
-    const known = (await deps.store.listHosts()).find((host) => host.host === deps.host);
-    // Only a janitor run can clear an over-budget verdict: it alone measures usage.
-    if (known?.diskBlocked === "max-disk") {
-      verdict = { ...verdict, acceptAgentJobs: false, reason: "max-disk" };
-    }
+  const known = (await deps.store.listHosts()).find((host) => host.host === deps.host);
+  // Only a janitor run can replace an over-budget verdict: it alone measures usage.
+  if (known?.diskBlocked === "max-disk") {
+    return { accept: false, reason: "max-disk", announce: false };
   }
+  const disk = await (deps.readDisk ?? readDiskSpace)(deps.diskPath);
+  const verdict = evaluateDisk(disk, null, deps.policy.disk);
   const announce = await announceDisk(deps, verdict);
   return { accept: verdict.acceptAgentJobs, reason: verdict.reason, announce };
 }

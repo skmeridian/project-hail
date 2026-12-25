@@ -3,14 +3,16 @@ import * as fs from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { claimRoots } from "../../../src/cli/compose/cleanup.js";
+import { claimRoots, diskGateOf } from "../../../src/cli/compose/cleanup.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
+import { CHECKOUT_KINDS } from "../../../src/core/diskGate.js";
 import { readInstallationId } from "../../../src/core/installation.js";
 import { minimal } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
+import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { linkDir, useTempRoot, writeFile } from "../../util/fsRemove.support.js";
 
@@ -106,5 +108,49 @@ describe("claimRoots against Postgres and real directories", () => {
       await assert.rejects(claimRoots(config, one.db, new MemoryLogger()), /is a link/u);
       assert.deepEqual(await marked(base), []);
     });
+  });
+});
+
+describe("diskGateOf against Postgres", () => {
+  let scratch: TestDb;
+  before(async () => {
+    scratch = await openTestDb();
+  });
+  after(async () => {
+    await scratch.close();
+  });
+
+  it("holds back checkouts when either root's disk is full or cannot be read, and logs it once", async () => {
+    const workspace = { root: "/srv/work", host_root: "/srv/host", min_free_disk: "1GB" };
+    const config = parseConfig(minimal({ workspace }));
+    const roomy = 50 * 1024 ** 3;
+    const cases: { free: Record<string, number | null>; reason: string }[] = [
+      { free: { "/srv/work": 1, "/srv/host": null }, reason: "disk-unreadable" },
+      { free: { "/srv/work": null, "/srv/host": roomy }, reason: "disk-unreadable" },
+      { free: { "/srv/work": roomy, "/srv/host": null }, reason: "disk-unreadable" },
+      { free: { "/srv/work": roomy, "/srv/host": 1 }, reason: "min-free-disk" },
+    ];
+    for (const [index, { free, reason }] of cases.entries()) {
+      const log = new MemoryLogger();
+      const ask = () => {
+        // A new gate each time, as in several workers on one host.
+        const gate = diskGateOf({
+          ...{ config, db: scratch.db, log, clock: new FakeClock(), host: `host-${String(index)}` },
+          readDisk: (target) => {
+            const freeBytes = free[target] ?? null;
+            return Promise.resolve(
+              freeBytes === null ? null : { totalBytes: 2 * roomy, freeBytes },
+            );
+          },
+        });
+        return gate?.();
+      };
+      assert.deepEqual(await ask(), CHECKOUT_KINDS);
+      assert.deepEqual(await ask(), CHECKOUT_KINDS);
+      assert.deepEqual(
+        log.events.map(({ name, fields }) => [name, fields["reason"]]),
+        [["disk.blocked", reason]],
+      );
+    }
   });
 });

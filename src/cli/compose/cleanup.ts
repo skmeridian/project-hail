@@ -4,7 +4,7 @@ import type { HailConfig } from "../../config/types.js";
 import { createTryAdvisoryLock } from "../../core/advisoryLock.js";
 import { PgAgentRunStore } from "../../core/agentRunsPg.js";
 import type { Db, SqlParam } from "../../core/db.js";
-import { createDiskGate } from "../../core/diskGate.js";
+import { createDiskGate, fullerDisk } from "../../core/diskGate.js";
 import { readInstallationId } from "../../core/installation.js";
 import { formatJanitorReport, reportTitle, retentionLines } from "../../core/janitorReport.js";
 import { checkDiskForAgentJobs, runJanitor } from "../../core/janitorRun.js";
@@ -21,7 +21,6 @@ import type { RetentionResult } from "../../core/retention.js";
 import type { Clock, JobKind, Logger } from "../../core/types.js";
 import { createProcessControl } from "../../runners/process/processControl.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
-import { readDiskSpace } from "../../util/diskSpace.js";
 import type { DiskSpace } from "../../util/diskSpace.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { WorkRootLayout } from "../../workspace/paths.js";
@@ -112,8 +111,9 @@ export async function claimRoots(config: HailConfig, db: Db, log: Logger): Promi
  * because this host's disk is too full for a checkout (`workspace.max_disk`,
  * `workspace.min_free_disk`). Undefined when it has no roots.
  *
- * Free space is read now, on both roots, and the smaller one counts. The use
- * of the disk is what the last cleaning pass measured.
+ * Free space is read now, on both roots. The smaller one counts, and when one
+ * cannot be read the answer is no. The use of the disk is what the last
+ * cleaning pass measured.
  */
 export function diskGateOf(input: {
   readonly config: HailConfig;
@@ -121,6 +121,8 @@ export function diskGateOf(input: {
   readonly log: Logger;
   readonly clock: Clock;
   readonly host: string;
+  /** Replaces the reading of one disk. Tests only. */
+  readonly readDisk?: (target: string) => Promise<DiskSpace | null>;
 }): (() => Promise<readonly JobKind[]>) | undefined {
   const { config, db, log, clock, host } = input;
   const { root, host_root: hostRoot } = config.workspace;
@@ -129,11 +131,7 @@ export function diskGateOf(input: {
     { query: (text, values = []) => db.query(text, values as readonly SqlParam[]) },
     () => clock.now(),
   );
-  const readDisk = async (diskPath: string): Promise<DiskSpace | null> => {
-    const [work, own] = await Promise.all([readDiskSpace(diskPath), readDiskSpace(hostRoot)]);
-    if (work === null || own === null) return work ?? own;
-    return own.freeBytes < work.freeBytes ? own : work;
-  };
+  const readDisk = () => fullerDisk([root, hostRoot], input.readDisk);
   const policy = toJanitorPolicy(config);
   return createDiskGate(
     () => checkDiskForAgentJobs({ store, host, log, policy, readDisk, diskPath: root }),
@@ -182,6 +180,11 @@ export async function cleanUp(input: CleanupInput): Promise<CleanupReport> {
     query: (text, values = []) => db.query(text, values as readonly SqlParam[]),
   };
   const roots = await rootsOf(config);
+  const { root, host_root: hostRoot } = config.workspace;
+  const hostDisk =
+    root === undefined || hostRoot === undefined
+      ? {}
+      : { readHostDisk: () => fullerDisk([root, hostRoot]) };
   try {
     const janitor =
       roots === null
@@ -197,6 +200,7 @@ export async function cleanUp(input: CleanupInput): Promise<CleanupReport> {
                 isShadow: () => true,
               }),
               policy: toJanitorPolicy(config),
+              ...hostDisk,
               removers: {
                 process: processRemover(createProcessControl({ killer: createTreeKiller() })),
               },

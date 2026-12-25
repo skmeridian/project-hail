@@ -228,7 +228,7 @@ export interface JanitorWarning {
 export interface DiskVerdict {
   readonly acceptAgentJobs: boolean;
   /** Null when accepting. */
-  readonly reason: "min-free-disk" | "max-disk" | null;
+  readonly reason: "min-free-disk" | "max-disk" | "disk-unreadable" | null;
   readonly freeBytes: number | null;
   readonly usedBytes: number | null;
 }

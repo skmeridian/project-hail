@@ -360,10 +360,41 @@ describe("checkDiskForAgentJobs", () => {
     await world.destroy();
   });
 
-  it("does not block on a disk it cannot read", async () => {
+  it("keeps the over-budget verdict when the disk is also short of space or unreadable", async () => {
     const world = await makeWorld(temp);
-    const deps = { ...world.deps({ readDisk: () => Promise.resolve(null) }), diskPath: world.work };
+    await world.store.setDiskBlocked(HOST, "max-disk");
+    for (const disk of [null, { totalBytes: 100 * GB, freeBytes: 1 }]) {
+      const deps = {
+        ...world.deps({ readDisk: () => Promise.resolve(disk) }),
+        diskPath: world.work,
+      };
+      await checkDiskForAgentJobs(deps);
+    }
+    const [host] = await world.store.listHosts();
+    assert.equal(host?.diskBlocked, "max-disk");
+    await world.destroy();
+  });
+
+  it("refuses while the disk cannot be read, says so once, and does not flap with the janitor", async () => {
+    const world = await makeWorld(temp);
+    let disk: { totalBytes: number; freeBytes: number } | null = null;
+    const readHostDisk = () => Promise.resolve(disk);
+    const deps = { ...world.deps({ readHostDisk, readDisk: readHostDisk }), diskPath: world.work };
+    for (let n = 0; n < 3; n += 1) {
+      const { accept, reason } = await checkDiskForAgentJobs(deps);
+      assert.deepEqual([accept, reason], [false, "disk-unreadable"]);
+      // The janitor can read the disk it cleans; the host's verdict is still about both.
+      const readDisk = () => Promise.resolve({ totalBytes: 100 * GB, freeBytes: 50 * GB });
+      await runJanitor(world.deps({ readHostDisk, readDisk }));
+    }
+    const said = () => world.events.filter(({ name }) => name.startsWith("disk."));
+    assert.deepEqual(
+      said().map(({ name, fields }) => [name, fields["reason"]]),
+      [["disk.blocked", "disk-unreadable"]],
+    );
+    disk = { totalBytes: 100 * GB, freeBytes: 50 * GB };
     assert.equal((await checkDiskForAgentJobs(deps)).accept, true);
+    assert.equal(said().at(-1)?.name, "disk.recovered");
     await world.destroy();
   });
 });
