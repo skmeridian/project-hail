@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { TransientError } from "../../src/core/types.js";
+import { LeaseLostError, TransientError } from "../../src/core/types.js";
 import type { EffectStore, OnceOptions, OnceResult } from "../../src/core/types.js";
 import {
   WOULD_TEXT_LIMIT,
@@ -15,6 +15,7 @@ import {
 } from "../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../src/forge/writeGuard.js";
 import { FORGE_METHOD_ACCESS } from "../../src/forge/writeOps.js";
+import { withSendCheck } from "../../src/util/sendCheck.js";
 import { WRITE_OPS } from "../fakes/codeHost/world.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
@@ -33,6 +34,16 @@ describe("guardWrites", () => {
   });
 
   for (const op of OPS) {
+    it(`live: ${op} is not sent by a job that lost its lease`, async () => {
+      const { fake, host, world } = setup("live");
+      const lost = (): Promise<void> => Promise.reject(new LeaseLostError());
+      await assert.rejects(
+        withSendCheck(lost, () => CALLS[op](host, world)),
+        LeaseLostError,
+      );
+      assert.deepEqual(fake.writes(), []);
+    });
+
     it(`shadow: ${op} is logged and not sent`, async () => {
       const { fake, host, log, sunk, world } = setup("shadow");
       const result = await CALLS[op](host, world);
@@ -67,6 +78,39 @@ describe("guardWrites", () => {
       assert.deepEqual(log.names(), ["effect.refused"]);
     });
   }
+
+  it("asks for the lease before each write, then for the mode, and not in shadow", async () => {
+    let asked = 0;
+    let mode: WriteMode = "live";
+    const fake = new FakeCodeHost();
+    const pr = fake.addPr({}).ref;
+    const host = guardWrites(fake, () => mode, { log: new MemoryLogger() });
+    const post = () => host.comments.post({ kind: "pr", ...pr }, "A notice");
+    const check = (): Promise<void> => {
+      asked += 1;
+      if (asked === 3) mode = "shadow";
+      return Promise.resolve();
+    };
+    await withSendCheck(check, async () => {
+      await post();
+      await post();
+      assert.equal(fake.writes().length, 2);
+      // The mode leaves live while the lease is read: the third write is held back.
+      assert.ok(isShadowed(await post()));
+      await post();
+    });
+    assert.equal(asked, 3);
+    assert.equal(fake.writes().length, 2);
+  });
+
+  it("holds a write back that was shadow when it began, also when the mode turns live", async () => {
+    const modes: WriteMode[] = ["shadow", "live"];
+    const fake = new FakeCodeHost();
+    const pr = fake.addPr({}).ref;
+    const host = guardWrites(fake, () => modes.shift() ?? "live", { log: new MemoryLogger() });
+    await host.comments.post({ kind: "pr", ...pr }, "A notice");
+    assert.deepEqual(fake.writes(), []);
+  });
 
   it("gives synthetic ids that cannot be mistaken for the forge's", async () => {
     const { host, world } = setup("shadow");

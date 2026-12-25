@@ -16,7 +16,8 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import { answerFixCommand } from "./fixAnswer.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
-import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
+import { checkOutputRoom } from "./fixPrompt.js";
+import type { FixPromptInput } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
 import { answeredAt } from "./fixClaims.js";
@@ -90,6 +91,9 @@ const NO_WORK_EFFECT = "fix-no-work";
  *   only the retry brake (`FIX_STEP`).
  * - A repository that changes hands during the job stops it before the next
  *   write, and the job comes back later (paused), without a verdict or a notice.
+ * - When a configured check fails on the fixer's commits, nothing is pushed
+ *   and the fixer corrects them in the same checkout. That is a round like
+ *   any other: it is counted, and the governor is asked before it.
  * - Shadow mode counts and records what live does. The head never moves
  *   there, so the round ends in a recorded terminal state at that head and
  *   the next event plans nothing.
@@ -319,7 +323,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       signal: ctx.signal,
       maxBytes: Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars)),
     });
-    const prompt = renderFixPrompt({
+    const promptInput: FixPromptInput = {
       checkOutput,
       pull,
       headSha,
@@ -331,7 +335,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       settings: fix.fix,
       nonce,
       lineAllowance: governed.lineAllowance,
-    });
+    };
     const turn = fixTurn(scoped, fix, fixRuns, consent.authorTrusted);
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
@@ -345,7 +349,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       threadIds: readable.map((thread) => thread.id),
       lineAllowance: governed.lineAllowance,
     };
-    const ended = await runFixRound(deps, scene, { prompt: prompt.text, nonce }, turn, ticket, () =>
+    const ended = await runFixRound(deps, scene, promptInput, turn, ticket, () =>
       deps.fixCheckouts.acquire({
         ...{ pull, headSha, threadKey, jobId: job.id },
         ...{ profile: "workspace-write", signal: ctx.signal },

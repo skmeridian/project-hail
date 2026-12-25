@@ -1,0 +1,8 @@
+{
+  "item": "Linux (Ubuntu runner): unit tests, real-process and real-`git` tests, Postgres tests, build",
+  "level": "integration",
+  "wired": "n/a",
+  "date": "2026-12-24",
+  "evidence": [".github/workflows/ci.yml"],
+  "limits": "Node 22, 24 and 26, with a Postgres 17 service. The only platform on which the Postgres tests run."
+}

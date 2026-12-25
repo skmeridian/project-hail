@@ -1,0 +1,13 @@
+{
+  "item": "Direct runner: Anthropic Messages",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/open-models.md",
+    "test/runners/direct/anthropic.test.ts",
+    "test/runners/direct/sse.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "No request has ever been sent. Through the host's own model client the protocol headers are not attached yet, so that path cannot work until the host adds them."
+}
