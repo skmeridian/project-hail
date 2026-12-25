@@ -24,6 +24,11 @@ interface Pattern {
   readonly prefixed: boolean;
 }
 
+/*
+ * Every repeat that can start at many places of one long run has an upper
+ * bound. Without it a hostile text (a comment, a build log) costs time that
+ * grows with the square of its length and stalls the worker.
+ */
 const PATTERNS: readonly Pattern[] = [
   {
     kind: "private-key",
@@ -38,7 +43,7 @@ const PATTERNS: readonly Pattern[] = [
   },
   {
     kind: "jwt",
-    re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu,
+    re: /\beyJ[A-Za-z0-9_-]{8,1024}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu,
     prefixed: false,
   },
   {
@@ -48,13 +53,13 @@ const PATTERNS: readonly Pattern[] = [
   },
   {
     kind: "url-credentials",
-    re: /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)([^\s/@]+)(?=@)/giu,
+    re: /(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]*:)([^\s/@]+)(?=@)/giu,
     prefixed: true,
   },
   {
     // A long opaque value assigned to a name that says it is a credential.
     kind: "assigned-secret",
-    re: /((?:key|secret|token|password|passwd|pwd|credential)[A-Za-z0-9_]*["']?\s*[:=]\s*["']?)([A-Za-z0-9+/_=-]{20,})/giu,
+    re: /((?:key|secret|token|password|passwd|pwd|credential)[A-Za-z0-9_]{0,64}["']?\s*[:=]\s*["']?)([A-Za-z0-9+/_=-]{20,})/giu,
     prefixed: true,
   },
 ];

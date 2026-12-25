@@ -328,6 +328,29 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
 });
 
+type Helper = NonNullable<
+  Extract<FixPushOutcome, { kind: "refused" }>["violations"][number]["helper"]
+>;
+
+test("a refused helper is named with the reason, and a person is told what to do", async () => {
+  const path = "src/routes/a`\n# b.ts";
+  const by = { importedBy: "test/routes.test.ts" };
+  const notice = async (helper: Helper) => {
+    const w = await ready();
+    const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, helper }] };
+    w.agents.script(fixed());
+    const text = JSON.stringify((await run(w)).followUps);
+    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`fix\.allow: \[harness-changes\]`/u);
+    return text;
+  };
+  const only = await notice({ path, basis: "only-tests", ...by });
+  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  const unclear = await notice({ path, basis: "unclear", ...by });
+  assert.match(unclear, /import in `test\/routes\.test\.ts` could not be resolved and may mean/u);
+  assert.match(await notice({ path, basis: "limit" }), /could not be determined/u);
+});
+
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
   const w = await ready();
   w.agents.script(fixed());
@@ -986,8 +1009,11 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   assert.equal(outcome.reason, "fix-shadowed");
   assert.deepEqual(
     w.fixCheckouts.calls,
-    ["commitLeftovers", "pendingDiff", "push:dry-run", "observeClaim", "observeClaim"],
-    "the claim checks run against the local head",
+    [
+      ...["commitLeftovers", "pendingDiff", "push:dry-run", "keepCommit"],
+      ...["observeClaim", "observeClaim"],
+    ],
+    "the commit is kept, and the claim checks run against the local head",
   );
   assert.equal(w.head(), before);
   assert.deepEqual(w.posted(), []);
@@ -1050,6 +1076,37 @@ test("shadow mode still refuses what the push checks refuse", async () => {
     w.fixCheckouts.calls.filter((call) => call.startsWith("push")),
     ["push:dry-run"],
   );
+  assert.ok(!w.fixCheckouts.calls.includes("keepCommit"), "a refused commit is not stored");
+});
+
+test("shadow mode: a commit too large to store ends in one notice, and the round does not run again", async () => {
+  const w = await ready();
+  w.harness.mode = "shadow";
+  w.fixCheckouts.keepOutcome = "too-large";
+  w.agents.script(fixed());
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "shadow-commit-too-large");
+  assert.deepEqual(
+    outcome.followUps?.map((job) => job.kind),
+    ["run.notice"],
+  );
+  assert.equal((await run(w)).reason, "already-shadowed");
+  assert.equal(w.agents.calls.length, 1);
+});
+
+test("a commit with a secret in it is never stored in shadow mode, and a live fix stores none", async () => {
+  const w = await ready();
+  w.agents.script(fixed());
+  assert.equal((await run(w)).reason, "fix-pushed");
+  assert.ok(!w.fixCheckouts.calls.includes("keepCommit"));
+
+  const s = await ready();
+  s.harness.mode = "shadow";
+  s.fixCheckouts.diff =
+    "diff --git a/.env b/.env\nnew file mode 100644\n--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+WIDGET_MODE=fast\n";
+  s.agents.script(fixed());
+  assert.equal((await run(s)).reason, "secrets-in-commit");
+  assert.ok(!s.fixCheckouts.calls.includes("keepCommit"));
 });
 
 test("writes off: the fixer is not run", async () => {

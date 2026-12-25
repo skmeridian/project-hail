@@ -32,6 +32,7 @@
 | `json.ts`        | Narrowing helpers for untrusted JSON                                                                      |
 | `pullWrites.ts`  | Create, update, draft flag and the head-guarded merge with refusal classification                         |
 | `threads.ts`     | Review threads: complete list, reply that is confirmed published, resolve                                 |
+| `ci.ts`          | GitHub Actions, read-only: workflow runs, and the end of the logs of failed jobs                          |
 | `mergeQueue.ts`  | Merge queue: enabled, entry, head-guarded enqueue, dequeue                                                |
 | `branchSync.ts`  | Update a pull request branch from its base, with the expected head                                        |
 | `editHistory.ts` | Last editors of body and title; when and by whom a label was last applied                                 |
