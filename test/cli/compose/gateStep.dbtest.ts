@@ -23,10 +23,10 @@ describe("the operator's stop, as the worker's merge step reads it", { skip }, (
   after(async () => {
     await scratch.close();
   });
+  const unasked = () => Promise.reject(new Error("no test here asks for a scan"));
   const factsOver = (db: TestDb["db"]) =>
-    const unasked = () => Promise.reject(new Error("no test here asks for a scan"));
-    const scans = { scans: unasked, runScans: unasked };
-    composeGateStep({ scans,
+    composeGateStep({
+      scans: { scans: unasked, runScans: unasked },
       ...{ config: parseConfig(minimal()), db, clock: new FakeClock() },
       forges: {} as unknown as ForgeRegistry,
       runtimeConfig: new PgRuntimeConfigStore(db),
