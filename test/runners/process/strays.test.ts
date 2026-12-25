@@ -3,12 +3,14 @@ import { describe, it } from "node:test";
 
 import {
   DescendantLog,
+  WINDOWS_START_SLACK_MS,
   ancestryOf,
   isInsideDir,
   parseLsofCwd,
   sweepCandidates,
 } from "../../../src/runners/process/strays.js";
 import type { ProcessRow } from "../../../src/runners/process/tree.js";
+import { noteStarted, stillTheirs } from "./support.js";
 
 const T0 = 1_000_000;
 const row = (pid: number, ppid: number, startedAtMs: number | null = T0 + 10_000): ProcessRow => ({
@@ -55,6 +57,27 @@ describe("DescendantLog", () => {
     assert.deepEqual(log.survivors(rows), []);
   });
 
+  it("spares the children of a stranger that took an ended root's pid within a second", () => {
+    // Windows gives a freed pid to the next process at once: the root ran for 700 ms.
+    const log = new DescendantLog(100, T0, WINDOWS_START_SLACK_MS);
+    const rows = [row(100, 1, T0 + 900), row(101, 100, T0 + 300), row(555, 100, T0 + 1_200)];
+    log.observe(rows, T0 + 700);
+    assert.deepEqual(log.survivors(rows), [101], "only the root's own leftover");
+    // The stranger has ended too, and its child still names the pid as its parent.
+    const later = [row(556, 100, T0 + 1_300)];
+    log.observe(later, T0 + 700);
+    assert.deepEqual(log.survivors(later), []);
+  });
+
+  it("tells a reused descendant pid apart within a second where start times are exact", () => {
+    const log = new DescendantLog(100, T0, WINDOWS_START_SLACK_MS);
+    log.observe([row(100, 1, T0), row(101, 100, T0 + 200)]);
+    const reused = [row(100, 1, T0), row(101, 1, T0 + 900), row(555, 101, T0 + 1_000)];
+    assert.deepEqual(log.survivors(reused), []);
+    log.observe(reused);
+    assert.deepEqual(log.survivors(reused), []);
+  });
+
   it("forgets a recorded pid that was reused, and never reports it", () => {
     const log = new DescendantLog(100, T0);
     log.observe([row(100, 1, T0), row(101, 100)]);
@@ -62,6 +85,18 @@ describe("DescendantLog", () => {
     assert.deepEqual(log.survivors(reused), []);
     log.observe(reused);
     assert.deepEqual(log.survivors(reused), []);
+  });
+});
+
+describe("the proof that a test left nothing running", () => {
+  it("does not call a process that took a noted pid later a survivor", () => {
+    const noted = Date.now();
+    noteStarted(4001);
+    noteStarted(4002);
+    const rows = [row(4001, 1, noted - 300), row(4002, 1, noted + 5_000), row(4003, 1, noted)];
+    const slack = WINDOWS_START_SLACK_MS;
+    assert.deepEqual(stillTheirs([4001, 4002, 4003], rows, slack), [4001, 4003]);
+    assert.deepEqual(stillTheirs([4002], null, slack), [4002], "no table: assume the worst");
   });
 });
 
