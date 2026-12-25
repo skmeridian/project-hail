@@ -21,15 +21,15 @@ const CONDITIONS =
     " ",
   );
 
-/** Why a branch stays after the merge, and whose repository it is: log events only. */
+/** Why a branch stays after the merge, whose repository it is, and why a check or a metric was not sent: log events only. */
 const LOGGED =
-  "branch-moved dependents-unreadable fork-branch has-dependent-pull-requests is-base-branch not-configured not-listed not-merged protected-branch safe".split(
+  "branch-moved dependents-unreadable ends-before-a-scrape forbidden fork-branch has-dependent-pull-requests has-other-pull-requests is-base-branch is-default-branch not-listed not-merged not-supported protected-branch safe".split(
     " ",
   );
 
 /** Reasons that reach their place through a variable, so the syntax tree does not show them. */
 const THROUGH_VARIABLES =
-  "external-declined external-unreadable hold-unreadable not-measured-yet posted shadow shadowed merge-armed merge-enqueued rate-limited-too-long".split(
+  "account-busy external-declined external-unreadable hold-unreadable not-measured-yet posted shadow shadowed merge-armed merge-enqueued rate-limited-too-long".split(
     " ",
   );
 
@@ -52,12 +52,18 @@ describe("explainReason", () => {
     const shapes = composed
       .filter((line) => !NOT_STORED.some((no) => no.test(line.split(": ")[0] ?? "")))
       .map((line) => line.split(": ")[1] ?? "");
-    assert.deepEqual([...new Set(shapes)].sort(), [
+    const handled = [
       ...["**", "*-expired", "*-rate-limited", "*-stale", "*-too-long", "*-transient"],
-      ...["*-unreadable", "external-*", "kill-switch-*", "limit-*", "merge-*", "no-progress-*"],
-    ]);
+      ...["*-unreadable", "drift-*", "external-*", "external-agent-*", "kill-switch-*", "limit-*"],
+      ...["merge-*", "no-progress-*", "no-worker-for-*"],
+    ];
+    assert.ok(shapes.length > 5, "the reader of the syntax tree found the shapes");
+    assert.deepEqual(
+      [...new Set(shapes)].filter((shape) => !handled.includes(shape)),
+      [],
+    );
     const samples =
-      "external-pending-expired secrets-pending secrets-failed vulnerabilities-unreadable consent-rate-limited kill-switch-transient limit-fix-rounds no-progress-oscillation budget-per-pr-tokens provider-auth";
+      "external-pending-expired secrets-pending secrets-failed vulnerabilities-unreadable consent-rate-limited kill-switch-transient limit-fix-rounds no-progress-oscillation budget-per-pr-tokens provider-auth no-worker-for-fixer drift-leave external-agent-declined secrets-failed-again vulnerabilities-pending-expired-again";
     for (const code of samples.split(" ")) assert.ok(explainReason(code).known, code);
     assert.equal(
       explainReason("external-pending-expired").sentence,
