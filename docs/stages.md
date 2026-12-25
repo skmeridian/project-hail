@@ -48,7 +48,7 @@ The two scan lines say what the [security gate](security-gate.md) asks of a merg
 
 ## Examples
 
-Each file is complete and passes `hail config check --strict`.
+Each file is complete, except for one choice that `hail config check` asks you to make: `workspace.accept_detection_only`, explained in the file.
 
 | File                                                                           | Stages                                                          |
 | ------------------------------------------------------------------------------ | --------------------------------------------------------------- |
