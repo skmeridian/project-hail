@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import type { TickContext } from "../../../src/core/types.js";
 import { HostError, RateLimited, deliveryOf, jobOf } from "../../../src/forge/types.js";
 import type { Comment, NormalisedEvent, PrFilter, PullRequest } from "../../../src/forge/types.js";
-import type { PrRef, RepoRef } from "../../../src/forge/types.js";
+import type { Actor, PrRef, RepoRef, ReviewThread } from "../../../src/forge/types.js";
 import { POLL_TASK_ID, createPollTask, pollRepo } from "../../../src/pipeline/poll/index.js";
 import type { PollDeps, PollOptions, PollSource } from "../../../src/pipeline/poll/index.js";
 import { FakeClock } from "../../fakes/clock.js";
@@ -27,6 +27,9 @@ class ScriptedSource implements PollSource {
   gets: number[] = [];
   filters: PrFilter[] = [];
   activityReads = 0;
+  threads: ReviewThread[] = [];
+  labelReads: string[] = [];
+  failLabels: Error | null = null;
 
   listPrs(repo: RepoRef, filter: PrFilter): Promise<PullRequest[]> {
     this.filters.push(filter);
@@ -51,6 +54,17 @@ class ScriptedSource implements PollSource {
 
   listReviews(): Promise<[]> {
     return Promise.resolve([]);
+  }
+
+  listThreads(): Promise<ReviewThread[]> {
+    return Promise.resolve(this.threads);
+  }
+
+  labelAppliedBy(pr: PrRef, label: string): Promise<Actor | null> {
+    this.labelReads.push(`${String(pr.number)} ${label}`);
+    return this.failLabels === null
+      ? Promise.resolve({ login: "hail-bot", id: "4100" })
+      : Promise.reject(this.failLabels);
   }
 }
 
@@ -256,6 +270,71 @@ describe("polling tick task", () => {
       log.events.filter((entry) => entry.name === "poll.rate-limited").map((entry) => entry.fields),
       [{ repo: "octo-org/widgets", forge: "main", until: resetAt }],
     );
+  });
+
+  it("obeys a rate limit on later ticks until it ends, and at most for an hour", async () => {
+    // The limited repository comes second: the first must not be read either.
+    const { source, clock, log, tick } = setup([gadgets, widgets, remote]);
+    const limit = (resetAt: string) =>
+      source.fail.set(widgets.slug, new RateLimited("slow down", "primary", new Date(resetAt)));
+    limit(at(45));
+    await tick();
+    assert.equal(source.filters.length, 3);
+    source.fail.clear();
+    clock.advance(14 * 60_000);
+    assert.equal((await tick()).counts?.["repos"], 1);
+    assert.equal(source.filters.length, 4, "only the other forge was read");
+    assert.equal(log.events.at(-2)?.name, "poll.rate-limited");
+    clock.advance(60_000);
+    assert.equal((await tick()).counts?.["repos"], 3);
+    assert.equal((await tick()).counts?.["repos"], 3, "the stored time is cleared");
+    limit("2031-01-01T00:00:00Z");
+    await tick();
+    source.fail.clear();
+    clock.advance(60 * 60_000);
+    assert.equal((await tick()).counts?.["repos"], 3);
+  });
+
+  it("obeys a rate limit met while reading activity on the next tick too", async () => {
+    const { source, tick } = setup();
+    source.prs.set(widgets.slug, [pull(7)]);
+    await tick();
+    source.prs.set(widgets.slug, [pull(7, { headSha: SHA_B, updatedAt: at(31) })]);
+    source.failActivity = new RateLimited("slow down", "secondary", new Date(at(45)));
+    await tick();
+    await tick();
+    assert.equal(source.filters.length, 2);
+  });
+
+  it("reads the threads and the account behind a new label, and keeps the event when it cannot", async () => {
+    const { source, jobs, tick } = setup();
+    source.prs.set(widgets.slug, [pull(7, { labels: ["old"] })]);
+    await tick();
+    source.prs.set(widgets.slug, [pull(7, { labels: ["old", "new"], updatedAt: at(31) })]);
+    source.threads = [
+      {
+        id: "t1",
+        resolved: false,
+        path: null,
+        line: null,
+        author: { login: "eve", id: "55" },
+        body: "Why?",
+        createdAt: at(31),
+        replies: [],
+      },
+    ];
+    await tick();
+    assert.deepEqual(source.labelReads, ["7 new"]);
+    const by = (kind: string) =>
+      [...jobs.queued.values()]
+        .filter((job) => job.kind === kind)
+        .map((job) => job.payload["authorId"]);
+    assert.deepEqual(by("pr.labeled"), ["4100"]);
+    assert.deepEqual(by("review"), ["55"]);
+    source.failLabels = new HostError("transient", "bad gateway", 502);
+    source.prs.set(widgets.slug, [pull(7, { labels: ["old", "new", "third"], updatedAt: at(32) })]);
+    await tick();
+    assert.deepEqual(by("pr.labeled"), ["4100", undefined]);
   });
 
   it("defers pull requests whose activity could not be read or is over the read budget", async () => {

@@ -32,7 +32,11 @@ beforeEach(async () => {
 });
 
 const store = (options: Partial<StateStoreOptions> = {}, db: Db = testDb.db): PgAgentRunStore =>
-  new PgAgentRunStore(db, { isShadow: () => false, ...options });
+  new PgAgentRunStore(db, {
+    isShadow: () => false,
+    fence: unfenced("run store tests"),
+    ...options,
+  });
 
 const run = (extra: Partial<NewAgentRun> = {}): NewAgentRun => ({
   jobId: "12",
@@ -182,7 +186,7 @@ describe("PgAgentRunStore", () => {
     const fenced: string[] = [];
     const stale = store({
       fence: async (tx, threadKey) => {
-        await tx.query("SELECT 1");
+        await tx.query("SELECT 1", []);
         fenced.push(threadKey);
         throw new Error("stale lease");
       },

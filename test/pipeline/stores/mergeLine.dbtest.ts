@@ -8,6 +8,7 @@ import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
 
 let testDb: TestDb;
+const fence = unfenced("store tests without an owner");
 
 before(async () => {
   testDb = await openTestDb();
@@ -22,7 +23,7 @@ beforeEach(async () => {
 });
 
 const store = (shadow = false): PgMergeLineStore =>
-  new PgMergeLineStore(testDb.db, { isShadow: () => shadow });
+  new PgMergeLineStore(testDb.db, { isShadow: () => shadow, fence });
 const key = (n: number, repo = "octo-org/widgets"): string => `${repo}#${String(n)}`;
 const keys = (entries: readonly { threadKey: string }[]): string[] =>
   entries.map((entry) => entry.threadKey);
@@ -66,7 +67,7 @@ describe("PgMergeLineStore", () => {
   });
 
   it("follows a renamed repository", async () => {
-    const threads = new PgThreadStore(testDb.db, { fence: unfenced("a test without an owner") });
+    const threads = new PgThreadStore(testDb.db, { fence });
     const old = key(1, "octo-org/gadgets");
     await threads.ensure(old, "octo-org/gadgets", 1, "repo-42");
     await store().join(old, "main", null);

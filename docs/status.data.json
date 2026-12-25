@@ -742,7 +742,7 @@
             "test/pipeline/stores/stateStores.dbtest.ts",
             "test/pipeline/stores/mode.test.ts"
           ],
-          "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. No job handler in the tree uses them yet, and the ownership fence is only a place to plug one in."
+          "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. No job handler in the tree uses them yet, and no worker supplies the ownership fence they require yet."
         },
         {
           "item": "Merge line: overlapping pull requests of one repository take turns",
@@ -898,7 +898,7 @@
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["test/pipeline/handlers/fix.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. No adapter connects it to the workspace module, so it has never made a commit or a push; no command runs it.",
+          "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. The adapter to the workspace module (`src/cli/compose/checkouts.ts`) is tested on its own with real `git` against a local repository; the two have never run together, and no command runs either.",
           "covers": ["job:run.fixer"]
         },
         {

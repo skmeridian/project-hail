@@ -6,6 +6,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 
 import { ingestOnce } from "../../src/core/processedEvents.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
+import { ownershipWriteFence } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import type { IngestResult, NewDelivery, NewJob } from "../../src/core/types.js";
 import { stopNotice } from "./support/stopNotice.js";
@@ -13,6 +14,9 @@ import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
 const NOW = new Date("2031-03-04T12:00:00Z");
+
+/** Ingest needs no lease: a store whose fence refuses everything still records deliveries. */
+const ingestOnly = ownershipWriteFence(() => null);
 
 let testDb: TestDb;
 
@@ -55,7 +59,7 @@ function arrival(deliveryId: string): { delivery: NewDelivery; job: NewJob } {
 
 function ingest(deliveryId: string): Promise<IngestResult> {
   const deps = {
-    jobs: new PgJobStore(testDb.db, { onExhausted: stopNotice }),
+    jobs: new PgJobStore(testDb.db, { fence: ingestOnly, onExhausted: stopNotice }),
     processed: createProcessedEventStore(testDb.db),
     now: () => NOW,
   };
@@ -97,7 +101,7 @@ describe("ingestOnce on Postgres", () => {
   it("rolls the processed key back with a failed enqueue, so the event is taken in when it returns", async () => {
     const { delivery, job } = arrival("webhook-1");
     const deps = {
-      jobs: new PgJobStore(testDb.db, { onExhausted: stopNotice }),
+      jobs: new PgJobStore(testDb.db, { fence: ingestOnly, onExhausted: stopNotice }),
       processed: createProcessedEventStore(testDb.db),
       now: () => NOW,
     };
