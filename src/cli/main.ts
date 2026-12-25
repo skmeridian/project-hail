@@ -33,6 +33,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   clock: systemClock,
   hostname: hostname(),
   pid: process.pid,
+  platform: process.platform,
   onStop: (listener) => {
     // SIGINT and SIGTERM exist on every platform Node runs on; Windows delivers SIGINT for Ctrl+C.
     process.on("SIGINT", listener);

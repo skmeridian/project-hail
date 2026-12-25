@@ -327,6 +327,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         jobId: job.id,
         profile: "workspace-write",
         signal: ctx.signal,
+        onActivity: () => {
+          ctx.activity();
+        },
       });
     } catch (error) {
       await deps.budget.release(ticket.reservationId);

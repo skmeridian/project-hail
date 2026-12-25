@@ -35,6 +35,7 @@ export interface CliContext {
   /** This host's name and process id, for the worker id. */
   readonly hostname: string;
   readonly pid: number;
+  readonly platform: NodeJS.Platform;
   /** Registers a listener for stop requests (interrupt, terminate). @returns a function that removes it. */
   readonly onStop: (listener: () => void) => () => void;
   /** The version string to report. */

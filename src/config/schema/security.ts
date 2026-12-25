@@ -81,6 +81,8 @@ const vulnerabilities = z
     block_preexisting: z.boolean().default(false),
     /** A scanner error or timeout blocks the merge. */
     required: z.boolean().default(true),
+    /** How long a result counts. New advisories appear for old code, so a clean result does not stay true. */
+    max_age: duration.default("24h"),
   })
   .prefault({});
 
