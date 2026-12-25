@@ -1,0 +1,1 @@
+Changed: when an external reviewer answered but the answer did not count, the notice now says why, for example that the approval does not name a commit or that its wording was not recognised. In shadow mode too. The log event `external.uncounted` says it as soon as Hail has read the answer.

@@ -66,6 +66,11 @@ defaults:
     required:
       - { name: build, source: "app:4242" }
       - { name: test, source: "app:4242" }
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # Every stage, and Hail merges.

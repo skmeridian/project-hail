@@ -42,7 +42,7 @@ describe("example configurations", () => {
     }
   });
 
-  it("minimal.yaml relies on defaults for everything but identity, one agent and the allowlist", () => {
+  it("minimal.yaml relies on defaults for everything but identity, one agent, the allowlist and a test command", () => {
     const config = parseConfigText(read("examples", "minimal.yaml"));
     assert.deepEqual(Object.keys(config.agents), ["helper"]);
     const repo = configFor(config, "octo-org/widgets");
