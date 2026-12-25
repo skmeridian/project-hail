@@ -25,10 +25,14 @@ export class ConfigError extends Error {
 /** Formats issues as one headline and one line per problem. */
 export function formatIssues(issues: readonly ConfigIssue[]): string {
   const noun = issues.length === 1 ? "problem" : "problems";
-  const lines = issues.map((issue) =>
-    issue.path === "" ? `  - ${issue.message}` : `  - ${issue.path}: ${issue.message}`,
-  );
-  return [`invalid configuration (${String(issues.length)} ${noun}):`, ...lines].join("\n");
+  return `invalid configuration (${String(issues.length)} ${noun}):\n${issueLines(issues)}`;
+}
+
+/** One line per problem, naming the setting. */
+export function issueLines(issues: readonly ConfigIssue[]): string {
+  return issues
+    .map(({ path, message }) => (path === "" ? `  - ${message}` : `  - ${path}: ${message}`))
+    .join("\n");
 }
 
 /**
