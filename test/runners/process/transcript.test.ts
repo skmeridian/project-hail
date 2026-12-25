@@ -101,7 +101,7 @@ describe("Transcript", () => {
     transcript.event({ kind: "text", text: "a\u001b[2Jb\rc\u009bd\u202ee" });
     transcript.close("detail=\u001b]0;title\u0007\nforged line");
     const text = chunks.join("");
-    assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202e]/u.test(text));
+    assert.doesNotMatch(text, /[^\P{C}\n]/u);
     assert.match(text, /a\\u001b\[2Jb\\u000dc\\u009bd\\u202ee/u);
     assert.equal(text.split("\n").length, 4, "header, text, end");
   });
