@@ -1,0 +1,107 @@
+# Project Hail: external review, full setup. Every setting of the stage.
+#
+# WORKS TODAY: this file loads, and `hail config check --strict` accepts it.
+# DOES NOT WORK YET: Hail is pre-alpha. External review is not connected to the
+# worker, so no reviewer is asked or read. Rotating reviewers, and an agent
+# that Hail runs itself as a reviewer, have no setting yet. See docs/status.md.
+#
+# All accounts, phrases and check names are invented placeholders. What each
+# setting does is in docs/reviewers.md (Full setup).
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+  operator_token: env:HAIL_OPERATOR_TOKEN
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    # A person's account. Needed only for `summon_identity: operator` below.
+    operator_token: ${secret:operator_token}
+    webhook:
+      secret: ${secret:webhook_secret}
+
+agents:
+  alpha:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+  beta:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+
+reviewers:
+  # Asked with a comment; answers with a comment that Hail reads by its wording.
+  hosted-by-comment:
+    type: comment-pattern
+    accounts:
+      - { id: "5150", login: "review-service[bot]" }
+    summon_comment: "/review-service review {head}"
+    approve_pattern: "^No issues found at [0-9a-f]{40}"
+    changes_pattern: "^Found [0-9]+ issues?"
+    decline_pattern: "^Review skipped"
+    # Many hosted reviewers ignore a request that a bot posts.
+    summon_identity: operator
+    max_summons_per_head: 2
+    silence: 30m
+  # Reviews every push by itself and reports a check.
+  hosted-by-check:
+    type: status-check
+    check: "Review Service"
+    auto_reviews_on_push: true
+    silence: 45m
+  # A person. Without `silence` a person is never counted as silent.
+  person:
+    type: native-review
+    accounts:
+      - { id: "1002", login: bob }
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: rounds, limit: 12 }
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+  roles:
+    review: { agents: [beta] }
+    fix: { agents: [alpha] }
+  review:
+    internal: required
+    external: required
+  external_review:
+    reviewers: [person]
+  limits:
+    external:
+      max_rounds_per_head: { max: 2, action: stop }
+      max_rounds_per_pr: { max: 6, action: park }
+  merge:
+    mode: manual
+
+repos:
+  # Decides and logs, and writes nothing to the code host.
+  octo-org/widgets:
+    mode: shadow
+    external_review:
+      # Any two of the three must approve; findings from any one of them block.
+      reviewers: [hosted-by-comment, hosted-by-check, person]
+      mode: quorum
+      quorum: 2
+  # On trial: verdicts are recorded and block nothing.
+  octo-org/gadgets:
+    mode: shadow
+    review: { external: advisory }
+  # No external review here.
+  octo-org/gizmos:
+    mode: shadow
+    review: { external: "off" }
