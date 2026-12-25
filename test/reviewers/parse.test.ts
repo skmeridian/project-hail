@@ -285,7 +285,7 @@ describe("examples/reviewers", () => {
 
   it("refuses a placeholder phrase wherever it stands, naming the place", () => {
     const source = readFileSync(path.join(dir, "hosted-comment-bot.yaml"), "utf8");
-    const phrase = source.replace("no blocking issues found", "fill in: the words");
+    const phrase = source.replace("^no blocking issues found", "fill in: the words");
     assert.throws(
       () => parseReviewerSpec(parseYaml(phrase)),
       /still has to be filled in: approved\.match/u,
