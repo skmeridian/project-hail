@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { statusOf } from "../../src/core/status.js";
+import type { StatusFacts } from "../../src/core/status.js";
+
+const NOW = new Date("2031-03-04T12:00:00Z");
+const ago = (minutes: number): Date => new Date(NOW.getTime() - minutes * 60_000);
+const [OLD, HEAD] = ["1a".repeat(20), "2b".repeat(20)];
+
+function facts(over: Partial<StatusFacts> = {}): StatusFacts {
+  return {
+    ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12, head: HEAD },
+    ...{ closedAt: null, shadow: false, optedInAt: ago(600), job: null, agent: null, wait: null },
+    ...{ stop: null, gate: null, decision: null, lastJob: null, holds: null },
+    ...{ reviews: [], done: [], polled: null },
+    ...over,
+  };
+}
+const job = (over: Partial<NonNullable<StatusFacts["job"]>> = {}) => ({
+  ...{ kind: "run.internal-review", claimed: true, since: ago(5), dueAt: ago(6) },
+  ...{ lastSign: ago(0), waitReason: null },
+  ...over,
+});
+const decision = (
+  outcome: "would-merge" | "would-merge-if" | "would-not-merge",
+  ...codes: string[]
+) => ({
+  ...{ outcome, at: ago(9) },
+  ...(outcome === "would-merge-if"
+    ? { because: [], onlyIf: codes }
+    : { because: codes, onlyIf: [] }),
+});
+const short = (over: Partial<StatusFacts>) => {
+  const { state, who, certainty, since } = statusOf(facts(over), NOW);
+  return [
+    state,
+    who,
+    certainty,
+    since === null ? null : (NOW.getTime() - since.getTime()) / 60_000,
+  ];
+};
+
+describe("statusOf", () => {
+  it("says who must act and since when, for each state", () => {
+    const stop = { reason: "limit-pr-max-files", at: ago(90) };
+    const wait = { reason: "external-pending", since: ago(30), until: ago(-30) };
+    assert.deepEqual(short({ stop }), ["needs-you", "maintainer", "fact", 90]);
+    assert.deepEqual(short({ stop: { ...stop, reason: "kill-switch" } }).slice(0, 2), [
+      "needs-you",
+      "operator",
+    ]);
+    assert.deepEqual(
+      short({ stop: { ...stop, reason: "merge-queued" } })[1],
+      "maintainer",
+      "a stop names a person",
+    );
+    assert.deepEqual(short({ job: job() }), ["working", "nobody", "fact", 5]);
+    assert.deepEqual(short({ job: job({ claimed: false, dueAt: ago(1) }) }).slice(0, 2), [
+      "queued",
+      "nobody",
+    ]);
+    assert.deepEqual(
+      short({ job: job({ claimed: false, dueAt: ago(-9), waitReason: "runners-paused" }) }).slice(
+        0,
+        2,
+      ),
+      ["paused", "operator"],
+    );
+    assert.deepEqual(short({ wait }), ["waiting", "nobody", "fact", 30]);
+    assert.deepEqual(short({ stop, holds: { count: 1, since: ago(7) } }), [
+      "held",
+      "maintainer",
+      "fact",
+      7,
+    ]);
+    assert.deepEqual(short({ shadow: null }), ["not-opted-in", "maintainer", "fact", null]);
+    assert.deepEqual(short({ closedAt: ago(3) }), ["closed", "nobody", "fact", 3]);
+  });
+
+  it("tells what is stuck for certain from what only looks so", () => {
+    const over = { reason: "external-pending", since: ago(90), until: ago(20) };
+    assert.deepEqual(short({}).slice(0, 3), ["stuck", "maintainer", "fact"], "nothing is planned");
+    assert.deepEqual(short({ wait: over }), ["stuck", "operator", "fact", 20]);
+    assert.equal(
+      short({ wait: { ...over, until: ago(1) } })[0],
+      "waiting",
+      "a worker may still take it up",
+    );
+    assert.deepEqual(short({ job: job({ lastSign: ago(3) }) }), [
+      "stuck",
+      "operator",
+      "assumption",
+      3,
+    ]);
+    const agent = { startedAt: ago(40), lastOutputAt: ago(11) };
+    assert.deepEqual(short({ job: job(), agent }), ["stuck", "operator", "assumption", 11]);
+    assert.equal(short({ job: job(), agent: { ...agent, lastOutputAt: ago(9) } })[0], "working");
+    const late = short({ job: job({ claimed: false, dueAt: ago(14) }) });
+    assert.deepEqual(late, ["queued", "operator", "assumption", 14]);
+  });
+
+  it("says merged only with a source, and never from a job that ended", () => {
+    const at = ago(2);
+    assert.match(
+      statusOf(facts({ done: [{ what: "merged", head: HEAD, at }] }), NOW).cause,
+      /^Hail merged it/u,
+    );
+    const polled = { at, state: "merged" };
+    assert.match(statusOf(facts({ closedAt: at, polled }), NOW).cause, /The code host said so/u);
+    assert.match(
+      statusOf(facts({ closedAt: at }), NOW).cause,
+      /does not know whether it was merged/u,
+    );
+    assert.equal(short({ lastJob: { reason: "merge-already-done", at } })[0], "stuck");
+  });
+
+  it("gives the conditions with their commit, and says which are not known", () => {
+    const at = ago(4);
+    const older = statusOf(facts({ gate: { head: OLD, at, reasons: ["checks-pending"] } }), NOW);
+    assert.equal(older.gate?.forThisHead, false);
+    const now = statusOf(facts({ gate: { head: HEAD, at, reasons: ["checks-pending"] } }), NOW);
+    assert.equal(now.gate?.forThisHead, true);
+    assert.match(statusOf(facts(), NOW).unknown.join(), /not looked at yet/u);
+    assert.match(statusOf(facts({ head: null }), NOW).unknown.join(), /the current commit/u);
+  });
+
+  it("reads the decisions of shadow mode", () => {
+    const at = (value: StatusFacts["decision"]) =>
+      short({ shadow: true, decision: value }).slice(0, 2);
+    assert.deepEqual(at(decision("would-merge")), ["ready", "nobody"]);
+    assert.deepEqual(at(decision("would-merge-if", "manual")), ["ready", "maintainer"]);
+    assert.deepEqual(at(decision("would-merge-if", "checks-pending", "manual")), [
+      "waiting",
+      "nobody",
+    ]);
+    assert.deepEqual(at(decision("would-not-merge", "threads-unresolved")), [
+      "needs-you",
+      "author",
+    ]);
+  });
+
+  it("offers the command that moves it", () => {
+    const command = (reason: string) =>
+      statusOf(facts({ stop: { reason, at: ago(1) } }), NOW).command;
+    assert.match(command("limit-pr-max-files") ?? "", /bot:extend$/u);
+    assert.match(command("no-result") ?? "", /bot:retry$/u);
+    assert.match(command("kill-switch") ?? "", /hail kill-switch off$/u);
+    assert.equal(statusOf(facts({ job: job() }), NOW).command, null);
+  });
+});
