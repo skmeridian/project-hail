@@ -195,6 +195,40 @@ function reviewStageFindings(config: HailConfig): {
 }
 
 /**
+ * One warning per repository whose review would stop after a fix because the
+ * only agents that may review are also the ones that fix.
+ *
+ * `review.distinct_from_fixer: require` keeps an agent from reviewing its own change,
+ * so for every agent that may fix there must be another that may review.
+ */
+function selfReviewWarnings(config: HailConfig): ConfigIssue[] {
+  const warnings: ConfigIssue[] = [];
+  for (const repo of Object.values(config.repos)) {
+    const { review, fix } = repo.roles;
+    if (repo.mode === "off" || !repo.fix.enabled || repo.review.distinct_from_fixer !== "require") {
+      continue;
+    }
+    if (reviewStagesOf(repo).internal === "off" || review === undefined || fix === undefined) {
+      continue;
+    }
+    const able = (role: typeof review): string[] => [
+      ...(role.pinned === undefined ? role.agents : [role.pinned]),
+      ...role.failover,
+    ];
+    const stuck = [...new Set(able(fix))].filter((id) => able(review).every((one) => one === id));
+    if (stuck.length === 0) continue;
+    warnings.push({
+      path: formatPath(["repos", repo.slug, "review", "distinct_from_fixer"]),
+      message:
+        `is require, and ${stuck.join(", ")} is the only agent that may review what it fixed: ` +
+        "every review after such a fix stops with a notice. Add a second agent to roles.review " +
+        "(agents or failover), or set this to prefer to accept a review by the change's own author when there is no other",
+    });
+  }
+  return warnings;
+}
+
+/**
  * The logic of `hail config check`: validates a configuration exactly as the
  * loader does (unknown keys are refused) and, when it loads, reports the
  * effective value of every setting per repository. Pure: text or plain data
@@ -223,7 +257,11 @@ export function checkConfig(source: unknown): ConfigCheck {
   }
   const { repos, ...installation } = config;
   const stageFindings = reviewStageFindings(config);
-  const warnings = [...secretWarnings(config), ...stageFindings.warnings];
+  const warnings = [
+    ...secretWarnings(config),
+    ...stageFindings.warnings,
+    ...selfReviewWarnings(config),
+  ];
   for (const repo of Object.values(repos)) {
     const kind = config.forges[repo.forge]?.kind;
     if (kind !== undefined && repo.mentions.teams.length > 0 && !canMention(kind, "team")) {

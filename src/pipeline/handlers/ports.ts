@@ -66,6 +66,12 @@ export interface AgentRepoSettings {
    * must have to be worth a fix round. A finding of an external reviewer ranks as MAJOR.
    */
   readonly fixSeverities: readonly Severity[];
+  /**
+   * `review.distinct_from_fixer`: a head Hail's own fixer pushed is never
+   * reviewed by an agent that worked on it (`require`), or only when no other
+   * agent can run now (`prefer`).
+   */
+  readonly distinctFromFixer: "require" | "prefer" | "off";
   /** Automatic re-runs of a step that produced no usable result, per head. */
   readonly maxAutoRetries: number;
 }

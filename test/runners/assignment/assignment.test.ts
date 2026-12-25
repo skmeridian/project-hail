@@ -248,18 +248,16 @@ describe("assign", () => {
   });
 
   it("never chooses the excluded runner", () => {
-    const next = decide(role(), { exclude: "alpha" });
+    const next = decide(role(), { exclude: ["alpha"] });
     assert.deepEqual(next, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
     const viaFailover = decide(role({ pinned: "alpha", failover: ["alpha", "beta"] }), {
-      exclude: "alpha",
+      exclude: ["alpha"],
     });
     assert.deepEqual(viaFailover, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
-    const none = decide(role({ pinned: "alpha" }), { exclude: "alpha" });
-    assert.deepEqual(none, {
-      kind: "halt",
-      reason:
-        'No configured runner (excluding "alpha") offers the "read-only" profile for role "review".',
-    });
+    const none = decide(role({ pinned: "alpha" }), { exclude: ["alpha"] });
+    assert.equal(none.kind, "halt");
+    assert.match(none.reason, /wrote the change under review \("alpha"\)/u);
+    assert.match(none.reason, /distinct_from_fixer/u);
   });
 
   it("halts when no runner is configured", () => {
