@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
+import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
@@ -104,6 +105,19 @@ for (const why of ["not-started", "stopped", "setup-failed"] as const) {
     assert.ok(w.fixCheckouts.calls.includes("preserve"));
   });
 }
+
+test("the answer is kept for a later job only when the checked commit is about to be pushed", async () => {
+  const unknown: CheckRun = { kind: "unknown", name: "install", why: "stopped" };
+  for (const [checks, kept] of [
+    [PASSED, true],
+    [unknown, false],
+  ] as const) {
+    const { w } = await fix([checks]);
+    const [commit] = w.fixCheckouts.commits;
+    assert.ok(commit !== undefined);
+    assert.equal(await w.effects.has(THREAD, FIX_ANSWER_EFFECT, commit), kept, checks.kind);
+  }
+});
 
 test("a head that moved while the checks ran is not pushed over", async () => {
   for (const checks of [PASSED, FAILED]) {

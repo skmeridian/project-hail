@@ -1,0 +1,1 @@
+Added: `hail config check` and the start of `hail worker` say that reviews and fixes run only on a worker started with `--capabilities agent`. The default stays `short`. They say it as well for a repository that uses only an external review, because each change is measured with git first.
