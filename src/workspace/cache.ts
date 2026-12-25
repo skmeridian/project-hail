@@ -108,7 +108,7 @@ export class MirrorCache {
             error: error instanceof Error ? error.message : "unknown",
           });
           // A half-made destination must not be mistaken for a clone.
-          await removeTree(layout.root, dest).catch(() => undefined);
+          await removeTree(layout.hostRoot, dest).catch(() => undefined);
           return false;
         }
       },
@@ -133,7 +133,7 @@ export class MirrorCache {
         // The ledger no longer knows this mirror: rebuild it under a new row.
       }
     }
-    await removeTree(layout.root, mirror);
+    await removeTree(layout.hostRoot, mirror);
     // Register before create: a crash from here on leaves a row the janitor can act on.
     const record = await tracker.register({
       kind: "cache",
@@ -198,7 +198,7 @@ export class MirrorCache {
         entry.dir,
         async () => {
           const resourceId = await readStamp(path.join(entry.dir, STAMP));
-          await removeTree(layout.root, entry.dir);
+          await removeTree(layout.hostRoot, entry.dir);
           if (resourceId !== null) await tracker.release(resourceId);
         },
         signal,

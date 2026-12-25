@@ -22,6 +22,13 @@ import type {
 } from "./types.js";
 
 const STAMP = "resource.json";
+const HOST_STAMP = "host-resource.json";
+
+/** The two directories of one workspace: one under the work root, one under the host root. */
+interface Dirs {
+  readonly agentDir: string;
+  readonly hostDir: string;
+}
 /** Where the fetched head is kept. A private ref, so a branch name can never collide with it. */
 const HEAD_REF = "refs/hail/head";
 
@@ -40,7 +47,8 @@ export interface GitWorkspaceManagerOptions {
 }
 
 /**
- * Creates and removes checkouts under the work root.
+ * Creates and removes checkouts: working trees under the work root, the
+ * host's git directories under the host root.
  *
  * Default policy: one workspace per job, registered in the ledger before its
  * directory is made and removed when the lease is released. With the
@@ -83,21 +91,40 @@ export class GitWorkspaceManager implements WorkspaceManager {
   private async acquireEphemeral(request: WorkspaceRequest): Promise<WorkspaceLease> {
     const { layout, tracker, host, log } = this.options;
     const name = `${safeDirName("j", `${request.threadKey}:${request.owner.id}`)}-${randomBytes(4).toString("hex")}`;
-    const container = path.join(layout.jobs, name);
-    // Register before create: from here on a crash leaves a row the janitor can act on.
+    const dirs: Dirs = {
+      agentDir: path.join(layout.jobs, name),
+      hostDir: path.join(layout.hostJobs, name),
+    };
+    // Register before create: from here on a crash leaves rows the janitor can act on.
     const record = await tracker.register({
       kind: "workspace",
-      locator: container,
+      locator: dirs.agentDir,
       host,
       owner: request.owner,
     });
+    let hostRecordId: string;
+    try {
+      hostRecordId = (
+        await tracker.register({
+          kind: "workspace",
+          locator: dirs.hostDir,
+          host,
+          owner: request.owner,
+        })
+      ).id;
+    } catch (error) {
+      await tracker.release(record.id);
+      throw error;
+    }
     let released = false;
     const release = async (): Promise<void> => {
       if (released) return;
       released = true;
       try {
-        await removeTree(layout.root, container);
+        await removeTree(layout.root, dirs.agentDir);
         await tracker.release(record.id);
+        await removeTree(layout.hostRoot, dirs.hostDir);
+        await tracker.release(hostRecordId);
         log.event("workspace.released", { thread: request.threadKey, mode: "ephemeral" });
       } catch (error) {
         // The ledger row stays, so the janitor retries the removal.
@@ -108,10 +135,10 @@ export class GitWorkspaceManager implements WorkspaceManager {
       }
     };
     try {
-      await makeScratch(container);
-      const fromCache = await this.populate(request, container);
+      await makeScratch(dirs);
+      const fromCache = await this.populate(request, dirs);
       return {
-        workspace: await this.describe(request, container, record.id, false, fromCache),
+        workspace: await this.describe(request, dirs, record.id, false, fromCache),
         release,
       };
     } catch (error) {
@@ -125,9 +152,13 @@ export class GitWorkspaceManager implements WorkspaceManager {
     ttlMs: number,
   ): Promise<WorkspaceLease> {
     const { layout, tracker, host, lock, clock, log } = this.options;
-    const container = path.join(layout.threads, safeDirName("t", request.threadKey));
+    const name = safeDirName("t", request.threadKey);
+    const dirs: Dirs = {
+      agentDir: path.join(layout.threads, name),
+      hostDir: path.join(layout.hostThreads, name),
+    };
     // Held for the whole lease: two jobs never share one checkout.
-    const unlock: ReleaseLock = await lock.acquire(container, request.signal);
+    const unlock: ReleaseLock = await lock.acquire(dirs.agentDir, request.signal);
     let released = false;
     const release = async (): Promise<void> => {
       if (released) return;
@@ -137,23 +168,30 @@ export class GitWorkspaceManager implements WorkspaceManager {
     };
     try {
       const expiresAt = new Date(clock.now().getTime() + ttlMs);
-      const stamp = path.join(container, "host", STAMP);
-      const repoDir = path.join(container, "agent", "repo");
+      // The stamps live in the host's half: an agent cannot point the ledger elsewhere.
+      const stamp = path.join(dirs.hostDir, STAMP);
+      const hostStamp = path.join(dirs.hostDir, HOST_STAMP);
+      const repoDir = path.join(dirs.agentDir, "repo");
+      const gitDir = path.join(dirs.hostDir, "git");
       let resourceId = await readStamp(stamp);
+      const hostResourceId = await readStamp(hostStamp);
       let reused = false;
-      const hostDir = path.join(container, "host");
-      const gitDir = path.join(hostDir, "git");
-      if (resourceId !== null && (await pathExists(path.join(gitDir, "HEAD")))) {
+      if (
+        resourceId !== null &&
+        hostResourceId !== null &&
+        (await pathExists(path.join(gitDir, "HEAD")))
+      ) {
         try {
           await tracker.extend(resourceId, expiresAt);
-          // The checkout's lock is held: old lock files and worktree records
-          // left by a killed process are dropped.
+          await tracker.extend(hostResourceId, expiresAt);
           // Nothing written there since the last job is trusted: start from the host's own configuration.
           await resetGitDirConfig(gitDir);
+          // The checkout's lock is held: old lock files and worktree records
+          // left by a killed process are dropped.
           await clearStaleGitLocks(gitDir, clock.now());
-          await this.options.git.run(["worktree", "prune"], { cwd: hostDir, gitDir });
+          await this.options.git.run(["worktree", "prune"], { cwd: dirs.hostDir, gitDir });
           await mkdir(repoDir, { recursive: true });
-          await this.refresh(request, container);
+          await this.refresh(request, dirs);
           reused = true;
         } catch (error) {
           if (error instanceof HeadMovedError || request.signal?.aborted === true) throw error;
@@ -166,22 +204,33 @@ export class GitWorkspaceManager implements WorkspaceManager {
       }
       let fromCache = false;
       if (!reused) {
-        await removeTree(layout.root, container);
+        await removeTree(layout.root, dirs.agentDir);
+        await removeTree(layout.hostRoot, dirs.hostDir);
         if (resourceId !== null) await tracker.release(resourceId);
+        if (hostResourceId !== null) await tracker.release(hostResourceId);
+        const owner = { kind: "thread" as const, id: request.threadKey };
         const record = await tracker.register({
           kind: "workspace",
-          locator: container,
+          locator: dirs.agentDir,
           host,
-          owner: { kind: "thread", id: request.threadKey },
+          owner,
+          expiresAt,
+        });
+        const hostRecord = await tracker.register({
+          kind: "workspace",
+          locator: dirs.hostDir,
+          host,
+          owner,
           expiresAt,
         });
         resourceId = record.id;
-        await makeScratch(container);
+        await makeScratch(dirs);
         await writeFile(stamp, JSON.stringify({ resourceId }), "utf8");
-        fromCache = await this.populate(request, container);
+        await writeFile(hostStamp, JSON.stringify({ resourceId: hostRecord.id }), "utf8");
+        fromCache = await this.populate(request, dirs);
       }
       return {
-        workspace: await this.describe(request, container, resourceId ?? "", reused, fromCache),
+        workspace: await this.describe(request, dirs, resourceId ?? "", reused, fromCache),
         release,
       };
     } catch (error) {
@@ -191,13 +240,13 @@ export class GitWorkspaceManager implements WorkspaceManager {
   }
 
   /**
-   * Makes `<container>/host/git` the host's git directory and `<container>/agent/repo`
+   * Makes `<hostDir>/git` the host's git directory and `<agentDir>/repo`
    * a working tree of the requested head. Returns whether the cache
    * supplied the objects.
    */
-  private async populate(request: WorkspaceRequest, container: string): Promise<boolean> {
+  private async populate(request: WorkspaceRequest, dirs: Dirs): Promise<boolean> {
     const { git, cache } = this.options;
-    const hostDir = path.join(container, "host");
+    const { hostDir } = dirs;
     const gitDir = path.join(hostDir, "git");
     const signal = request.signal === undefined ? {} : { signal: request.signal };
     const fromCache = await cache.cloneInto(request.repo, authOf(request), gitDir, request.signal);
@@ -206,8 +255,8 @@ export class GitWorkspaceManager implements WorkspaceManager {
     }
     // The host writes the whole configuration itself; nothing is inherited from a clone.
     await resetGitDirConfig(gitDir);
-    await mkdir(path.join(container, "agent", "repo"), { recursive: true });
-    await this.refresh(request, container);
+    await mkdir(path.join(dirs.agentDir, "repo"), { recursive: true });
+    await this.refresh(request, dirs);
     return fromCache;
   }
 
@@ -217,10 +266,10 @@ export class GitWorkspaceManager implements WorkspaceManager {
    * the remote has a different commit. Every call names the host's git
    * directory, so nothing in the working tree is ever opened as a repository.
    */
-  private async refresh(request: WorkspaceRequest, container: string): Promise<void> {
+  private async refresh(request: WorkspaceRequest, dirs: Dirs): Promise<void> {
     const { git, layout } = this.options;
-    const repoDir = path.join(container, "agent", "repo");
-    const hostDir = path.join(container, "host");
+    const repoDir = path.join(dirs.agentDir, "repo");
+    const { hostDir } = dirs;
     const signal = request.signal === undefined ? {} : { signal: request.signal };
     const local = {
       cwd: hostDir,
@@ -269,7 +318,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
 
   private async describe(
     request: WorkspaceRequest,
-    container: string,
+    dirs: Dirs,
     resourceId: string,
     reused: boolean,
     fromCache: boolean,
@@ -281,14 +330,13 @@ export class GitWorkspaceManager implements WorkspaceManager {
       fromCache,
     });
     return {
-      path: path.join(container, "agent", "repo"),
-      container,
-      agentDir: path.join(container, "agent"),
-      hostDir: path.join(container, "host"),
-      gitDir: path.join(container, "host", "git"),
-      gitDirSeal: await sealGitDir(path.join(container, "host", "git")),
-      homeDir: path.join(container, "agent", "home"),
-      tempDir: path.join(container, "agent", "tmp"),
+      path: path.join(dirs.agentDir, "repo"),
+      agentDir: dirs.agentDir,
+      hostDir: dirs.hostDir,
+      gitDir: path.join(dirs.hostDir, "git"),
+      gitDirSeal: await sealGitDir(path.join(dirs.hostDir, "git")),
+      homeDir: path.join(dirs.agentDir, "home"),
+      tempDir: path.join(dirs.agentDir, "tmp"),
       repo: request.repo,
       threadKey: request.threadKey,
       branch: request.branch,
@@ -302,14 +350,15 @@ export class GitWorkspaceManager implements WorkspaceManager {
 }
 
 /**
- * Creates the container's two halves: `agent/` (working tree, home and
- * temporary directory, everything an agent may write) and `host/` (the
- * host's git directory and scratch space, which no agent is given).
+ * Creates the two directories of a workspace: the agent's (working tree,
+ * home and temporary directory, everything an agent may write) under the
+ * work root, and the host's (git directory and scratch space) under the
+ * host root.
  */
-async function makeScratch(container: string): Promise<void> {
-  await mkdir(path.join(container, "agent", "home"), { recursive: true });
-  await mkdir(path.join(container, "agent", "tmp"), { recursive: true });
-  await mkdir(path.join(container, "host", "tmp"), { recursive: true });
+async function makeScratch(dirs: Dirs): Promise<void> {
+  await mkdir(path.join(dirs.agentDir, "home"), { recursive: true });
+  await mkdir(path.join(dirs.agentDir, "tmp"), { recursive: true });
+  await mkdir(path.join(dirs.hostDir, "tmp"), { recursive: true });
 }
 
 /** The remote and its credentials as one value; anonymous when the request has none. */

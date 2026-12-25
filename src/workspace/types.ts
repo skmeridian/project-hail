@@ -104,8 +104,6 @@ export interface Workspace {
    * every host git operation; a mismatch means the directory is not trusted.
    */
   readonly gitDirSeal: string;
-  /** The directory registered in the ledger. It holds `agentDir` and `hostDir`, and is removed as one. */
-  readonly container: string;
   /**
    * Everything an agent may write: the working tree, `homeDir` and
    * `tempDir`. A runner that can confine an agent confines it to this
@@ -113,9 +111,10 @@ export interface Workspace {
    */
   readonly agentDir: string;
   /**
-   * The host's half of the container: its git directory and scratch space.
-   * It is outside `agentDir`, is never handed to an agent, and is the
-   * working directory of every host git call.
+   * The host's half of the workspace: its git directory and scratch space.
+   * It is under the host root, a separate configured directory outside the
+   * work root, has its own ledger row, is never handed to an agent, and is
+   * the working directory of every host git call.
    */
   readonly hostDir: string;
   /**
@@ -132,7 +131,7 @@ export interface Workspace {
   /** The commit that was checked out and verified. */
   readonly headSha: Sha;
   readonly remoteUrl: string;
-  /** The ledger row for the container. */
+  /** The ledger row for `agentDir`. The host's directory has its own row. */
   readonly resourceId: string;
   /** True when an existing per-thread checkout was reused. */
   readonly reused: boolean;
