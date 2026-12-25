@@ -71,6 +71,8 @@ export const retention = z
     /** Commits a fix made in shadow mode. They hold content of the repository. */
     shadow_commits: duration.default("7d"),
     usage: duration.default("400d"),
+    /** Patches of interrupted agent runs. Paid work: take what you want to keep before it goes. */
+    preserved_work: duration.default("30d"),
   })
   .prefault({});
 

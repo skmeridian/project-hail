@@ -32,6 +32,11 @@ export interface RetentionRule {
    *   keys count as well.
    */
   readonly pullRequest?: "must-be-closed" | "not-open";
+  /**
+   * A setting that lifts the table's append-only trigger. It is set for the
+   * one deleting statement only, so nothing else can delete with it.
+   */
+  readonly lift?: string;
   /** Rows older than this many days are deleted. `null` keeps everything. */
   readonly keepDays: number | null;
 }
@@ -50,6 +55,10 @@ export interface RetentionDays {
   readonly scanResult: number | null;
   /** Commits a fix made in shadow mode (`shadow_commit`): content of the repository. */
   readonly shadowCommit: number | null;
+  /** Usage of finished agent runs (`usage_ledger`). Budgets with a longer window would count too little. */
+  readonly usage: number | null;
+  /** Patches of interrupted agent runs (`preserved_work`), taken over or not. */
+  readonly preservedWork: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -63,6 +72,8 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   processedEvent: 30,
   scanResult: 30,
   shadowCommit: 7,
+  usage: 400,
+  preservedWork: 30,
 };
 
 /**
@@ -128,7 +139,36 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
+    {
+      table: "usage_ledger",
+      timeColumn: "started_at",
+      // A reservation nobody settled holds no budget once it has expired.
+      where: "state <> 'reserved' OR expires_at < $1",
+      pullRequest: "not-open",
+      keepDays: days.usage,
+    },
+    { table: "preserved_work", timeColumn: "created_at", keepDays: days.preservedWork },
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
+    { table: "breaker_audit", timeColumn: "at", keepDays: days.audit },
+    { table: "audit", timeColumn: "at", lift: "hail.audit_prune", keepDays: days.audit },
+    // The limits on commands count the last hour, so they never lose what they count.
+    {
+      table: "authz_command_spend",
+      timeColumn: "at",
+      keepDays: days.audit === null ? null : Math.max(1, days.audit),
+    },
+    {
+      table: "worker_generation",
+      timeColumn: "finished_at",
+      where: "finished_at IS NOT NULL",
+      keepDays: days.job,
+    },
+    {
+      table: "worker_reload_request",
+      timeColumn: "completed_at",
+      where: "completed_at IS NOT NULL",
+      keepDays: days.job,
+    },
     // One row for each kind of work; an old one belongs to an instance that is gone.
     { table: "scheduled_task", timeColumn: "started_at", keepDays: days.resource },
     {
@@ -172,6 +212,7 @@ export interface RetentionResult {
   readonly code?: string;
 }
 
+const SETTING = /^hail\.[a-z_]{1,50}$/u;
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 const UNDEFINED_TABLE = "42P01";
 const DAY_MS = 24 * 60 * 60_000;
@@ -215,6 +256,11 @@ async function prune(
     return { table, rows: Number(n), status: "done" };
   }
   const batchSize = options.batchSize ?? 1000;
+  const lifted =
+    rule.lift === undefined
+      ? "WHERE"
+      : `USING (SELECT set_config('${rule.lift}', 'on', true) AS flag) AS lifted
+         WHERE lifted.flag = 'on' AND`;
   let rows = 0;
   for (let batch = 0; batch < (options.maxBatches ?? 20); batch += 1) {
     if (options.signal?.aborted === true) return { table, rows, status: "more" };
@@ -225,7 +271,7 @@ async function prune(
          SELECT ctid FROM ${table} WHERE ${condition}
          ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
        )
-       DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`,
+       DELETE FROM ${table} ${lifted} ctid IN (SELECT ctid FROM doomed)`,
       [cutoff, batchSize],
     );
     const deleted = result.rowCount ?? 0;
@@ -249,7 +295,11 @@ export async function runRetention(
   options: RetentionOptions = {},
 ): Promise<RetentionResult[]> {
   for (const rule of rules) {
-    if (!IDENTIFIER.test(rule.table) || !IDENTIFIER.test(rule.timeColumn)) {
+    if (
+      !IDENTIFIER.test(rule.table) ||
+      !IDENTIFIER.test(rule.timeColumn) ||
+      (rule.lift !== undefined && !SETTING.test(rule.lift))
+    ) {
       throw new TypeError(`retention rule for ${rule.table} has an invalid identifier`);
     }
     if (rule.keepDays !== null && !(Number.isFinite(rule.keepDays) && rule.keepDays > 0)) {

@@ -66,6 +66,10 @@ describe("what limits and earlier-work checks read about a pull request", () => 
                       FROM (SELECT encode(sha256(convert_to($2, 'UTF8')), 'hex') AS sha) AS made`,
     job: `INSERT INTO job (kind, dedupe_key, thread_key, state, finished_at)
           VALUES ('run.fixer', $2, $1, 'failed', ${OLD})`,
+    usage_ledger: `INSERT INTO usage_ledger (run_id, thread_key, repo, role, runner, state,
+                     estimated, started_at, expires_at)
+                   VALUES ($2, $1, 'octo-org/widgets', 'fixer', 'alpha', 'settled',
+                     false, ${OLD}, ${OLD})`,
     processed_event: `INSERT INTO processed_event (forge_id, repo, object_id, edit_version,
                         first_delivery_id, recorded_at, thread_key)
                       VALUES ('main', 'octo-org/widgets', $2, 'v', 'd', ${OLD}, $1)`,
@@ -88,7 +92,8 @@ describe("what limits and earlier-work checks read about a pull request", () => 
       .map((rule) => rule.table);
     // Nothing decides from a run that has ended: usage is counted from `usage_ledger`.
     // A commit of shadow mode holds repository content; its reader takes a missing one for gone.
-    assert.deepEqual(byAge, ["agent_run", "shadow_commit"]);
+    // A preserved patch is only for a person to look at. The audit is a record of its own.
+    assert.deepEqual(byAge, ["agent_run", "shadow_commit", "preserved_work", "audit"]);
     const kept = rules.filter((rule) => rule.pullRequest !== undefined).map(({ table }) => table);
     assert.deepEqual(kept.sort(), [...TABLES].sort());
   });
@@ -125,6 +130,101 @@ describe("what limits and earlier-work checks read about a pull request", () => 
       assert.deepEqual(await left(table), [...open, unknown], table);
     }
     assert.deepEqual(await left("job"), open);
+    assert.deepEqual(await left("usage_ledger"), open);
     assert.deepEqual(await left("processed_event"), [...open, null]);
   });
+});
+
+it("deletes old patches, usage, commands, audit rows and worker generations, and keeps new and unfinished ones", async () => {
+  const { db: pg } = testDb;
+  const old = "now() - interval '3 years'";
+  for (const [name, at] of [
+    ["old", old],
+    ["new", "now()"],
+  ] as const) {
+    await pg.query(
+      `INSERT INTO preserved_work (id, thread_key, head_sha, base_sha, run_id, bytes, sha256, patch, created_at)
+       VALUES ($1, 'octo-org/widgets#7', 'h', 'b', $1, 1, 's', 'x', ${at})`,
+      [name],
+    );
+    await pg.query(
+      `INSERT INTO authz_command_spend (spend_id, actor_key, pr_key, at) VALUES ($1, 'a', 'p', ${at})`,
+      [name],
+    );
+    await pg.query(
+      `INSERT INTO breaker_audit (scope, scope_id, action, reason, actor, at)
+       VALUES ('repo', $1, 'opened', 'manual', 'operator', ${at})`,
+      [name],
+    );
+    await pg.query(
+      `INSERT INTO audit (at, actor, actor_kind, action, outcome)
+       VALUES (${at}, $1, 'system', 'hold', 'allowed')`,
+      [name],
+    );
+    await pg.query(
+      `INSERT INTO worker_generation (supervisor, host, version, state, started_at, finished_at)
+       VALUES ($1, 'h', '1', 'exited', ${at}, ${at}), ($1 || '-runs', 'h', '1', 'live', ${at}, NULL)`,
+      [name],
+    );
+    await pg.query(
+      `INSERT INTO worker_reload_request (supervisor, requested_by, requested_at, completed_at, outcome)
+       VALUES ($1, 'o', ${at}, ${at}, 'promoted'), ($1 || '-waits', 'o', ${at}, NULL, NULL)`,
+      [name],
+    );
+  }
+  const usage = async (id: string, state: string, at: string, expires: string) =>
+    pg.query(
+      `INSERT INTO usage_ledger (run_id, thread_key, repo, role, runner, state, estimated, started_at, expires_at)
+       VALUES ($1, 't', 'octo-org/widgets', 'reviewer', 'alpha', $2, false, ${at}, ${expires})`,
+      [id, state],
+    );
+  await usage("old", "settled", old, old);
+  await usage("abandoned", "reserved", old, old);
+  await usage("held", "reserved", old, "now() + interval '1 hour'");
+  await usage("new", "settled", "now()", "now()");
+
+  const tables = [
+    "preserved_work",
+    "authz_command_spend",
+    "breaker_audit",
+    "audit",
+    "usage_ledger",
+    "worker_generation",
+    "worker_reload_request",
+  ];
+  const counted = async (dryRun: boolean): Promise<unknown[]> => {
+    const results = await runRetention(db, rules, { dryRun, batchSize: 1 });
+    return tables.map((table) => {
+      const found = results.find((result) => result.table === table);
+      return [table, found?.rows, found?.status];
+    });
+  };
+  const expected = tables.map((table) => [table, table === "usage_ledger" ? 2 : 1, "done"]);
+  assert.deepEqual(await counted(true), expected);
+  assert.deepEqual(await counted(false), expected);
+
+  const left = async (sql: string): Promise<unknown[]> =>
+    (await pg.query(sql)).rows.map((row) => row["id"]);
+  assert.deepEqual(await left("SELECT id FROM preserved_work"), ["new"]);
+  assert.deepEqual(await left("SELECT spend_id AS id FROM authz_command_spend"), ["new"]);
+  assert.deepEqual(await left("SELECT scope_id AS id FROM breaker_audit"), ["new"]);
+  assert.deepEqual(await left("SELECT actor AS id FROM audit"), ["new"]);
+  assert.deepEqual(
+    await left(
+      "SELECT run_id AS id FROM usage_ledger WHERE run_id IN ('old', 'abandoned', 'held', 'new') ORDER BY 1",
+    ),
+    ["held", "new"],
+  );
+  assert.deepEqual(await left("SELECT supervisor AS id FROM worker_generation ORDER BY id"), [
+    "new",
+    "new-runs",
+    "old-runs",
+  ]);
+  assert.deepEqual(await left("SELECT supervisor AS id FROM worker_reload_request ORDER BY id"), [
+    "new",
+    "new-waits",
+    "old-waits",
+  ]);
+  // Retention lifted the protection for its own statement only.
+  await assert.rejects(pg.query("DELETE FROM audit"), /append-only/u);
 });
