@@ -52,11 +52,13 @@ An input the gate could not read is a wait, never a pass; a read that failed for
 | 0   | settled           | The pull request is not already merged or closed.                             | Stop silently, before anything else is looked at.                     |
 | 1   | gate              | The gate passed, and for exactly the expected head.                           | The gate's own stop; stop silently when the pass is for another head. |
 | 2   | pull request      | It is still open at the expected head.                                        | Stop silently (already merged, closed, a new head).                   |
-| 3   | kill switch       | The operator has not stopped all merging.                                     | Refuse.                                                               |
+| 3   | kill switch       | The operator has not stopped all merging.                                     | Wait until it is lifted, with one notice.                             |
 | 4   | window            | Now is inside a merge window and outside every freeze.                        | Wait until merging opens, with one notice.                            |
 | 5   | strategy and mode | The repository allows the configured strategy and offers the configured mode. | Refuse (a configuration problem).                                     |
 | 6   | queue             | In queue mode: the queue has not already rejected this head.                  | Refuse.                                                               |
 | 7   | already requested | The queue entry or auto-merge this plan would create does not exist yet.      | Stop silently.                                                        |
+
+**The kill switch.** `hail kill-switch on` stops every merge by every worker on the same database; `hail kill-switch off` allows merging again and `hail kill-switch status` says how it stands. Each change is stored with who made it and when. The switch is read from Postgres at every merge decision. While it is on, a pull request that is ready waits, with one notice; switching it off wakes the waiting merges, and each of them also looks again every 15 minutes. **Whoever can write to the database can use the switch:** the command asks for no other permission, and the name it stores is the one the person gave. A stored value that Hail does not understand counts as on, and when the switch cannot be read nothing is merged. It does not take back what the code host was already asked to do: a pull request in a merge queue or with auto-merge armed can still merge there. The worker does not merge yet, so nothing asks for the switch today.
 
 The gate comes first on purpose: without consent Hail does nothing on a pull request, and posting a notice is doing something.
 
@@ -66,14 +68,14 @@ The gate is built with `gateForMerge(mergeConfig)`, so it knows whether this mer
 
 ### What a refusal leads to
 
-| Stop     | Meaning                                                              | Notice                                      |
-| -------- | -------------------------------------------------------------------- | ------------------------------------------- |
-| `skip`   | Nothing to do.                                                       | Never.                                      |
-| `route`  | Another job takes over (review, conflict resolution, branch update). | No.                                         |
-| `retry`  | A transient condition (a rate limit, a result for another head).     | No.                                         |
-| `wait`   | Look again at a stated time.                                         | Only for a closed merge window or a freeze. |
-| `park`   | Wait for an event.                                                   | When a person can unblock it.               |
-| `refuse` | A person must act.                                                   | Always.                                     |
+| Stop     | Meaning                                                              | Notice                                                  |
+| -------- | -------------------------------------------------------------------- | ------------------------------------------------------- |
+| `skip`   | Nothing to do.                                                       | Never.                                                  |
+| `route`  | Another job takes over (review, conflict resolution, branch update). | No.                                                     |
+| `retry`  | A transient condition (a rate limit, a result for another head).     | No.                                                     |
+| `wait`   | Look again at a stated time.                                         | For a closed merge window, a freeze or the kill switch. |
+| `park`   | Wait for an event.                                                   | When a person can unblock it.                           |
+| `refuse` | A person must act.                                                   | Always.                                                 |
 
 A notice is posted once per reason and head. Notices are built from fixed text, counts and codes; pull request text (for example the reason written in a hold marker) is never repeated in them.
 

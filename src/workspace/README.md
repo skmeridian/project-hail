@@ -41,6 +41,7 @@
 | `inspect.ts`     | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                                    |
 | `ownChange.ts`   | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                                                 |
 | `testChanges.ts` | Pure: tells new tests from changes to existing ones, and finds the files tests rely on                                                                 |
+| `cleanTree.ts`   | `withCleanTree`: the files of one commit in a directory no agent has seen, removed afterwards                                                          |
 | `capture.ts`     | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                                          |
 | `glob.ts`        | Path patterns for policy rules                                                                                                                         |
 | `carry.ts`       | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                                    |
