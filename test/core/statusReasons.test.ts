@@ -28,7 +28,7 @@ const NAMES =
 
 /** Why a branch stays after the merge, whose repository it is, and why a check or a metric was not sent: log events only. */
 const LOGGED =
-  "branch-moved dependents-unreadable ends-before-a-scrape forbidden fork-branch has-dependent-pull-requests has-other-pull-requests is-base-branch is-default-branch not-listed not-merged not-supported protected-branch safe".split(
+  "branch-moved branch-use-unreadable dependents-unreadable ends-before-a-scrape forbidden fork-branch has-dependent-pull-requests has-other-pull-requests is-base-branch is-default-branch not-listed not-merged not-supported protected-branch safe".split(
     " ",
   );
 
