@@ -164,6 +164,15 @@ export function fakeIdentity(world: World): Identity {
           password: world.nextId("fake-git-credential"),
         });
       },
+      pushCredentials: (repo, as) => {
+        world.enter("identity.pushCredentials", repo, as);
+        world.repo(repo);
+        return Promise.resolve({
+          username: as === "operator" ? world.config.operator.login : "x-access-token",
+          password: world.nextId("fake-push-credential"),
+          use: "push" as const,
+        });
+      },
       rateBudget: (repo) => {
         world.enter("identity.rateBudget", repo);
         return Promise.resolve(copy(world.budgets));

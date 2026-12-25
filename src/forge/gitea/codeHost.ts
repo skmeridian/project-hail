@@ -75,6 +75,11 @@ export function createGiteaCodeHost(options: GiteaOptions): GiteaCodeHost {
     identity: {
       ...reads.identity,
       gitCredentials: (repo, as) => gitCredentials(context, repo, as),
+      // One token kind: the same token, marked for pushing. The write guard withholds it outside live.
+      pushCredentials: async (repo, as) => ({
+        ...(await gitCredentials(context, repo, as)),
+        use: "push",
+      }),
     },
     webhooks: createGiteaWebhookSource(
       { forgeId: context.forgeId, defaultForgeId: context.defaultForgeId },

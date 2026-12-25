@@ -177,6 +177,15 @@ export interface GitCredentials {
   readonly expiresAt?: Date;
 }
 
+/**
+ * Credentials the host may hand to `git push`. The `use` mark exists so that a
+ * credential obtained for fetching cannot be passed to a push by mistake: the
+ * push refuses anything that does not carry it.
+ */
+export interface PushCredentials extends GitCredentials {
+  readonly use: "push";
+}
+
 /** Who the bot is on this forge, and credentials derived from that identity. */
 export interface Identity {
   whoami(as?: ForgeIdentity): Promise<Actor>;
@@ -184,8 +193,20 @@ export interface Identity {
   isSelf(login: string): boolean;
   /** True for accounts the forge knows to be automation. */
   isBotAccount(actor: Actor): boolean;
-  /** Short-lived where the forge supports it. Used only by the host; agents never receive these. */
+  /**
+   * Credentials for reading with `git` (clone, fetch, ls-remote). Short-lived
+   * where the forge supports it. Used only by the host; agents never receive
+   * these. Never hand the result to a push: ask {@link Identity.pushCredentials}.
+   */
   gitCredentials(repo: RepoRef, as?: ForgeIdentity): Promise<GitCredentials>;
+  /**
+   * Credentials for `git push`. Obtaining them is a WRITE: the write guard
+   * hands out the real ones only while the repository is live, a stand-in in
+   * shadow and nothing when writes are off. An adapter whose forge issues one
+   * kind of token returns the same secret here as from `gitCredentials`; the
+   * separation is then enforced by the guard and by the push, not by the forge.
+   */
+  pushCredentials(repo: RepoRef, as?: ForgeIdentity): Promise<PushCredentials>;
   /** Empty array when the forge reports no budget. */
   rateBudget(repo?: RepoRef): Promise<RateBudget[]>;
 }

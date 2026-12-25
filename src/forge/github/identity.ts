@@ -1,4 +1,4 @@
-import type { Actor, ForgeIdentity, GitCredentials, Identity } from "../types.js";
+import type { Actor, ForgeIdentity, GitCredentials, Identity, PushCredentials } from "../types.js";
 import type { RateBudget, RepoRef, TokenProvider } from "../types.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optInt, reqInt, reqRecord, reqString } from "./json.js";
@@ -60,6 +60,11 @@ export function createIdentity(options: GitHubIdentityOptions): Identity {
         password: token.value,
         ...(token.expiresAt === undefined ? {} : { expiresAt: token.expiresAt }),
       };
+    },
+
+    // One token kind: the same token, marked for pushing. The write guard withholds it outside live.
+    async pushCredentials(repo: RepoRef, as: ForgeIdentity = "bot"): Promise<PushCredentials> {
+      return { ...(await this.gitCredentials(repo, as)), use: "push" };
     },
 
     async rateBudget(repo?: RepoRef): Promise<RateBudget[]> {
