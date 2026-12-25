@@ -34,6 +34,24 @@ function diskLine(label: string, verdict: DiskVerdict): string {
   return `disk ${label}: ${state}; free ${free}, used by managed roots ${used}`;
 }
 
+/** One line per table: how many rows went, or for a dry run would go. */
+export function retentionLines(results: readonly RetentionResult[], dryRun: boolean): string[] {
+  const verb = dryRun ? "would delete" : "deleted";
+  return results.map((result) => {
+    if (result.status === "failed" || result.status === "skipped") {
+      const why = result.status === "failed" ? "FAILED" : "skipped, the table does not exist";
+      return `  database: ${result.table} ${why} (${result.code ?? "unknown"})`;
+    }
+    const note = result.status === "done" ? "" : ` [${result.status}]`;
+    return `  database: ${verb} ${String(result.rows)} rows from ${result.table}${note}`;
+  });
+}
+
+/** The first line of a report. */
+export function reportTitle(host: string, dryRun: boolean): string {
+  return `hail gc${dryRun ? " (dry run: nothing was changed)" : ""} on ${host}`;
+}
+
 /**
  * The human-readable report: one line per removal with its reason and byte
  * count, then warnings, totals, the disk verdict and, when given, the
@@ -43,23 +61,12 @@ export function formatJanitorReport(
   report: JanitorReport,
   retention: readonly RetentionResult[] = [],
 ): string {
-  const lines = [
-    `hail gc${report.dryRun ? " (dry run: nothing was changed)" : ""} on ${report.host}`,
-  ];
+  const lines = [reportTitle(report.host, report.dryRun)];
   if (report.items.length === 0) lines.push("  nothing to remove");
   for (const item of report.items) lines.push(describe(item));
   for (const warning of report.warnings)
     lines.push(`  warning (${warning.code}): ${warning.detail}`);
-  for (const result of retention) {
-    const verb = report.dryRun ? "would delete" : "deleted";
-    if (result.status === "failed" || result.status === "skipped") {
-      const why = result.status === "failed" ? "FAILED" : "skipped, the table does not exist";
-      lines.push(`  database: ${result.table} ${why} (${result.code ?? "unknown"})`);
-      continue;
-    }
-    const note = result.status === "done" ? "" : ` [${result.status}]`;
-    lines.push(`  database: ${verb} ${String(result.rows)} rows from ${result.table}${note}`);
-  }
+  lines.push(...retentionLines(retention, report.dryRun));
   lines.push(
     `total: ${report.summary.replace(/[0-9]+ bytes/u, formatBytes(report.bytes))}`,
     diskLine("before", report.diskBefore),
