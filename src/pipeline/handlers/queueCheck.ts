@@ -45,8 +45,8 @@ export function queueLookMs(scope: Scope, answered = false): number {
  *   head of every entry ahead. The reviews and the entries are read again
  *   right before the write; any difference publishes nothing.
  * - A list of entries that came back cut off never leads to a success.
- * - A success that no longer holds is taken back at the same commit. A new
- *   commit of the queue is decided anew; nothing is carried over.
+ * - A success that no longer holds, of this head or of one ahead, is taken
+ *   back at the same commit. A new commit of the queue is decided anew; nothing is carried over.
  * - What cannot be read publishes nothing, and following the entry goes on.
  */
 export async function showAtQueue(look: QueueLook, facts: GateFacts): Promise<boolean> {
@@ -85,29 +85,30 @@ async function show({ deps, ctx, scope, threadKey }: QueueLook, facts: GateFacts
     return false;
   }
   const { commit } = line;
+  const allPassed = async (): Promise<boolean> => {
+    for (const sha of [head, ...line.ahead.map((entry) => entry.headSha)]) {
+      if ((await standingAt(sha)) !== "success") return false;
+    }
+    return true;
+  };
+  // Without a success of everything in the commit, there is none for the commit.
+  const due = state === "success" && !(await allPassed()) ? "pending" : state;
   const stands = await standingAt(commit);
-  if (stands === state) return state !== "pending";
-  if (state === "pending" && stands === null) return false;
-  if (state === "success") {
+  if (stands === due) return due !== "pending";
+  if (due === "pending" && stands === null) return false;
+  if (due === "success") {
     if (!line.complete) {
       ctx.log.event("checks.queue-incomplete", { repo: repo.slug, head });
       return false;
     }
-    const allPassed = async (): Promise<boolean> => {
-      for (const sha of [head, ...line.ahead.map((entry) => entry.headSha)]) {
-        if ((await standingAt(sha)) !== "success") return false;
-      }
-      return true;
-    };
-    if (!(await allPassed())) return false;
     // Everything once more, right before the write: all of it may have changed since.
     const now = await readGateFacts(deps, scope, threadKey);
     if (stateOf(now) !== state || headOf(now) !== head) return false;
     if (!(await allPassed()) || !isDeepStrictEqual(await read(), line)) return false;
   }
   const result = await publishReviewCheck(deps, ctx, scope, {
-    ...{ threadKey, head, state },
+    ...{ threadKey, head, state: due },
     queueCommit: commit,
   });
-  return result !== "off" && state !== "pending";
+  return result !== "off" && due !== "pending";
 }

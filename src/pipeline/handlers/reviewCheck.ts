@@ -29,7 +29,8 @@ const SUMMARIES: Readonly<Record<OwnCheckState, string>> = {
 function queueSummary(state: OwnCheckState, pull: number, head: string): string {
   const of = `pull request #${String(pull)} at commit ${head.slice(0, 7)}`;
   if (state === "failure") return `A required review of ${of} asks for changes.`;
-  if (state === "pending") return `The reviews of ${of} are not finished.`;
+  if (state === "pending")
+    return `The reviews of ${of}, or of one ahead of it in the queue, are not finished.`;
   return `The required reviews passed for ${of}. The commit of the queue itself was not reviewed.`;
 }
 
