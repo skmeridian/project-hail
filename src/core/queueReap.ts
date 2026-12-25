@@ -17,21 +17,42 @@ export interface Abandoned {
   readonly why: string;
 }
 
-/** Leases whose holder stopped heartbeating for `staleSeconds`. */
-export function staleHeartbeat(staleSeconds: number): Abandoned {
+/**
+ * Leases whose holder stopped heartbeating for `staleSeconds`, or, when
+ * `idleSeconds` is given, whose work reported no activity for that long (the
+ * claim time counts before the first report). The second test is what
+ * catches a worker whose timer still heartbeats while its handler hangs.
+ */
+export function staleOrIdle(staleSeconds: number, idleSeconds?: number): Abandoned {
+  const stale = (first: number): string =>
+    `heartbeat_at < now() - make_interval(secs => $${String(first)})`;
+  if (idleSeconds === undefined) {
+    return {
+      where: stale,
+      params: [Math.max(0, staleSeconds)],
+      why: "lease recovered: the holder stopped heartbeating",
+    };
+  }
   return {
-    where: (first) => `heartbeat_at < now() - make_interval(secs => $${String(first)})`,
-    params: [Math.max(0, staleSeconds)],
-    why: "lease recovered: the holder stopped heartbeating",
+    where: (first) =>
+      `(${stale(first)} OR COALESCE(last_activity_at, claimed_at) < now() - make_interval(secs => $${String(first + 1)}))`,
+    params: [Math.max(0, staleSeconds), Math.max(0, idleSeconds)],
+    why: "lease recovered: the holder stopped heartbeating or its work made no progress",
   };
 }
 
-/** Leases held by a worker of one host (by id prefix) that is not in the live list. */
-export function deadHolder(workerIdPrefix: string, liveWorkerIds: readonly string[]): Abandoned {
+/**
+ * Leases held by one of this host's workers (exact ids, never a prefix: a
+ * prefix of `web-1` would also match `web-10`) that is not in the live list.
+ */
+export function deadHolder(
+  hostWorkerIds: readonly string[],
+  liveWorkerIds: readonly string[],
+): Abandoned {
   return {
     where: (first) =>
-      `starts_with(claimed_by, $${String(first)}) AND NOT (claimed_by = ANY($${String(first + 1)}::text[]))`,
-    params: [workerIdPrefix, [...liveWorkerIds]],
+      `claimed_by = ANY($${String(first)}::text[]) AND NOT (claimed_by = ANY($${String(first + 1)}::text[]))`,
+    params: [[...hostWorkerIds], [...liveWorkerIds]],
     why: "lease recovered: the holding worker no longer exists",
   };
 }

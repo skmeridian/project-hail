@@ -7,7 +7,7 @@ import { REASON_ATTEMPTS_EXHAUSTED, REASON_CLAIMS_ABANDONED, exhaustedOutcome } 
 import { REASON_QUEUED_TWIN, parseOutcome } from "./jobRow.js";
 import { rowToClaimed, rowToJob, supersededOutcome, terminalState, twinOutcome } from "./jobRow.js";
 import type { JobRow } from "./jobRow.js";
-import { deadHolder, recoverAbandoned, silentWork, staleHeartbeat } from "./queueReap.js";
+import { deadHolder, recoverAbandoned, silentWork, staleOrIdle } from "./queueReap.js";
 import type { Abandoned } from "./queueReap.js";
 import { CLAIM_BY_TOKEN_SQL, CLAIM_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
 import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued, insertJob } from "./queueSql.js";
@@ -15,15 +15,9 @@ import { isEnqueueReplay, kindArray, releasing, upsertJob, upsertJobs } from "./
 import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes.js";
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
 import type { ExhaustedReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
-import type { RequeueResult } from "./storeTypes.js";
+import type { FailOptionsWithFollowUps, RequeueResult } from "./storeTypes.js";
 import { JOB_KINDS } from "./types.js";
-import type {
-  ClaimOptions,
-  ClaimedJob,
-  EnqueueResult,
-  FailOptions,
-  IngestResult,
-} from "./types.js";
+import type { ClaimOptions, ClaimedJob, EnqueueResult, IngestResult } from "./types.js";
 import type { Job, JobFilter, JobKind, JobState, Lease, NewDelivery, NewJob } from "./types.js";
 import type { Outcome, PayloadMergers, QueueStats, ReapResult, RequeueOptions } from "./types.js";
 import type { SupersedeGuard } from "./types.js";
@@ -50,6 +44,8 @@ export interface PgJobStoreOptions extends JobStoreOptions {
  * clock, so hosts with skewed clocks agree on what is due and what is stale.
  */
 export class PgJobStore implements JobStoreExt {
+  readonly transactionalFollowUps = true as const;
+
   private readonly merges: PayloadMergers;
   private readonly maxRequeues: number;
   private readonly maxAttempts: number;
@@ -290,12 +286,24 @@ export class PgJobStore implements JobStoreExt {
     return this.finish(lease, outcome, followUps);
   }
 
-  fail(lease: Lease, options: FailOptions): Promise<boolean> {
+  fail(lease: Lease, options: FailOptionsWithFollowUps): Promise<boolean> {
     const error = clipError(options.error);
     if (!options.retry) {
       const outcome = options.outcome ?? { kind: "failed", summary: error };
+      const state = terminalState(outcome);
+      const followUps = options.followUps ?? [];
+      const fence = fenceParams(lease);
+      if (followUps.length === 0 || fence === null) {
+        return this.settle(lease, () => this.end(lease, state, outcome, error));
+      }
+      // The failure and its notice job are one write: both or neither.
+      const params = [...fence, state, JSON.stringify(outcome), state === "failed" ? error : null];
       return this.settle(lease, () =>
-        this.end(lease, terminalState(outcome), outcome, clipError(options.error)),
+        this.db.transaction(async (tx) => {
+          if ((await countReleased(tx, END_SQL, params)) === 0) return false;
+          await upsertJobs(tx, followUps, this.merges, this.newToken);
+          return true;
+        }),
       );
     }
     const delay = Math.max(0, options.delaySeconds ?? 0);
@@ -399,12 +407,16 @@ export class PgJobStore implements JobStoreExt {
     });
   }
 
-  reap(staleSeconds: number): Promise<ReapResult> {
-    return this.recover(staleHeartbeat(staleSeconds));
+  reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult> {
+    return this.recover(staleOrIdle(staleSeconds, idleSeconds));
   }
 
-  reapDeadHolders(workerIdPrefix: string, liveWorkerIds: readonly string[]): Promise<ReapResult> {
-    return this.recover(deadHolder(workerIdPrefix, liveWorkerIds));
+  reapDeadHolders(
+    hostWorkerIds: readonly string[],
+    liveWorkerIds: readonly string[],
+  ): Promise<ReapResult> {
+    if (hostWorkerIds.length === 0) return Promise.resolve({ requeued: [], superseded: [] });
+    return this.recover(deadHolder(hostWorkerIds, liveWorkerIds));
   }
 
   reapSilent(idleSeconds: number, kinds: readonly JobKind[]): Promise<ReapResult> {

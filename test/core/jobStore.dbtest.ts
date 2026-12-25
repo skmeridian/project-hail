@@ -318,6 +318,71 @@ describe("PgJobStore: jobs that never finish", () => {
   });
 });
 
+describe("PgJobStore: a failure and its notice are one write", () => {
+  it("commits the failed job and its notice job together", async () => {
+    await reset();
+    const store = new PgJobStore(testDb.db);
+    await store.enqueue(job(1, "run.fixer", "a"));
+    const claimed = await store.claim({ workerId: "w" });
+    assert.ok(claimed);
+    assert.equal(
+      await store.fail(claimed.lease, {
+        error: "broken",
+        retry: false,
+        followUps: [job(1, "comment", "notice")],
+      }),
+      true,
+    );
+    // One transaction wrote both rows: they carry the same transaction id.
+    const rows = await testDb.db.query<{ kind: string; state: string; tx: string }>(
+      `SELECT kind, state, xmin::text AS tx FROM job ORDER BY id`,
+    );
+    assert.deepEqual(
+      rows.rows.map((row) => [row.kind, row.state]),
+      [
+        ["run.fixer", "failed"],
+        ["comment", "queued"],
+      ],
+    );
+    assert.equal(rows.rows[0]?.tx, rows.rows[1]?.tx);
+  });
+
+  it("does not fail the job when its notice cannot be enqueued", async () => {
+    await reset();
+    const store = new PgJobStore(testDb.db);
+    await store.enqueue(job(1, "run.fixer", "a"));
+    const claimed = await store.claim({ workerId: "w" });
+    assert.ok(claimed);
+    const unstorable = { ...job(1, "comment", "notice"), threadKey: "" };
+    await assert.rejects(
+      store.fail(claimed.lease, { error: "broken", retry: false, followUps: [unstorable] }),
+      /threadKey/,
+    );
+    assert.equal((await store.get(claimed.lease.jobId))?.state, "claimed");
+    assert.equal(await store.heartbeat(claimed.lease), true);
+  });
+
+  it("reports a failure whose answer was lost as applied, with one notice", async () => {
+    await reset();
+    const plain = new PgJobStore(testDb.db);
+    await plain.enqueue(job(1, "run.fixer", "a"));
+    const claimed = await plain.claim({ workerId: "w" });
+    assert.ok(claimed);
+    const flaky = new PgJobStore(
+      dropAfter(testDb.db, (text) => text.includes("finished_at = now()")),
+    );
+    assert.equal(
+      await flaky.fail(claimed.lease, {
+        error: "broken",
+        retry: false,
+        followUps: [job(1, "comment", "notice")],
+      }),
+      true,
+    );
+    assert.equal((await plain.list({ kinds: ["comment"] })).length, 1);
+  });
+});
+
 describe("PgJobStore: a write whose answer was lost", () => {
   it("does not enqueue a second job when the first try landed and was claimed meanwhile", async () => {
     await reset();
