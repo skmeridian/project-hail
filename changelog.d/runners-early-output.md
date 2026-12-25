@@ -1,0 +1,1 @@
+Fixed: What an agent prints right after its start is no longer lost. The host dropped every line printed while it was still recording the process id, which takes about half a second or more on Windows.

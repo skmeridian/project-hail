@@ -169,7 +169,11 @@ export type ExhaustionAction =
  */
 export interface BreakerRecord {
   readonly scope: BudgetScope;
-  /** Runner id, repository slug or thread key; empty string for `global`. */
+  /**
+   * Runner id, repository slug or thread key; empty string for `global`. A
+   * paused repository that lost its name to another one, and was not seen
+   * under a new name yet, is listed as `id:<repository id>`.
+   */
   readonly scopeId: string;
   /** Stable lowercase reason code, such as `usage-exhausted`, `auth`, `budget` or `manual`. */
   readonly reason: string;
@@ -187,8 +191,19 @@ export interface BreakerRecord {
  * ingest and short jobs keep flowing while one is open.
  */
 export interface BreakerStore {
-  /** Every breaker that is open at `now`. Expired breakers are not returned. */
-  listOpen(now: Date): Promise<BreakerRecord[]>;
+  /**
+   * Every breaker that is open at `now`. Expired breakers are not returned.
+   *
+   * With `subject`, those of other pull requests and repositories may be left
+   * out, and those of this one are found by the immutable repository id where
+   * it is known: under a new name too, and never those of another repository
+   * that has the old name. They carry the names the subject gives. Whoever
+   * decides whether work may run must pass it.
+   */
+  listOpen(
+    now: Date,
+    subject?: Pick<BudgetSubject, "threadKey" | "repo">,
+  ): Promise<BreakerRecord[]>;
   /** Opens (or replaces) the breaker for a scope. */
   open(breaker: Omit<BreakerRecord, "openedAt">): Promise<void>;
   /** Closes a breaker. @returns false when none was open. */
