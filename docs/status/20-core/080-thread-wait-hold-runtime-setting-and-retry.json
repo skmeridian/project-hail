@@ -1,0 +1,15 @@
+{
+  "item": "Thread, wait, hold, runtime-setting and retry-budget stores",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/core/stateStores.dbtest.ts",
+    "test/core/storeFence.dbtest.ts",
+    "test/core/suites/stateStores.suite.ts",
+    "test/core/suites/waitStore.suite.ts",
+    "test/core/suites/holdStore.suite.ts",
+    "test/e2e/shadowOnce.dbtest.ts"
+  ],
+  "limits": "Composed into `hail worker`. Only holds and effects are asserted through it. A renamed or transferred repository keeps its pull requests, pauses and jobs only when the code host reports an immutable repository id. The worker takes the id from its lease and gives it to the thread. No renamed repository has been tried on a real code host."
+}

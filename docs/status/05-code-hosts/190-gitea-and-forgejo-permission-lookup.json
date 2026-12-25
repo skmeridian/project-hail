@@ -1,0 +1,8 @@
+{
+  "item": "Gitea and Forgejo: permission lookup",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitea.md", "test/forge/gitea/trustFields.test.ts"],
+  "limits": "Which callers may ask about another account is assumed (a repository administrator)."
+}

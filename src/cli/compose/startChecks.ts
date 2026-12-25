@@ -5,6 +5,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import { schemaStatus } from "../../core/migrate.js";
 import type { SchemaStatus } from "../../core/migrate.js";
+import { JOB_NEEDS } from "../../core/types.js";
 import type { JobNeed } from "../../core/types.js";
 import { checkRootIsolation } from "../../workspace/preflight.js";
 import type { RootProbe, RunnerEnforcement } from "../../workspace/preflight.js";
@@ -95,6 +96,29 @@ export async function assertRootIsolation(
       "refused. Set workspace.root and workspace.host_root to separate directories that agents " +
       "cannot write, require `sandboxed` runners for the fix and resolve roles, run this worker " +
       "without the workspace capability, or accept detection only with workspace.accept_detection_only",
+  );
+}
+
+/**
+ * Says at start which served repositories get fixes that Hail checks with
+ * nothing: `fix.verify_checks` is on, but `checks.commands` is empty. The
+ * setting reads as a check, so the worker does not start quietly without one.
+ * Says nothing on a worker that runs no fixes.
+ */
+export function warnUncheckedFixes(
+  config: HailConfig,
+  options: Pick<IsolationOptions, "capabilities" | "warn">,
+): void {
+  if (!JOB_NEEDS["run.fixer"].every((need) => options.capabilities.has(need))) return;
+  const unchecked = servedRepos(config).filter((slug) => {
+    const repo = config.repos[slug];
+    return repo?.fix.enabled && repo.fix.verify_checks && repo.checks.commands.length === 0;
+  });
+  if (unchecked.length === 0) return;
+  options.warn(
+    `WARNING: fixes are pushed UNCHECKED for ${unchecked.join(", ")}: fix.verify_checks is on, ` +
+      "but checks.commands is empty, so nothing is run before a push. Configure " +
+      "checks.commands, or set fix.verify_checks to false to accept this.\n",
   );
 }
 

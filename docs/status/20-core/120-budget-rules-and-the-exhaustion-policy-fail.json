@@ -1,0 +1,13 @@
+{
+  "item": "Budget rules and the exhaustion policy (fail over, downgrade, pause, stop)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/pipeline/budget.test.ts",
+    "test/pipeline/exhaustion.test.ts",
+    "test/pipeline/stepBudget.test.ts",
+    "test/cli/compose/agentStep.dbtest.ts"
+  ],
+  "limits": "Decisions only. No `hail usage` or budget command."
+}
