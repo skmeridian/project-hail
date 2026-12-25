@@ -347,9 +347,10 @@
           "evidence": [
             "src/pipeline/poll/README.md",
             "test/pipeline/poll/task.test.ts",
-            "test/pipeline/poll/diff.test.ts"
+            "test/pipeline/poll/diff.test.ts",
+            "test/pipeline/poll/requests.test.ts"
           ],
-          "limits": "Tested against the in-memory fake code host only, never against an adapter. There is no Postgres store for the poll cursor and no `hail tick` command to run it. Push and check events are not synthesised. A comment that does not move the pull request's update time is found by an hourly re-read."
+          "limits": "Tested against in-memory fakes, and with the GitHub adapter only against a fake API, never a live forge. There is no Postgres store for the poll cursor and no `hail tick` command to run it. Push and check events are not synthesised. A comment that does not move the pull request's update time is found by an hourly re-read, for opted-in pull requests only."
         },
         {
           "item": "Shared HTTP layer (transport, pagination, rate budget, conditional requests, write throttle)",
