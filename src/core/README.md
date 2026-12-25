@@ -26,6 +26,30 @@ Status: the interfaces are in `types.ts` (see [docs/architecture.md](../../docs/
 | `ownership*.ts`              | The repository ownership lease: one instance per repository, takeover only after expiry, and the pure `mayActOn` decision that fails closed. Not called by the worker yet.                                                                                                                                                                              |
 | `memoryGate.ts`              | Pure overload decision from a memory sample; an unreadable sample holds a busy worker.                                                                                                                                                                                                                                                                  |
 
-The worker refuses to start on a job store that does not declare `transactionalFollowUps`. The Postgres job store is not implemented yet; the worker is tested against the in-memory fake, which passes the shared conformance suite in `test/core/jobStoreConformance.ts` that the Postgres store must pass too.
+The worker refuses to start on a job store that does not declare `transactionalFollowUps`. The worker is tested against the in-memory fake; the fake and the Postgres job store (see the end of this page) pass the same conformance suite in `test/core/jobStoreConformance.ts`.
 
-Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. Not in the tree yet: the Postgres job, thread, effect, wait and verdict stores, their migrations, and the migration runner. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
+Also implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, ingest deduplication by object version with its Postgres store (`processedEvents.ts`, `processedEventsPg.ts`: a comment or review delivered by webhook and by polling is enqueued once), thread coverage checks and logging. Not in the tree yet: the Postgres thread, effect, wait and verdict stores and their migrations. Nothing composes the worker into a `hail` command. Typed configuration lives in `src/config`, not here.
+
+## Postgres job store
+
+| File                                      | What it provides                                                                                                     |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `db.ts`, `dbErrors.ts`                    | The database boundary (`Db`), connection-error classification, and `withDbRetry` (replays only what is replay-safe)  |
+| `migrate.ts`                              | The migration runner: every file in `migrations/`, numeric order, one transaction per file, safe to run concurrently |
+| `queue.ts`, `queueSql.ts`, `queueReap.ts` | `PgJobStore`: idempotent ingest, dedupe while queued, one claimed job per thread, fenced leases, reaping             |
+| `jobRow.ts`, `storeTypes.ts`              | Row mapping and typed outcomes; additive store types not yet in the shared contracts                                 |
+
+Queue rules worth knowing before changing the SQL:
+
+- One claimed job per thread is enforced by a partial unique index. A claimer that loses a race is told by the index and looks again.
+- A lease carries a token generated fresh for each claim, and every write by the holder presents it. A holder that was reaped or superseded can never write again, even if the same worker claims the job again with the same attempt number.
+- All times are the database's clock.
+- A write is re-sent after a connection loss only when sending it twice cannot apply it twice. `claim` carries a token so an interrupted claim is found again instead of repeated.
+- `finish` enqueues follow-up jobs in the same transaction, so a job never ends leaving its thread with nothing queued.
+- Only an outcome of kind `failed` ends a row in state `failed`; superseded and ignored jobs end `done` with the typed outcome saying why.
+- Enqueueing onto a queued twin merges payloads per kind and never drops a field the newer payload lacks.
+- "Not now" re-queues refund the attempt but are counted and bounded per job.
+- Reaping reads candidates, then takes each lease with a write that repeats the staleness condition. A holder that heartbeats in between keeps its lease.
+- Every enqueue carries a caller-generated id. An enqueue whose answer was lost looks the id up before it is sent again, so it is never applied twice.
+- A claim spends one unit of the job's `(thread, head, step)` claim budget in the claim statement itself; any write by the holder that gives the lease up hands it back. What stays spent is the number of claims that ended without a word. A claim that finds the attempts or that budget used up ends the job as failed and enqueues its notice jobs in the same transaction, so a job that kills its worker cannot loop.
+- An enqueue that merges into a queued job keeps the later of the two run times.
