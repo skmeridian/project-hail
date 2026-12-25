@@ -1,16 +1,16 @@
 import type { AgentStepPorts } from "../../pipeline/handlers/ports.js";
 
-/** Thrown when something tries to run an agent step in a build that composes none. */
+/** Thrown when something tries to run an agent step on a worker that composes none. */
 export class AgentStepUnavailableError extends Error {
   constructor(port: string) {
-    super(`agent steps are not composed in this build (${port})`);
+    super(`agent steps are not composed on this worker (${port})`);
     this.name = "AgentStepUnavailableError";
   }
 }
 
 /**
- * Stand-in for the agent-step ports until runners, checkouts and budgets are
- * composed. The verdict log and the step counters are real.
+ * Stand-in for the agent-step ports on a worker that takes no agent jobs. The
+ * verdict log and the step counters are real.
  *
  * Invariant: no agent runs and no model is called through it, and that is
  * never silent. The settings throw: null would mean "this repository wants no
