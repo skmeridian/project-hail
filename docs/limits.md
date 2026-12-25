@@ -1,0 +1,93 @@
+# Size limits and loop bounds
+
+Hail's loop of review and fix rounds always ends. This page lists every limit that ends it, what each one does when reached, and what a person can do then. Token and cost budgets are a separate mechanism, described in [budgets.md](budgets.md).
+
+> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), and the `limits` section loads from the configuration file. They are **not yet wired** into the job handlers, and the `extend` command is not handled yet: its command word, its permission and the shape of a grant exist, nothing writes a grant.
+
+## Principles
+
+- **The host computes, no model judges.** Changed lines, files, file lengths and round counts come from the diff and from recorded rounds.
+- **Every limit has a default and a hard ceiling.** No value means "unbounded". Zero, and anything above the ceiling, is refused when the configuration loads.
+- **At a hard ceiling the answer is always stop.** Not a warning, and not a wait for an extension that could never be granted.
+- **A size finding is never given to a fixer.** A fixer cannot make a pull request smaller, so a size limit stops, parks or warns; it never starts a fix round.
+- **One notice per stop.** It says what stopped, why, and what a person can do.
+
+## Actions
+
+| Action | What happens                                                                       | Allowed for      |
+| ------ | ---------------------------------------------------------------------------------- | ---------------- |
+| `stop` | The loop ends with one notice. A new commit or a command starts it again.          | every limit      |
+| `park` | One notice, then the pull request waits for a command, for at most `park_timeout`. | every limit      |
+| `warn` | The loop continues and says so once per commit.                                    | size limits only |
+
+A loop bound cannot be set to `warn`: a bound that only warned would bound nothing.
+
+## Every limit
+
+All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.limits`). A limit is written as `{ max: <number>, action: <action> }` unless the table says otherwise.
+
+| Limit                               | Default | Ceiling | Default action | What it bounds                                                                                                     | What a person can do at the stop                                                         |
+| ----------------------------------- | ------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `pr.max_changed_lines`              | 1500    | 20000   | `stop`         | Added plus removed lines of the pull request, excluded files left out.                                             | Split the change. List generated paths in `excluded_paths`. Extend once.                 |
+| `pr.max_files`                      | 60      | 1000    | `stop`         | Files changed by the pull request, excluded files left out.                                                        | Split the change. Extend once.                                                           |
+| `file.max_lines`                    | 1000    | 20000   | `warn`         | Length of a file the pull request touches, when the pull request took it over the limit or made it longer.         | Split the file. A file that was already too long and did not grow is advice only.        |
+| `fix.max_changed_lines_per_round`   | 300     | 5000    | `stop`         | Lines one fixer round may change. Judged before the host pushes.                                                   | Look at what the fixer wrote; fix by hand; extend once.                                  |
+| `fix.max_growth.percent`            | 50      | 500     | `stop`         | Lines all fixer pushes together may change, as a percentage of the pull request's size at opt-in.                  | Review the fixes; fix by hand; extend once.                                              |
+| `fix.max_growth.floor_lines`        | 200     | 5000    | (same limit)   | The growth always allowed, so a small pull request is not held to a few lines. Written beside `percent`.           | As above.                                                                                |
+| `fix.max_rounds_per_head`           | 2       | 10      | `stop`         | Fixer rounds at one commit.                                                                                        | Push a commit (a new commit has its own count). Extend once.                             |
+| `fix.max_rounds_per_pr`             | 5       | 30      | `stop`         | Fixer rounds over the life of the pull request. A new commit does not reset it.                                    | Finish by hand, or open a smaller pull request. Extend once.                             |
+| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review rounds at one commit.                                                                              | Push a commit. Extend once.                                                              |
+| `review.max_rounds_per_pr`          | 6       | 40      | `stop`         | Internal review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
+| `external.max_rounds_per_head`      | 3       | 10      | `stop`         | External review rounds at one commit.                                                                              | Ask the reviewer directly. Push a commit. Extend once.                                   |
+| `external.max_rounds_per_pr`        | 6       | 30      | `stop`         | External review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
+| `max_elapsed`                       | 2d      | 30d     | `park`         | Wall-clock time since the loop started. `max` is a duration.                                                       | Check what it waits for (checks, a reviewer, repeated rounds). Extend once (in minutes). |
+| `no_progress.max_repeated_findings` | 2       | 5       | `park`         | Times one finding may come back after the fixer claimed to have fixed it. A plain number; `no_progress.action`.    | Read the finding; fix or dismiss it by hand. Extend once for one more round.             |
+| `no_progress.stalled_rounds`        | 3       | 10      | `park`         | Rounds in a row in which the number of findings did not go down. A plain number.                                   | As above.                                                                                |
+| `no_progress.flip_flop_rounds`      | 3       | 10      | `park`         | Rounds in a row in which a reviewer raised a new, different finding on the same lines. A plain number.             | As above; consider another reviewer.                                                     |
+| `park_timeout`                      | 7d      | 30d     | (none)         | How long a parked pull request waits for a command. A plain duration. When it passes, the wait ends with a notice. | Send the command, or let it end.                                                         |
+
+One more condition ends the loop as "not converging", with `no_progress.action`, and has no number to configure: **oscillation**. A fix brings back a finding that an earlier fix removed, or the head's file tree is identical to an earlier head's with a different tree in between.
+
+## What is left out of the size limits
+
+A file is left out of every size figure only when one of these holds. None of them can be arranged by the author of a pull request through a file name alone.
+
+- **It is a known lockfile next to its manifest**, for example `yarn.lock` beside `package.json` or `go.sum` beside `go.mod`. A file merely named like a lockfile, with no manifest in its directory, counts in full. `limits.lockfiles` replaces the built-in list; each entry is `{ lockfile: <file name>, manifests: [<file name>, ...] }`.
+- **The operator lists its path** in `limits.excluded_paths` (patterns with `*`, `**` and `?`). The list is empty by default: there is no built-in `vendor/**` or `*.generated.*`.
+- **The base branch marks it generated** (`linguist-generated` in the base branch's `.gitattributes`). Attributes from the pull request itself are not read.
+
+What was left out is reported beside the counted figures.
+
+## Extending a limit for one pull request
+
+After a stop or park at a limit, a maintainer can raise that limit once for that pull request with the `extend` command (`commands.extend`, default `bot:extend`). It needs the `extend` permission, which is `maintainer` by default and cannot be set lower; see [authorization.md](authorization.md).
+
+- An extension has an amount and an expiry. For round limits and for "not converging", one unit buys one more round. For size limits and for `max_elapsed` (in minutes), the whole extension is used the first time it is needed.
+- An extension for a per-commit limit belongs to the commit it was given at.
+- An extension is consumed when used and stays in force for what it bought; an unused one is void after its expiry.
+- **No extension lifts a limit past its hard ceiling.** At the ceiling the notice says the limit cannot be extended.
+
+## Older keys
+
+Three keys from before the `limits` section still load. When one is set, the **lower** of it and its counterpart applies, so an old file is never made looser by a new default.
+
+| Older key                      | Counterpart                                  |
+| ------------------------------ | -------------------------------------------- |
+| `review.max_rounds`            | `limits.review.max_rounds_per_pr.max`        |
+| `review.max_repeated_findings` | `limits.no_progress.max_repeated_findings`   |
+| `fix.max_changed_lines`        | `limits.fix.max_changed_lines_per_round.max` |
+
+`review.max_diff_size` is not a limit of this kind: it caps how much of the diff is put into the reviewer's prompt.
+
+## Example
+
+```yaml
+defaults:
+  limits:
+    excluded_paths: ["gen/**"]
+    pr:
+      max_changed_lines: { max: 800, action: park }
+    fix:
+      max_rounds_per_pr: { max: 4 }
+    max_elapsed: { max: 12h, action: stop }
+```

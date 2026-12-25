@@ -466,7 +466,7 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 | `rate_limits.per_pr`       | 30 an hour | Commands per pull request: `max` and `window`.                                                                                                                                                                                       |
 | `denial_notice`            | `once`     | A refused command gets one terse notice per account and pull request (`once`) or none (`silent`).                                                                                                                                    |
 
-`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `approve-merge`, `override-finding` and `waive` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `approve-merge`, `override-finding`, `waive`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
+`permissions` defaults: `opt-in`, `command.review`, `command.fix`, `consent.on`, `consent.off`, `hold`, `unhold`, `retry`, `extend`, `approve-merge`, `override-finding` and `waive` need `maintainer`; `change-budget` and `resume-breaker` need `operator`. No action can be opened to everyone, and `opt-in`, `consent.on`, `unhold`, `extend`, `approve-merge`, `override-finding`, `waive`, `change-budget` and `resume-breaker` cannot be set below `maintainer`.
 
 ### `consent`
 
@@ -484,15 +484,16 @@ How a human opts one pull request in. Whatever the mode, consent is read fresh b
 
 Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ.
 
-| Key                | Default                | Meaning                                                                                         |
-| ------------------ | ---------------------- | ----------------------------------------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix.                                                                                 |
-| `review`           | `bot:review`           | Asks for a review.                                                                              |
-| `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                               |
-| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                               |
-| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                           |
-| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. |
-| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.  |
+| Key                | Default                | Meaning                                                                                                   |
+| ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
+| `fix`              | `bot:fix`              | Asks for a fix.                                                                                           |
+| `review`           | `bot:review`           | Asks for a review.                                                                                        |
+| `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                                         |
+| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                         |
+| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                     |
+| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md). |
+| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit.           |
+| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id.            |
 
 ### `markers`
 
@@ -541,8 +542,8 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 | `enabled`               | `true`                                        | Older spelling of `internal`: `true` is `required`, `false` is `off`. Prefer `internal`; setting `enabled: false` together with another `internal` value is an error.                         |
 | `incremental`           | `true`                                        | After the first round, review what changed plus the open findings rather than everything again.                                                                                               |
 | `full_every_rounds`     | `3`                                           | Still review the whole pull request every N rounds. The last review before a merge is always whole.                                                                                           |
-| `max_repeated_findings` | `2`                                           | Rounds in which the same finding may come back before the pull request is handed to a human.                                                                                                  |
-| `max_rounds`            | `6`                                           | Review rounds per pull request before the loop stops with one notice.                                                                                                                         |
+| `max_repeated_findings` | none                                          | Older spelling of `limits.no_progress.max_repeated_findings`. When set, the lower of the two applies.                                                                                         |
+| `max_rounds`            | none                                          | Older spelling of `limits.review.max_rounds_per_pr.max`. When set, the lower of the two applies.                                                                                              |
 | `max_unusable_results`  | `2`                                           | Re-runs when a run gave no valid result. No valid result means the review did not happen.                                                                                                     |
 | `blocking_severities`   | `[BLOCKER, MAJOR]`                            | Findings of these severities (`BLOCKER`, `MAJOR`, `MINOR`) send the pull request to the fixer.                                                                                                |
 | `categories`            | `[security, data-loss, correctness, ci-gate]` | The finding categories the reviewer may use.                                                                                                                                                  |
@@ -554,14 +555,42 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 
 The fixer commits in its workspace; Hail checks the commits and pushes them itself.
 
-| Key                 | Default | Meaning                                                                                       |
-| ------------------- | ------- | --------------------------------------------------------------------------------------------- |
-| `enabled`           | `true`  | Run the fixer on findings.                                                                    |
-| `auto_retry`        | `1`     | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.    |
-| `verify_checks`     | `true`  | Run `checks.commands` before pushing, and refuse the push when they fail.                     |
-| `protected_paths`   | `[]`    | Globs a fixer commit may never touch. A commit that does is not pushed.                       |
-| `test_paths`        | `[]`    | Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides. |
-| `max_changed_lines` | no cap  | The most lines one fixer run may change.                                                      |
+| Key                 | Default | Meaning                                                                                                 |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `enabled`           | `true`  | Run the fixer on findings.                                                                              |
+| `auto_retry`        | `1`     | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.              |
+| `verify_checks`     | `true`  | Run `checks.commands` before pushing, and refuse the push when they fail.                               |
+| `protected_paths`   | `[]`    | Globs a fixer commit may never touch. A commit that does is not pushed.                                 |
+| `test_paths`        | `[]`    | Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides.           |
+| `max_changed_lines` | none    | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. |
+
+### `limits`
+
+Size limits and loop bounds. Every limit has a default and a hard ceiling; none can be set to zero or to "unbounded". The full table, with each ceiling and what a person can do at each stop, is in [limits.md](limits.md).
+
+A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and `action` is `stop`, `park` or, for size limits only, `warn`. `fix.max_growth` has a `percent` and a `floor_lines` in place of `max`.
+
+| Key                                 | Default                                           | Meaning                                                                                                              |
+| ----------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `excluded_paths`                    | `[]`                                              | Path patterns left out of the size limits.                                                                           |
+| `lockfiles`                         | built-in list                                     | Lockfiles left out when their manifest is in the same directory: entries with a `lockfile` name and its `manifests`. |
+| `pr.max_changed_lines`              | `{ max: 1500, action: stop }`                     | Changed lines of the pull request.                                                                                   |
+| `pr.max_files`                      | `{ max: 60, action: stop }`                       | Files changed by the pull request.                                                                                   |
+| `file.max_lines`                    | `{ max: 1000, action: warn }`                     | Length of a file the pull request made too long, or longer.                                                          |
+| `fix.max_changed_lines_per_round`   | `{ max: 300, action: stop }`                      | Lines one fixer round may change.                                                                                    |
+| `fix.max_growth`                    | `{ percent: 50, floor_lines: 200, action: stop }` | How far fixer pushes may grow the pull request beyond its size at opt-in.                                            |
+| `fix.max_rounds_per_head`           | `{ max: 2, action: stop }`                        | Fixer rounds at one commit.                                                                                          |
+| `fix.max_rounds_per_pr`             | `{ max: 5, action: stop }`                        | Fixer rounds over the life of the pull request.                                                                      |
+| `review.max_rounds_per_head`        | `{ max: 2, action: stop }`                        | Internal review rounds at one commit.                                                                                |
+| `review.max_rounds_per_pr`          | `{ max: 6, action: stop }`                        | Internal review rounds over the life of the pull request.                                                            |
+| `external.max_rounds_per_head`      | `{ max: 3, action: stop }`                        | External review rounds at one commit.                                                                                |
+| `external.max_rounds_per_pr`        | `{ max: 6, action: stop }`                        | External review rounds over the life of the pull request.                                                            |
+| `max_elapsed`                       | `{ max: 2d, action: park }`                       | Wall-clock time since the loop started.                                                                              |
+| `no_progress.max_repeated_findings` | `2`                                               | Times a finding may come back after a claimed fix.                                                                   |
+| `no_progress.stalled_rounds`        | `3`                                               | Rounds in a row without fewer findings.                                                                              |
+| `no_progress.flip_flop_rounds`      | `3`                                               | Rounds in a row with a new, different finding on the same lines.                                                     |
+| `no_progress.action`                | `park`                                            | What happens when the loop is not converging: `stop` or `park`.                                                      |
+| `park_timeout`                      | `7d`                                              | How long a parked pull request waits for a command.                                                                  |
 
 ### `external_review`
 
