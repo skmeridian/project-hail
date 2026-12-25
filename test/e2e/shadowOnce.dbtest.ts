@@ -217,9 +217,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       await queueOf(worker).enqueue({
-        kind: "run.merge",
+        kind: "run.resolve-conflict",
         threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.merge`,
+        dedupeKey: `${THREAD}:run.resolve-conflict`,
         payload: { headSha: HEAD },
       });
     } finally {
@@ -227,7 +227,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     }
     assert.deepEqual(await once(), { claimed: 1, failed: 1 }, "the run reports its failed job");
     const all = await jobs();
-    const failed = only(all, "run.merge");
+    const failed = only(all, "run.resolve-conflict");
     assert.equal(failed.state, "failed");
     assert.equal(failed.outcome?.reason, "unhandled");
     const notice = only(all, "run.notice");
@@ -374,9 +374,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       assert.equal(await ownership.owner(key), null, "a finished run releases its leases");
       assert.ok((await ownership.claim(key, "hail-other", 3_600_000)).held);
       const queued = await queueOf(worker).enqueue({
-        kind: "run.merge",
+        kind: "run.resolve-conflict",
         threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.merge:second`,
+        dedupeKey: `${THREAD}:run.resolve-conflict:second`,
         payload: { headSha: HEAD },
       });
       jobId = queued.jobId;

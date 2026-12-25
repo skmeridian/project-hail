@@ -82,8 +82,11 @@ export interface GateFactSources {
   scans(pr: PullRequest): Promise<{ secrets: ScanInput; vulnerabilities: ScanInput }>;
   /** The budgets covering the thread and whether one of them stops it. */
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
-  /** Trust of the pull request body by its last editor, with its `Spec:` lines. Holds come from the hold store. */
-  body(pr: PullRequest): Promise<Omit<BodyTrust, "holds">>;
+  /**
+   * Trust of the pull request body by its last editor, with its `Spec:` lines
+   * and the holds written in it. They count together with those in the hold store.
+   */
+  body(pr: PullRequest): Promise<Omit<BodyTrust, "holds"> & Partial<Pick<BodyTrust, "holds">>>;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
   /**
@@ -187,8 +190,9 @@ export interface GateFacts {
  * - Each field carries its own readability; a read that failed is never
  *   replaced by a default.
  * - Verdicts are the ones recorded for exactly the head read here.
- * - Holds are the holds in force in the hold store; an unreadable store
- *   makes the body trust unreadable, which the gate treats as held.
+ * - Holds are those written in the body, whoever wrote them, and those in
+ *   force in the hold store; an unreadable store makes the body trust
+ *   unreadable, which the gate treats as held.
  */
 export async function readGateFacts(
   deps: GateDeps,
@@ -260,7 +264,7 @@ export async function readGateFacts(
           deps.facts.body(pull),
           deps.holds.active(threadKey),
         ]);
-        return { ...body, holds: holds.map((hold) => hold.reason) };
+        return { ...body, holds: [...(body.holds ?? []), ...holds.map((hold) => hold.reason)] };
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
