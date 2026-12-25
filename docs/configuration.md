@@ -55,7 +55,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
 - **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
-- **Stages**: for each repository, which reviews run, whether the fixer runs and who merges. See [stages.md](stages.md).
+- **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
@@ -68,6 +68,8 @@ stages:
     internal review: required: it runs, and a merge needs its pass
     external review: off: never runs
     fixer: on
+    secret scan: on: a merge needs a clean scan of every commit
+    vulnerability scan: off: no source is configured, so nothing is scanned
     merge: a person merges; Hail says when the pull request is ready
 
 installation:
@@ -466,7 +468,7 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
 
 ### `trust`
 
@@ -518,7 +520,7 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 
 | Key                | Default                | Meaning                                                                                                   |
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix.                                                                                           |
+| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                     |
 | `review`           | `bot:review`           | Asks for a review.                                                                                        |
 | `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                                         |
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                         |
@@ -535,6 +537,35 @@ The hidden markers Hail leaves in what it posts. Change the prefix when another 
 | --------------- | ------- | -------------------------------------------------- |
 | `prefix`        | `hail`  | The prefix (namespace) of the markers Hail writes. |
 | `read_prefixes` | `[]`    | Older prefixes that are still read, never written. |
+
+### `mentions`
+
+Whom Hail mentions when it stops and needs an answer from a person. Nobody by default.
+
+| Key      | Default | Meaning                                                                      |
+| -------- | ------- | ---------------------------------------------------------------------------- |
+| `people` | `[]`    | Up to 10 people, written as the table below says.                            |
+| `teams`  | `[]`    | Up to 10 teams, or groups on GitLab, where the code host can mention a team. |
+
+The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do.
+
+- **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
+- **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
+- **Shadow mode mentions nobody,** because it posts nothing.
+
+Write names without the `@`:
+
+| Code host       | A person                 | A team                                        |
+| --------------- | ------------------------ | --------------------------------------------- |
+| GitHub          | the login                | `organization/team`                           |
+| GitLab          | the username             | the path of a group, such as `group/subgroup` |
+| Gitea / Forgejo | the username             | `organization/team`                           |
+| Bitbucket Cloud | the Atlassian account id | not available                                 |
+| Azure DevOps    | the user's id, a UUID    | not available                                 |
+
+A name that does not fit the repository's code host stops the configuration from loading. Teams on a host marked "not available" are ignored, and `hail config check` warns about them. Hail cannot check that an account or team exists, or that the code host will notify it: most hosts notify only people who can read the repository.
+
+These names decide nothing. Who may give Hail commands is set in [`authz`](#authz).
 
 ### `roles`
 
@@ -598,15 +629,24 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 
 The fixer commits in its workspace; Hail checks the commits and pushes them itself.
 
-| Key                      | Default  | Meaning                                                                                                                                                                                                                     |
-| ------------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                | `true`   | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                |
-| `distinct_from_reviewer` | `prefer` | Whether an agent may answer findings it raised itself: `require` (never), `prefer` (only when no other agent can run now) or `off`. A `failover` agent counts as another agent, so list only agents you want to see fixing. |
-| `auto_retry`             | `1`      | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.                                                                                                                                  |
-| `verify_checks`          | `true`   | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                   |
-| `protected_paths`        | `[]`     | Globs a fixer commit may never touch. A commit that does is not pushed.                                                                                                                                                     |
-| `test_paths`             | `[]`     | Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides.                                                                                                                               |
-| `max_changed_lines`      | none     | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                     |
+| Key                      | Default        | Meaning                                                                                                                                                                                                                             |
+| ------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                | `true`         | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                        |
+| `distinct_from_reviewer` | `prefer`       | Whether an agent may answer findings it raised itself: `require` (never), `prefer` (only when no other agent can run now) or `off`. A `failover` agent counts as another agent, so list only agents you want to see fixing.         |
+| `auto_retry`             | `1`            | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.                                                                                                                                          |
+| `verify_checks`          | `true`         | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                           |
+| `protected_paths`        | `[]`           | Globs a fixer commit may never touch. A commit that does is not pushed.                                                                                                                                                             |
+| `test_paths`             | common layouts | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file. |
+| `harness_paths`          | common files   | What decides which tests run and how: `package.json`, runner configuration, task files, CI workflows, test environment files, automatic mocks. A fixer commit that touches one is not pushed; a human decides.                      |
+| `allow`                  | `[]`           | Lift one of these for the fixer: `harness-changes` (what `harness_paths` guards) or `test-changes` (changing an existing test). Deleting or switching off a test always needs a human.                                              |
+| `max_changed_lines`      | none           | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                             |
+
+**How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
+
+- A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
+- With `harness_paths` set, these are guarded as well: a file that a test script in `package.json` names, and a changed file that a changed test imports and no other code uses. An entry point that no other code names, such as a route file, looks the same: a fix to it together with a new test for it goes to a person.
+- A pull request that is meant to change tests still works: its author changes them, or the fixer's refused change goes to a person with one notice. To let the fixer do it, set `allow`.
+- A new test runs code too, in the same process as the others. These rules make tampering visible; they are not a sandbox.
 
 ### `limits`
 
@@ -715,6 +755,39 @@ A required check that never reported is missing, and missing is not green. Check
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
 
+**Checking a fix claim.** Hail does not take the fixer's word that a finding is fixed. A claim names one test by file and name. Hail runs that test, and only its result in the runner's own report counts. `checks.claim_tests` says how; without a matching entry the claim is `unproven` and the finding stays open for a person.
+
+```yaml
+checks:
+  setup:
+    - { name: install, run: [pnpm, install, --frozen-lockfile] }
+  claim_tests:
+    - files: ["**/*.test.js"]
+      report: junit
+      run:
+        - node
+        - --test
+        - --test-reporter=junit
+        - "--test-reporter-destination={report}"
+        - "--test-name-pattern={name_pattern}"
+        - "{file}"
+```
+
+| Key       | Default | Meaning                                                                                                                                                                                            |
+| --------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `files`   | none    | Required. Globs of the test files this entry can run. The first entry that matches is used.                                                                                                        |
+| `run`     | none    | Required. The command as an argument list. `{file}` is the test's file, `{name}` its name, `{name_pattern}` the name escaped for a regular expression, and `{report}` the file the report goes to. |
+| `report`  | none    | Required. `junit` (JUnit XML) or `jest-json` (the JSON of Jest and Vitest).                                                                                                                        |
+| `timeout` | `10m`   | Time limit of one run.                                                                                                                                                                             |
+
+- The run happens in a clean copy of the claimed commit (files only, without a `.git` directory), after `setup`, from the nearest directory that is a package.
+- Files in `fix.harness_paths` (manifests, runner configuration, task files) are the base branch's version, not the pull request's. When the pull request changes any of them, only a pass counts; anything else is reported as "could not tell".
+- A test that fails is run on the base branch too. When it fails there as well, the result says nothing about the fix.
+- **The test must fail without the fix.** Hail runs it a second time on the commit the fix started from, with the test files of the claimed commit (`fix.test_paths`) on top. If it passes there as well, the claim is `unproven`: a test that passes either way shows nothing.
+- A test file that cannot be loaded on the old code, for example because it imports a function the fix adds, counts as failing only when the runner reports that test or that file as failed. When the runner did not start, wrote no report, or names neither, Hail cannot tell and the claim is `unproven`.
+- Each claim is a run of its own, `setup` included, so a slow `setup` is paid once per claim.
+- **This is evidence, not proof.** The test runs the pull request's own code with the account of the worker, without a sandbox, and that code could write a false report. The fixer may also have written the test. What Hail rules out is a claim without a test, a test that was never run, a test that passes without the fix, and a fixer that changes how the tests run. A test that fails on the old code only because it imports something new still counts, whatever it checks.
+
 ### `security`
 
 Everything here is done by Hail itself with fixed rules; no model is involved. The scan of what Hail is about to push cannot be turned off: a hit means the push is refused and one notice names the file, line and rule, never the value.
@@ -730,6 +803,7 @@ Everything here is done by Hail itself with fixed rules; no model is involved. T
 | `vulnerabilities.block_severity`    | `high`                         | A vulnerability the pull request introduces blocks at or above this: `low`, `moderate`, `high`, `critical`. |
 | `vulnerabilities.block_preexisting` | `false`                        | Also block on vulnerabilities that were already on the base branch. By default they are only reported.      |
 | `vulnerabilities.required`          | `true`                         | A scanner error or timeout blocks the merge.                                                                |
+| `vulnerabilities.max_age`           | `24h`                          | How long a scan result counts. After that the same commit is scanned again, because advisories change.      |
 | `risky_changes`                     | `[]`                           | Classes of change that need a human or raise a finding; see below.                                          |
 
 Allowances come from this file only. A pull request cannot allow-list itself.

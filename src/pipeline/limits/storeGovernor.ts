@@ -1,6 +1,8 @@
 import { TransientError } from "../../core/types.js";
-import type { Clock, Logger, VerdictLog } from "../../core/types.js";
-import type { LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
+import type { Clock, EffectLedger, Logger, VerdictLog } from "../../core/types.js";
+import type { StagePolicy, LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
+import { liveKeyOf } from "../handlers/effect.js";
+import { FIX_PUSH_EFFECT } from "../handlers/fixPush.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
 import type { FindingFingerprint } from "../types.js";
@@ -8,16 +10,20 @@ import { decideLoop } from "./governor.js";
 import { reviewHistory, roundCount } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
-import type { LoopState, LoopStep } from "./loopTypes.js";
+import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
 import { ROUND_STEPS } from "./roundSteps.js";
-import type { SizeFacts } from "./sizeTypes.js";
+import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
+
+type ByHead = Readonly<Record<string, number>>;
 
 /** The limits of the repository a thread belongs to. */
 export interface ThreadLimits {
   readonly limits: LoopLimitsConfig;
   /** Severities that send a pull request to the fixer (`review.blocking_severities`). */
   readonly blockingSeverities: readonly string[];
+  /** Which reviews the repository runs: they decide what must be left before a fix may start. */
+  readonly stages: StagePolicy;
 }
 
 /** The stores and readers behind the governor. Each is read afresh for every question. */
@@ -26,14 +32,56 @@ export interface StoreGovernorDeps {
   limitsFor(threadKey: string): ThreadLimits;
   readonly verdicts: Pick<VerdictLog, "history">;
   readonly steps: Pick<StepLedger, "byHead">;
+  /** Read for the fixer's own pushes: which head answered which reviewed head. */
+  readonly effects: Pick<EffectLedger, "get">;
   readonly optIns: Pick<OptInStore, "get">;
   readonly grants: Pick<LimitGrantLog, "list" | "use">;
   /** Per head, the findings the fixer claimed to have fixed in answer to the review of that head. */
   fixClaims(threadKey: string): Promise<Readonly<Record<string, readonly FindingFingerprint[]>>>;
-  /** The measured change at the head, or null when it cannot be measured. */
-  measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeFacts | null>;
+  /** The measured change at the head, or why there is none: see `measurePullRequest`. */
+  measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
   readonly log: Pick<Logger, "event">;
+}
+
+/**
+ * The limit a grant is recorded against. Before a fix, a grant that is needed
+ * past any round limit of the whole pull request is one complete round. A
+ * grant for the limit at one commit alone stays there.
+ */
+function grantedLimit(
+  { limit, reached }: Extract<LoopDecision, { limit: LimitId }>,
+  step: LoopStep,
+): LimitId {
+  if (step !== "fix" || !limit.includes(".max_rounds_per_")) return limit;
+  return reached.some((id) => id.endsWith(".max_rounds_per_pr")) ? "fix.max_rounds_per_pr" : limit;
+}
+
+/**
+ * The heads the fixer made out of a head at which a complete round was
+ * bought, with the reviews they had. Nothing is read when none was bought.
+ */
+async function fixedHeads(
+  effects: StoreGovernorDeps["effects"],
+  { threadKey, headSha }: LoopQuestion,
+  grants: readonly StoredLimitGrant[],
+  rounds: { readonly review: ByHead; readonly external: ByHead },
+): Promise<FixedHead[]> {
+  const bought = new Set(
+    grants.flatMap(({ use, head }) => (use?.limit === "fix.max_rounds_per_pr" ? [head] : [])),
+  );
+  if (bought.size === 0) return [];
+  const heads = new Set([headSha, ...Object.keys(rounds.review), ...Object.keys(rounds.external)]);
+  const found: FixedHead[] = [];
+  for (const head of heads) {
+    const effect = { threadKey, kind: FIX_PUSH_EFFECT, key: head, head };
+    const row = await effects.get(threadKey, FIX_PUSH_EFFECT, await liveKeyOf({ effects }, effect));
+    const from = row?.detail?.["startHead"];
+    if (typeof from !== "string" || !bought.has(from)) continue;
+    const had = (byHead: ByHead): boolean => roundCount(byHead, head).atHead > 0;
+    found.push({ head, from, review: had(rounds.review), external: had(rounds.external) });
+  }
+  return found;
 }
 
 /** How far one grant raises a limit: one round, or for size and time as much again as is configured. */
@@ -77,7 +125,8 @@ export function decideWithGrants(
     const expired = !(state.now.getTime() < grant.grantedAt.getTime() + ttl);
     if (grant.use !== null || grant.head !== state.headSha || expired) continue;
     const amount = amountFor(decision, limits);
-    const use = { limit: decision.limit, amount, historyLength: state.history.length };
+    const limit = grantedLimit(decision, state.step);
+    const use = { limit, amount, historyLength: state.history.length };
     planned.set(grant.commentId, use);
     grants.push(toExtendGrant(grant, use, 0, ttl));
     decision = decideLoop({ ...state, grants }, limits);
@@ -114,7 +163,7 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
-    const { limits, blockingSeverities } = deps.limitsFor(threadKey);
+    const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
     const [log, reviews, fixes, externals, optIn, grants, claims, size] = await Promise.all([
       deps.verdicts.history(threadKey),
       deps.steps.byHead(threadKey, ROUND_STEPS.review),
@@ -131,12 +180,21 @@ export function storeGovernor(
       fix: roundCount(fixes, headSha),
       external: roundCount(externals, headSha),
     };
+    const fixed = await fixedHeads(deps.effects, question, grants, {
+      review: reviews,
+      external: externals,
+    });
     const now = deps.clock.now();
     const state = {
       step,
       headSha,
       roundsAtHead: rounds[step].atHead,
       roundsForPr: rounds[step].forPr,
+      checks: {
+        review: stages.internal === "off" ? null : rounds.review.forPr,
+        external: stages.external === "required" ? rounds.external.forPr : null,
+      },
+      fixedHeads: fixed,
       history: reviewHistory(log, claims, blockingSeverities),
       size,
       loopStartedAt: new Date(optIn.at),
@@ -153,7 +211,7 @@ export function storeGovernor(
       deps.log.event("limit.warned", { threadKey, head: headSha, limit: key });
     }
     if (decision.kind === "unmeasured") {
-      throw new TransientError("the size of the change is unknown");
+      throw new TransientError(`the size of the change is unknown (${decision.reason})`);
     }
     if (decision.kind !== "continue") {
       const { limit, reached } = decision;

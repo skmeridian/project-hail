@@ -136,6 +136,8 @@ export interface Outcome {
   readonly summary: string;
   readonly reason?: string;
   readonly blockers?: readonly OutcomeBlocker[];
+  /** Set when the job failed only because it waited too long: the code of what it waited for. */
+  readonly waitedFor?: string;
 }
 
 /**

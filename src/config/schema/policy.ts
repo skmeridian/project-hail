@@ -14,6 +14,7 @@ import {
   tag,
   text,
 } from "./primitives.js";
+import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
  * `require`: never the same agent. `prefer`: another agent when one can run
@@ -89,6 +90,19 @@ export const markers = z
   })
   .prefault({});
 
+/**
+ * Who is mentioned when Hail stops and needs an answer. Nobody by default.
+ * Names are written without the `@`; which form fits depends on the
+ * repository's code host (`src/util/mentions.ts`).
+ */
+export const mentions = z
+  .strictObject({
+    people: z.array(text).max(10).default([]),
+    /** Teams, or groups on GitLab. Only where the code host has a way to mention one. */
+    teams: z.array(text).max(10).default([]),
+  })
+  .prefault({});
+
 /** Severities a finding may carry. Mirrors `Severity` in the pipeline contract. */
 export const SEVERITIES = ["BLOCKER", "MAJOR", "MINOR"] as const;
 
@@ -144,8 +158,12 @@ export const fix = z
     verify_checks: z.boolean().default(true),
     /** Paths a fixer commit may never touch; a commit that does is not pushed. */
     protected_paths: globs.default([]),
-    /** Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides. */
-    test_paths: globs.default([]),
+    /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
+    test_paths: globs.default([...DEFAULT_TEST_PATHS]),
+    /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
+    harness_paths: globs.default([...DEFAULT_HARNESS_PATHS]),
+    /** Lets the fixer do what normally needs a human: change `harness_paths`, or what an existing test expects. */
+    allow: z.array(z.enum(["harness-changes", "test-changes"])).default([]),
     /** Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. */
     max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })

@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { requiredChecksOf } from "../../../src/cli/compose/requiredChecks.js";
+import type { CheckRun } from "../../../src/forge/types.js";
+import { checksGreen } from "../../../src/pipeline/gate/predicates.js";
+import { widgets, minimal } from "../../config/fixtures.js";
+import type { Raw } from "../../config/fixtures.js";
+
+const HEAD = "a".repeat(40);
+const CI = "app:4242";
+const run = (name: string, patch: Partial<CheckRun> = {}): CheckRun => ({
+  ...{ name, status: "completed", headSha: HEAD, sourceId: CI },
+  ...(patch.status === undefined ? { conclusion: "success" } : {}),
+  ...patch,
+});
+const running: Partial<CheckRun> = { status: "in_progress" };
+
+function verdictOf(checks: Raw, runs: readonly CheckRun[]) {
+  const repo = widgets(minimal({ repos: { "octo-org/widgets": { checks } } }));
+  return requiredChecksOf(repo, HEAD, { ok: true, value: runs });
+}
+const named = (...names: string[]): Raw => ({
+  required: names.map((name) => ({ name, source: CI })),
+});
+
+/** What the real gate predicate makes of a verdict: `pass`, or the reason, text and kind of stop. */
+function gate(checks: ReturnType<typeof verdictOf>): unknown {
+  const snapshot = { pr: { ok: true, value: { headSha: HEAD } } } as never;
+  const context = { inputs: { checks }, config: { fixOnRedChecks: true } } as never;
+  const result = checksGreen.check(snapshot, context);
+  if (result === "pass" || !("reason" in result)) return result;
+  return [result.reason, result.message, result.stop];
+}
+const WAITS = ["checks-pending", "A required check has not reported yet.", "park"];
+
+describe("a configured check that has not reported", () => {
+  it("is waited for when the forge requires nothing and no checks are allowed", () => {
+    for (const allow of [true, false]) {
+      const checks = { ...named("build"), allow_no_checks: allow };
+      for (const runs of [
+        [],
+        [run("lint")],
+        [run("lint", { required: false })],
+        [run("build", { headSha: "b".repeat(40) })],
+        [run("build", { sourceId: "app:1" })],
+      ]) {
+        const result = verdictOf(checks, runs);
+        assert.equal(result.verdict, "pending");
+        assert.deepEqual(result.absent, []);
+        assert.deepEqual(
+          result.waiting.map((check) => check.name),
+          ["build"],
+        );
+        assert.deepEqual(gate(result), WAITS);
+      }
+      const started = verdictOf(checks, [run("build", running)]);
+      assert.deepEqual(gate(started), [
+        "checks-pending",
+        "Required checks are still running.",
+        "park",
+      ]);
+      assert.equal(gate(verdictOf(checks, [run("build")])), "pass");
+    }
+  });
+
+  it("is waited for when it is a pattern that matches nothing yet", () => {
+    const checks = { ...named("e2e-*"), allow_no_checks: true };
+    assert.deepEqual(gate(verdictOf(checks, [run("build")])), WAITS);
+    assert.equal(gate(verdictOf(checks, [run("e2e-one")])), "pass");
+  });
+
+  it("does not hide a failure, and is not green because the others are", () => {
+    const checks = named("build", "test");
+    assert.equal(verdictOf(checks, [run("build")]).verdict, "pending");
+    const red = verdictOf(checks, [run("build", { conclusion: "failure" })]);
+    assert.equal(red.verdict, "red");
+    assert.deepEqual([red.failing.length, red.waiting.length, red.absent.length], [1, 1, 0]);
+  });
+
+  it("stays missing when it names no producer, because waiting cannot help", () => {
+    const result = verdictOf({ required: ["build"], allow_no_checks: true }, []);
+    assert.deepEqual([result.verdict, result.reason], ["missing", "required-unbound"]);
+  });
+
+  it("allow_no_checks passes only a repository that names no check", () => {
+    assert.equal(verdictOf({ allow_no_checks: true }, []).verdict, "green");
+    assert.equal(verdictOf({}, []).verdict, "missing");
+  });
+});
+
+describe("checks the forge requires and checks the configuration names", () => {
+  const audit = (patch: Partial<CheckRun> = {}) => run("audit", { required: true, ...patch });
+
+  it("both count, whichever of them is late, running or red", () => {
+    const checks = { ...named("build"), allow_no_checks: true };
+    const cases: readonly (readonly [string, readonly CheckRun[], string])[] = [
+      ["both pass", [audit(), run("build", { required: false })], "green"],
+      ["the named one has not reported", [audit()], "pending"],
+      ["the named one runs", [audit(), run("build", running)], "pending"],
+      ["the forge's one runs", [audit(running), run("build")], "pending"],
+      ["the named one fails", [audit(), run("build", { conclusion: "failure" })], "red"],
+      ["the forge's one fails", [audit({ conclusion: "failure" }), run("build")], "red"],
+      ["the forge's one fails, the other is late", [audit({ conclusion: "failure" })], "red"],
+    ];
+    for (const [name, runs, expected] of cases) {
+      assert.equal(verdictOf(checks, runs).verdict, expected, name);
+    }
+  });
+});
