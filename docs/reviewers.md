@@ -4,13 +4,13 @@ An external reviewer gives a second opinion on a pull request, from outside Hail
 
 **What works today: the settings load and are checked, and nothing more.** External review is not connected to the worker, so no reviewer is asked or read yet. The logic behind it is written and tested only against invented data. [status.md](status.md) has the evidence.
 
-| Part                                                    | Today                                                              |
-| ------------------------------------------------------- | ------------------------------------------------------------------ |
-| The settings on this page                               | Load, and `hail config check` checks them                          |
-| Asking a reviewer, reading the answer, blocking a merge | Written and unit-tested; not connected                             |
-| An agent that Hail runs itself as the external reviewer | Written and unit-tested; not connected. The settings load          |
-| Taking turns, between reviewers or between agents       | Written and unit-tested; not connected. The settings load          |
-| Requiring a different agent than the fixer's            | Settings load, for a reviewer that is an agent. By vendor: planned |
+| Part                                                    | Today                                                                                            |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| The settings on this page                               | Load, and `hail config check` checks them                                                        |
+| Asking a reviewer, reading the answer, blocking a merge | Written and unit-tested; not connected                                                           |
+| An agent that Hail runs itself as the external reviewer | Written and unit-tested; not connected. The settings load                                        |
+| Taking turns, between reviewers or between agents       | Written and unit-tested; not connected. The settings load                                        |
+| Requiring a different agent than the fixer's            | Settings load, for a reviewer that is an agent. Vendors are only compared by `hail config check` |
 
 ## Is it worth having?
 
@@ -195,6 +195,8 @@ In every mode, findings from one reviewer block the merge. Without rotation, eve
 - A commit belongs to the reviewer that was asked about it. Nobody else's approval counts for that commit.
 - Only a verdict uses up a turn. When the reviewer does not answer, Hail stops with a notice and does not move on to the next one.
 - Do not combine turns with a service that reviews every push. It runs and costs every time, and its verdict counts only when it is its turn.
+
+**Different vendors.** A reviewer whose model is related to the fixer's tends to miss the same things. Hail cannot see which model a hosted service runs, and does not guess. Write it down with `family`, on agents and on reviewers, in any words you like (`family: acme`). `hail config check` then notes when a reviewer and the fixer share a family, or that it cannot tell because one is missing. It is information only and changes nobody's turn.
 
 ### 4. Choose `required` or `advisory`
 

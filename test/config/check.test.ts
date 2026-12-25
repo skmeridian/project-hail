@@ -141,6 +141,34 @@ describe("checkConfig", () => {
     }
   });
 
+  it("compares the model families that are written down, and says when it cannot tell", () => {
+    const cli = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
+    const noted = (fixer: object, reviewer: Record<string, unknown>): string[] => {
+      const base = minimal();
+      const check = checkConfig({
+        ...base,
+        agents: { helper: { ...cli, ...fixer }, second: { ...cli, family: "Acme" }, third: cli },
+        reviewers: { outside: reviewer },
+        defaults: {
+          ...(base["defaults"] as Record<string, unknown>),
+          external_review: { reviewers: ["outside"] },
+        },
+      });
+      assert.equal(check.ok, true, JSON.stringify(check.problems));
+      return check.notes.map((note) => note.message.split(" ").slice(0, 2).join(" "));
+    };
+    const hosted = { type: "comment-pattern", accounts: ["5150"], approve_pattern: "^ok" };
+    const acme = { family: "acme" };
+    assert.deepEqual(noted(acme, { ...hosted, family: "ACME" }), ["outside and"]);
+    assert.deepEqual(noted(acme, { ...hosted, family: "other" }), []);
+    assert.deepEqual(noted(acme, hosted), ["cannot tell"]);
+    assert.deepEqual(noted({}, { ...hosted, family: "acme" }), ["cannot tell"]);
+    assert.deepEqual(noted({}, hosted), [], "nobody asked");
+    assert.deepEqual(noted(acme, { type: "agent", agents: ["second"] }), ["outside and"]);
+    assert.deepEqual(noted(acme, { type: "agent", agents: ["third"] }), ["cannot tell"]);
+    assert.deepEqual(noted(acme, { type: "native-review", accounts: ["1002"] }), [], "a person");
+  });
+
   it("warns about a declared secret nothing refers to and a repository this instance does not own", () => {
     const check = checkConfig(
       minimal({

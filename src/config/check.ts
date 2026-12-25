@@ -1,5 +1,6 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { able, familyNotes } from "./checks/families.js";
 import { secretDeclarations } from "./checks/secrets.js";
 import { ConfigError, formatPath } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
@@ -199,15 +200,6 @@ function reviewStageFindings(config: HailConfig): {
   return { warnings, notes };
 }
 
-/** The agents that may end up in a seat: its own, or only the pinned one, and its failover. */
-function able(seat: {
-  readonly agents: readonly string[];
-  readonly failover: readonly string[];
-  readonly pinned?: string | undefined;
-}): string[] {
-  return [...(seat.pinned === undefined ? seat.agents : [seat.pinned]), ...seat.failover];
-}
-
 /**
  * One warning per repository and external reviewer that is an agent, when its
  * `require` rules can bar every agent it has. Hail then says the review is
@@ -334,7 +326,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ok: true,
     problems: [],
     warnings,
-    notes: stageFindings.notes,
+    notes: [...stageFindings.notes, ...familyNotes(config)],
     stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),
     effective: Object.fromEntries(

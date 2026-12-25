@@ -21,6 +21,8 @@ const agentAuth = z.strictObject({
 });
 
 const common = {
+  /** The vendor or model family behind the agent, in the operator's own words. Only compared, by `hail config check`. */
+  family: text.optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
   /** The last bound on one run, whatever it is doing: it ends a run that prints for ever. */
   timeout: duration.default("2h"),
