@@ -2,12 +2,12 @@
 
 An external reviewer gives a second opinion on a pull request, from outside Hail's own agent run. This page is the setup guide. The [reference](#reference-how-it-works-inside) for people who work on Hail is in the second half.
 
-**What works today: the settings load and are checked, and nothing more.** External review is not connected to the worker, so no reviewer is asked or read yet. The logic behind it is written and tested only against invented data. [status.md](status.md) has the evidence.
+**What works today: the worker reads the reviewers you configure, in shadow mode only.** `hail worker` builds them from the file and runs the external step, but it refuses a live repository, so it logs the request it would post and asks nobody. Everything is tested against invented data only; no real review service was ever asked. [status.md](status.md) has the evidence.
 
 | Part                                                    | Today                                          |
 | ------------------------------------------------------- | ---------------------------------------------- |
 | The settings on this page                               | Load, and `hail config check` checks them      |
-| Asking a reviewer, reading the answer, blocking a merge | Written and unit-tested; not connected         |
+| Asking a reviewer, reading the answer, blocking a merge | Connected to the worker; shadow mode only      |
 | An agent that Hail runs itself as the external reviewer | Planned; no setting yet                        |
 | Rotating between reviewers                              | Planned; no setting yet                        |
 | Requiring a different agent or vendor than the fixer's  | Planned for external reviewers; no setting yet |
@@ -80,7 +80,7 @@ Sources: Codex [reviews][codex] and [pricing][codex-pricing]; Claude [overview][
 
 ## Quick setup
 
-**Works today:** steps 1 to 4. **Does not work yet:** step 5, because the worker does not run external reviews.
+**Works today:** steps 1 to 4. **Does not work yet:** step 5 as a whole. The worker runs in shadow mode only, and the merge gate cannot pass yet because other parts of it are not connected.
 
 This gives you one reviewer: a person. It is the shortest path because an approval by a person needs no wording to recognise, no extra token and no paid service.
 
@@ -128,7 +128,7 @@ gh api repos/OWNER/REPO/commits/SHA/check-runs --jq '.check_runs[] | {name, sour
 
 ## Full setup
 
-**Works today:** every setting below loads and is checked. **Does not work yet:** acting on them.
+**Works today:** every setting below loads and is checked. The worker acts on them in shadow mode only: it reads reviewers and posts nothing.
 
 The complete file is [`examples/external-review-full.yaml`](../examples/external-review-full.yaml): a hosted service that is asked by comment, one that reports a check, and a person, where two of the three must approve.
 
@@ -156,24 +156,27 @@ A check from a GitHub Actions workflow also needs the workflow file, because all
 
 These go under `reviewers.<id>`.
 
-| Setting                     | Default        | What it does, and when to change it                                                                                                                                                                             |
-| --------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`                      | none, required | `native-review` for approvals through the code host, `status-check` for a check, `comment-pattern` for answers read by their wording. Prefer the first two: wording changes without notice.                     |
-| `accounts`                  | none, required | The accounts that count as this reviewer. Not used by `status-check`.                                                                                                                                           |
-| `check`                     | none, required | `status-check` only: the exact name of the check.                                                                                                                                                               |
-| `source`                    | none, required | `status-check` only: who must have reported the check, by id (step 1). The same name from anyone else is ignored.                                                                                               |
-| `summon_comment`            | none           | `comment-pattern` only: the comment that asks for a review. `{head}` becomes the commit id. Leave it out if the service reviews by itself.                                                                      |
-| `summon_marker`             | `hidden`       | `comment-pattern` only: `none` posts the request with nothing added. Set it when the service reads everything after its command as an instruction, as Codex does.                                               |
-| `approve_pattern`           | none           | `comment-pattern` only: wording that means "no findings". Take it from the maker's documentation or a real answer. If you do not know it, leave it out: the reviewer can then raise findings but never approve. |
-| `changes_pattern`           | none           | `comment-pattern` only: wording that means "findings".                                                                                                                                                          |
-| `decline_pattern`           | none           | `comment-pattern` only: wording that means "I did not review this", such as a usage limit.                                                                                                                      |
-| `auto_reviews_on_push`      | `false`        | Set it to `true` when the service reviews every push. Hail then never asks.                                                                                                                                     |
-| `summon_identity`           | `bot`          | Set it to `operator` when the service ignores requests from bots, as Claude Code Review and Bugbot do. Hail then posts with the forge's `operator_token`, a person's account.                                   |
-| `max_summons_per_head`      | `3`            | How often Hail asks about one commit. Lower it when each review costs money.                                                                                                                                    |
-| `silence`                   | never          | How long without an answer counts as silent. Set it for every service, a little above its slowest review. Leave it out for people.                                                                              |
-| `allow_time_bound_approval` | `false`        | Accepts an approval that names no commit if it came after the newest push. Weaker: the reviewer may have read an older commit. Keep it off if you can.                                                          |
+| Setting                     | Default        | What it does, and when to change it                                                                                                                                                                                                                                                          |
+| --------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`                      | none, required | `native-review` for approvals through the code host, `status-check` for a check, `comment-pattern` for answers read by their wording. Prefer the first two: wording changes without notice.                                                                                                  |
+| `accounts`                  | none, required | The accounts that count as this reviewer. Not used by `status-check`.                                                                                                                                                                                                                        |
+| `check`                     | none, required | `status-check` only: the exact name of the check.                                                                                                                                                                                                                                            |
+| `source`                    | none, required | `status-check` only: who must have reported the check, by id (step 1). The same name from anyone else is ignored.                                                                                                                                                                            |
+| `summon_comment`            | none           | `comment-pattern` only: the comment that asks for a review. `{head}` (or `{head_sha}`) becomes the commit id. Leave it out if the service reviews by itself.                                                                                                                                 |
+| `summon_marker`             | `hidden`       | `comment-pattern` only: `none` posts the request with nothing added. Set it when the service reads everything after its command as an instruction, as Codex does.                                                                                                                            |
+| `approve_pattern`           | none           | `comment-pattern` only: wording that means "no findings". Take it from the maker's documentation or a real answer. If you do not know it, leave it out: the reviewer can then raise findings but never approve.                                                                              |
+| `commit_pattern`            | none           | `comment-pattern` only: the service's own words around the commit it reviewed, with the commit as the one capture group, such as `Reviewed commit:\s*([0-9a-f]{7,40})`. Without it, an approval in a comment does not count; one in a review does, because the code host records its commit. |
+| `changes_pattern`           | none           | `comment-pattern` only: wording that means "findings".                                                                                                                                                                                                                                       |
+| `decline_pattern`           | none           | `comment-pattern` only: wording that means "I did not review this", such as a usage limit.                                                                                                                                                                                                   |
+| `auto_reviews_on_push`      | `false`        | Set it to `true` when the service reviews every push. Hail then never asks.                                                                                                                                                                                                                  |
+| `summon_identity`           | `bot`          | Set it to `operator` when the service ignores requests from bots, as Claude Code Review and Bugbot do. Hail then posts with the forge's `operator_token`, a person's account.                                                                                                                |
+| `max_summons_per_head`      | `3`            | How often Hail asks about one commit. Lower it when each review costs money.                                                                                                                                                                                                                 |
+| `silence`                   | never          | How long without an answer counts as silent. Set it for every service, a little above its slowest review. Leave it out for people.                                                                                                                                                           |
+| `allow_time_bound_approval` | `false`        | **No effect yet.** Meant to accept an approval that names no commit if it came after the pull request last moved to this commit. No code host adapter reports that time, so Hail counts no approval by time alone.                                                                           |
 
 An approval counts for one commit. After a push, the reviewer has to approve again.
+
+**Findings stand.** An answer that approves and raises findings at once counts as findings, so make sure that `changes_pattern` does not match an approval. A finding written after an approval takes the approval back. Only `commit_pattern` can say that a finding is about another commit; a link to an older commit or a long number in the text changes nothing. Without `commit_pattern` every finding stands. `hail config check` warns when a required reviewer has an `approve_pattern` but nothing that ties a comment to a commit, and refuses a `commit_pattern` that matches a commit id without words around it.
 
 **Always write the whole command, never only the mention.** A bare mention can start work on the code instead of a review: with Anthropic's GitHub Action installed, for example, a comment that mentions `@claude` can have Claude [implement changes][claude-action]. Hail refuses a `summon_comment` that is only a mention. The check cannot tell whether the words after the mention are the right command, so copy them from the maker's page.
 
@@ -260,13 +263,15 @@ Silence, a refusal and an answer Hail does not recognise are never a pass.
 | It has run out of usage               | A decline, if `decline_pattern` matches the message. Otherwise an unrecognised answer, which is treated the same. |
 | Asked often enough, still no review   | `required`: stops with one notice. `advisory`: goes on to the merge gate without it.                              |
 
+**Without `silence` a reviewer is never counted as silent.** Hail then asks once and never a second time. If no answer comes, a `required` review stops with one notice a day after Hail first saw the commit. That suits a person; set `silence` for every service.
+
 A service that reviews by itself (`auto_reviews_on_push`) is never asked, so Hail waits for `silence` once and then stops or goes on.
 
 After the notice, a maintainer can comment `bot:retry` to ask again, ask the reviewer directly, or push a new commit. Asking again does not bring a used-up allowance back; wait for it, or name another reviewer.
 
 ## Reference: how it works inside
 
-The rest of this page is for people who work on Hail. The logic is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (the `run.external-review` handler in `src/pipeline/handlers`) is tested against in-memory fakes. Nothing registers it with a worker, and nothing builds a reviewer chain from the configuration file yet. That handler does not launch `agent` reviewers: it reads the results the host recorded for them.
+The rest of this page is for people who work on Hail. The logic is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (the `run.external-review` handler in `src/pipeline/handlers`) is tested against in-memory fakes. `hail worker` runs it, with the chain that `src/cli/compose/externalReviewers.ts` builds from the configuration file. That handler does not launch `agent` reviewers: it reads the results the host recorded for them.
 
 Hail ships no preset for any product. A reviewer is recognised only by what is configured. The files in [`examples/reviewers/`](../examples/reviewers/README.md) are illustrations in the richer form the code uses inside: some with invented names and phrases, and one for each hosted service above with only what its maker documents. A value that starts with `FILL IN` is not documented, and a definition that still holds one is refused. The configuration file does not accept that form.
 
@@ -301,7 +306,7 @@ Only `approved` lets a pull request move on. Nothing else is ever read as a pass
 A review binds to a commit. An approval counts only for the head it names.
 
 - **Commit binding (default).** The reviewer's answer names the commit it read, and that commit is the current head. Reviewers often abbreviate, so a prefix of at least seven hexadecimal digits is accepted. An approval that names a different commit is not an approval of this one.
-- **Time binding (opt-in).** Some reviewers do not say which commit they read. With `allowTimeBoundApproval` set, an approval that names no commit is accepted when it was posted strictly after the head was pushed and the push time is known. This is weaker (the reviewer may have read an earlier commit), so it is never the default, and it never overrides an answer that names a different commit.
+- **Time binding (opt-in).** Some reviewers do not say which commit they read. With `allowTimeBoundApproval` set, an approval that names no commit is accepted when it was posted strictly after the head was pushed and the push time is known. This is weaker (the reviewer may have read an earlier commit), so it is never the default, and it never overrides an answer that names a different commit. The pipeline passes no such time today, so nothing is bound by time: the first sighting of a commit is not enough, because a push followed by a force-push back would let an approval of the other commit count. Even with the right time, this binding could not protect against a reviewer that read an older commit and answered after the push.
 
 A reviewer definition under which no approval could ever bind is refused when it is loaded.
 
@@ -312,11 +317,11 @@ Most hosted reviewers can be described by data: which accounts they post as, how
 | Field                             | Meaning                                                                                                                                                                            |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `actors`                          | Accounts whose activity is the reviewer's: `{ id, login?, bot? }`. See [Reviewer accounts](#reviewer-accounts).                                                                    |
-| `summon.comment`                  | Comment posted to ask for a review, as written, followed on its own line by one hidden summon marker.                                                                              |
+| `summon.comment`                  | Comment posted to ask for a review, as written except that `{head}` becomes the commit id, followed on its own line by one hidden summon marker.                                   |
 | `summon.requestReview`            | Accounts to request a review from, where the forge supports it.                                                                                                                    |
 | `approved.in`                     | Where an approval may appear: `comment`, `review` or both. With `approved: none` the reviewer never approves, and an answer without findings is a decline that is not asked again. |
 | `approved.match`                  | Pattern that means all-clear.                                                                                                                                                      |
-| `approved.commit`                 | Pattern whose first capture group is the commit the reviewer read.                                                                                                                 |
+| `approved.commit`                 | Pattern whose one capture group is the commit the reviewer read, in the reviewer's own wording. The only thing that can say a finding is about another commit.                     |
 | `approved.commitFromReview`       | Accept the commit the forge recorded on a review when the text names none.                                                                                                         |
 | `changes.unresolvedThreads`       | Open, current review threads by the reviewer are findings.                                                                                                                         |
 | `changes.changesRequestedReviews` | A "changes requested" review by the reviewer is a finding.                                                                                                                         |
@@ -326,12 +331,12 @@ Most hosted reviewers can be described by data: which accounts they post as, how
 | `unrecognised`                    | What an answer matching nothing means: `declined` (default, retryable) or `pending`.                                                                                               |
 | `policy`                          | Summon budget, silence window, summon identity, and the two opt-ins described on this page.                                                                                        |
 
-Patterns are regular expressions matched case-insensitively and line by line (`^` and `$` match at line ends; CRLF text is normalised first). A pattern longer than 500 characters or the first 65,536 characters of a body bound the matching work. Patterns come from the operator's configuration and are trusted; the text they run against is not.
+Patterns are regular expressions matched case-insensitively and line by line (`^` and `$` match at line ends; CRLF text is normalised first). A pattern longer than 500 characters or the first 65,536 characters of a body bound the matching work. Within those bounds a pattern can still be slow by its construction, for example with nested repetition such as `(a+)+`; nothing detects that, so keep patterns simple. Patterns come from the operator's configuration and are trusted; the text they run against is not.
 
 The verdict rules, in order:
 
 1. An open review thread by the reviewer that is not outdated is `changes`, whatever else was said.
-2. Findings stated after the latest approval (a "changes requested" review, or a `changes.match` answer) are `changes`. Findings that name another commit are ignored.
+2. Findings stated after the latest approval (a "changes requested" review, or a `changes.match` answer) are `changes`. A finding is ignored only when `approved.commit` finds another commit in it and not the head. Without an approval at the head, a review that the code host recorded on an earlier commit does not count either, so the reviewer is asked again.
 3. An approval bound to the head is `approved`. It stands even if the reviewer later declines a repeat request.
 4. Otherwise the newest answer decides: a decline pattern gives `declined`; an approval for another commit, or one that names no commit, gives a retryable `declined`; a pending pattern gives `pending`; anything else follows `unrecognised`.
 5. No answer gives `none`.
@@ -344,7 +349,7 @@ A reviewer is silent when its silence window (`silenceMinutes`) has passed since
 
 #### Reviewer accounts
 
-A reviewer's accounts are identified by the code host's **stable account id**, written as a quoted string (digits or a UUID), plus whether the account is a bot: `{ id: "900002", login: "review-helper[bot]", bot: true }`. The `login` is a note for people and is never compared. `bot` defaults to `false`.
+A reviewer's accounts are identified by the code host's **stable account id**, written as a quoted string (digits or a UUID), plus whether the account is a bot: `{ id: "900002", login: "review-helper[bot]", bot: true }`. The `login` is a note for people and is never compared. `bot` defaults to `false` in such a definition. The `accounts` of a Hail configuration file do not say it, so there the id alone decides.
 
 - An actor is the reviewer's only when the code host reports the same id and the same kind of account. An actor without an id matches nobody.
 - A bot entry matches only an account the code host marks as a bot, so a person can never answer as a bot reviewer, whatever their login is. A person entry never matches a bot.

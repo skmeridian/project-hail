@@ -10,6 +10,7 @@ export const FULL_CAPABILITIES: ForgeCapabilities = {
   mergeHeadGuard: "native",
   mergeQueue: true,
   checks: true,
+  requiredChecks: true,
   approvals: "commit-bound",
   webhookAuth: "token-header",
   editHistory: true,

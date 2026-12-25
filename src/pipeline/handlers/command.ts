@@ -46,6 +46,7 @@ import { RESOLVE_ENDED_EFFECT } from "./resolveConflict.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
+import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 
 /** A command a human can give in a comment. */
@@ -242,7 +243,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "hold":
       await deps.holds.place(threadKey, `comment:${comment.id}`, "held by command", by);
-      return [];
+      // It may sit in the merge queue already: take it out now, not at the next planned look.
+      return lookAtQueueNow(deps, threadKey, head);
     case "unhold":
       for (const hold of await deps.holds.active(threadKey)) {
         await deps.holds.lift(threadKey, hold.id, by);

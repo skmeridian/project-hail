@@ -472,13 +472,14 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
   const { rebuild } = input;
   // Found before any pull request is checked out, and never inside a checkout.
   const programs = new Map<string, string>();
-  for (const program of new Set(rebuild?.programs)) {
+  if (rebuild !== undefined) {
+    const places = { env: hostEnv, platform: rebuild.platform };
     const untrusted = [layout.root, layout.hostRoot];
-    const file = findAuditProgram(program, {
-      ...{ env: hostEnv, platform: rebuild?.platform ?? process.platform, untrusted },
-    });
-    if (file === null) log.event("lockfile.program-missing", { program });
-    else programs.set(program, file);
+    for (const program of new Set(rebuild.programs)) {
+      const file = findAuditProgram(program, { ...places, untrusted });
+      if (file === null) log.event("lockfile.program-missing", { program });
+      else programs.set(program, file);
+    }
   }
   return createCheckoutPorts({
     forges: input.forges,
