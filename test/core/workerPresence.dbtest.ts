@@ -70,7 +70,7 @@ describe("PgWorkerPresenceStore", () => {
       `INSERT INTO worker_presence (worker_id, instance_id, host, mode, capabilities, version,
                                     started_at, last_seen_at, ended_at)
        SELECT $1, 'hail-a', $4, $2, '{agent}', '1.2.3', at, at, CASE WHEN $5 THEN at END
-       FROM (SELECT now() - $3::interval AS at) AS then`,
+       FROM (SELECT now() - $3::interval AS at) AS past`,
       [id, mode, ago, host, ended],
     );
   const ids = async (): Promise<string[]> => (await seen()).map(([id]) => id);
