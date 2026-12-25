@@ -48,12 +48,18 @@ const WAIT_RETRY_MS = 5 * 60_000;
  */
 export const PARK_LOOK_MS = 60 * 60_000;
 
-/** The job that carries out the merge the gate passed for `head`. */
+/**
+ * The job that carries out the merge the gate passed for `head`.
+ *
+ * Invariant: the dedupe key carries the head, unlike a stage job's. The pass
+ * is for one commit, so a queued job for an older commit never stands in for
+ * it; that one finds the head moved and merges nothing.
+ */
 export function executeJob(threadKey: string, head: string): NewJob {
   return {
     kind: "run.merge",
     threadKey,
-    dedupeKey: `${threadKey}:run.merge:execute`,
+    dedupeKey: `${threadKey}:run.merge:execute:${head}`,
     payload: { headSha: head, execute: true },
   };
 }

@@ -9,6 +9,7 @@ import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalCh
 import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
 import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "../../../src/pipeline/handlers/scan.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "../../../src/pipeline/handlers/queueForeign.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
@@ -376,13 +377,14 @@ describe("command handler", () => {
     const s = await setup();
     const head = s.pr.headSha;
     const { effects } = s.harness;
-    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT]) {
+    const kindsHeld = [MERGE_EFFECT, QUEUE_FAILURE_EFFECT, FOREIGN_ENTRY, FOREIGN_GONE_CLOCK];
+    for (const kind of kindsHeld) {
       await effects.reserve(s.threadKey, kind, head, head);
       await effects.confirm(s.threadKey, kind, head, { state: "evicted", reason: "x" });
     }
     assert.deepEqual(kinds(await s.say(MONA, "bot:retry")), ["run.internal-review"]);
     assert.deepEqual(botPosts(s), []);
-    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT]) {
+    for (const kind of kindsHeld) {
       assert.equal(await effects.get(s.threadKey, kind, head), null);
     }
   });
