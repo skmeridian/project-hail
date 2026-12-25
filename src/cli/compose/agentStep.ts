@@ -69,7 +69,7 @@ export interface AgentStepInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   /** From `createStateStores`. */
-  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs">;
+  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "shadowCommits">;
   /** Checked in the transaction of every budget reservation: a stale owner starts no paid run. */
   readonly fence: WriteFence;
   readonly tracker: TwoPhaseResourceTracker;
@@ -317,6 +317,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
     artifacts: createArtifactStore(db, { fence: input.fence }),
+    shadowCommits: stores.shadowCommits,
     maxPatchBytes: DEFAULT_MAX_PATCH_BYTES,
     ...(input.shared === undefined
       ? {}

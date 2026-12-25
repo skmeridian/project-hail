@@ -720,6 +720,18 @@
           "limits": "Once mode runs over `PgJobStore` in the end-to-end test; loop and drain modes only against the in-memory job store."
         },
         {
+          "item": "Store for the commits of shadow mode",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-25",
+          "evidence": [
+            "test/core/shadowCommits.dbtest.ts",
+            "test/workspace/commitBundle.test.ts",
+            "test/cli/compose/agentStep.dbtest.ts"
+          ],
+          "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. Nothing reads a stored commit yet, and no command runs the retention that removes old ones."
+        },
+        {
           "item": "Ingest deduplication by object version (processed events)",
           "level": "integration",
           "wired": "no",
@@ -962,7 +974,7 @@
             "test/cli/compose/gateStep.test.ts",
             "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it. **It passes no pull request yet:** no secret or vulnerability scan is composed, so it waits for both and then ends in one notice. The merge step reads the operator's stop (`hail kill-switch`); that is tested over Postgres, not yet through a whole run. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub requires for the base branch (classic protection and rulesets) count together with the configured ones; that read is tested against stubs only. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
+          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it. It reads stored scan results and waits for the `run.scan` job when there are none; the same test shows a clean head passing, and the merge step then says in shadow mode what it would merge. The merge step reads the operator's stop (`hail kill-switch`); that is tested over Postgres, not yet through a whole run. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub requires for the base branch (classic protection and rulesets) count together with the configured ones; that read is tested against stubs only. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
           "covers": ["job:run.merge"]
         },
         {
@@ -1142,7 +1154,7 @@
     {
       "id": "security",
       "title": "Security gate",
-      "intro": "No handler runs the gate on a pull request. The secret scanner is the one part in real use: CI runs it on this repository. To raise an audit format, feed the real tool's output for a project with known advisories through the mapping in a test, and record the tool version in `docs/security-gate.md`.",
+      "intro": "`hail worker` runs both scans before the merge gate decides, in shadow mode only. The secret scanner is the one part in real use: CI runs it on this repository. To raise an audit format, feed the real tool's output for a project with known advisories through the mapping in a test, and record the tool version in `docs/security-gate.md`.",
       "rows": [
         {
           "item": "Secret scanner (rules, entropy, allow-list from the base branch)",
@@ -1205,19 +1217,29 @@
           "wired": "no",
           "date": "2026-12-25",
           "evidence": ["test/core/scanResultsPg.dbtest.ts", "test/security/outcome.test.ts"],
-          "limits": "Only `composeScans` uses it, and no command calls that yet."
+          "limits": "Used by `composeScans` only."
         },
         {
           "item": "Scanning a pull request head (`composeScans`: every commit for secrets, head and branch point for vulnerabilities)",
           "level": "integration",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-25",
           "evidence": [
+            "test/e2e/workerReview.dbtest.ts",
             "test/cli/compose/scans.test.ts",
             "test/cli/compose/headScans.test.ts",
             "test/workspace/scanTrees.test.ts"
           ],
           "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. No head on a real code host was scanned."
+        },
+        {
+          "item": "Scan job (`run.scan`: asked for by the merge gate, run on a worker with a workspace)",
+          "level": "integration",
+          "wired": "yes",
+          "date": "2026-12-25",
+          "evidence": ["test/pipeline/handlers/scan.test.ts", "test/e2e/workerReview.dbtest.ts"],
+          "limits": "The end-to-end test runs it through a real queue in shadow mode: a scan that wakes the gate, and a worker without a workspace that leaves the scan queued and ends in one notice. The later tries, the retry command, a moved base and a worker that dies during a scan are tested in memory only.",
+          "covers": ["job:run.scan"]
         },
         {
           "item": "Forge-backed vulnerability sources (`forge-alerts`, `dependency-review`)",
