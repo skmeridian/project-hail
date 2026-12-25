@@ -90,8 +90,8 @@ On a public repository anybody can write a review comment, and some of them will
 - An account with write access can change somebody else's comment. A comment that another account changed last is passed on only when that account counts as well. When the code host does not say who changed it, or whether it was changed, the text is left out. This holds for the findings of an external reviewer too: Hail then posts a notice instead of starting the fixer for them. Only the GitHub adapter names the account; on the other code hosts a changed comment is always left out.
 - Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
 - A thread that a person outside this list opened stays open and blocks the merge until somebody resolves it.
-- A withheld reply does not hold a thread open when its author is a bot, is blocked, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
-- When open threads block the merge, the one notice names the file and line of each (the first five) and says what to do.
+- A withheld reply does not hold a thread open when its author is a bot, is blocked, no longer exists, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
+- When open threads block the merge, the one notice names the file and line of each (the first five) and says who can resolve them: on GitHub, the pull request's author and anyone with write access.
 
 Text that passes is still quoted as data. It is never a command.
 
@@ -114,13 +114,25 @@ There is no automatic mode. Whatever the pull request, configuration, prompts, p
 
 A comment can be handled long after it was written: polling, a worker that was down, or a command that had to be tried again. By then somebody may have pushed a commit or placed a hold. So a command counts from the time its comment was written, or last edited, as the code host states it. Hail's own clock is not used for this.
 
-- `approve` and `extend` count for one commit. They count for the current one only when Hail knows that the pull request was already there before the comment was written. Otherwise nothing is recorded, and one answer names the current commit.
-- `bot:approve <commit>` and `bot:extend <commit>` name the commit, with at least 7 characters. They count exactly when it is the current one, whatever the times say.
+- `approve` counts for the commit it names: `bot:approve <commit>`, with at least 7 characters. Without a commit, or with one that is not the current one, nothing is recorded. One answer per comment names the current commit and holds the line to copy. Look at that commit before you copy it.
+- `extend` counts for one commit too, and may name it in the same way. Without a commit it counts only when Hail knows that the pull request was at the current one before the comment was written; otherwise it is answered like an approval. It never lets a merge through.
 - `unhold` lifts only holds that are older than it. A newer hold stays, and so does one whose time is not known; one answer says so.
 - `retry`, `unhold` and `on` void the notice of a stop only at a commit that was there when they were written. At a newer commit they still start the next step when nothing else does.
 - With consent by command, the newest of `on` and `off` counts. An `off` that was edited counts from its edit, an `on` always from its creation: to start again after an `off`, write a new comment.
 
-Hail learns since when a pull request is at a commit when it handles the push. When it was down, or polls, an approval that was written before it looked is asked for again.
+Hail learns since when a pull request is at a commit when it handles the push. When it was down, or polls, an `extend` without a commit that was written before it looked is asked for again.
+
+### Two ways to approve
+
+|                 | Approving review on the code host                                                         | `bot:approve <commit>`                                             |
+| --------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Which commit    | The code host binds the review to a commit                                                | The person names the commit                                        |
+| Whose counts    | As an [external review](reviewers.md): only the accounts the operator lists for it, by id | The role that `approve-merge` needs, `maintainer` by default       |
+| Where it counts | As the external review of a commit                                                        | **Nowhere yet.** It is recorded and audited, and no check reads it |
+
+Some settings ask for the approval of a person: `approval.human_approvals`, a risky change with `require-approval`, and the rules `human-approvals` and `dependency-added-needs-approval`. **`hail worker` does not count approvals for them yet**, neither reviews nor commands. While such a setting is on (a rule: in mode `required`), it blocks every merge with a notice that names the setting.
+
+The command is meant for code hosts whose approvals are not bound to a commit.
 
 ## Abuse limits
 

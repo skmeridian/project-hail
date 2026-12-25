@@ -3,10 +3,10 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
 import { TransientError } from "../../../src/core/types.js";
-import type { PullRequest } from "../../../src/forge/types.js";
+import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
-import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
@@ -101,6 +101,13 @@ describe("run.merge handler: the gate", () => {
     assert.ok(merge);
     const again = await s.h.store.enqueue(executeJob(s.key, head));
     assert.equal(again.jobId, merge.id, "one merge job however often the gate passes");
+  });
+
+  it("a queued merge of an older commit never stands in for the pass of a new one", async () => {
+    const s = scene();
+    const old = await s.h.store.enqueue(executeJob(s.key, "a".repeat(40)));
+    const next = await s.h.store.enqueue(executeJob(s.key, "b".repeat(40)));
+    assert.notEqual(old.jobId, next.jobId);
   });
 
   it("route: sends a missing review to its stage and findings to the fixer", async () => {
@@ -282,6 +289,100 @@ describe("run.merge handler: the gate", () => {
     await s.run();
     const all = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
     assert.equal(all.length, 1);
+  });
+
+  describe("approvals the code host requires and the head does not have", () => {
+    const DAY = 24 * 60 * MINUTE;
+    const needs = (pusher: Actor) => (h: StageHarness) => {
+      const terms = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
+      const source = {
+        ...{ rules: [], mayBypass: false, confirmable: true },
+        terms: { ...terms, methods: null, queue: false, signed: false },
+      };
+      const lastPusher = { ok: true, value: pusher } as const;
+      h.world.hostRules = {
+        state: "read",
+        sources: [source],
+        hidden: null,
+        lastPusher,
+        unsigned: null,
+      };
+    };
+    /** Runs the notice jobs that wait, as the worker would. Returns how many comments stand then. */
+    const post = async (s: Scene): Promise<number> => {
+      const jobs = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+      await s.h.store.supersedeQueued(s.key, "test", ["run.notice"]);
+      for (const job of jobs) await s.h.run(s.h.jobFor("run.notice", s.pr.ref, { ...job.payload }));
+      return s.h.host.callsTo("comments.post").length;
+    };
+
+    it("after Hail's own push: one notice at that head, the wait stays, and its end tells nothing more", async () => {
+      const s = scene(needs(BOT));
+      const start = s.h.clock.now().getTime();
+      const first = await s.run();
+      assert.deepEqual(
+        notices(first.queued).map((job) => job.payload["reason"]),
+        ["approvals-missing"],
+      );
+      const [wait] = await s.h.waits.list(s.key);
+      assert.equal(wait?.reason, "approvals-missing");
+      assert.equal(wait.expiresAt?.getTime(), start + PARK_LOOK_MS, "looks again by itself");
+      assert.ok(wait.resumeOn.includes("review"), "an approval wakes the gate");
+      assert.equal(await post(s), 1);
+
+      s.h.clock.advance(14 * DAY - 1);
+      const almost = await s.run();
+      assert.equal(almost.job.outcome?.reason, "approvals-missing", "the limit does not move");
+      assert.deepEqual(notices(almost.queued), []);
+      s.h.clock.advance(1);
+      const late = await s.run();
+      assert.equal(late.job.outcome?.reason, "approvals-missing-expired");
+      assert.deepEqual(notices(late.queued), []);
+      assert.deepEqual(await s.h.waits.list(s.key), []);
+      assert.equal(await post(s), 1);
+    });
+
+    it("after a person's push: quiet, and one notice when the wait ends", async () => {
+      const s = scene(needs({ login: "alice", id: "u-alice", isBot: false }));
+      assert.deepEqual(notices((await s.run()).queued), []);
+      s.h.clock.advance(14 * DAY);
+      const late = await s.run();
+      assert.deepEqual(
+        notices(late.queued).map((job) => job.payload["reason"]),
+        ["approvals-missing-expired"],
+      );
+    });
+
+    it("a push the code host does not list is waited for, and the wait ends in one notice", async () => {
+      const s = scene((h) => {
+        needs(BOT)(h);
+        const rules = h.world.hostRules;
+        assert.equal(rules.state, "read");
+        const sources = rules.sources.map((source) => ({ ...source, mayBypass: null }));
+        h.world.hostRules = { ...rules, sources, lastPusher: { ok: true, value: null } };
+      });
+      const author = { login: "bob", id: "u-bob", isBot: false };
+      s.h.host.addReview(s.pr.ref, { author, state: "approved", commit: s.pr.headSha });
+      assert.deepEqual(notices((await s.run()).queued), []);
+      assert.equal((await s.h.waits.list(s.key))[0]?.reason, "last-pusher-unknown");
+      s.h.clock.advance(60 * MINUTE);
+      assert.deepEqual(
+        notices((await s.run()).queued).map((job) => job.payload["reason"]),
+        ["last-pusher-unknown-expired"],
+      );
+    });
+
+    it("never starts a review or a fix, and a new head is told again", async () => {
+      const s = scene(needs(BOT));
+      assert.deepEqual(kinds((await s.run()).queued), ["run.notice"]);
+      await post(s);
+      s.h.host.pushHead(s.pr.ref);
+      const pr = await s.h.host.prs.get(s.pr.ref);
+      await s.h.store.supersedeQueued(s.key, "test", ["run.merge"]);
+      const next = await s.h.run(s.h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+      assert.deepEqual(kinds(next.queued), ["run.notice"]);
+      assert.equal(next.queued[0]?.payload["headSha"], pr.headSha);
+    });
   });
 
   it("wait: a new head starts its own wait", async () => {
