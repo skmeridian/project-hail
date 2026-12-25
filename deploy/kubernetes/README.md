@@ -16,6 +16,6 @@ Before applying:
 3. For `worker-agent.yaml`, use an image built `FROM` the Hail image that adds the agent CLIs you configured.
 4. Put an Ingress or Gateway with TLS in front of the `hail-ingest` Service.
 
-The workers poll and clean the database by themselves, so there is no CronJob for `hail tick`. The agent worker takes short jobs as well: a small installation needs only `migrate-job.yaml` and `worker-agent.yaml`, with polling enabled.
+The workers poll, clean the database and clean their own disk by themselves, so there is no CronJob for `hail tick` or `hail gc`. The agent worker takes short jobs as well: a small installation needs only `migrate-job.yaml` and `worker-agent.yaml`, with polling enabled.
 
 The short worker is shown as a CronJob to illustrate drain mode; a Deployment running `--mode loop` works equally well and reacts faster. The agent worker is shown as a Deployment; a queue-driven autoscaler that starts `--mode once` Jobs is an equally valid shape.

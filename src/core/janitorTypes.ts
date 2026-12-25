@@ -73,6 +73,9 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/** A host with a sign of life within this time is not given up by hand. Twice as long as its workers wait between two cleaning passes. */
+export const HOST_SILENT_MS = 30 * MINUTE;
+
 /** Conservative defaults: nothing young is touched, nothing lives for ever. */
 export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
   ownerGoneGraceMs: 2 * MINUTE,
@@ -219,7 +222,8 @@ export interface JanitorWarning {
     | "needed-by-live"
     | "writer-alive"
     | "disk-unreadable"
-    | "over-budget";
+    | "over-budget"
+    | "silent-host";
   readonly detail: string;
   readonly resourceId?: string;
 }

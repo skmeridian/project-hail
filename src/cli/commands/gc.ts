@@ -2,11 +2,13 @@ import { loadConfig } from "../../config/load.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { formatCleanup, isComplete, runCleanup } from "../compose/cleanup.js";
+import { formatGoneHost, runHostGone } from "../compose/goneHost.js";
 import { reportFailure, runtimeOf } from "./worker.js";
 
 /**
  * `hail gc`: cleans up this host and the database once, and prints what it
  * removed and why. `--dry-run` prints what it would remove and changes nothing.
+ * `--host-gone <name>` cleans nothing: it gives up another host by an operator's word.
  *
  * Exit codes: 0 when everything could be read and every removal worked or was
  * left for later on purpose; 1 when the command could not start, a part could
@@ -21,6 +23,12 @@ export const gcCommand: Command = {
   positionals: [],
   flags: [
     { name: "dry-run", kind: "boolean", help: "Change nothing, only report what would go and why" },
+    {
+      name: "host-gone",
+      kind: "value",
+      placeholder: "<name>",
+      help: "Clean nothing; give up that host, which will never come back under its name",
+    },
     {
       name: "config",
       kind: "value",
@@ -37,6 +45,7 @@ export const gcCommand: Command = {
   run: async (context, args) => {
     const configPath = args.flags["config"];
     const schema = args.flags["schema"];
+    const gone = args.flags["host-gone"];
     try {
       const { config } = await loadConfig({
         env: context.env,
@@ -46,14 +55,16 @@ export const gcCommand: Command = {
       const logLine = (line: string): void => {
         context.stderr(`${line}\n`);
       };
-      const report = await runCleanup(
-        config,
-        { ...runtimeOf(context), logLine },
-        {
-          dryRun: args.flags["dry-run"] === true,
-          ...(typeof schema === "string" ? { schema } : {}),
-        },
-      );
+      const runtime = { ...runtimeOf(context), logLine };
+      const options = {
+        dryRun: args.flags["dry-run"] === true,
+        ...(typeof schema === "string" ? { schema } : {}),
+      };
+      if (typeof gone === "string") {
+        context.stdout(formatGoneHost(await runHostGone(config, runtime, { ...options, gone })));
+        return EXIT_OK;
+      }
+      const report = await runCleanup(config, runtime, options);
       context.stdout(formatCleanup(report));
       return isComplete(report) ? EXIT_OK : EXIT_FAILURE;
     } catch (error) {

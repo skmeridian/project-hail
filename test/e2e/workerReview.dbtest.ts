@@ -317,32 +317,6 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
-  it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {
-    const good = await readFile(configFile, "utf8");
-    const drain = () => hail("worker", "--mode", "drain", "--capabilities", "agent");
-    try {
-      await writeFile(configFile, good.replace('"min_free_disk":"1B"', '"min_free_disk":"8000TB"'));
-      assert.equal((await hail("poll", "--once")).code, 0);
-      const full = await drain();
-      assert.equal(full.code, 0, full.text);
-      assert.deepEqual(await jobs(), [
-        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
-        { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
-      ]);
-      const again = await drain();
-      const blocked = eventsOf(full.text + again.text).filter(
-        (line) => line["event"] === "disk.blocked",
-      );
-      assert.equal(blocked.length, 1);
-      assert.deepEqual(await agentRuns(), []);
-    } finally {
-      await writeFile(configFile, good);
-    }
-    const { text } = await drain();
-    assert.ok(eventsOf(text).some((line) => line["event"] === "disk.recovered"));
-    assert.equal((await agentRuns()).length, 1, "the job was only waiting");
-  });
-
   describe("a private repository", () => {
     const review = async (): Promise<string> => {
       gitPassword = READER;
@@ -380,6 +354,32 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(await agentRuns(), []);
       assertNothingWritten(text);
     });
+  });
+
+  it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {
+    const good = await readFile(configFile, "utf8");
+    const drain = () => hail("worker", "--mode", "drain", "--capabilities", "agent");
+    try {
+      await writeFile(configFile, good.replace('"min_free_disk":"1B"', '"min_free_disk":"8000TB"'));
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const full = await drain();
+      assert.equal(full.code, 0, full.text);
+      assert.deepEqual(await jobs(), [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+      ]);
+      const again = await drain();
+      const blocked = eventsOf(full.text + again.text).filter(
+        (line) => line["event"] === "disk.blocked",
+      );
+      assert.equal(blocked.length, 1);
+      assert.deepEqual(await agentRuns(), []);
+    } finally {
+      await writeFile(configFile, good);
+    }
+    const { text } = await drain();
+    assert.ok(eventsOf(text).some((line) => line["event"] === "disk.recovered"));
+    assert.equal((await agentRuns()).length, 1, "the job was only waiting");
   });
 
   it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
