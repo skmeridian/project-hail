@@ -1,38 +1,17 @@
 import type { JobKind } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
-import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
+import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
+import { block, inlineName, need, unread } from "./predicateKit.js";
+import type { Predicate } from "./predicateKit.js";
 
-/**
- * A gate predicate over the snapshot and the other modules' results. Every
- * universal predicate guards an invariant, so none can be written to pass on
- * an unreadable input.
- */
-export type Predicate = InvariantPredicate<GateContext>;
-
-/**
- * Reads a snapshot field inside a predicate's `check`. The evaluator calls
- * `check` only when every declared input is readable, so reaching the throw
- * means a predicate read a field it did not declare.
- */
-function need<T>(field: Readable<T>): T {
-  if (!field.ok) throw new TypeError("gate predicate read an input it did not declare");
-  return field.value;
-}
-
-function block(
-  predicate: string,
-  reason: string,
-  message: string,
-  stop: Exclude<StopKind, "route">,
-): StrictBlocker {
-  return { predicate, reason, message, stop };
-}
+export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
 
@@ -50,27 +29,6 @@ function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): stri
   });
   const more = threads.length - places.length;
   return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
-}
-
-/**
- * The blocker for a value read inside `check` that could not be read: a
- * transient failure is retried quietly, anything else waits (with an expiry).
- */
-function unread(
-  predicate: string,
-  read: { readonly why: string; readonly retryAt?: Date },
-  message: string,
-): StrictBlocker {
-  if (read.why === "transient") return block(predicate, "read-transient", message, "retry");
-  if (read.why === "rate-limited" && read.retryAt !== undefined) {
-    return { ...block(predicate, "rate-limited", message, "wait"), retryAt: read.retryAt };
-  }
-  return block(
-    predicate,
-    read.why === "rate-limited" ? "rate-limited" : "unreadable",
-    message,
-    "wait",
-  );
 }
 
 function route(
@@ -141,10 +99,12 @@ export const openAndReady: Predicate = {
 export const hold: Predicate = {
   id: "hold",
   inputs: ["bodyTrust"],
-  check: (snapshot) =>
-    need(snapshot.bodyTrust).holds.length === 0
-      ? "pass"
-      : block("hold", "hold", "A merge hold is in force on this pull request.", "refuse"),
+  check: (snapshot) => {
+    const { holds, holdPlaces = [] } = need(snapshot.bodyTrust);
+    if (holds.length === 0) return "pass";
+    const message = ["A merge hold is in force on this pull request.", ...holdPlaces].join(" ");
+    return block("hold", "hold", message, "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,
@@ -386,7 +346,7 @@ export const threadsResolved: Predicate = {
       return block(
         "threads-resolved",
         "threads-unresolved",
-        `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}. Read each one on the code host, then resolve it there. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.`,
+        `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}. Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.`,
         "refuse",
       );
     }
@@ -437,14 +397,25 @@ export const noPendingInstruction: Predicate = {
   recheckAtMerge: true,
 };
 
-/** The notice about rules of the code host that could not be read. Pure. */
-function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
-  const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
-  return (
-    `The checks the code host requires could not all be read${which === "" ? "" : `: ${which}`}. ` +
-    "Hail does not merge, because the bot account may be able to bypass the rules it cannot see. " +
-    "Give the bot account that read permission. Naming the checks in checks.required does not lift this."
-  );
+/** The notice about rules of the code host that Hail read and cannot evaluate. Pure. */
+function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string {
+  const names = (kind: string): string => {
+    const all = rules.filter((rule) => rule.kind === kind).map((rule) => inlineName(rule.name));
+    const more = all.length > 5 ? ` and ${String(all.length - 5)} more` : "";
+    return `${all.slice(0, 5).join(", ")}${more}`;
+  };
+  const has = (kind: string): boolean => rules.some((rule) => rule.kind === kind);
+  return [
+    ...(has("workflow")
+      ? [
+          `A ruleset of the code host requires a workflow: ${names("workflow")}. Hail does not evaluate required workflows yet.`,
+        ]
+      : []),
+    ...(has("unknown")
+      ? [`The code host has a type of rule that Hail does not know: ${names("unknown")}.`]
+      : []),
+    "Hail does not merge, because it cannot tell whether the rule is met. A person can merge this pull request.",
+  ].join(" ");
 }
 
 /**
@@ -502,9 +473,19 @@ export const checksGreen: Predicate = {
           );
         }
         if (checks.reason === "required-unread") {
-          return block(id, "required-unread", unreadRulesText(checks.unread ?? []), "refuse");
+          return unreadRules(id, checks.unread ?? []);
         }
-        return block(id, "checks-missing", "A required check has not reported.", "park");
+        if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
+          return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
+        }
+        return block(
+          id,
+          "checks-missing",
+          checks.reason === "no-checks-configured"
+            ? "No check is required, here or on the code host, so nothing shows that this commit was tested. Name one in checks.required, or set checks.allow_no_checks."
+            : "A required check has not reported.",
+          "park",
+        );
       case "red":
         return context.config.fixOnRedChecks
           ? route(id, "checks-red", "A required check failed.", "run.fixer")
@@ -516,8 +497,43 @@ export const checksGreen: Predicate = {
   recheckAtMerge: true,
 };
 
+/** Ends the reason of a wait for a scan that has no result yet. */
+const SCAN_PENDING = "-pending";
+
+/** Whether a gate stop waits for the scan job, which wakes the gate. */
+export function awaitsScan(blocker: Blocker): boolean {
+  const { predicate, reason } = blocker;
+  return (
+    (predicate === secretsClean.id || predicate === vulnsWithinPolicy.id) &&
+    reason === `${predicate}${SCAN_PENDING}`
+  );
+}
+
+/** Ends the reason of a wait for a scan whose outcome could not be read. */
+const SCAN_UNREADABLE = "-unreadable";
+/** Ends the reason of a stop because a scan failed for good. */
+const SCAN_FAILED = "-failed";
+
+const scanReasons = (endings: readonly string[]): readonly string[] =>
+  [secretsClean.id, vulnsWithinPolicy.id].flatMap((id) => endings.map((end) => `${id}${end}`));
+
+/** Whether a gate stop waits for a result of either security scan, for whatever reason there is none. */
+export function lacksScan({ reason }: Blocker): boolean {
+  return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
+}
+
+/**
+ * The reasons of every stop that says a security scan did not finish: one
+ * notice tells all of them. Empty when `blocker` is not such a stop.
+ */
+export function unfinishedScan({ reason }: Blocker): readonly string[] {
+  const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
+  return all.includes(reason) ? all : [];
+}
+
 function scanPredicate(
   id: string,
+  name: string,
   pick: (context: GateContext) => ScanInput,
   blockedReason: string,
   blockedMessage: string,
@@ -531,16 +547,32 @@ function scanPredicate(
         // The scan of another commit says nothing; the scan of this one is on its way.
         return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
       }
+      if (scan.outcome === "pending") {
+        const why = scan.tried
+          ? `The ${name} of the current commit did not complete and is tried again.`
+          : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
+        return block(id, `${id}${SCAN_PENDING}`, why, "wait");
+      }
+      if (scan.outcome === "unreadable" && scan.tried === true) {
+        const why = `The ${name} of the current commit failed every time it was tried.`;
+        return block(id, `${id}${SCAN_FAILED}`, why, "refuse");
+      }
       if (scan.outcome === "unreadable") {
         // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.
         return block(
           id,
-          `${id}-unreadable`,
-          "A security scan of the current commit did not complete.",
+          `${id}${SCAN_UNREADABLE}`,
+          `The ${name} of the current commit did not complete.`,
           "wait",
         );
       }
-      return scan.outcome === "clean" ? "pass" : block(id, blockedReason, blockedMessage, "refuse");
+      if (scan.outcome === "clean" || scan.outcome === "not-scanned") return "pass";
+      const found = scan.found ?? [];
+      const message =
+        found.length === 0
+          ? blockedMessage
+          : [`The ${name} stops this pull request:`, ...found].join("\n");
+      return block(id, blockedReason, message, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",
@@ -548,9 +580,10 @@ function scanPredicate(
   };
 }
 
-/** The secret scan of exactly this head is clean. A failed or stale scan is a bounded wait, never a pass. */
+/** The secret scan of exactly this head is clean, or switched off. A failed or stale scan is a bounded wait, never a pass. */
 export const secretsClean: Predicate = scanPredicate(
   "secrets-clean",
+  "secret scan",
   (context) => context.inputs.secrets,
   "secrets-found",
   "The secret scan found a credential in the pull request.",
@@ -559,6 +592,7 @@ export const secretsClean: Predicate = scanPredicate(
 /** The vulnerability check of exactly this head is within policy. A failed or stale check is a bounded wait, never a pass. */
 export const vulnsWithinPolicy: Predicate = scanPredicate(
   "vulns-within-policy",
+  "vulnerability check",
   (context) => context.inputs.vulnerabilities,
   "vulns-blocked",
   "The pull request introduces a vulnerability above the allowed severity.",
@@ -677,5 +711,6 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   secretsClean,
   vulnsWithinPolicy,
   checksGreen,
+  hostRules,
   mergeable,
 ];

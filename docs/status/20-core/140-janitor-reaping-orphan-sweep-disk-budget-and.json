@@ -1,0 +1,13 @@
+{
+  "item": "Janitor (reaping, orphan sweep, disk budget) and data retention",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/core/retention.dbtest.ts",
+    "test/core/janitorRun.test.ts",
+    "test/core/janitor.test.ts",
+    "test/cli/gc.dbtest.ts"
+  ],
+  "limits": "Retention SQL runs on a real Postgres; the janitor's planning and run are tested with fakes and a temporary directory. A worker runs both when they are due, `hail tick` only retention, and `hail gc` both on demand. A shared store goes only under the lock its users take."
+}

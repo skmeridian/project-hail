@@ -13,6 +13,8 @@ import {
   tag,
   text,
 } from "./primitives.js";
+import { fillHead } from "../../util/headPlaceholder.js";
+import { isLineAnchored } from "../../util/lineAnchor.js";
 import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
@@ -188,10 +190,48 @@ const summonComment = z
   .string()
   .min(1)
   .refine((comment) => {
-    const words = comment.replaceAll("{head}", " ").split(/\s+/u);
+    const words = fillHead(comment, " ").split(/\s+/u);
     const command = words.some((word) => !word.startsWith("@") && /[\p{L}\p{N}]/u.test(word));
     return command || !words.some((word) => word.startsWith("@"));
   }, "only mentions an account and names no command: some services take a bare mention as a request to change code. Add the maker's review command after it");
+
+const BARE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+/** Whether the source is valid; `pattern` reports one that is not. */
+function compiles(source: string): boolean {
+  try {
+    new RegExp(source, "u");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How many capture groups a valid regular expression has. */
+const groupsIn = (source: string): number =>
+  (new RegExp(`${source}|`, "u").exec("")?.length ?? 1) - 1;
+
+/**
+ * Where a reviewer names the commit it reviewed. The capture group is what is
+ * compared with the head, so there is exactly one. The pattern must hold some
+ * of the reviewer's own wording: one that matches a bare commit id would take
+ * any link or number in an answer for the reviewed commit. It holds only from
+ * the start of a line, so the same words inside other text do not count.
+ */
+const commitPattern = pattern
+  .refine((source) => source.length <= 500, "must be at most 500 characters")
+  .refine(
+    (source) => !compiles(source) || groupsIn(source) === 1,
+    "must have exactly one capture group, around the commit id; write other groups as (?:...)",
+  )
+  .refine(
+    (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,40})",
+  )
+  .refine(
+    (source) => !compiles(source) || isLineAnchored(source),
+    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then at least one whole word of the reviewer's own (a space, a mark or \\b after it), with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...); the words and the commit have to stand on one line",
+  );
 
 const reviewerPolicy = {
   /** Requests per head before the host stops with one notice. */
@@ -201,7 +241,10 @@ const reviewerPolicy = {
   summon_identity: z.enum(["bot", "operator"]).default("bot"),
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
-  /** Accept an approval that names no commit when it came after the head was pushed. Weaker, so opt-in. */
+  /**
+   * Meant to accept an approval that names no commit when it came after the head was pushed.
+   * Without effect until an adapter reports when a pull request last came to its head.
+   */
   allow_time_bound_approval: z.boolean().default(false),
 };
 
@@ -217,6 +260,11 @@ export const reviewer = z.discriminatedUnion("type", [
     accounts: z.array(account).min(1),
     /** Wording that means "no findings". Omitted: this reviewer can raise findings but never approve. */
     approve_pattern: pattern.optional(),
+    /**
+     * The reviewer's own words around the commit it reviewed, with the commit as the one capture
+     * group. Omitted: a written approval names no commit, and a finding always stands.
+     */
+    commit_pattern: commitPattern.optional(),
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
     /** The comment that asks for a review. `{head}` is replaced by the commit id. */

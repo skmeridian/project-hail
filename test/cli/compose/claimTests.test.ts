@@ -5,11 +5,8 @@ import { after, before, beforeEach, describe, it } from "node:test";
 
 import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
 import { claimSettingsFor, fillCommand } from "../../../src/cli/compose/claimTests.js";
-import type {
-  ClaimSettings,
-  ClaimTestCommand,
-  HostCommand,
-} from "../../../src/cli/compose/claimTests.js";
+import type { ClaimSettings, ClaimTestCommand } from "../../../src/cli/compose/claimTests.js";
+import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
@@ -106,6 +103,10 @@ describe("the claim test runner", () => {
     const ports = await composeCheckouts({
       ...{ ...roots, forges: { get: () => guarded }, tracker, clock: systemClock },
       artifacts: { save: () => Promise.reject(new Error("no work is preserved here")) },
+      shadowCommits: {
+        save: () => Promise.reject(new Error("no commit is stored here")),
+        read: () => Promise.resolve(null),
+      },
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED, WIDGET: PLANTED },
       pushPolicyFor: () => TEST_POLICY,
@@ -136,7 +137,7 @@ describe("the claim test runner", () => {
     try {
       const sha = await commitFiles(root.git, checkout.cwd, files, "agent commit");
       await options.plant?.(checkout.cwd);
-      assert.equal((await checkout.push("dry-run")).kind, "would-push");
+      assert.equal((await checkout.push("dry-run", await checkout.head())).kind, "would-push");
       const seen = await checkout.observeClaim({
         sha: options.claimBase === true ? baseSha : sha,
         ...{ test: options.test ?? TEST, testName: options.testName ?? "counts" },

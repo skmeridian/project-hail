@@ -4,6 +4,7 @@ import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKi
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
+import { scanHandler } from "../../../src/pipeline/handlers/scan.js";
 import type {
   GateAdvisory,
   GateDeps,
@@ -11,8 +12,9 @@ import type {
   GateRuleFacts,
 } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { Notice, PrSnapshot } from "../../../src/pipeline/types.js";
-import { DEFAULT_GATE_CONFIG } from "../../../src/pipeline/gate/index.js";
-import type { ChecksInput, GateConfig, ScanInput } from "../../../src/pipeline/gate/index.js";
+import { DEFAULT_GATE_CONFIG, NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
+import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/index.js";
+import type { ScanInput } from "../../../src/pipeline/gate/index.js";
 import { gateForMerge } from "../../../src/pipeline/merge/index.js";
 import type { MergeCapabilities, MergeConfig } from "../../../src/pipeline/merge/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
@@ -39,6 +41,10 @@ export interface StageHarness extends Harness {
   /** What the fact sources answer; a test changes a field to change the fact. */
   world: {
     checks: ChecksInput["verdict"];
+    /** The code host's rules about the merge, as the checks source reports them. */
+    hostRules: HostRules;
+    /** The stable reason of the checks verdict; null: none. */
+    checksReason: string | null;
     /** The commit the checks verdict names; null: the pull request's head. */
     checksHead: string | null;
     secrets: ScanInput["outcome"];
@@ -65,6 +71,14 @@ export interface StageHarness extends Harness {
   template: (notice: Notice) => Notice;
   /** What the host recorded for `agent` reviewers, in any head. */
   reviewsByAgents: readonly AgentReviewRecord[];
+  /** What a scan job finds. `world` holds what is stored, which is all the gate reads. */
+  scanFinds: { secrets: ScanInput["outcome"]; vulnerabilities: ScanInput["outcome"] };
+  /** What the scans depend on: another base or an aged result is another one. */
+  scanRequest: string | undefined;
+  /** The job each scan ran for, in order. */
+  scanJobs: Parameters<GateFactSources["runScans"]>[1][];
+  /** The commit a scan found when it checked the head out. Null: the pull request's head. */
+  scannedHead: string | null;
   /** Names of the logged events, in order. */
   events(): string[];
 }
@@ -73,6 +87,7 @@ export interface StageHarness extends Harness {
 function lazy(stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> {
   return {
     "run.external-review": () => externalReviewHandler(stage()),
+    "run.scan": () => scanHandler(stage()),
     "run.merge": () => gateHandler(stage(), mergeHandler(stage())),
   };
 }
@@ -98,6 +113,8 @@ export function createStageHarness(
     setup: null,
     world: {
       checks: "green",
+      checksReason: null,
+      hostRules: NO_HOST_RULES,
       checksHead: null,
       secrets: "clean",
       vulnerabilities: "clean",
@@ -114,21 +131,47 @@ export function createStageHarness(
     advisories: () => [],
     template: (notice) => notice,
     reviewsByAgents: [],
+    scanFinds: { secrets: "clean", vulnerabilities: "clean" },
+    scanRequest: "base-1",
+    scanJobs: [],
+    scannedHead: null,
     events: () => base.log.events.map((entry) => entry.name),
     stage: undefined as unknown as GateDeps,
   };
   const harness: StageHarness = Object.assign(base, added);
+  const scansOf = (
+    head: string,
+    secrets: ScanInput["outcome"],
+    vulnerabilities: ScanInput["outcome"],
+  ) => ({
+    secrets: { head, outcome: secrets },
+    vulnerabilities: { head, outcome: vulnerabilities },
+    ...(harness.scanRequest === undefined ? {} : { request: harness.scanRequest }),
+  });
   const facts: GateFactSources = {
     checks: (pr) =>
       Promise.resolve({
         head: harness.world.checksHead ?? pr.headSha,
         verdict: harness.world.checks,
+        hostRules: harness.world.hostRules,
+        ...(harness.world.checksReason === null ? {} : { reason: harness.world.checksReason }),
       }),
-    scans: (pr) =>
-      Promise.resolve({
-        secrets: { head: pr.headSha, outcome: harness.world.secrets },
-        vulnerabilities: { head: pr.headSha, outcome: harness.world.vulnerabilities },
-      }),
+    scans: (pr) => {
+      const { secrets, vulnerabilities } = harness.world;
+      return Promise.resolve(scansOf(pr.headSha, secrets, vulnerabilities));
+    },
+    runScans: (pr, job) => {
+      harness.scanJobs.push(job);
+      const { world, scanFinds } = harness;
+      for (const scan of ["secrets", "vulnerabilities"] as const) {
+        const found = scanFinds[scan];
+        if (world[scan] === "pending" && (found === "clean" || found === "blocked")) {
+          world[scan] = found;
+        }
+      }
+      const head = harness.scannedHead ?? pr.headSha;
+      return Promise.resolve(scansOf(head, scanFinds.secrets, scanFinds.vulnerabilities));
+    },
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),

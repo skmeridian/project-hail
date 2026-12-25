@@ -18,6 +18,8 @@ export interface WebhookServerDeps {
   readonly maxBodyBytes: number;
   /** Longest time a client may take to send a whole request. Defaults to 30 seconds. */
   readonly requestTimeoutMs?: number;
+  /** Connections open at once; a further one is dropped. With the body cap this bounds the memory. Default: no limit. */
+  readonly maxConnections?: number;
 }
 
 /** Where to listen. Port 0 asks the operating system for a free port. */
@@ -33,8 +35,8 @@ export interface WebhookServer {
   /**
    * Graceful shutdown: stop accepting, report not-ready, let requests in
    * flight finish, and cut whatever is still open after `graceMs`. Resolves
-   * when every connection is closed. A delivery cut off here is not lost: the
-   * sender did not get a success and retries.
+   * when every connection is closed. The sender of
+   * a delivery cut off here gets no success, so it knows that it failed.
    */
   close(graceMs: number): Promise<void>;
 }
@@ -89,6 +91,7 @@ export function createWebhookServer(deps: WebhookServerDeps): WebhookServer {
   });
   server.requestTimeout = deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   server.headersTimeout = Math.min(server.headersTimeout, server.requestTimeout);
+  if (deps.maxConnections !== undefined) server.maxConnections = deps.maxConnections;
 
   return {
     listen: ({ port, host }) =>

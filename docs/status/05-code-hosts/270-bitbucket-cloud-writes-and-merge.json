@@ -1,0 +1,8 @@
+{
+  "item": "Bitbucket Cloud: writes and merge",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/bitbucket.md", "test/forge/bitbucket/writes.test.ts"],
+  "limits": "Never sent to a workspace. The merge head guard is emulated; approvals name no commit; merge queues are refused."
+}

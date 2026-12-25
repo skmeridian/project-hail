@@ -56,7 +56,7 @@ The bounds are settings under `limits`; [limits.md](limits.md) has every default
 | `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                        |
 | `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                        |
 | `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                        |
-| `limits.max_elapsed`                                              | Allow for nights and weekends if people take part. It counts all time, not only working time.                            |
+| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up.   |
 | `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                   |
 | `agents.<id>.idle_timeout`, `timeout`                             | Raise the idle limit to about 20 minutes for an agent that is quiet while it thinks. Keep the overall limit as well.     |
 | `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                        |
@@ -122,7 +122,7 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
 - **Let one person or one agent plan the split.** Several planners at once hand out the same work twice.
 
-`sync.resolve_conflicts` lets an agent resolve a real conflict. Treat it as a safety net: each one costs a run and a new review.
+`sync.resolve_conflicts` is meant to let an agent resolve a real conflict; it has no effect yet. Once it is built, treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
 
 **Use a merge queue in a busy repository** (**your side**; turn it on at the code host, then set `merge.mode: queue`). It tests a pull request together with what will merge before it, so nobody has to update every branch after every merge. Leave `sync.require_up_to_date` off with a queue, or you do that work twice. See [merging.md](merging.md).
 
@@ -143,9 +143,9 @@ In the order we met them. Fix the first one that hurts; the next one then shows.
 4. **Model allowance.** More agents use up a subscription window sooner.
    - **Setting:** `failover` for each role, budgets, and the `exhaustion` policy (next section).
 5. **The code host's limits on writes.** Many comments, labels and pushes in a short time get an account slowed down.
-   - **Setting:** keep `forges.<id>.pacing.write_spacing` at a second or more. Raise `pacing.min_remaining` if other tools share the account.
+   - **Setting:** none has an effect yet. `forges.<id>.pacing` is accepted for later.
 6. **Disk.** Checkouts, caches and logs add up. A full disk often looks like a loop that has stalled.
-   - **Setting:** `workspace.max_disk`, `workspace.min_free_disk`, `cleanup.transcripts`. Keep `workspace.mode: ephemeral`.
+   - **Setting:** keep `workspace.mode: ephemeral`. `workspace.max_disk`, `workspace.min_free_disk` and `cleanup.transcripts` have no effect yet, so watch the disk yourself.
    - **Your side:** an alert on free disk. See [cleanup.md](cleanup.md).
 
 The database was never the limit for us. Do not start by making it bigger.
@@ -174,7 +174,7 @@ Keep the list of `maintainers` short, use account ids, and keep the opt-in per p
 
 ## Starting configurations
 
-Complete files that pass `hail config check --strict`. Names, ids and models are placeholders. The figures are starting points, not measured optimums.
+Complete files. For a first trial take `single-developer.yaml`: a worker starts with it. The others leave one choice to you, which `hail config check` names: `workspace.accept_detection_only`, explained in each file. Names, ids and models are placeholders. The figures are starting points, not measured optimums.
 
 | File                                                         | For                              | What differs, and why                                                                                                                                                   |
 | ------------------------------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -39,6 +39,23 @@ export interface ScanResultStore {
    */
   find(subject: ScanSubject, maxAgeMs?: number): Promise<ScanResult | null>;
   /**
+   * When the scan behind the stored result for exactly this subject started,
+   * whatever its age, as an opaque text; null when there is no result.
+   */
+  scannedAt(subject: ScanSubject): Promise<string | null>;
+  /**
+   * The base of a stored `clean` result that differs from the subject only in
+   * its base and is no older than `maxAgeMs`; null when there is none.
+   */
+  cleanAtOtherBase(subject: ScanSubject, maxAgeMs?: number): Promise<string | null>;
+  /**
+   * Makes the `clean` result for the base `from` the one for the subject's
+   * base. False when it is no longer there. The caller has shown that a scan
+   * would be given nothing new. The time of the scan stays, so moving a
+   * result never makes it younger.
+   */
+  moveToBase(threadKey: string, subject: ScanSubject, from: string): Promise<boolean>;
+  /**
    * Remembers a result in place of the pull request's older one of the same
    * kind. `elapsedMs` is how long ago the scan started. `threadKey` names
    * the thread the ownership fence is checked for; it is not stored.
@@ -96,6 +113,48 @@ export class PgScanResultStore implements ScanResultStore {
     );
     const row = rows[0];
     return row === undefined ? null : { outcome: row.outcome, findings: row.findings };
+  }
+
+  async scannedAt(subject: ScanSubject): Promise<string | null> {
+    const { rows } = await this.db.retry("replay-safe", () =>
+      this.db.query<{ at: string }>(
+        `SELECT extract(epoch FROM scanned_at)::text AS at FROM scan_result
+          WHERE repo_id = $1 AND pr = $2 AND kind = $3
+            AND head_sha = $4 AND base_sha = $5 AND config_hash = $6`,
+        keyOf(subject),
+      ),
+    );
+    return rows[0]?.at ?? null;
+  }
+
+  async cleanAtOtherBase(subject: ScanSubject, maxAgeMs?: number): Promise<string | null> {
+    if (maxAgeMs !== undefined && !(Number.isFinite(maxAgeMs) && maxAgeMs > 0)) return null;
+    const { rows } = await this.db.retry("replay-safe", () =>
+      this.db.query<{ base: string }>(
+        `SELECT base_sha AS base FROM scan_result
+          WHERE repo_id = $1 AND pr = $2 AND kind = $3
+            AND head_sha = $4 AND base_sha <> $5 AND config_hash = $6
+            AND outcome = 'clean'
+            AND ($7::float8 IS NULL
+                 OR scanned_at > clock_timestamp() - $7::float8 * interval '1 millisecond')`,
+        [...keyOf(subject), maxAgeMs ?? null],
+      ),
+    );
+    return rows[0]?.base ?? null;
+  }
+
+  async moveToBase(threadKey: string, subject: ScanSubject, from: string): Promise<boolean> {
+    return fencedWrite(this.db, this.options.fence, threadKey, "replay-safe", async (tx) => {
+      const { rows } = await tx.query(
+        `UPDATE scan_result SET base_sha = $5
+          WHERE repo_id = $1 AND pr = $2 AND kind = $3
+            AND head_sha = $4 AND base_sha IN ($5, $7) AND config_hash = $6
+            AND outcome = 'clean'
+          RETURNING 1`,
+        [...keyOf(subject), from],
+      );
+      return rows.length === 1;
+    });
   }
 
   async save(

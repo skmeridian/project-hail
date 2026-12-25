@@ -62,6 +62,31 @@ export class SecretValueRegistry {
     return this.needles.length;
   }
 
+  /**
+   * Where registered values are in `text`, also when white space splits them
+   * (a log wrapped at a fixed width). Half-open ranges of UTF-16 offsets,
+   * which may overlap. White space is ignored on both sides, so a value that
+   * itself holds a line break is found too.
+   */
+  spans(text: string): { readonly start: number; readonly end: number }[] {
+    const offsets: number[] = [];
+    let squeezed = "";
+    for (const part of text.matchAll(/\S+/gu)) {
+      squeezed += part[0];
+      for (let i = 0; i < part[0].length; i += 1) offsets.push(part.index + i);
+    }
+    const found: { readonly start: number; readonly end: number }[] = [];
+    for (const needle of new Set(this.needles.map((value) => value.replace(/\s+/gu, "")))) {
+      if (needle.length < MIN_REGISTERED_LENGTH) continue;
+      for (let at = squeezed.indexOf(needle); at !== -1; at = squeezed.indexOf(needle, at + 1)) {
+        const start = offsets[at];
+        const last = offsets[at + needle.length - 1];
+        if (start !== undefined && last !== undefined) found.push({ start, end: last + 1 });
+      }
+    }
+    return found;
+  }
+
   /** Replaces every registered value in `text` with the secret placeholder. */
   scrub(text: string): string {
     let out = text;

@@ -1,0 +1,1 @@
+Added: the GitHub adapter can start a failed workflow run again, with a token used for nothing else (library code; nothing uses it yet). It needs the optional permission Actions: write, which Hail does not ask for by default.

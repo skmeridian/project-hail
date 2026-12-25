@@ -23,6 +23,7 @@ const ALL: Required<RuleFactValues> = {
   pr: pullRequest(),
   labels: [],
   approval: { state: "none", approvers: [] },
+  approverRoles: [],
   files: [],
   commits: [],
 };
@@ -88,7 +89,7 @@ describe("the rules catalogue", () => {
         assert.deepEqual(outcome, { kind: "unreadable", missing: [need] }, rule.id);
       }
     }
-    const none: readonly RuleNeed[] = ["pr", "approval", "files"];
+    const none: readonly RuleNeed[] = ["pr", "approval", "approverRoles", "files"];
     assert.deepEqual(evaluateRule("dependency-added-needs-approval", {}, { botLogins: [] }), {
       kind: "unreadable",
       missing: none,

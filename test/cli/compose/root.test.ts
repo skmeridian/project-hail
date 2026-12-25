@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 
 import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compose/forges.js";
-import { exhaustedNotice } from "../../../src/cli/compose/exhaustedNotice.js";
+import { exhaustedNotice, failureNotice } from "../../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../../src/cli/compose/root.js";
 import {
   assertRootIsolation,
   assertSchemaCurrent,
   servedRepos,
-  weakestWriteEnforcement,
+  warnUncheckedFixes,
 } from "../../../src/cli/compose/startChecks.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
+import { weakestWriteEnforcement } from "../../../src/config/checks/workerStart.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { Db } from "../../../src/core/db.js";
@@ -96,6 +100,30 @@ describe("composeSecrets", () => {
       `a ${ENV.HAIL_BOT_CREDENTIAL} b ${ENV.HAIL_WEBHOOK_SECRET}`,
     );
     assert.ok(!scrubbed.includes("invented-"), scrubbed);
+  });
+
+  it("reads a declared secret from a file and from a command", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "hail-secrets-"));
+    try {
+      const file = path.join(dir, "widget.txt");
+      await writeFile(file, "invented-file-value\n", { mode: 0o600 });
+      const script = "process.stdout.write('invented-command-value')";
+      const secrets = secretsFor(
+        config("shadow", {
+          secrets: {
+            bot: "env:HAIL_BOT_CREDENTIAL",
+            stored: `file:${file}`,
+            asked: { source: "exec:client", command: [process.execPath, "-e", script] },
+          },
+        }),
+      );
+      assert.equal(await secrets.read("${secret:stored}"), "invented-file-value");
+      assert.equal(await secrets.read("${secret:asked}"), "invented-command-value");
+      const both = "invented-file-value invented-command-value";
+      assert.doesNotMatch(secrets.registry.scrub(both), /invented-/u);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -223,6 +251,26 @@ describe("workspace isolation preflight", () => {
     };
   };
 
+  it("warns at start when verify_checks has no commands to run", () => {
+    const warned = (
+      patch: Raw,
+      mode: "shadow" | "off" = "shadow",
+      names = ["workspace", "agent"],
+    ) => {
+      const lines: string[] = [];
+      const cfg = config(mode, { repos: { "octo-org/widgets": { mode, ...patch } } });
+      const capabilities = new Set(names) as ReadonlySet<"workspace" | "agent">;
+      warnUncheckedFixes(cfg, { capabilities, warn: (text) => lines.push(text) });
+      return lines.join("");
+    };
+    assert.match(warned({}), /WARNING: fixes are pushed UNCHECKED for octo-org\/widgets/u);
+    assert.equal(warned({ checks: { commands: [{ name: "unit", run: ["make", "test"] }] } }), "");
+    assert.equal(warned({ fix: { verify_checks: false } }), "");
+    assert.equal(warned({ fix: { enabled: false } }), "");
+    assert.equal(warned({}, "off"), "");
+    assert.equal(warned({}, "shadow", []), "");
+  });
+
   it("reads the weakest enforcement a write role accepts", () => {
     assert.equal(weakestWriteEnforcement(config("shadow")), "prompt-only");
     const strict = config("shadow", {
@@ -278,7 +326,7 @@ describe("workspace isolation preflight", () => {
 });
 
 describe("composeWorker refusals", () => {
-  it("refuses agent jobs without the two workspace directories, and closes the database", async () => {
+  it("refuses agent jobs without the two workspace directories before it opens the database", async () => {
     // No role writes a workspace here, so the isolation check has nothing to say.
     const noFixer = config("shadow", {
       defaults: {
@@ -287,17 +335,10 @@ describe("composeWorker refusals", () => {
         fix: { enabled: false },
       },
     });
-    let closed = 0;
-    const db: Db = {
-      query: () => Promise.resolve({ rows: [], rowCount: 0 }),
-      retry: (_safety, fn) => fn(1),
-      transaction: () => assert.fail("nothing may be written"),
-      close: () => {
-        closed += 1;
-        return Promise.resolve();
-      },
-    };
-    const { runtime } = testRuntime({ env: ENV, connectDb: () => db });
+    const { runtime } = testRuntime({
+      env: ENV,
+      connectDb: () => assert.fail("the database is not opened"),
+    });
     const message = await refusal(() =>
       composeWorker(noFixer, runtime, {
         mode: "once",
@@ -306,10 +347,13 @@ describe("composeWorker refusals", () => {
       }),
     );
     assert.match(message, /workspace\.root and workspace\.host_root/u);
-    assert.equal(closed, 1);
   });
 
-  const compose = (cfg: HailConfig, env: Record<string, string> = ENV) => {
+  const compose = (
+    cfg: HailConfig,
+    env: Record<string, string> = ENV,
+    capabilities: ReadonlySet<"workspace" | "agent"> = new Set(),
+  ) => {
     const warnings: string[] = [];
     const { runtime, lines } = testRuntime({ env });
     return {
@@ -318,15 +362,23 @@ describe("composeWorker refusals", () => {
       run: () =>
         composeWorker(cfg, runtime, {
           mode: "once",
-          capabilities: new Set(),
+          capabilities,
           warn: (text) => warnings.push(text),
         }),
     };
   };
 
+  it("warns about fixes without a check before it opens anything", async () => {
+    const roots = { root: "/srv/hail/work", host_root: "/srv/hail/host" };
+    const cfg = config("shadow", { workspace: { ...roots, accept_detection_only: true } });
+    const attempt = compose(cfg, {}, new Set(["workspace", "agent"]));
+    await assert.rejects(attempt.run);
+    assert.match(attempt.warnings.join(""), /fixes are pushed UNCHECKED for octo-org\/widgets/u);
+  });
+
   it("needs routing.instance_id", async () => {
     const cfg = config("shadow", { routing: {} });
-    assert.match(await refusal(compose(cfg).run), /routing\.instance_id is required/u);
+    assert.match(await refusal(compose(cfg).run), /routing\.instance_id: is required/u);
   });
 
   it("runs shadow mode only: a live served repository is refused before anything is built", async () => {
@@ -349,7 +401,8 @@ describe("composeWorker refusals", () => {
 });
 
 describe("exhaustedNotice", () => {
-  const job = (kind: string): Job => ({ id: "7", kind, threadKey: "octo-org/widgets#3" }) as Job;
+  const job = (kind: string): Job =>
+    ({ id: "7", kind, threadKey: "octo-org/widgets#3", payload: {} }) as Job;
 
   it("queues one notice job for a stopped job and none for a notice job", () => {
     const [notice, ...rest] = exhaustedNotice(job("run.merge"), "attempts-exhausted");
@@ -366,6 +419,19 @@ describe("exhaustedNotice", () => {
       },
     });
     assert.deepEqual(exhaustedNotice(job("run.notice"), "claims-abandoned"), []);
+  });
+
+  it("leaves the notice of a scan to the gate, whether it failed or was used up", () => {
+    const scan = { ...job("run.scan"), payload: { headSha: "a".repeat(40) } };
+    const lease = { jobId: "7", workerId: "host-a:1:g1", attempt: 1, token: "t" };
+    const outcome = { kind: "failed", summary: "it broke" } as const;
+    const [used] = exhaustedNotice(scan, "attempts-exhausted");
+    assert.deepEqual(exhaustedNotice(scan, "requeue-limit"), [used]);
+    assert.equal(used?.kind, "run.merge");
+    assert.deepEqual(used.payload, { headSha: "a".repeat(40), scanFailed: true });
+    assert.deepEqual(failureNotice({ job: scan, lease }, outcome), used);
+    const other = { ...job("run.fixer"), payload: {} };
+    assert.equal(failureNotice({ job: other, lease }, outcome)?.kind, "run.notice");
   });
 });
 

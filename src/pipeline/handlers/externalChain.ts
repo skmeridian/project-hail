@@ -1,9 +1,8 @@
-import { SupersededError } from "../../core/types.js";
 import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types.js";
 import { currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
 import { isShadowId, writeModeOf } from "../../forge/writeGuard.js";
-import { evaluateChain } from "../../reviewers/chain.js";
+import { evaluateChain, noVerdictReason } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
 import { createSummonContext } from "../../reviewers/summonContext.js";
@@ -11,8 +10,9 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
+import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
-import { describeEffect, effect, isDone, markDone, standingRow } from "./effect.js";
+import { describeEffect, effect, isDone, isShadowRow, markDone, standingRow } from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
 import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
@@ -23,8 +23,6 @@ export const SUMMON_COMMENT_EFFECT = "external-summon-comment";
 /** Effect kind noting that a read-back did not find that comment: same key, detail `{ at }` (null: forgotten). */
 export const SUMMON_ABSENT_EFFECT = "external-summon-absent";
 
-/** The step whose count per head bounds unanswered requests, and the effect kind that counts each summon once. */
-export const UNANSWERED_STEP = "external-unanswered";
 /** Effect kind of one more round of asking, granted by a trusted `retry`: key `<head>:<n>`, bound to the head. */
 export const EXTERNAL_RETRY_EFFECT = "external-retry";
 
@@ -111,6 +109,8 @@ interface Summons {
   readonly receipts: SummonReceipt[];
   /** A summon that was started and never confirmed: its outcome is unknown. */
   readonly unsettled: Unsettled | null;
+  /** True when a request left Hail, or may have: one row at least is not flagged as shadow. */
+  readonly sent: boolean;
 }
 
 async function readSummons(
@@ -123,10 +123,12 @@ async function readSummons(
 ): Promise<Summons> {
   const receipts: SummonReceipt[] = [];
   let unsettled: Summons["unsettled"] = null;
+  let sent = false;
   for (let attempt = 1; attempt <= policy.maxSummonsPerHead; attempt += 1) {
     const key = summonKey(reviewerId, head, attempt);
     const row = await standingRow(deps, target, { threadKey, kind: SUMMON_EFFECT, key });
     if (row === null) break;
+    if (!isShadowRow(row)) sent = true;
     if (row.state === "confirmed") {
       const at = row.detail?.["at"];
       receipts.push({
@@ -139,7 +141,7 @@ async function readSummons(
       break;
     }
   }
-  return { receipts, unsettled };
+  return { receipts, unsettled, sent };
 }
 
 /**
@@ -195,6 +197,10 @@ export function summonRecord(
   };
 }
 
+/** Whether a verdict is the reviewer's judgment of the commit, and no refusal, sign of life or silence. */
+const isAnswer = (verdict: MemberState["verdict"]): boolean =>
+  verdict.kind === "approved" || verdict.kind === "changes";
+
 /** What {@link readChain} needs to know about the job it runs in. */
 export interface ChainRun {
   readonly deps: StageDeps;
@@ -220,6 +226,12 @@ export interface ChainReading {
   readonly due: readonly string[];
   /** Keys of the summons that ended without a verdict: refused, or silent past the limit. */
   readonly unanswered: readonly string[];
+  /** Reviewer ids that shadow mode kept from being asked and that have no answer at the head. */
+  readonly unasked: readonly string[];
+  /** Reviewer ids with an answer at the head although Hail, in shadow mode, never asked them. */
+  readonly unrequested: readonly string[];
+  /** Reviewers whose newest answer is no verdict, each with the host's reason: `<id>: <reason>`. */
+  readonly uncounted: readonly string[];
   /** When the next reviewer falls silent, or null when none is being timed. */
   readonly nextSilenceAt: Date | null;
 }
@@ -237,11 +249,16 @@ export interface ChainReading {
  * - A reviewer is asked at most `maxSummonsPerHead` times per head, and as
  *   many times again for each trusted `retry` ({@link retryExternal}).
  * - In shadow mode the reviewer's writes are held back by the guard and the
- *   summon is recorded flagged, so the thread waits, asks again and stalls
- *   exactly as it would live. A flagged summon is no receipt once the
- *   repository is live: the reviewer is then asked for real.
+ *   summon is recorded flagged. Nobody was asked, so nothing is late, refused
+ *   or unanswered because of it: the summon is not repeated and spends
+ *   nothing. The reviewer may still answer somebody else: findings or an
+ *   approval at the head count whenever they were written. A flagged summon
+ *   is no receipt once the repository is live: the reviewer is then asked for real.
  */
 export async function readChain(run: ChainRun): Promise<ChainReading> {
+  // `activity.headPushedAt` stays unset, so no approval is bound by time alone: no code host
+  // adapter reports when the pull request last came to this head, and `headSince` is the first
+  // time only. After a push and a force-push back it would admit an approval of the other commit.
   const { deps, target, setup, threadKey, activity, ctx } = run;
   const head = activity.head;
   const now = deps.clock.now();
@@ -249,6 +266,10 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const summoned: string[] = [];
   const due: string[] = [];
   const unanswered: string[] = [];
+  const unasked: string[] = [];
+  const unrequested: string[] = [];
+  const uncounted: string[] = [];
+  const shadow = writeModeOf(target.host, target.repo) === "shadow";
   let nextSilenceAt: Date | null = null;
   const retries = await retriesGranted(deps.effects, threadKey, head);
 
@@ -258,14 +279,23 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const policy = grantedPolicy(reviewer, retries);
     const summons = await readSummons(deps, target, threadKey, reviewer.id, policy, head);
     let receipts = summons.receipts;
+    // Shadow mode sent this reviewer nothing, and it does not review by itself.
+    const heldBack = shadow && !summons.sent && !policy.autoReviewsOnPush;
     // A reviewer that reviews every push by itself is timed from the first sighting of the head.
     const implicit: SummonReceipt = { head, attempt: 0, at: run.headSince.toISOString() };
     const newest = (): SummonReceipt | null =>
       receipts.at(-1) ?? (reviewer.policy.autoReviewsOnPush ? implicit : null);
-    const judge = (): { verdict: MemberState["verdict"]; silent: boolean } => {
+    const judge = (): Pick<MemberState, "verdict" | "silent"> & { reason: string | null } => {
+      if (heldBack) {
+        const said = reviewer.verdictAt(activity, head, null);
+        // Somebody else's answer is not held against the reviewer, but people are told why it did not count.
+        const reason = noVerdictReason(said);
+        return { verdict: isAnswer(said) ? said : { kind: "none" }, silent: false, reason };
+      }
       const since = newest();
       const verdict = reviewer.verdictAt(activity, head, since);
-      return { verdict, silent: since !== null && reviewer.isSilent(activity, since, now) };
+      const silent = since !== null && reviewer.isSilent(activity, since, now);
+      return { verdict, silent, reason: noVerdictReason(verdict) };
     };
 
     let state = judge();
@@ -285,18 +315,33 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       receipts = [...receipts, receipt];
       state = judge();
     }
-    members.push({ id, ...state, canSummonAgain: canSummonAgain(policy, receipts, head) });
+    const { verdict: said, silent, reason } = state;
+    const again = canSummonAgain(policy, receipts, head);
+    members.push({ id, verdict: said, silent, canSummonAgain: again });
+    if (reason !== null) uncounted.push(`${id}: ${reason}`);
+    if (heldBack && isAnswer(state.verdict)) unrequested.push(id);
+    else if (heldBack && receipts.length > 0) unasked.push(id);
 
     const asked = newest();
     const minutes = reviewer.policy.silenceMinutes;
     const waiting = state.verdict.kind === "none" || state.verdict.kind === "pending";
-    if (asked !== null && minutes > 0 && waiting && !state.silent) {
+    if (!heldBack && asked !== null && minutes > 0 && waiting && !state.silent) {
       const at = new Date(Date.parse(asked.at) + minutes * 60_000);
       if (nextSilenceAt === null || at < nextSilenceAt) nextSilenceAt = at;
     }
   }
   const verdict = evaluateChain(setup.chain, members, head);
-  return { verdict, members, summoned, due, unanswered, nextSilenceAt };
+  return {
+    verdict,
+    members,
+    summoned,
+    due,
+    unanswered,
+    unasked,
+    unrequested,
+    uncounted,
+    nextSilenceAt,
+  };
 }
 
 /**
@@ -405,7 +450,7 @@ async function summon(
 
   const named = { threadKey, kind: SUMMON_EFFECT, key, head };
   const result = await effect(deps, ctx, target, named, () => reviewer.summon(context), probe);
-  if (result.status === "not-owned") throw new SupersededError("the repository changed owner");
+  if (result.status === "not-owned") throw ownershipLost();
   // Answers that arrived after an earlier attempt count: the receipt keeps the earliest time.
   const at =
     prior?.sent === true || result.status === "already"

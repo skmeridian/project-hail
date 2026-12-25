@@ -134,6 +134,167 @@ describe("startWorker", () => {
     assert.ok(r.log.names().includes("worker.reap.error"));
   });
 
+  /** Another host's worker claims the only job and is never heard of again. */
+  const abandoned = async (r: ReturnType<typeof rig>) => {
+    r.registry.register("comment", done);
+    await r.store.enqueue(newJob("comment", 1));
+    assert.ok(await r.store.claim({ workerId: "host-b:7:g1" }));
+  };
+  const pass = async (r: ReturnType<typeof rig>, seconds: number): Promise<void> => {
+    for (let i = 0; i < seconds; i += 1) {
+      r.clock.advance(1000);
+      await flush(4);
+    }
+  };
+
+  it("takes over the job of a holder that dies while this worker keeps running", async () => {
+    const r = rig();
+    await abandoned(r);
+    const worker = await r.start({ mode: "loop", staleSeconds: 300 });
+    await pass(r, 299);
+    assert.equal((await r.store.stats()).byState.claimed, 1, "the lease has not run out");
+    await pass(r, 62);
+    assert.equal((await r.store.stats()).byState.done, 1);
+    const reaps = r.log.events.filter((event) => event.name === "worker.reap");
+    assert.deepEqual(
+      reaps.map((event) => event.fields["source"]),
+      ["stale", "periodic"],
+      "a reap that found nothing is not logged each time",
+    );
+    worker.stop();
+    await worker.done;
+    assert.equal(r.clock.pendingTimers, 0);
+  });
+
+  /** A wait that ran out and, when taken, queues its follow-up. */
+  const overdue = (r: ReturnType<typeof rig>) => {
+    let due = 1;
+    return async (): Promise<number> => {
+      const taken = due;
+      due = 0;
+      if (taken > 0) await r.store.enqueue(newJob("comment", 1));
+      return taken;
+    };
+  };
+
+  for (const mode of ["once", "drain", "loop"] as const) {
+    it(`takes up a wait that ran out while no worker was there, in ${mode} mode`, async () => {
+      const r = rig();
+      r.registry.register("comment", done);
+      const worker = await r.start({ mode }, { takeExpiredWaits: overdue(r) });
+      if (mode === "loop") {
+        await pass(r, 2);
+        worker.stop();
+      }
+      assert.equal((await worker.done).claimed, 1);
+      const events = r.log.events.filter((event) => event.name === "worker.waits-expired");
+      assert.deepEqual(
+        events.map((event) => event.fields["count"]),
+        [1],
+      );
+    });
+  }
+
+  it("takes up waits again while it runs, before a drain ends, and after a failed look", async () => {
+    const r = rig();
+    r.registry.register("comment", done);
+    const take = overdue(r);
+    let looks = 0;
+    const takeExpiredWaits = () => {
+      looks += 1;
+      return looks === 1 ? Promise.reject(new Error("db down")) : take();
+    };
+    const drained = await r.start({}, { takeExpiredWaits });
+    assert.equal((await drained.done).claimed, 1, "the look before the end");
+    assert.ok(r.log.names().includes("worker.waits-expired.error"));
+
+    const later = rig();
+    later.registry.register("comment", done);
+    let due = false;
+    const once = overdue(later);
+    const worker = await later.start(
+      { mode: "loop" },
+      { takeExpiredWaits: () => (due ? once() : Promise.resolve(0)) },
+    );
+    await pass(later, 5);
+    due = true;
+    await pass(later, 62);
+    worker.stop();
+    assert.equal((await worker.done).claimed, 1, "the periodic look");
+  });
+
+  it("reaps more often than once a minute when the lease is short", async () => {
+    const r = rig();
+    await abandoned(r);
+    const worker = await r.start({ mode: "loop", staleSeconds: 40 });
+    await pass(r, 52);
+    assert.equal((await r.store.stats()).byState.done, 1);
+    worker.stop();
+    await worker.done;
+  });
+
+  it("goes on reaping after a failed reap, and while its own lanes are full", async () => {
+    const r = rig();
+    await abandoned(r);
+    const gate = deferred<void>();
+    r.registry.register("review", async () => {
+      await gate.promise;
+      return { kind: "done", summary: "ok" };
+    });
+    await r.store.enqueue(newJob("review", 2));
+    let failures = 2;
+    const store = Object.assign(Object.create(r.store) as MemoryJobStore, {
+      reap: (seconds: number) => {
+        failures -= 1;
+        return failures >= 0 ? Promise.reject(new Error("db down")) : r.store.reap(seconds);
+      },
+    });
+    const caps = { total: 1, long: 1 };
+    const worker = await r.start({ mode: "loop", staleSeconds: 300, caps }, { store });
+    await pass(r, 362);
+    const states = async () => (await r.store.stats()).byState;
+    assert.equal((await states()).queued, 1, "free for any other worker");
+    gate.resolve();
+    await pass(r, 2);
+    assert.equal((await states()).done, 2);
+    worker.stop();
+    await worker.done;
+  });
+
+  it("drain and once look for abandoned jobs again before they end", async () => {
+    for (const mode of ["drain", "once"] as const) {
+      const r = rig();
+      await abandoned(r);
+      // The lease runs out between the start-up reap and the empty queue.
+      const claim = r.store.claim.bind(r.store);
+      let first = true;
+      const store = Object.assign(Object.create(r.store) as MemoryJobStore, {
+        claim: (options: Parameters<typeof claim>[0]) => {
+          if (first) r.clock.advance(301_000);
+          first = false;
+          return claim(options);
+        },
+      });
+      const summary = await (await r.start({ mode, staleSeconds: 300 }, { store })).done;
+      assert.equal(summary.claimed, 1, mode);
+      assert.equal((await r.store.stats()).byState.done, 1, mode);
+    }
+  });
+
+  it("once frees an abandoned job after its own, for the next run on any host", async () => {
+    const r = rig();
+    await abandoned(r);
+    r.registry.register("review", () => {
+      r.clock.advance(301_000);
+      return Promise.resolve({ kind: "done", summary: "ok" });
+    });
+    await r.store.enqueue(newJob("review", 2));
+    const summary = await (await r.start({ mode: "once", staleSeconds: 300 })).done;
+    assert.equal(summary.claimed, 1);
+    const { byState } = await r.store.stats();
+    assert.deepEqual([byState.done, byState.queued, byState.claimed], [1, 1, 0]);
+  });
+
   it("retries a transient failure after the backoff in loop mode", async () => {
     const r = rig();
     let calls = 0;

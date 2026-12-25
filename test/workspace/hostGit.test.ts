@@ -3,6 +3,8 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { LeaseLostError, LeaseUnreadableError, RunnersPausedError } from "../../src/core/types.js";
+import { withSendCheck } from "../../src/util/sendCheck.js";
 import { applyPreservedWork, captureWork } from "../../src/workspace/capture.js";
 import type { Exec } from "../../src/workspace/exec.js";
 import { NodeExec } from "../../src/workspace/exec.js";
@@ -402,10 +404,13 @@ describe("GitHost", () => {
       assert.equal(await remoteSha(topic.name), agentHead);
 
       assert.equal((await readdir(ws.agentDir)).includes("evil-ran"), false);
-      // Every host call named the host's git directory and none ran inside the agent's repository.
+      // Every host call named the host's git directory, or the copy it made of the agent's
+      // objects, and none ran inside the agent's repository.
+      const copies = path.join(ws.hostDir, "tmp", "objects-");
       assert.ok(hostCalls.length > 10);
       for (const call of hostCalls) {
-        assert.equal(call.env["GIT_DIR"], ws.gitDir);
+        const gitDir = call.env["GIT_DIR"] ?? "";
+        assert.ok(gitDir === ws.gitDir || gitDir.startsWith(copies), gitDir);
         assert.equal(call.env["GIT_CONFIG_GLOBAL"], "/dev/null");
         assert.equal(call.env["GIT_CONFIG_NOSYSTEM"], "1");
       }
@@ -647,14 +652,16 @@ describe("GitHost", () => {
         ["test-expectation-changed"],
       ],
       [{ "tools/run.mjs": "skip();\n" }, ["harness-changed"]],
-      [{ "src/stub.js": "changed\n" }, []],
+      // The test that imports it is not part of the change.
+      [{ "src/stub.js": "changed\n" }, ["test-helper-changed"]],
+      [{ "src/used.js": "changed\n" }, []],
       [
         {
           "src/stub.js": "changed\n",
           "src/used.js": "changed\n",
           "test/new.test.js": 'import "../src/stub.js";\nimport "../src/used.js";\n',
         },
-        ["harness-changed"],
+        ["test-helper-changed"],
       ],
     ];
     for (const [files, expected] of cases) {
@@ -709,6 +716,35 @@ describe("GitHost", () => {
       await lease.release();
     }
   });
+
+  const refusals = [
+    new LeaseLostError(),
+    new LeaseUnreadableError(),
+    new RunnersPausedError("the repository's ownership changed during the job"),
+  ];
+  for (const reason of refusals) {
+    it(`${reason.name} right before the push: nothing is sent and nothing is judged`, async () => {
+      const topic = await freshBranch({ "src/topic.txt": "v1\n" });
+      const lease = await rig.checkout(topic.name, topic.sha);
+      try {
+        const ws = lease.workspace;
+        await commitFiles(root.git, ws.path, { "src/fix.txt": "agent\n" }, "agent fix");
+        let theirs = "";
+        const lost = async (): Promise<void> => {
+          // The new holder of the job is faster and has pushed already.
+          theirs = await origin.commit(topic.name, { "src/fix.txt": "theirs\n" }, "their fix");
+          throw reason;
+        };
+        await assert.rejects(
+          withSendCheck(lost, () => rig.host.push(ws, { auth, host: liveHost })),
+          (error) => error === reason,
+        );
+        assert.equal(await remoteSha(topic.name), theirs);
+      } finally {
+        await lease.release();
+      }
+    });
+  }
 
   it("reports a head that moved mid-run, then pushes after merging it in", async () => {
     const topic = await freshBranch({ "src/topic.txt": "v1\n" });

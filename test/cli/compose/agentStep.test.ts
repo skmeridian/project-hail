@@ -1,20 +1,27 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 
 import { toTrustPolicy } from "../../../src/cli/compose/access.js";
-import { toAgentRepoSettings } from "../../../src/cli/compose/agentSettings.js";
+import {
+  toAgentRepoSettings,
+  toCheckLogSettings,
+  toFixSettings,
+} from "../../../src/cli/compose/agentSettings.js";
 import {
   commitIdentity,
   instructionsOf,
   readInstructions,
 } from "../../../src/cli/compose/agentStep.js";
 import { breakerToOpen, failedReturns } from "../../../src/cli/compose/exhaustion.js";
-import { composeRunners } from "../../../src/cli/compose/runners.js";
+import { agentKeyValues, composeRunners } from "../../../src/cli/compose/runners.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { BreakerRecord, VerdictRecord } from "../../../src/core/types.js";
-import type { Actor, CodeHost, PullRequest } from "../../../src/forge/types.js";
+import type { Actor, CodeHost, PullRequest, ReviewThread } from "../../../src/forge/types.js";
+import { SecretValueRegistry } from "../../../src/secrets/index.js";
 import type { ProcessHost } from "../../../src/runners/types.js";
+import { bundledAdapterNames } from "../../../src/runners/adapters/index.js";
 import { minimal, widgets } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
@@ -64,6 +71,37 @@ describe("composeRunners", () => {
     assert.throws(() => runners.authOf("other"), /not configured/u);
   });
 
+  it("builds an agent from every bundled adapter, without reading a file", async () => {
+    const names = bundledAdapterNames();
+    assert.ok(names.length > 0);
+    for (const adapter of names) {
+      const runners = await composeRunners(withAgent({ adapter, auth: { mode: "api-key" } }), {
+        configDir: "config",
+        files: { readText: () => Promise.reject(new Error("no file is read")) },
+        processHost,
+      });
+      assert.deepEqual(runners.registry.ids(), ["helper"], adapter);
+    }
+  });
+
+  it("builds a direct agent for each model API", async () => {
+    for (const api of ["openai-compatible", "anthropic-messages"]) {
+      const helper = {
+        ...{ type: "direct", api, base_url: "http://localhost:8080/v1", local: true },
+        ...{ model: "example-model", mode: "single-shot" },
+      };
+      const runners = await compose(withAgent({}, { agents: { helper } }));
+      assert.deepEqual(runners.registry.ids(), ["helper"], api);
+    }
+  });
+
+  it("builds an agent from the example adapter file", async () => {
+    const file = new URL("../../../examples/adapters/grok.yaml", import.meta.url);
+    const text = await readFile(file, "utf8");
+    const runners = await compose(withAgent({ auth: { mode: "api-key" } }), text);
+    assert.deepEqual(runners.registry.ids(), ["helper"]);
+  });
+
   for (const [what, agent, problem] of [
     ["extra arguments", { extra_args: ["--anything"] }, /extra_args/u],
     ["an output limit", { max_output_tokens: 1000 }, /max_output_tokens/u],
@@ -90,6 +128,22 @@ describe("composeRunners", () => {
       await compose(withAgent({}, rest));
     });
   }
+
+  it("puts the sign-in token an adapter declares into redaction, and refuses a forge's as one", async () => {
+    const auth = { mode: "subscription" };
+    const claude = withAgent({ adapter: "claude-code", auth });
+    const { tokenEnv } = await compose(claude);
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: "invented-sign-in", OTHER_TOKEN: "invented-other" };
+    assert.deepEqual(agentKeyValues(claude, env, tokenEnv), ["invented-sign-in"]);
+    assert.deepEqual((await compose(withAgent({ adapter: "codex", auth }))).tokenEnv, []);
+
+    const token = "${env:WIDGET_FORGE_SECRET}";
+    const main = { kind: "github", bot_id: "4000", auth: { type: "token", token } };
+    const forges = { main: { ...main, webhook: { secret: "${env:WIDGET_HOOK_SECRET}" } } };
+    const greedy = { ...SPEC.auth, subscription: { token_env: "WIDGET_FORGE_SECRET" } };
+    const spec = JSON.stringify({ ...SPEC, auth: greedy });
+    await assert.rejects(compose(withAgent({ auth }, { forges }), spec), /WIDGET_FORGE_SECRET/u);
+  });
 
   it("refuses an adapter file that is not a specification", async () => {
     await assert.rejects(compose(withAgent(), "[]"), /adapter specification/u);
@@ -137,6 +191,41 @@ describe("settings and instructions", () => {
     const review = { ...repo.review, distinct_from_fixer: "prefer" } as const;
     const prefer = toAgentRepoSettings(config, { ...repo, review }, "template");
     assert.equal(prefer.distinctFromFixer, "prefer");
+  });
+
+  it("hands a check's log on within the configured limit, without the known credentials", () => {
+    const registry = new SecretValueRegistry();
+    registry.register("an invented value");
+    const repo = widgets(minimal());
+    assert.equal(toCheckLogSettings(repo, registry).maxBytes, 32 * 1024);
+    const checks = { ...repo.checks, failure_log_limit: "8KB" };
+    const settings = toCheckLogSettings({ ...repo, checks }, registry);
+    assert.equal(settings.maxBytes, 8 * 1024);
+    assert.deepEqual(settings.locateSecrets("x an invented value"), [{ start: 2, end: 19 }]);
+  });
+
+  it("maps the fix role, and gives a repository that wants no fixer no settings", () => {
+    const config = parseConfig(minimal());
+    const repo = widgets(minimal());
+    const failingChecks = () => Promise.resolve([{ name: "unit" }]);
+    const registry = new SecretValueRegistry();
+    registry.register("invented-known-value");
+    const reads = { failingChecks, registry };
+    const settings = toFixSettings(config, repo, "template", reads);
+    assert.equal(settings?.fix.assignment.profile, "workspace-write");
+    const off = { ...repo, fix: { ...repo.fix, enabled: false } };
+    assert.equal(toFixSettings(config, off, "template", reads), null);
+
+    const thread = (id: string | null) =>
+      settings.mayResolveThread({
+        author: id === null ? null : { id, login: "someone", isBot: true },
+      } as ReviewThread);
+    assert.deepEqual(["4000", "5000", null].map(thread), [true, false, false]);
+
+    assert.equal(settings.checkLog.locateSecrets("say invented-known-value").length, 1);
+
+    const env = "diff --git a/.env b/.env\n--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+A=b\n";
+    assert.equal(settings.scanPush(env).push, false);
   });
 
   it("takes Spec lines only from a body whose last editor may instruct", () => {

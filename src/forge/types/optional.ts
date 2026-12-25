@@ -54,8 +54,15 @@ export interface CiPipelines {
     repo: RepoRef,
     filter: { headSha?: Sha; ref?: string; key?: string },
   ): Promise<PipelineRun[]>;
-  /** Log text of the failed part of a run, already bounded in size by the adapter. */
-  failedLog(repo: RepoRef, runId: string, maxBytes: number): Promise<string>;
+  /**
+   * Log text of the failed part of a run (`runId` is `PipelineRun.id`, the
+   * same id as `CheckRun.pipelineId`), already bounded in size by the
+   * adapter: the end of the log, from a line start. Untrusted text that can
+   * hold credentials: redact it before it is stored or enters a prompt.
+   * Empty when there is no log. An adapter may ignore `signal`, so a caller
+   * that needs a time limit must not wait for the answer beyond it.
+   */
+  failedLog(repo: RepoRef, runId: string, maxBytes: number, signal?: AbortSignal): Promise<string>;
 }
 
 /**
@@ -73,9 +80,37 @@ export interface CiReruns {
 /** A pull request's place in a merge queue. */
 export interface MergeQueueEntry {
   readonly pr: PrRef;
+  /**
+   * The head commit of the pull request that is queued. Never the commit a
+   * queue builds to test the change on top of its base: that one always
+   * differs, and a caller takes a different head for a changed pull request.
+   */
   readonly headSha: Sha;
   readonly state: "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked" | "unknown";
   readonly enqueuedAt?: string;
+  /** The forge's id of this entry. A pull request queued again gets another one. */
+  readonly id?: string;
+  /** The account that queued it. Absent when the forge does not say or the account is gone. */
+  readonly enqueuedBy?: Actor;
+}
+
+/**
+ * Why a merge queue let go of a pull request. `unknown`: the forge gave no
+ * reason, or one its adapter does not know. Never read it as one of the others.
+ */
+export type QueueRemovalReason =
+  "merged" | "checks-failed" | "checks-timed-out" | "conflict" | "manual" | "unknown";
+
+/** The last time a merge queue let go of a pull request. */
+export interface QueueRemoval {
+  readonly at: string;
+  readonly reason: QueueRemovalReason;
+  /**
+   * The commit the queue had built for the entry and ran the checks on. Not
+   * the pull request's head. It can hold other pull requests of the queue as
+   * well. Absent: the forge names none, for example when it could not build one.
+   */
+  readonly batchSha?: Sha;
 }
 
 /** A forge-side merge queue (or merge train). */
@@ -86,6 +121,12 @@ export interface MergeQueue {
   /** Enqueues only if the head is still `expectedHead`; throws `head_moved` otherwise. */
   enqueue(pr: PrRef, expectedHead: Sha): Promise<void>;
   dequeue(pr: PrRef): Promise<void>;
+  /**
+   * The last removal the forge has on record, or null when there is none. It
+   * can be older than an entry the caller knows of: compare `at`. Absent: the
+   * forge keeps no such record, or the adapter does not read it.
+   */
+  lastRemoval?(pr: PrRef): Promise<QueueRemoval | null>;
 }
 
 /**

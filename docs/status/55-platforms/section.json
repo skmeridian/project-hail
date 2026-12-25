@@ -1,0 +1,4 @@
+{
+  "title": "Platform support",
+  "intro": "What CI runs, from `.github/workflows/ci.yml`. A platform CI does not run is untested, whatever the design intends."
+}

@@ -95,7 +95,7 @@ Points that follow from the payload documentation:
 | `mergeHeadGuard`  | `emulated`     | See [Merge](#merge).                                                                                                                                              |
 | `mergeQueue`      | no             | Gitea's reference lists merge-queue routes; Forgejo's does not. Not implemented.                                                                                  |
 | `checks`          | yes            | Commit statuses.                                                                                                                                                  |
-| `requiredChecks`  | yes            | The branch states its protection, status contexts included. See [Required checks](#required-checks).                                                              |
+| `requiredChecks`  | yes            | The branch states its status contexts and approvals, not the rest. See [Required checks](#required-checks).                                                       |
 | `approvals`       | `commit-bound` | A review carries `commit_id`.                                                                                                                                     |
 | `webhookAuth`     | `hmac-sha256`  | See above.                                                                                                                                                        |
 | `editHistory`     | no             | No documented route reports who last edited a body. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. |
@@ -107,6 +107,8 @@ Points that follow from the payload documentation:
 The branch response documents the protection in effect, so reading the repository is enough; the `branch_protections` routes are not used. Each entry of `status_check_contexts` can be a pattern: at least one status must match it, and every status that matches must pass. When status checks are on and no context is named, the forge wants every status to pass, which Hail reads as the pattern `*`.
 
 A pattern with `[ ]`, `{ }` or a backslash is more than Hail's patterns can say. The list then counts as not read, never as empty; see [Checks](../checks.md#which-checks-are-required). The reference does not describe how a pattern is matched. That was read from the forge's source and is _unverified_ against a running instance.
+
+The response also states `required_approvals`. A protection can ask for more, such as signed commits, no rejected review, an up-to-date branch or a merge queue, and the response does not show it. **So Hail does not merge into a protected branch by itself today:** the gate names "branch protection, details not shown", and a person merges. The forge also does not say whether an account is bound by its protection. In the source of both products a merge gets past a protection only when the request sets `force_merge`, which Hail never sends. That is _unverified_ against a running instance, so Hail does not rely on it.
 
 ## Endpoints
 

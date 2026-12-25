@@ -483,7 +483,8 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         const event = host.webhooks.parse(delivery.rawBody, delivery.headers);
         assert.ok(event !== null, "a comment on a pull request is an event");
         assert.equal(event.kind, "comment");
-        assert.deepEqual(event.repo, repo);
+        // The immutable id is extra: some adapters report it.
+        assert.deepEqual({ forgeId: event.repo.forgeId, slug: event.repo.slug }, repo);
         assert.equal(event.payload.pr, open.number);
         assert.equal(event.payload.commentId, first.id, "the id a read of the comment has");
         // Without the id the event is ignored as `author-unidentified`.
@@ -631,12 +632,15 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
           assert.equal(record.commit, CONFORMANCE.open.headSha);
       });
 
-      it("posts a comment that later reads return, after the existing ones", async () => {
-        const { host, repo, target } = await setup();
+      it("posts a comment that later reads return, after the existing ones, and that is no review thread", async () => {
+        const { host, repo, open, target } = await setup();
+        const threads = await host.threads.list(open);
         const posted = await host.comments.post(target, "A notice.");
         const bodies = (await host.comments.list(target)).map((entry) => entry.body);
         assert.equal(bodies.at(-1), "A notice.");
         assert.equal(bodies.length, CONFORMANCE.open.comments.length + 1);
+        // The merge gate waits for every thread, so a review Hail posts must never become one.
+        assert.deepEqual(await host.threads.list(open), threads);
         assert.equal((await host.comments.get(repo, posted.id, target))?.body, "A notice.");
         assert.equal(host.identity.isSelf(posted.author.login), true);
       });

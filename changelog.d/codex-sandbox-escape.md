@@ -1,0 +1,3 @@
+Security: The `codex` adapter no longer lets the CLI leave its sandbox. In live sessions with codex-cli 0.180.0, a command that the sandbox had stopped was run again outside it without anybody being asked, so an agent could reach the network and write where the sandbox forbids it, although the profile is declared `sandboxed`. The adapter now passes `approval_policy="never"`, which stopped this. It also stops loading the checkout's `AGENTS.md`, skills, hooks, plugins, web search, sub-agents and the connected apps of the signed-in account.
+
+Fixed: The `codex` write profile can commit. Git's directory was read-only in the sandbox, and a fix has to name its commit. An older Codex CLI that lacks one of the flags is now reported as outdated instead of failing every run.

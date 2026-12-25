@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
-import type { PullRequest } from "../../../src/forge/types.js";
+import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
-import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
+import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { composeGate } from "../../../src/policy/compose.js";
@@ -101,6 +102,13 @@ describe("run.merge handler: the gate", () => {
     assert.equal(again.jobId, merge.id, "one merge job however often the gate passes");
   });
 
+  it("a queued merge of an older commit never stands in for the pass of a new one", async () => {
+    const s = scene();
+    const old = await s.h.store.enqueue(executeJob(s.key, "a".repeat(40)));
+    const next = await s.h.store.enqueue(executeJob(s.key, "b".repeat(40)));
+    assert.notEqual(old.jobId, next.jobId);
+  });
+
   it("route: sends a missing review to its stage and findings to the fixer", async () => {
     const s = scene(internalRequired);
     const first = await s.run();
@@ -178,6 +186,52 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["notice"], "limit-reached");
   });
 
+  it("route: a park at a limit runs out into a notice, not into another park", async () => {
+    const s = scene(internalRequired);
+    s.h.governor = () => ({
+      ...{ action: "park", reason: "max-review-rounds", detail: "Limit reached." },
+      until: new Date(s.h.clock.now().getTime() + 60_000),
+    });
+    assert.deepEqual((await s.run()).queued, []);
+    s.h.clock.advance(61_000);
+    assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+    const queued = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+  });
+
+  it("route: a conflict asks the loop governor with the tip of the base branch", async () => {
+    const s = scene();
+    s.h.host.setMergeability(s.pr.ref, {
+      conflicts: "conflicting",
+      behindBase: false,
+      hostVerdict: "blocked",
+    });
+    const asked: LoopQuestion[] = [];
+    s.h.governor = (question) => {
+      asked.push(question);
+      return {
+        action: "stop",
+        reason: "limit-update-max-rounds-per-pr",
+        detail: "Limit reached.",
+      };
+    };
+    const { queued } = await s.run();
+    assert.deepEqual(kinds(queued), ["run.notice"]);
+    const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.baseBranch);
+    assert.ok(tip !== null);
+    assert.deepEqual(asked, [
+      {
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "update",
+        planning: true,
+        baseSha: tip,
+        conflict: true,
+      },
+    ]);
+  });
+
   it("route: a required stage that is switched off is a notice, never a loop", async () => {
     const s = scene((h) => {
       h.gateConfig = { ...h.gateConfig, internalReview: "required" };
@@ -236,6 +290,100 @@ describe("run.merge handler: the gate", () => {
     assert.equal(all.length, 1);
   });
 
+  describe("approvals the code host requires and the head does not have", () => {
+    const DAY = 24 * 60 * MINUTE;
+    const needs = (pusher: Actor) => (h: StageHarness) => {
+      const terms = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
+      const source = {
+        ...{ rules: [], mayBypass: false, confirmable: true },
+        terms: { ...terms, methods: null, queue: false, signed: false },
+      };
+      const lastPusher = { ok: true, value: pusher } as const;
+      h.world.hostRules = {
+        state: "read",
+        sources: [source],
+        hidden: null,
+        lastPusher,
+        unsigned: null,
+      };
+    };
+    /** Runs the notice jobs that wait, as the worker would. Returns how many comments stand then. */
+    const post = async (s: Scene): Promise<number> => {
+      const jobs = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+      await s.h.store.supersedeQueued(s.key, "test", ["run.notice"]);
+      for (const job of jobs) await s.h.run(s.h.jobFor("run.notice", s.pr.ref, { ...job.payload }));
+      return s.h.host.callsTo("comments.post").length;
+    };
+
+    it("after Hail's own push: one notice at that head, the wait stays, and its end tells nothing more", async () => {
+      const s = scene(needs(BOT));
+      const start = s.h.clock.now().getTime();
+      const first = await s.run();
+      assert.deepEqual(
+        notices(first.queued).map((job) => job.payload["reason"]),
+        ["approvals-missing"],
+      );
+      const [wait] = await s.h.waits.list(s.key);
+      assert.equal(wait?.reason, "approvals-missing");
+      assert.equal(wait.expiresAt?.getTime(), start + PARK_LOOK_MS, "looks again by itself");
+      assert.ok(wait.resumeOn.includes("review"), "an approval wakes the gate");
+      assert.equal(await post(s), 1);
+
+      s.h.clock.advance(14 * DAY - 1);
+      const almost = await s.run();
+      assert.equal(almost.job.outcome?.reason, "approvals-missing", "the limit does not move");
+      assert.deepEqual(notices(almost.queued), []);
+      s.h.clock.advance(1);
+      const late = await s.run();
+      assert.equal(late.job.outcome?.reason, "approvals-missing-expired");
+      assert.deepEqual(notices(late.queued), []);
+      assert.deepEqual(await s.h.waits.list(s.key), []);
+      assert.equal(await post(s), 1);
+    });
+
+    it("after a person's push: quiet, and one notice when the wait ends", async () => {
+      const s = scene(needs({ login: "alice", id: "u-alice", isBot: false }));
+      assert.deepEqual(notices((await s.run()).queued), []);
+      s.h.clock.advance(14 * DAY);
+      const late = await s.run();
+      assert.deepEqual(
+        notices(late.queued).map((job) => job.payload["reason"]),
+        ["approvals-missing-expired"],
+      );
+    });
+
+    it("a push the code host does not list is waited for, and the wait ends in one notice", async () => {
+      const s = scene((h) => {
+        needs(BOT)(h);
+        const rules = h.world.hostRules;
+        assert.equal(rules.state, "read");
+        const sources = rules.sources.map((source) => ({ ...source, mayBypass: null }));
+        h.world.hostRules = { ...rules, sources, lastPusher: { ok: true, value: null } };
+      });
+      const author = { login: "bob", id: "u-bob", isBot: false };
+      s.h.host.addReview(s.pr.ref, { author, state: "approved", commit: s.pr.headSha });
+      assert.deepEqual(notices((await s.run()).queued), []);
+      assert.equal((await s.h.waits.list(s.key))[0]?.reason, "last-pusher-unknown");
+      s.h.clock.advance(60 * MINUTE);
+      assert.deepEqual(
+        notices((await s.run()).queued).map((job) => job.payload["reason"]),
+        ["last-pusher-unknown-expired"],
+      );
+    });
+
+    it("never starts a review or a fix, and a new head is told again", async () => {
+      const s = scene(needs(BOT));
+      assert.deepEqual(kinds((await s.run()).queued), ["run.notice"]);
+      await post(s);
+      s.h.host.pushHead(s.pr.ref);
+      const pr = await s.h.host.prs.get(s.pr.ref);
+      await s.h.store.supersedeQueued(s.key, "test", ["run.merge"]);
+      const next = await s.h.run(s.h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+      assert.deepEqual(kinds(next.queued), ["run.notice"]);
+      assert.equal(next.queued[0]?.payload["headSha"], pr.headSha);
+    });
+  });
+
   it("wait: a new head starts its own wait", async () => {
     const s = scene((h) => (h.world.secrets = "unreadable"));
     await s.run();
@@ -265,7 +413,32 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(await s.h.waits.list(s.key), []);
   });
 
-  it("refuse: a hold in the hold store or the description is exactly one notice, and an unreadable store is not a pass", async () => {
+  it("refuse: a hold marker in the description counts, whoever wrote it", async () => {
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { body: '<!-- bot:hold-merge reason="later" -->' });
+    const { queued } = await s.run();
+    assert.equal(notices(queued)[0]?.payload["reason"], "hold");
+  });
+
+  it("refuse: the plain configured tag on a line of the description never merges", async () => {
+    for (const [tag, body] of [
+      ["bot:hold-merge", "Adds a widget.\n\nbot:hold-merge"],
+      ["loop:wait", "Adds a widget.\r\n\r\n* LOOP:WAIT \r\n"],
+      ["bot:hold-merge", "Adds a widget.\n\n**bot:hold-merge**: waiting for the release"],
+    ] as const) {
+      const s = scene();
+      assert.ok(s.h.settings !== null);
+      s.h.settings = { ...s.h.settings, holdMarker: tag };
+      s.h.host.editPr(s.pr.ref, { body }, { login: "mallory", id: "u-mallory" });
+      const { queued } = await s.run();
+      assert.deepEqual(kinds(queued), ["run.notice"]);
+      const [notice] = notices(queued);
+      assert.equal(notice?.payload["reason"], "hold");
+      assert.match(JSON.stringify(notice?.payload), new RegExp(`\`${tag}\` on line 3`, "u"));
+    }
+  });
+
+  it("refuse: a hold in the hold store is exactly one notice, and an unreadable store is not a pass", async () => {
     const s = scene();
     await s.h.holds.place(s.key, "h1", "release freeze", { id: "u-mona", login: "mona" });
     const { queued } = await s.run();
@@ -274,12 +447,6 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["headSha"], s.pr.headSha);
     await s.run();
     assert.equal((await s.h.store.list({ states: ["queued"] })).length, 1);
-
-    const w = scene();
-    const plain = { trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] };
-    w.h.stage.facts.body = () => Promise.resolve({ ...plain, holds: ["written in the text"] });
-    const written = await w.run();
-    assert.equal(notices(written.queued)[0]?.payload["reason"], "hold");
 
     const t = scene();
     t.h.holds.failReads = true;
@@ -323,6 +490,22 @@ describe("run.merge handler: the gate", () => {
     assert.equal(job.outcome?.kind, "ignored");
     assert.deepEqual(queued, []);
     assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  const scansOf = (s: Scene) =>
+    s.h.log.events.filter((entry) => entry.name === "gate.scan").map((entry) => entry.fields);
+
+  it("scans: a scan that is off passes, and the record says not-scanned, never clean", async () => {
+    const s = scene((h) => (h.world.vulnerabilities = "not-scanned"));
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.deepEqual(
+      scansOf(s).map((fields) => [fields["head"], fields["scan"], fields["outcome"]]),
+      [
+        [s.pr.headSha, "secrets", "clean"],
+        [s.pr.headSha, "vulnerabilities", "not-scanned"],
+      ],
+    );
   });
 
   it("evaluates predicates supplied through the composition seam like its own", async () => {

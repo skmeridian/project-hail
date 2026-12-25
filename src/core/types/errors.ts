@@ -1,3 +1,5 @@
+import { isSendRefusal } from "../../util/sendCheck.js";
+
 /**
  * How the worker should treat a thrown error. Classification is by type, never
  * by matching message text:
@@ -25,6 +27,8 @@ export interface ClassifiedError {
   readonly retryClass: RetryClass;
   /** Earliest sensible retry time, when the source stated one. */
   readonly retryAt?: Date;
+  /** For `paused`: a stable code for what the job waits for, when it is not a pause of its agents. */
+  readonly waitReason?: string;
 }
 
 /**
@@ -34,7 +38,11 @@ export interface ClassifiedError {
  */
 export type Classification =
   | { readonly retryClass: "rate-limited"; readonly retryAt: Date }
-  | { readonly retryClass: Exclude<RetryClass, "rate-limited">; readonly retryAt?: Date };
+  | {
+      readonly retryClass: Exclude<RetryClass, "rate-limited">;
+      readonly retryAt?: Date;
+      readonly waitReason?: string;
+    };
 
 /** A failure that is expected to pass on its own: network trouble, a 5xx, a busy database. */
 export class TransientError extends Error implements ClassifiedError {
@@ -76,6 +84,21 @@ export class RunnersPausedError extends Error implements ClassifiedError {
   }
 }
 
+/** The `wait_reason` of a job that waits for a place in an account. A stable name: notices select by it. */
+export const ACCOUNT_BUSY = "account-busy";
+
+/**
+ * The sign-in the chosen agent uses has no free place. Nothing is paused and
+ * nobody has to act: the place becomes free when another run ends.
+ */
+export class AccountBusyError extends RunnersPausedError {
+  readonly waitReason = ACCOUNT_BUSY;
+  constructor(message: string, retryAt: Date, options?: ErrorOptions) {
+    super(message, retryAt, options);
+    this.name = "AccountBusyError";
+  }
+}
+
 /** Newer work replaced this job while it ran. Not a failure; posts no notice. */
 export class SupersededError extends Error implements ClassifiedError {
   readonly retryClass = "superseded" as const;
@@ -95,6 +118,29 @@ export class LeaseLostError extends Error implements ClassifiedError {
     super(message, options);
     this.name = "LeaseLostError";
   }
+}
+
+/**
+ * The job's lease could not be read right before a write, so the write was
+ * not sent: not knowing is not holding. The job runs again.
+ */
+export class LeaseUnreadableError extends TransientError {
+  constructor(options?: ErrorOptions) {
+    super("the job's lease could not be read", options);
+    this.name = "LeaseUnreadableError";
+  }
+}
+
+/**
+ * True for an error of the check before a write: nothing was sent. The
+ * record of the attempt stays, because another worker may hold it by now.
+ * That is the job's lease and whatever else the work asks before it sends
+ * (`withFurtherSendCheck`), such as the ownership of the repository.
+ */
+export function isLeaseNotHeld(error: unknown): boolean {
+  return (
+    error instanceof LeaseLostError || error instanceof LeaseUnreadableError || isSendRefusal(error)
+  );
 }
 
 const RETRY_CLASSES: readonly string[] = [
@@ -118,7 +164,7 @@ const RETRY_CLASSES: readonly string[] = [
  */
 export function classifyError(err: unknown): Classification {
   if (typeof err !== "object" || err === null) return { retryClass: "fatal" };
-  const candidate = err as { retryClass?: unknown; retryAt?: unknown };
+  const candidate = err as { retryClass?: unknown; retryAt?: unknown; waitReason?: unknown };
   const retryClass = candidate.retryClass;
   if (typeof retryClass !== "string" || !RETRY_CLASSES.includes(retryClass)) {
     return { retryClass: "fatal" };
@@ -128,5 +174,10 @@ export function classifyError(err: unknown): Classification {
   if (known === "rate-limited") {
     return retryAt instanceof Date ? { retryClass: known, retryAt } : { retryClass: "transient" };
   }
-  return retryAt instanceof Date ? { retryClass: known, retryAt } : { retryClass: known };
+  const { waitReason } = candidate;
+  return {
+    retryClass: known,
+    ...(retryAt instanceof Date ? { retryAt } : {}),
+    ...(typeof waitReason === "string" && /^[a-z][a-z-]*$/u.test(waitReason) ? { waitReason } : {}),
+  };
 }
