@@ -2,12 +2,12 @@
 
 An external reviewer gives a second opinion on a pull request, from outside Hail's own agent run. This page is the setup guide. The [reference](#reference-how-it-works-inside) for people who work on Hail is in the second half.
 
-**What works today: the settings load and are checked, and nothing more.** External review is not connected to the worker, so no reviewer is asked or read yet. The logic behind it is written and tested only against invented data. [status.md](status.md) has the evidence.
+**What works today: the worker reads the reviewers you configure, in shadow mode only.** `hail worker` builds them from the file and runs the external step, but it refuses a live repository, so it logs the request it would post and asks nobody. Everything is tested against invented data only; no real review service was ever asked. [status.md](status.md) has the evidence.
 
 | Part                                                    | Today                                          |
 | ------------------------------------------------------- | ---------------------------------------------- |
 | The settings on this page                               | Load, and `hail config check` checks them      |
-| Asking a reviewer, reading the answer, blocking a merge | Written and unit-tested; not connected         |
+| Asking a reviewer, reading the answer, blocking a merge | Connected to the worker; shadow mode only      |
 | An agent that Hail runs itself as the external reviewer | Planned; no setting yet                        |
 | Rotating between reviewers                              | Planned; no setting yet                        |
 | Requiring a different agent or vendor than the fixer's  | Planned for external reviewers; no setting yet |
@@ -80,7 +80,7 @@ Sources: Codex [reviews][codex] and [pricing][codex-pricing]; Claude [overview][
 
 ## Quick setup
 
-**Works today:** steps 1 to 4. **Does not work yet:** step 5, because the worker does not run external reviews.
+**Works today:** steps 1 to 4. **Does not work yet:** step 5 as a whole. The worker runs in shadow mode only, and the merge gate cannot pass yet because other parts of it are not connected.
 
 This gives you one reviewer: a person. It is the shortest path because an approval by a person needs no wording to recognise, no extra token and no paid service.
 
@@ -128,7 +128,7 @@ gh api repos/OWNER/REPO/commits/SHA/check-runs --jq '.check_runs[] | {name, sour
 
 ## Full setup
 
-**Works today:** every setting below loads and is checked. **Does not work yet:** acting on them.
+**Works today:** every setting below loads and is checked. The worker acts on them in shadow mode only: it reads reviewers and posts nothing.
 
 The complete file is [`examples/external-review-full.yaml`](../examples/external-review-full.yaml): a hosted service that is asked by comment, one that reports a check, and a person, where two of the three must approve.
 
@@ -255,7 +255,7 @@ After the notice, a maintainer can comment `bot:retry` to ask again, ask the rev
 
 ## Reference: how it works inside
 
-The rest of this page is for people who work on Hail. The logic is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (the `run.external-review` handler in `src/pipeline/handlers`) is tested against in-memory fakes. Nothing registers it with a worker, and nothing builds a reviewer chain from the configuration file yet. That handler does not launch `agent` reviewers: it reads the results the host recorded for them.
+The rest of this page is for people who work on Hail. The logic is implemented and unit-tested as pure functions, except where a section says otherwise. The pipeline step that calls it (the `run.external-review` handler in `src/pipeline/handlers`) is tested against in-memory fakes. `hail worker` runs it, with the chain that `src/cli/compose/externalReviewers.ts` builds from the configuration file. That handler does not launch `agent` reviewers: it reads the results the host recorded for them.
 
 Hail ships no preset for any product. A reviewer is recognised only by what is configured. The files in [`examples/reviewers/`](../examples/reviewers/README.md) are illustrations in the richer form the code uses inside: some with invented names and phrases, and one for each hosted service above with only what its maker documents. A value that starts with `FILL IN` is not documented, and a definition that still holds one is refused. The configuration file does not accept that form.
 

@@ -1,8 +1,8 @@
 # Project Hail: external review, full setup. Every setting of the stage.
 #
 # WORKS TODAY: this file loads, and `hail config check --strict` accepts it.
-# DOES NOT WORK YET: Hail is pre-alpha. External review is not connected to the
-# worker, so no reviewer is asked or read. Rotating reviewers, and an agent
+# DOES NOT WORK YET: Hail is pre-alpha. The worker reads reviewers in shadow
+# mode only, so none is asked for real. Rotating reviewers, and an agent
 # that Hail runs itself as a reviewer, have no setting yet. See docs/status.md.
 #
 # All accounts, phrases and check names are invented placeholders. What each
