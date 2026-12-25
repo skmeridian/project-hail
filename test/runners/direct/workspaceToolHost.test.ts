@@ -403,19 +403,22 @@ describe("workspace tool host: editing", () => {
     const tools = host("workspace-write");
     await write(repo, "edit/renamed.txt", "before\n");
     const target = path.join(repo, "edit", "renamed.txt");
-    // An open handle keeps the ORIGINAL file's content reachable, as a link made after the check would.
-    const original = await fs.open(target, "r");
+    const before = await fs.stat(target, { bigint: true });
+    // An open handle keeps the ORIGINAL file's content reachable, as a link made after the check
+    // would. Windows does not let an open file be replaced, so there the file identity must do.
+    const original = process.platform === "win32" ? undefined : await fs.open(target, "r");
     try {
-      const before = await fs.stat(target);
       await tools.applyEdit({ path: "edit/renamed.txt", oldText: "before", newText: "after" });
       assert.equal(await fs.readFile(target, "utf8"), "after\n");
-      assert.equal((await original.readFile("utf8")).toString(), "before\n");
-      if (process.platform !== "win32") {
-        assert.notEqual((await fs.stat(target)).ino, before.ino);
-        assert.equal((await fs.stat(target)).mode, before.mode);
+      const after = await fs.stat(target, { bigint: true });
+      // A different file now carries the name: the old one was replaced, not rewritten.
+      assert.notEqual(after.ino, before.ino);
+      if (original !== undefined) {
+        assert.equal(await original.readFile("utf8"), "before\n");
+        assert.equal(after.mode, before.mode);
       }
     } finally {
-      await original.close();
+      await original?.close();
     }
     const leftovers = (await fs.readdir(path.join(repo, "edit"))).filter((name) =>
       name.startsWith(".hail-edit-"),

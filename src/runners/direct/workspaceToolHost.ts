@@ -67,6 +67,8 @@ export interface WorkspaceToolOptions {
 
 const DEFAULT_IGNORE_DIRS = ["node_modules"];
 const BINARY_SNIFF_BYTES = 8000;
+const RENAME_ATTEMPTS = 4;
+const RENAME_RETRY_MS = 25;
 
 function errorCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error
@@ -161,12 +163,26 @@ export function createWorkspaceToolHost(
     throw new ToolError("outside-workspace", "path leads outside the repository");
   }
 
-  /** Writes `content` to a new file beside `absolute` and renames it into place. Never writes through an existing inode. */
+  /**
+   * Writes `content` to a new file beside `absolute` and renames it into
+   * place. Never writes through an existing inode. On Windows a rename over
+   * a file another process has open (a scanner, an indexer) is refused for a
+   * moment, so it is retried briefly before the edit is reported as failed.
+   */
   async function replaceFile(absolute: string, content: string, mode: number): Promise<void> {
     const temp = path.join(path.dirname(absolute), `.hail-edit-${randomUUID()}.tmp`);
     try {
       await fs.writeFile(temp, content, { encoding: "utf8", flag: "wx", mode: mode & 0o777 });
-      await fs.rename(temp, absolute);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await fs.rename(temp, absolute);
+          break;
+        } catch (error) {
+          const busy = ["EPERM", "EBUSY", "EACCES"].includes(errorCode(error) ?? "");
+          if (!busy || attempt >= RENAME_ATTEMPTS) throw error;
+          await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS * attempt));
+        }
+      }
     } catch {
       await fs.rm(temp, { force: true });
       throw new ToolError("failed", "the file could not be written");
