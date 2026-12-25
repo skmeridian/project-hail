@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { addsOnlyTests, filesOfTestScripts, importsOf } from "../../src/workspace/testChanges.js";
+import { addsOnlyTests, filesOfTestScripts } from "../../src/workspace/testChanges.js";
 
 const FILE = "test/widget.test.ts";
 const OLD = `import { widget } from "../src/widget.js";
@@ -93,10 +93,5 @@ describe("what tests rely on", () => {
     for (const broken of ["{", "null", '{"scripts":{"test":1}}']) {
       assert.equal(filesOfTestScripts("package.json", broken).size, 0);
     }
-  });
-
-  it("resolves the relative imports of a test", () => {
-    const text = `import a from "../src/a.js";\nexport * from './b';\nawait import("../lib/index.ts");\nrequire("../c.cjs");\nimport "node:fs";`;
-    assert.deepEqual([...importsOf("test/x.test.ts", text)], ["src/a", "test/b", "lib", "c"]);
   });
 });

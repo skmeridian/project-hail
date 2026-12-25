@@ -33,6 +33,7 @@ import { GitHost } from "../../workspace/hostGit.js";
 import { KeyedLock } from "../../workspace/lock.js";
 import { GitWorkspaceManager } from "../../workspace/manager.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
+import { sameScanInput } from "../../workspace/scanBase.js";
 import { writeScanTree } from "../../workspace/scanTrees.js";
 import type { CommitIdentity, PushPolicy, Workspace } from "../../workspace/types.js";
 import { findAuditProgram, isHostProgram } from "./auditProgram.js";
@@ -49,8 +50,13 @@ export interface ScanJob {
   readonly signal: AbortSignal;
 }
 
-/** Answers the outcome of both scans for a pull request's head. */
-export type ScanSource = (pull: PullRequest, job: ScanJob) => Promise<HeadScans>;
+/** Both scans of a pull request's head: what is stored, and the making of it. */
+export interface ScanSource {
+  /** The stored outcomes. Scans nothing and needs no workspace: a missing result is `pending`. */
+  scans(pull: PullRequest): Promise<HeadScans>;
+  /** Scans what has no stored result, and stores it. Rejects on a worker without a workspace. */
+  runScans(pull: PullRequest, job: ScanJob): Promise<HeadScans>;
+}
 
 /** What {@link composeScans} takes from the composition root. */
 export interface ComposeScansInput {
@@ -69,7 +75,7 @@ export interface ComposeScansInput {
   readonly env: ConfigEnv;
   /** The bot, for the git settings of a child process. No commit is made. */
   readonly identity: CommitIdentity;
-  /** Where checkouts live. Without both roots only remembered results are answered. */
+  /** Where checkouts live. Without both roots nothing can be scanned. */
   readonly roots?: { readonly workRoot: string; readonly hostRoot: string };
   /** Tests only: other boundaries than the operating system's. */
   readonly boundaries?: {
@@ -81,6 +87,9 @@ export interface ComposeScansInput {
 
 const matchesAny = (patterns: readonly string[], file: string): boolean =>
   patterns.some((pattern) => matchesPath(pattern, file));
+
+/** For a read, which nothing has to stop. */
+const NEVER = new AbortController().signal;
 
 /** Nothing is ever pushed from a scan's checkout. This policy would refuse all of it. */
 const NOTHING_LEAVES: PushPolicy = {
@@ -224,6 +233,10 @@ async function composeScanCheckouts(
         base,
         history: () => readHistory(git, local, base, workspace.headSha),
         trees: () => treesOf(workspace, base, settings, signal),
+        sameInputSince: (from) =>
+          sameScanInput(git, local, { from, to: base, head: workspace.headSha }, (file) =>
+            matchesAny(settings.scannerConfigFiles, file),
+          ),
         sources: settings.commands.map((spec) => createCommandVulnSource(spec, runner)),
       };
       return use(checkout);
@@ -241,7 +254,7 @@ async function composeScanCheckouts(
  * - A repository that is not configured is `unreadable`.
  * - A scan runs in a checkout of its own, which the ledger knows before it
  *   exists and which is gone when the answer is given.
- * - A worker without a workspace answers from remembered results only.
+ * - Reading never scans, so the gate stays a short job on any worker.
  *
  * @throws {ComposeError} at start, for a security section that cannot be honoured
  */
@@ -254,23 +267,30 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
   );
   const checkouts =
     input.roots === undefined ? null : await composeScanCheckouts(input, input.roots, commands);
-  return (pull, job) => {
+  const answer = (pull: PullRequest, job: ScanJob | null): Promise<HeadScans> => {
     const { repo, number } = pull.ref;
     const found = configFor(config, repo.slug);
     const settings = found?.forge === repo.forgeId ? bySlug.get(found.slug) : undefined;
     if (settings === undefined) {
-      const answer = { head: pull.headSha, outcome: "unreadable" } as const;
-      return Promise.resolve({ secrets: answer, vulnerabilities: answer });
+      const none = { head: pull.headSha, outcome: "unreadable" } as const;
+      return Promise.resolve({ secrets: none, vulnerabilities: none });
     }
     return scanHead(
       { store, clock, log },
       {
-        ...{ threadKey: job.threadKey, signal: job.signal, settings },
+        ...{ threadKey: job?.threadKey ?? "", signal: job?.signal ?? NEVER, settings },
         ...{ repoId: input.leaseKeyOf(repo), pr: number, head: pull.headSha },
         baseTip: () => forges.get(repo.forgeId).repo.branchHead(repo, pull.baseBranch),
-        checkout: checkouts?.(pull, job, settings) ?? null,
+        checkout: job === null || checkouts === null ? null : checkouts(pull, job, settings),
       },
     );
+  };
+  return {
+    scans: (pull) => answer(pull, null),
+    runScans: (pull, job) =>
+      checkouts === null
+        ? Promise.reject(new Error("this worker has no workspace to scan in"))
+        : answer(pull, job),
   };
 }
 

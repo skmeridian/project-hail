@@ -42,7 +42,7 @@ export interface HandlerDepsInput {
   readonly clock: Clock;
   readonly log: Logger;
   readonly metrics: HandlerDeps["metrics"];
-  /** Bounds every loop. It counts for itself, from the stores; see `unavailableGovernor`. */
+  /** Bounds every loop. It counts for itself, from the stores; see `composeLoopGovernor`. */
   readonly loopGovernor: HandlerDeps["loopGovernor"];
   /** What the review and fix handlers run agents with; see `unavailableAgentStep`. */
   readonly agentStep: HandlerDeps["agentStep"];
@@ -161,7 +161,9 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     },
     mayAct: async (repo) => {
       const decision = await ownershipOf(input, repo);
-      return decision.allowed ? { allowed: true, epoch: decision.epoch } : { allowed: false };
+      if (decision.allowed) return { allowed: true, epoch: decision.epoch };
+      // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
+      return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
     },
     settingsFor,
     stages: (repo) => {

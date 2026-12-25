@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
 import { MAX_HISTORY_CHARS, scanHead } from "../../../src/cli/compose/headScans.js";
-import type { HeadScanRequest, ScanCheckout } from "../../../src/cli/compose/headScans.js";
+import type {
+  HeadScanRequest,
+  HeadScans,
+  ScanCheckout,
+} from "../../../src/cli/compose/headScans.js";
 import { OwnershipLostError } from "../../../src/core/ownershipFence.js";
-import type { ScanResult, ScanSubject } from "../../../src/core/scanResultsPg.js";
+import type { ScanKind, ScanResult, ScanSubject } from "../../../src/core/scanResultsPg.js";
 import { RateLimitedError } from "../../../src/core/types.js";
 import type { SecuritySection, SecuritySettings } from "../../../src/security/fromConfig.js";
 import { securitySettingsFromConfig } from "../../../src/security/fromConfig.js";
@@ -63,6 +67,7 @@ describe("scanHead", () => {
   let atHead: VulnScanOutcome | Error;
   let atBase: VulnScanOutcome;
   let checkouts: number;
+  let same: Record<ScanKind, boolean> | Error;
   beforeEach(() => {
     clock = new FakeClock();
     store = new MemoryScanResultStore(clock);
@@ -71,11 +76,13 @@ describe("scanHead", () => {
     atHead = report();
     atBase = report();
     checkouts = 0;
+    same = { secrets: false, vulnerabilities: false };
   });
 
   const checkout: ScanCheckout = {
     base: BASE,
     history: () => (history instanceof Error ? Promise.reject(history) : Promise.resolve(history)),
+    sameInputSince: () => (same instanceof Error ? Promise.reject(same) : Promise.resolve(same)),
     trees: () => Promise.resolve({ head: "/head", base: "/base", mergeBase: BASE }),
     sources: [
       {
@@ -87,22 +94,22 @@ describe("scanHead", () => {
       },
     ],
   };
-  const ask = async (overrides: Partial<HeadScanRequest> = {}) => {
-    const answer = await scanHead(
-      { store, clock, log },
-      {
-        ...{ threadKey: "octo-org/widgets#7", repoId: "https://forge.example#id:101", pr: 7 },
-        ...{ head: HEAD, settings: settings(), signal: new AbortController().signal },
-        baseTip: () => Promise.resolve(BASE),
-        checkout: (use) => {
-          checkouts += 1;
-          return use(checkout);
-        },
-        ...overrides,
-      },
-    );
-    return [answer.secrets.outcome, answer.vulnerabilities.outcome];
-  };
+  const requestWith = (overrides: Partial<HeadScanRequest> = {}): HeadScanRequest => ({
+    ...{ threadKey: "octo-org/widgets#7", repoId: "https://forge.example#id:101", pr: 7 },
+    ...{ head: HEAD, settings: settings(), signal: new AbortController().signal },
+    baseTip: () => Promise.resolve(BASE),
+    checkout: (use) => {
+      checkouts += 1;
+      return use(checkout);
+    },
+    ...overrides,
+  });
+  const outcomes = ({ secrets, vulnerabilities }: HeadScans) => [
+    secrets.outcome,
+    vulnerabilities.outcome,
+  ];
+  const ask = async (overrides: Partial<HeadScanRequest> = {}) =>
+    outcomes(await scanHead({ store, clock, log }, requestWith(overrides)));
 
   it("scans once per head, base and configuration, and remembers the outcome", async () => {
     assert.deepEqual(await ask(), ["clean", "clean"]);
@@ -167,15 +174,32 @@ describe("scanHead", () => {
     }
   });
 
-  it("is unreadable without a repository id, a base branch, a workspace or a checkout", async () => {
+  it("is unreadable without a repository id, a base branch or a checkout", async () => {
     const both = ["unreadable", "unreadable"];
     assert.deepEqual(await ask({ repoId: null }), both);
     assert.deepEqual(await ask({ baseTip: () => Promise.resolve(null) }), both);
-    assert.deepEqual(await ask({ checkout: null }), both);
     assert.deepEqual(await ask({ checkout: () => Promise.reject(new Error("disk full")) }), both);
     assert.equal(store.rows.size, 0);
-    await ask();
-    assert.deepEqual(await ask({ checkout: null }), ["clean", "clean"], "a remembered result");
+  });
+
+  it("a read makes nothing: what is missing is pending, and has a name for what is asked", async () => {
+    const read = (overrides: Partial<HeadScanRequest> = {}) =>
+      scanHead({ store, clock, log }, requestWith({ checkout: null, ...overrides }));
+    const missing = await read();
+    assert.deepEqual(outcomes(missing), ["pending", "pending"]);
+    assert.equal(checkouts, 0);
+    const other = await read({ baseTip: () => Promise.resolve("e".repeat(40)) });
+    assert.notEqual(other.request, missing.request, "another base is another scan");
+
+    const made = await scanHead({ store, clock, log }, requestWith());
+    assert.equal(made.request, missing.request, "the scan and the reader mean the same thing");
+    const stored = await read();
+    assert.deepEqual(outcomes(stored), ["clean", "clean"]);
+    clock.advance(25 * 3_600_000);
+    const aged = await read();
+    assert.deepEqual(outcomes(aged), ["clean", "pending"]);
+    assert.notEqual(aged.request, missing.request, "a result that grew too old is a new scan");
+    assert.equal((await read({ baseTip: () => Promise.resolve(null) })).request, undefined);
   });
 
   it("says not scanned, never clean, for a scan that is off or need not succeed", async () => {
@@ -222,6 +246,36 @@ describe("scanHead", () => {
       }),
       reason,
     );
+  });
+
+  it("after the base moved, keeps only a clean result that is shown to hold, with its age", async () => {
+    const moved = "e".repeat(40);
+    const at = (base: string) => ({
+      baseTip: () => Promise.resolve(base),
+      checkout: <T>(use: (checkout: ScanCheckout) => Promise<T>) => use({ ...checkout, base }),
+    });
+    const scanned = () => log.events.filter((entry) => entry.name === "scan.done").length;
+    await ask();
+    assert.equal(scanned(), 2);
+    clock.advance(23 * 3_600_000);
+    same = { secrets: true, vulnerabilities: false };
+    assert.deepEqual(await ask(at(moved)), ["clean", "clean"]);
+    assert.equal(scanned(), 3, "only the vulnerability check ran again");
+    same = new Error("the old base is gone");
+    await ask(at(BASE));
+    assert.equal(scanned(), 5, "a doubt scans again");
+    same = { secrets: true, vulnerabilities: true };
+    await ask(at(moved));
+    assert.equal(scanned(), 5);
+    clock.advance(25 * 3_600_000);
+    await ask(at(moved));
+    assert.equal(scanned(), 6, "a kept result does not get younger");
+    atHead = report(vuln);
+    clock.advance(25 * 3_600_000);
+    assert.deepEqual(await ask(at(moved)), ["clean", "blocked"]);
+    atHead = report();
+    assert.deepEqual(await ask(at(BASE)), ["clean", "clean"], "a result that blocks is not kept");
+    assert.equal(scanned(), 8);
   });
 
   it("keeps the two kinds of result apart", async () => {

@@ -5,7 +5,8 @@ import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
-import { GATE_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
+import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "../../../src/pipeline/handlers/gate.js";
+import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "../../../src/pipeline/handlers/scan.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
@@ -187,6 +188,28 @@ describe("command handler", () => {
     assert.deepEqual(await s.harness.holds.active(s.threadKey), []);
   });
 
+  it("holds for the tag of the description too, in every form, but not for a stranger or an example", async () => {
+    for (const [author, body, holds] of [
+      [MONA, "bot:hold-merge", true],
+      [MONA, "- Bot:Hold", true],
+      [MONA, '<!-- bot:hold-merge reason="freeze" -->', true],
+      [BOB, "bot:hold-merge", false],
+      [MONA, "> bot:hold-merge", false],
+      [MONA, "```\nbot:hold-merge\n```", false],
+      [MONA, "Use bot:hold-merge to hold.", false],
+    ] as const) {
+      const s = await setup();
+      await s.say(author, body);
+      const held = await s.harness.holds.active(s.threadKey);
+      assert.equal(held.length, holds ? 1 : 0, body);
+    }
+    const s = await setup();
+    assert.ok(s.harness.settings !== null);
+    s.harness.settings = { ...s.harness.settings, holdMarker: "loop:wait" };
+    await s.say(MONA, "Loop:Wait");
+    assert.equal((await s.harness.holds.active(s.threadKey)).length, 1);
+  });
+
   it("retry voids the notice at this head and re-drives the thread", async () => {
     const s = await setup();
     const head = s.pr.headSha;
@@ -205,8 +228,16 @@ describe("command handler", () => {
       "confirmed",
       head,
     );
+    const scanKinds = [SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT, SCAN_WAIT_EFFECT];
+    for (const kind of scanKinds) {
+      s.harness.effects.seed(s.threadKey, kind, `${head}:1`, "confirmed", head);
+    }
     const report = await s.say(MONA, "bot:retry");
     assert.deepEqual(kinds(report), ["run.internal-review"]);
+    for (const kind of scanKinds) {
+      const stands = await s.harness.effects.has(s.threadKey, kind, `${head}:1`);
+      assert.equal(stands, false, `a scan that was given up starts afresh: ${kind}`);
+    }
     assert.equal(
       await s.harness.effects.has(s.threadKey, GATE_WAIT_EFFECT, `${head}:checks-pending`),
       false,

@@ -123,6 +123,7 @@
                 "items": { "$ref": "#/$defs/__schema11" }
               },
               "approve_pattern": { "$ref": "#/$defs/__schema22" },
+              "commit_pattern": { "type": "string", "minLength": 1, "$ref": "#/$defs/__schema22" },
               "changes_pattern": { "$ref": "#/$defs/__schema22" },
               "decline_pattern": { "$ref": "#/$defs/__schema22" },
               "summon_comment": { "type": "string", "minLength": 1 },
@@ -308,6 +309,7 @@
         "agent_runs": { "default": "30d", "$ref": "#/$defs/__schema3" },
         "effects": { "default": "90d", "$ref": "#/$defs/__schema3" },
         "audit": { "default": "365d", "$ref": "#/$defs/__schema3" },
+        "shadow_commits": { "default": "7d", "$ref": "#/$defs/__schema3" },
         "usage": { "default": "400d", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false

@@ -24,13 +24,16 @@ const MAX_LOGGED = 20;
 /** The outcome of one scan, for the commit it is about. */
 export interface ScanAnswer {
   readonly head: string;
-  readonly outcome: ScanOutcome;
+  /** `pending`: there is no result, and this call makes none. */
+  readonly outcome: ScanOutcome | "pending";
 }
 
 /** Both scans of a head. */
 export interface HeadScans {
   readonly secrets: ScanAnswer;
   readonly vulnerabilities: ScanAnswer;
+  /** What the answers depend on, as one text (`ScanReading.request`). Absent when that could not be told. */
+  readonly request?: string;
 }
 
 /** A pull request head that is checked out, as far as the scans need it. */
@@ -41,6 +44,11 @@ export interface ScanCheckout {
   history(): Promise<string>;
   /** Directories with the files of the head, and of the commit it was branched from. Made on the first call. */
   trees(): Promise<{ readonly head: string; readonly base: string; readonly mergeBase: string }>;
+  /**
+   * For each scan, whether it would be given nothing now that it was not given
+   * when the base's tip was `from`. Rejects when that cannot be told.
+   */
+  sameInputSince(from: string): Promise<Readonly<Record<ScanKind, boolean>>>;
   /** The configured audit commands, bound to this checkout. */
   readonly sources: readonly VulnSource[];
 }
@@ -55,7 +63,7 @@ export interface HeadScanRequest {
   readonly settings: SecuritySettings;
   /** The tip of the base branch now, or null when there is none. */
   baseTip(): Promise<string | null>;
-  /** Checks the head out for the length of `use`. Null: this worker has no workspace. */
+  /** Checks the head out for the length of `use`. Null: only stored results are read. */
   readonly checkout: (<T>(use: (checkout: ScanCheckout) => Promise<T>) => Promise<T>) | null;
   readonly signal: AbortSignal;
 }
@@ -129,6 +137,9 @@ async function scanVulnerabilities(
  *   again.
  * - A result is stored behind the ownership fence. When this instance no
  *   longer owns the repository, the job ends without an answer.
+ * - After the base moved, a clean result is kept only when the checkout shows
+ *   that a scan would be given nothing new, and it keeps its age. A result
+ *   that blocks, and any doubt, is scanned again.
  * - Nothing that matched is logged or stored: rule, file, line and commit.
  */
 export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Promise<HeadScans> {
@@ -150,6 +161,11 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
   const failed = (kind: ScanKind | "all", reason: string): void => {
     log.event("scan.failed", { thread: threadKey, head, kind, reason });
   };
+  let names: string | undefined;
+  const named = (): HeadScans => ({
+    ...answers,
+    ...(names === undefined ? {} : { request: names }),
+  });
   if (!wanted.secrets && !wanted.vulnerabilities) return answers;
   if (repoId === null) {
     failed("all", "repository-id-unknown");
@@ -160,7 +176,28 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
     configHash: digests[kind],
   });
 
+  const maxAge = (kind: ScanKind) =>
+    kind === "vulnerabilities" ? settings.vulnMaxAgeMs : undefined;
+
+  const keepsResult = async (kind: ScanKind, checkout: ScanCheckout): Promise<boolean> => {
+    const now = subject(kind, checkout.base);
+    const from = await store.cleanAtOtherBase(now, maxAge(kind));
+    if (from === null) return false;
+    try {
+      if (!(await checkout.sameInputSince(from))[kind]) return false;
+    } catch (error) {
+      if (endsJob(error, signal)) throw error;
+      return false;
+    }
+    signal.throwIfAborted();
+    if (!(await store.moveToBase(threadKey, now, from))) return false;
+    log.event("scan.kept", { thread: threadKey, head, kind, base: checkout.base });
+    answers[kind] = { head, outcome: "clean" };
+    return true;
+  };
+
   const scan = async (kind: ScanKind, checkout: ScanCheckout): Promise<void> => {
+    if (await keepsResult(kind, checkout)) return;
     const startedAt = clock.now().getTime();
     let judged: JudgedScan;
     try {
@@ -195,18 +232,19 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
       failed("all", "no-base-branch");
       return answers;
     }
+    const aged = await store.scannedAt(subject("vulnerabilities", base));
+    names = [base, digests.secrets, digests.vulnerabilities, aged ?? "none"].join(":");
     const missing: ScanKind[] = [];
     for (const kind of kinds) {
       if (!wanted[kind]) continue;
-      const maxAge = kind === "vulnerabilities" ? settings.vulnMaxAgeMs : undefined;
-      const known = await store.find(subject(kind, base), maxAge);
+      const known = await store.find(subject(kind, base), maxAge(kind));
       if (known === null) missing.push(kind);
       else answers[kind] = { head, outcome: known.outcome };
     }
-    if (missing.length === 0) return answers;
+    if (missing.length === 0) return named();
     if (request.checkout === null) {
-      failed("all", "no-workspace");
-      return answers;
+      for (const kind of missing) answers[kind] = { head, outcome: "pending" };
+      return named();
     }
     await request.checkout(async (checkout) => {
       for (const kind of missing) await scan(kind, checkout);
@@ -219,5 +257,5 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
     }
     failed("all", errorName(error));
   }
-  return answers;
+  return named();
 }
