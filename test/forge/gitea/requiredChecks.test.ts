@@ -50,7 +50,10 @@ describe("the checks Gitea and Forgejo require for a branch", () => {
       protectedBy(["ci/[ab]"]),
       protectedBy([7]),
     ]) {
-      const unread = { parts: ["branch protection"], mayBypass: null };
+      const unread = {
+        parts: [{ rules: "branch protection", permission: "read:repository" }],
+        mayBypass: null,
+      };
       assert.deepEqual(await read(answer), { checks: [], unread });
       assert.equal((await read(answer, true)).unread?.mayBypass, true);
     }

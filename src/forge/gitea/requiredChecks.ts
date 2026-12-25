@@ -1,11 +1,11 @@
 import { isHostError } from "../types.js";
-import type { Checks, RepoRef, RequiredCheck } from "../types.js";
+import type { Checks, RepoRef, RequiredCheck, UnreadRules } from "../types.js";
 import { assertOwnRepo, encodeRef, repoPath } from "./context.js";
 import type { GiteaContext } from "./context.js";
 import { asWire, optBool, optWire, unexpected } from "./wire.js";
 
-/** The rules this adapter reads, as named to the operator. */
-const PROTECTION = "branch protection";
+/** The rules this adapter reads, and the token scope that reads them. */
+const PROTECTION: UnreadRules = { rules: "branch protection", permission: "read:repository" };
 
 /** Pattern characters of the forge that Hail's patterns (`*` and `?`) do not have. */
 const OTHER_PATTERN = /[[\]{}\\]/u;
@@ -65,7 +65,7 @@ export function createRequiredChecks(context: GiteaContext): NonNullable<Checks[
     assertOwnRepo(context, repo);
     const checks = await readOrNull(() => fromBranch(repo, branch));
     if (checks !== null) return { checks, unread: null };
-    // An administrator can merge past the rules unless the protection says otherwise. Nobody else is known to.
+    // An administrator can merge past the rules unless the protection says otherwise. For anyone else it is not known.
     const own = await readOrNull(() => get(repo, repoPath(repo), "repository"));
     const permissions = own === null ? undefined : optWire(own, "permissions");
     const admin = permissions !== undefined && optBool(permissions, "admin") === true;
