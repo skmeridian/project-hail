@@ -170,7 +170,8 @@ describe("diffRepo: comments and reviews", () => {
     assert.deepEqual(versions, [
       ["comment", "created", at(40)],
       ["comment", "edited", at(45)],
-      ["review", "submitted", at(42)],
+      // State and time: a later dismissal of the same review is another version.
+      ["review", "submitted", "changes_requested:2026-03-01T10:42:00.000Z"],
     ]);
   });
 

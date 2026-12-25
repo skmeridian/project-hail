@@ -53,3 +53,14 @@ Queue rules worth knowing before changing the SQL:
 - Every enqueue carries a caller-generated id. An enqueue whose answer was lost looks the id up before it is sent again, so it is never applied twice.
 - A claim spends one unit of the job's `(thread, head, step)` claim budget in the claim statement itself; any write by the holder that gives the lease up hands it back. What stays spent is the number of claims that ended without a word. A claim that finds the attempts or that budget used up ends the job as failed and enqueues its notice jobs in the same transaction, so a job that kills its worker cannot loop.
 - An enqueue that merges into a queued job keeps the later of the two run times.
+
+## Postgres state stores
+
+| File                  | What it provides                                                                                                                          |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `threads.ts`          | `PgThreadStore`: per-pull-request state; a renamed repository keeps its thread; cycle and head move only by compare-and-set               |
+| `holds.ts`            | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                        |
+| `effects.ts`          | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly |
+| `waits.ts`            | `PgWaitStore`: every wait expires; resume and expiry enqueue the follow-up job in the same transaction; stale-head waits are dropped      |
+| `runtimeConfig.ts`    | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                             |
+| `retryBudgetStore.ts` | `PgRetryBudgetStore`: counters per thread, head and step                                                                                  |

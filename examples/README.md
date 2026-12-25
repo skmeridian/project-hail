@@ -18,7 +18,7 @@ Other examples:
 
 Every setting is described in [`docs/configuration.md`](../docs/configuration.md).
 
-**These are design sketches, not working setups.** Hail is pre-alpha. The test suite checks that each configuration file is valid, that each reviewer definition parses and that each policy plugin loads, but nothing is composed into a runnable worker, so the loop they describe cannot be run yet.
+**These are design sketches, not working setups.** Hail is pre-alpha. The test suite checks that each configuration file is valid and that `hail config check` prints no warning for it (a file that is meant to show a warning says "demonstrates a warning" in its row above), that each reviewer definition parses and that each policy plugin loads, but nothing is composed into a runnable worker, so the loop they describe cannot be run yet.
 
 All values are invented placeholders: organisation and repository names, logins, hosts, agent adapter ids and every model id. Hail has no built-in model name; replace the placeholders with your own. No file here contains a secret, and none ever should: a secret is declared under `secrets` as the place it lives and referenced as `${secret:NAME}`.
 
