@@ -271,8 +271,8 @@ describe("run.merge handler: the gate", () => {
     assert.equal((await s.h.store.list({ states: ["queued"] })).length, 1);
 
     const w = scene();
-    const { body } = w.h.stage.facts;
-    w.h.stage.facts.body = async (pr) => ({ ...(await body(pr)), holds: ["written in the text"] });
+    const plain = { trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] };
+    w.h.stage.facts.body = () => Promise.resolve({ ...plain, holds: ["written in the text"] });
     const written = await w.run();
     assert.equal(notices(written.queued)[0]?.payload["reason"], "hold");
 
