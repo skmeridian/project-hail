@@ -65,7 +65,9 @@ export function gitlabPullRequestReads(api: GitLabApi): PullRequestReads {
           labels: filter.label,
           updated_after: filter.updatedSince,
           order_by: "updated_at",
-          sort: "asc",
+          // Newest first: a row updated while the list is paged moves to the front, so rows are
+          // repeated, not skipped. Oldest first, it would leave a gap.
+          sort: "desc",
         },
       });
       return items.map((item) => pullRequestOf(item, repo));
