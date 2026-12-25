@@ -22,9 +22,9 @@ export interface RetryBudgetStoreExt extends RetryBudgetStore {
  * outcome (that could spend twice); the caller's job is retried instead.
  *
  * Both writes run behind the ownership fence. The worker spends after the
- * handler has ended, so its store takes a fence over the leases the instance
- * holds now; one that only passes inside a running handler would refuse every
- * spend, and the budget would never fill.
+ * handler has ended, so the fence must span the whole job (`DecisionFence`);
+ * one that only passes inside a running handler would refuse every spend, and
+ * the budget would never fill.
  */
 export class PgRetryBudgetStore implements RetryBudgetStoreExt {
   private readonly fence: WriteFence;
