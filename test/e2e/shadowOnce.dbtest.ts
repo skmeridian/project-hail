@@ -7,6 +7,7 @@ import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { connectDb } from "../../src/core/db.js";
 import { repoOwnershipId } from "../../src/core/ownership.js";
+import { OwnershipLostError } from "../../src/core/ownershipFence.js";
 import { readMigrations } from "../../src/core/migrate.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
@@ -170,6 +171,17 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const job = only(await jobs(), "pr.labeled");
     assert.equal(job.state, "done");
     assert.ok(job.outcome !== null, "a finished job carries its typed outcome");
+    const worker = await compose();
+    try {
+      assert.ok(await worker.deps.optIns.get(THREAD), "the opt-in the router wrote is in Postgres");
+      await assert.rejects(
+        worker.deps.optIns.open(THREAD, new Date().toISOString()),
+        OwnershipLostError,
+        "outside a job that holds the repository, a write is refused",
+      );
+    } finally {
+      await worker.close();
+    }
     assert.deepEqual(
       await once(),
       { claimed: 0, failed: 0 },
@@ -288,12 +300,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.ok(events().some((line) => line.event === "ownership.denied"));
   });
 
-  it("never lets a credential reach a log line, and says which state has no durable store", () => {
+  it("never lets a credential reach a log line", () => {
     const everything = lines.join("\n") + warnings.join("\n");
     for (const value of [...Object.values(ENV), testDatabaseUrl()]) {
       assert.ok(!everything.includes(value), "a credential was logged");
     }
-    assert.ok(warnings.length > 0);
-    for (const warning of warnings) assert.match(warning, /has no durable store in this build/u);
   });
 });

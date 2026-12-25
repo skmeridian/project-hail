@@ -26,11 +26,12 @@ import type { MetricsExporter } from "../../observability/types.js";
 import type { RootProbe } from "../../workspace/preflight.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
+import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeForges } from "./forges.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
-import type { HandlerStores } from "./handlerDeps.js";
 import { toRetryPolicy } from "./host.js";
+import { JobFences } from "./jobFences.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { interimGovernor } from "./interimGovernor.js";
 import { repoIdentities } from "./repoIdentity.js";
@@ -39,7 +40,6 @@ import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
 import { assertRootIsolation, assertSchemaCurrent, servedRepos } from "./startChecks.js";
 import { unavailableAgentStep } from "./unavailableAgentStep.js";
-import { unavailableStores } from "./unavailableStores.js";
 
 /** Environment variable holding the Postgres connection string. Its value is a credential and is never printed. */
 export const ENV_DATABASE_URL = "HAIL_DATABASE_URL";
@@ -49,13 +49,6 @@ export interface ComposeWorkerOptions {
   readonly mode: WorkerMode;
   /** What this host offers; a worker claims only kinds whose needs it covers. Empty: short jobs only. */
   readonly capabilities: ReadonlySet<JobNeed>;
-  /**
-   * Replaces state stores. For tests only: the opt-in, limit-grant and
-   * command-consent stores have no Postgres implementation yet, and a test
-   * that needs them working passes in-memory ones. The command line never
-   * sets this.
-   */
-  readonly stores?: Partial<Pick<HandlerStores, "optIns" | "limitGrants" | "commandConsent">>;
   /** Replaces the loop governor. Default: `interimGovernor`, the configured round limit over the thread store. */
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** Postgres schema. Omitted: the role's default. */
@@ -121,14 +114,14 @@ function loose(db: Queryable): {
   return { query: (text, values) => db.query(text, values as readonly SqlParam[]) };
 }
 
-/** Wraps a registry so that `after` runs when any handler ends, however it ends. */
-function flushingRegistry(after: () => Promise<void>): HandlerRegistry {
+/** Wraps a registry so that every handler runs under its job's fence, and `after` runs however it ends. */
+function jobRegistry(fences: JobFences, after: () => Promise<void>): HandlerRegistry {
   const inner = createHandlerRegistry();
   return {
     register: (kind, handler) => {
       inner.register(kind, async (ctx) => {
         try {
-          return await handler(ctx);
+          return await fences.run(ctx.lease, () => handler(ctx));
         } finally {
           await after();
         }
@@ -199,18 +192,6 @@ export async function composeWorker(
     sinks: [{ write: (line) => runtime.logLine(secrets.registry.scrub(line)) }],
     base: { instance_id: instanceId },
   });
-  if (options.stores === undefined) {
-    // Said once, at start: these features answer "no" until their stores exist.
-    options.warn(
-      "hail: opt-in, limit-grant and command-consent state has no durable store in this " +
-        "build. Consent by command (consent.mode: command), opt-in times and limit grants " +
-        "are treated as absent.\n",
-    );
-    log.event("worker.stores-unavailable", {
-      stores: ["opt_in", "limit_grant", "command_consent"],
-    });
-  }
-
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -246,6 +227,8 @@ export async function composeWorker(
     log,
   );
   const threadStore = new PgThreadStore(db);
+  const fences = new JobFences();
+  const state = createStateStores(db, forges, fences.check);
   const deps = composeHandlerDeps({
     config,
     forges,
@@ -260,8 +243,9 @@ export async function composeWorker(
       effects: new PgEffectLedger(db),
       waits: new PgWaitStore(db),
       holds: new PgHoldStore(db),
-      ...unavailableStores(),
-      ...options.stores,
+      optIns: state.optIns,
+      limitGrants: state.limitGrants,
+      commandConsent: state.commandConsent,
     },
     ownership,
     identities,
@@ -271,14 +255,17 @@ export async function composeWorker(
     loopGovernor:
       options.loopGovernor ??
       interimGovernor({ config, threads: threadStore, defaultForgeId: forges.defaultForgeId }),
-    agentStep: unavailableAgentStep(runtime.hostname),
+    agentStep: unavailableAgentStep(runtime.hostname, {
+      verdicts: state.verdicts,
+      steps: state.steps,
+    }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
       },
     },
   });
-  const registry = registerHandlers(deps, {}, flushingRegistry(flush));
+  const registry = registerHandlers(deps, {}, jobRegistry(fences, flush));
 
   const ttlMs = parseDuration(config.routing.lease_ttl);
   const lease = { instanceId, ttlMs };
@@ -336,6 +323,12 @@ export async function composeWorker(
               defaultForgeId: forges.defaultForgeId,
               decide: (repo) =>
                 ownershipOf({ config, forges, ownership, identities, instanceId }, repo),
+              onOwned: ({ job, lease: claim }, repo, epoch) => {
+                const repoId = identities.leaseKeyOf(repo);
+                if (repoId !== null) {
+                  fences.admit(job.threadKey, claim, { repoId, instanceId, epoch });
+                }
+              },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),

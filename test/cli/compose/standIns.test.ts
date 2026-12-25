@@ -9,6 +9,7 @@ import {
 import { parseConfig } from "../../../src/config/parse.js";
 import type { Thread } from "../../../src/core/types.js";
 import { minimal } from "../../config/fixtures.js";
+import { MemorySteps, MemoryVerdictLog } from "../../pipeline/handlers/agentFakes.js";
 
 const config = parseConfig(
   minimal({ repos: { "octo-org/widgets": { review: { max_rounds: 2 } } } }),
@@ -55,14 +56,16 @@ describe("interimGovernor", () => {
 });
 
 describe("unavailableAgentStep", () => {
-  it("has no settings and no runner, and refuses work and records", async () => {
-    const ports = unavailableAgentStep("host-a");
+  it("has no settings and no runner, and refuses work", async () => {
+    const ports = unavailableAgentStep("host-a", {
+      verdicts: new MemoryVerdictLog(() => new Date(0)),
+      steps: new MemorySteps(),
+    });
     const repo = { forgeId: "main", slug: "octo-org/widgets" };
     assert.equal(ports.settingsFor(repo), null);
     assert.equal(ports.fixSettingsFor(repo), null);
     assert.deepEqual(ports.runners.ids(), []);
-    await assert.rejects(ports.verdicts.history(THREAD), AgentStepUnavailableError);
-    await assert.rejects(ports.steps.byHead(THREAD, "fix"), AgentStepUnavailableError);
+    await assert.rejects(ports.breakers.listOpen(new Date(0)), AgentStepUnavailableError);
     assert.throws(() => ports.newNonce(), AgentStepUnavailableError);
   });
 });

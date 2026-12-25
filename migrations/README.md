@@ -15,8 +15,9 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `120`-`129` | Worker generations (supervisor)                              |
 | `130`-`139` | Authorization audit and command spend                        |
 | `140`-`149` | Ingest: processed object versions                            |
+| `150`-`159` | State of the job handlers, by mode                           |
 
-The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs, verdicts) and are numbered one by one.
+The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
 ## Rules
 
@@ -45,6 +46,11 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `120_worker_generation.sql`    | `worker_generation`, `worker_reload_request`                                                                                                                     | `src/supervisor/pg*.ts`                                 |
 | `130_audit.sql`                | `audit` (append-only), and `authz_counter`, which `131` drops                                                                                                    | `src/authz/pgStores.ts`                                 |
 | `131_authz_account_ids.sql`    | Adds `audit.actor_id`; creates `authz_command_spend` for sliding-window command rate limits; drops `authz_counter`                                               | `src/authz/pgStores.ts`                                 |
+| `150_opt_in.sql`               | `opt_in`: when a pull request's current opt-in began                                                                                                             | `src/pipeline/stores/optIns.ts`                         |
+| `151_limit_grant.sql`          | `limit_grant`: raises of the loop limits, one per comment, and what each was spent on                                                                            | `src/pipeline/stores/limitGrants.ts`                    |
+| `152_command_consent.sql`      | `command_consent`: the newest consent command, and whether a refresh is unfinished                                                                               | `src/pipeline/stores/commandConsent.ts`                 |
+| `153_verdict.sql`              | `verdict`: the append-only log of review verdicts, each bound to a commit                                                                                        | `src/core/verdictsPg.ts`                                |
+| `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
 
 ## Status
 
@@ -52,5 +58,6 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 - **An applied migration is never edited.** The runner records a SHA-256 of each file (line endings normalised, so a Windows checkout matches) and refuses to run, changing nothing, when an applied file's content differs from the shipped one. It also refuses when the database records a migration this build does not have: the database was migrated by a newer build.
 - `schemaStatus` in the same file compares the database with the shipped migrations without changing anything (`current`, `behind`, `ahead`, `changed`). A process that must not migrate uses it to refuse to start on a schema that is not exactly current.
 - A file with a lower number that appears after higher ones were applied is still applied (once). Do not rely on that for anything but independent tables.
-- **The core schema is partial.** The queue, thread, effect, wait, hold and runtime settings tables exist; tables for verdicts and agent runs do not yet.
+- **The core schema is partial.** The queue, thread, effect, wait, hold, runtime settings and verdict tables exist; the table for agent runs does not yet.
+- **Every table of block `150` has a `shadow` column** saying whether the row was written while the repository was not live. The stores read only the rows of the current mode, so a repository that goes live starts with none of what shadow mode recorded.
 - `src/core/leasesPg.ts` and the status queries in `src/observability/snapshotQueries.ts` read tables (`agent_run` and others) that no migration here creates yet.
