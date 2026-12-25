@@ -205,6 +205,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     }
     await recordVerdicts(deps, target, threadKey, head, reading.members);
     const { verdict } = reading;
+    // An answer ends the wait for one: left behind, it would only ask for this look again.
+    if (verdict.kind !== "waiting") await deps.waits.clear(threadKey);
     ctx.log.event("external.verdict", {
       head,
       verdict: verdict.kind,

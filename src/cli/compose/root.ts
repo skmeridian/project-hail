@@ -312,8 +312,14 @@ export async function composeWorker(
               onOwned: async ({ job }, repo, epoch) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId === null) return;
-                decisions.bind({ repoId, instanceId, epoch }, (key) => key === job.threadKey);
                 const pr = prRefFromThreadKey(job.threadKey, forges.defaultForgeId);
+                // A job about a pull request writes for that one; an event about the repository
+                // is handed on to the repository's pull requests.
+                decisions.bind({ repoId, instanceId, epoch }, (key) => {
+                  if (key === job.threadKey) return true;
+                  const of = pr === null ? prRefFromThreadKey(key, forges.defaultForgeId) : null;
+                  return of?.repo.slug === repo.slug && of.repo.forgeId === repo.forgeId;
+                });
                 if (pr === null) return;
                 const id = repoIdOfLease(repoId);
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);

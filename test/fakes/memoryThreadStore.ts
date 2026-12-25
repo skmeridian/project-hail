@@ -98,6 +98,7 @@ export class MemoryThreadStore implements ThreadStoreExt {
       .filter(
         (thread) =>
           (filter.repo === undefined || thread.repo === filter.repo) &&
+          (filter.headSha === undefined || thread.headSha === filter.headSha) &&
           (filter.phases === undefined || filter.phases.includes(thread.phase)),
       )
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
