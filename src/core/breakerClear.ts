@@ -110,11 +110,17 @@ async function revive(tx: Queryable, job: EndedJob, stops: StopEffects): Promise
     [threadKey, stops.terminal, head, JOB_FAILED_NOTICE, job.reason ?? "failed"],
   );
   if (told.rowCount > 0) {
+    const resumed = `resumed:pause-cleared:${head}`;
+    // Told before at this head? Then the stop came back since, and "failed" would be the last word.
+    await tx.query(
+      `DELETE FROM effect WHERE thread_key = $1 AND kind = $2 AND head = $3 AND key = $4`,
+      [threadKey, stops.notice, head, resumed],
+    );
     await tx.query(
       `INSERT INTO job (kind, dedupe_key, thread_key, payload) VALUES ('run.notice', $1, $2, $3::jsonb)
        ON CONFLICT (dedupe_key) WHERE state = 'queued' DO NOTHING`,
       [
-        `${threadKey}:run.notice:resumed:pause-cleared:${head}`,
+        `${threadKey}:run.notice:${resumed}`,
         threadKey,
         JSON.stringify({
           ...{ notice: "resumed", reason: "pause-cleared", headSha: head },

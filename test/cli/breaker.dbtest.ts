@@ -150,7 +150,7 @@ describe("hail breaker against Postgres", () => {
     const notices = async (): Promise<unknown[]> =>
       (
         await scratch.db.query(
-          "SELECT state, payload->>'notice' AS notice FROM job WHERE kind = 'run.notice'",
+          "SELECT state, payload->>'notice' AS notice FROM job WHERE kind = 'run.notice' ORDER BY id",
         )
       ).rows;
 
@@ -164,6 +164,28 @@ describe("hail breaker against Postgres", () => {
       await hail("clear", "runner:hosted");
       assert.deepEqual(await left(), [{ kind: NOTICE_EFFECT, key: "limit-reached:rounds:c1" }]);
       assert.deepEqual(await notices(), [{ state: "queued", notice: "resumed" }]);
+    });
+
+    it("is told again when the step failed for a second pause at the same commit", async () => {
+      await failed();
+      const { reason } = TOO_LONG;
+      const stop = noticeKey({ kind: "job-failed", step: "run.review", reason, head: "c1" });
+      const resumed = noticeKey({ kind: "resumed", reason: "pause-cleared", head: "c1" });
+      await effect(NOTICE_EFFECT, stop, {});
+      await hail("clear", "runner:hosted");
+      // "Work resumed" is posted; then the step runs into the next pause and fails again.
+      await effect(NOTICE_EFFECT, resumed, {});
+      await scratch.db.query("UPDATE job SET state = 'done' WHERE kind = 'run.notice'");
+      await scratch.db.query("DELETE FROM job WHERE kind = 'run.review'");
+      await job(1, { waits, outcome: TOO_LONG });
+      await effect(NOTICE_EFFECT, stop, {});
+      await pause("runner", "hosted");
+      await hail("clear", "runner:hosted");
+      assert.deepEqual(await left(), [], "the notice handler finds no record and posts");
+      assert.deepEqual(await notices(), [
+        { state: "done", notice: "resumed" },
+        { state: "queued", notice: "resumed" },
+      ]);
     });
 
     it("keeps a stop that has another cause", async () => {
