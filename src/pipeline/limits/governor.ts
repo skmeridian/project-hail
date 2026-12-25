@@ -15,6 +15,7 @@ import type {
 } from "./loopTypes.js";
 import { detectNoProgress } from "./progress.js";
 import { evaluateSizeLimits, lineBounds, linesPerRound, SIZE_CEILING } from "./size.js";
+import { NOT_MEASURED_YET } from "./sizeTypes.js";
 import type { SizeFacts, SizeLimitsConfig, UnmeasuredSize } from "./sizeTypes.js";
 import { workingMs } from "./workingTime.js";
 
@@ -159,6 +160,9 @@ function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt
   return actual <= max ? null : { limit, actual, max, atCeiling: actual > ceiling };
 }
 
+/** Reasons an extension can always answer, however often they came up. */
+const UNCAPPED: readonly string[] = ["oscillation", "claims-untestable"];
+
 /** The highest thresholds configuration can set. A loop stuck by these is stuck whatever was configured or granted. */
 const NO_PROGRESS_CEILING = {
   maxRepeatedFindings: LIMIT_BOUNDS["no_progress.max_repeated_findings"].ceiling,
@@ -244,7 +248,9 @@ function unmeasurable(size: UnmeasuredSize): Halt[] {
  *   a `continue` for a fix says how many lines it may change.
  * - A size finding never routes to a fixer: it stops, parks or warns.
  * - A change that could not be measured never continues: it stops when no
- *   later attempt could measure it, and is otherwise `unmeasured`.
+ *   later attempt could measure it, and is otherwise `unmeasured`. The one
+ *   exception is `NOT_MEASURED_YET`, which only a planning question gets: the
+ *   job that runs the step asks again and is not given it.
  * - Grant units are used only by a `continue`; a stop or park uses none.
  * - An unreadable clock or count fails closed: it counts as past the ceiling, so the loop stops.
  * - Pure: same state and configuration, same decision.
@@ -319,9 +325,9 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
 
   const progress = detectNoProgress(state.history, config.noProgress);
   if (progress.kind === "no-progress") {
-    // Oscillation has no threshold and so no ceiling; the round limits bound it.
+    // Oscillation has no threshold, and a missing setting can be added: neither has a ceiling. The round limits bound both.
     const worst = detectNoProgress(state.history, { ...config.noProgress, ...NO_PROGRESS_CEILING });
-    const atCeiling = worst.kind === "no-progress" && worst.reason !== "oscillation";
+    const atCeiling = worst.kind === "no-progress" && !UNCAPPED.includes(worst.reason);
     if (atCeiling || (!grants.coversLap() && grants.take("no_progress", 1) === 0)) {
       const halt = { limit: "no_progress", actual: 0, max: 0, atCeiling, progress } as const;
       halts.push({ ...halt, action: actionOf(halt, config.noProgress.action) });
@@ -329,7 +335,7 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   }
 
   const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];
-  if (decisive === undefined && unmeasured !== null) {
+  if (decisive === undefined && unmeasured !== null && unmeasured !== NOT_MEASURED_YET) {
     return { kind: "unmeasured", reason: unmeasured.unmeasured, warnings };
   }
   if (decisive === undefined) {

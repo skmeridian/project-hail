@@ -13,6 +13,7 @@ import {
 } from "../../../src/pipeline/limits/roundSteps.js";
 import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { StoreGovernorDeps } from "../../../src/pipeline/limits/storeGovernor.js";
+import { NOT_MEASURED_YET } from "../../../src/pipeline/limits/sizeTypes.js";
 import type { SizeFacts } from "../../../src/pipeline/limits/sizeTypes.js";
 import type { FindingFingerprint } from "../../../src/pipeline/types.js";
 import { FakeClock } from "../../fakes/clock.js";
@@ -21,6 +22,7 @@ import { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
 import { MemoryLimitGrantLog } from "../../fakes/limitGrantLog.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemorySteps, MemoryVerdictLog } from "../handlers/agentFakes.js";
+import { createHarness } from "../handlers/harness.js";
 
 const THREAD = "octo-org/widgets#7";
 const START = new Date("2026-03-01T00:00:00Z");
@@ -50,6 +52,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       limits: DEFAULT_LOOP_LIMITS,
       blockingSeverities: ["BLOCKER", "MAJOR"],
       stages: { internal: "required", external: "off" },
+      checksConfigured: true,
     }),
     verdicts,
     steps,
@@ -57,7 +60,6 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     optIns,
     workLog: { spans: () => Promise.resolve([{ from: START, to: null }]) },
     grants,
-    fixClaims: () => Promise.resolve({}),
     measure: () => Promise.resolve(sized(1)),
     clock,
     log,
@@ -92,12 +94,32 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
       await effects.record(THREAD, "fix-push", pushed, { startHead: headSha, files: 1 });
     }
   };
+  /** What the fix handler records about finding `a` when a round is finished: the host's judgement of the claim. */
+  const answered = (headSha: string, judged: string, claimed: string | null = "fixed") =>
+    effects.record(THREAD, "fix-claims", headSha, {
+      claims: [{ fingerprint: { ...print("a") }, claimed, judged }],
+    });
   const may = async (step: LoopStep, headSha: string): Promise<string> => {
     const base = step === "update" ? { conflict: false } : {};
     const answer = await ask({ threadKey: THREAD, headSha, step, ...base });
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
   };
-  return { clock, steps, cleanUpdate, optIns, grants, log, verdicts, ask, spend, review, fix, may };
+  return {
+    clock,
+    steps,
+    effects,
+    answered,
+    cleanUpdate,
+    optIns,
+    grants,
+    log,
+    verdicts,
+    ask,
+    spend,
+    review,
+    fix,
+    may,
+  };
 }
 
 describe("storeGovernor", () => {
@@ -208,21 +230,120 @@ describe("storeGovernor", () => {
     assert.equal(await s.may("external", "h1"), "continue");
   });
 
-  it("parks a loop whose findings do not decrease, ignoring findings that do not block", async () => {
+  it("parks a loop whose findings do not decrease, and a pass is no minor round", async () => {
     const s = await setup();
     const minor = { findings: [{ severity: "MINOR", fingerprint: { ...print("m") } }] };
-    for (const head of ["h1", "h2", "h3", "h4"]) await s.review(head, minor);
+    for (const head of ["h1", "h2"]) await s.review(head, minor);
+    await s.review("h3", {}, { verdict: "pass" });
+    await s.review("h4", minor);
     assert.equal(await s.may("fix", "h4"), "continue");
     const t = await setup();
     for (const name of ["a", "b", "c", "d"]) await t.review(`h-${name}`, found(name));
     assert.equal(await t.may("fix", "h-d"), "park no-progress-findings-not-decreasing");
   });
 
-  it("sees a finding come back when the fixer's claims are read", async () => {
-    const claims = { h1: [print("a")], h2: [print("a")], h3: [print("a")] };
-    const s = await setup({ fixClaims: () => Promise.resolve(claims) });
-    for (const head of ["h1", "h2", "h3", "h4"]) await s.review(head, found("a"));
-    assert.equal(await s.may("fix", "h4"), "park no-progress-repeated-finding");
+  /** Finding `a` at four heads, with a fix round after each of the first three; what the governor says then. */
+  const comesBack = async (
+    s: Awaited<ReturnType<typeof setup>>,
+    judged: string,
+    claimed: string | null = "fixed",
+  ): Promise<string> => {
+    for (const head of ["h1", "h2", "h3"]) {
+      await s.review(head, found("a"));
+      await s.fix(head);
+      await s.answered(head, judged, claimed);
+    }
+    await s.review("h4", found("a"));
+    return s.may("fix", "h4");
+  };
+
+  for (const [judged, claimed] of [
+    ["verified", "fixed"],
+    ["accepted", "declined"],
+    ["refuted", "fixed"],
+    ["rejected", "declined"],
+    ["deferred", "deferred"],
+    ["unanswered", null],
+    ["unproven", "fixed"],
+  ] as const) {
+    it(`parks when a finding comes back after three rounds that left it ${judged}`, async () => {
+      const s = await setup();
+      assert.equal(await comesBack(s, judged, claimed), "park no-progress-repeated-finding");
+    });
+  }
+
+  it("reads what the host judged and never what the agent claimed", async () => {
+    // The host could not test the claims, and the checks exist: a fault that passes, not an attempt.
+    // It stops for another reason: the findings do not go down.
+    const s = await setup();
+    const stalled = "park no-progress-findings-not-decreasing";
+    assert.equal(await comesBack(s, "infra-error"), stalled);
+    const unknown = await setup();
+    assert.equal(await comesBack(unknown, "fixed"), stalled, "a claim is no judgement");
+    const events = () => unknown.log.events.filter((e) => e.name === "limit.unknown-judgement");
+    assert.equal(events().length, 1, "one event for the question, not one per row");
+  });
+
+  it("without configured checks says so, instead of blaming the loop", async () => {
+    for (const judged of ["infra-error", "unproven"]) {
+      const s = await setup({
+        limitsFor: () => ({
+          limits: DEFAULT_LOOP_LIMITS,
+          blockingSeverities: ["BLOCKER", "MAJOR"],
+          stages: { internal: "required", external: "off" },
+          checksConfigured: false,
+        }),
+      });
+      assert.equal(await comesBack(s, judged), "park checks-not-configured");
+    }
+  });
+
+  it("ends three unproven fixes of one finding in one notice", async () => {
+    const s = await setup();
+    assert.equal(await comesBack(s, "unproven"), "park no-progress-repeated-finding");
+    const harness = createHarness();
+    const pr = harness.addOptedInPr();
+    // The router asks about its own pull request; the counts are those of the loop above.
+    harness.governor = (question) => s.ask({ ...question, threadKey: THREAD, headSha: "h4" });
+    await harness.run(harness.jobFor("pr.opened", pr.ref));
+    // What is queued after a second event: no round, and still the one notice.
+    const { queued: notices } = await harness.run(harness.jobFor("pr.labeled", pr.ref));
+    assert.deepEqual(
+      notices.map((job) => job.kind),
+      ["run.notice"],
+    );
+    assert.equal(notices[0]?.payload["reason"], "no-progress-repeated-finding");
+  });
+
+  it("a row nobody can read counts for nothing", async () => {
+    const s = await setup();
+    for (const head of ["h1", "h2", "h3"]) {
+      await s.review(head, found("a"));
+      await s.fix(head);
+    }
+    await s.answered("h1", "verified");
+    await s.answered("h3", "verified");
+    await s.effects.record(THREAD, "fix-claims", "h2", { claims: [null, { judged: "verified" }] });
+    await s.review("h4", found("a"));
+    assert.equal(await s.may("fix", "h4"), "park no-progress-findings-not-decreasing");
+  });
+
+  it("parks a reviewer that keeps asking for changes without a blocking finding", async () => {
+    const s = await setup();
+    const { stalledRounds } = DEFAULT_LOOP_LIMITS.noProgress;
+    for (let i = 1; i <= stalledRounds; i += 1) {
+      assert.equal(await s.may("fix", `h${i}`), "continue");
+      const finding = { severity: "MINOR", fingerprint: { ...print(`f${i}`, "external") } };
+      await s.verdicts.record({
+        threadKey: THREAD,
+        headSha: `h${i}`,
+        source: "second-opinion",
+        verdict: "changes",
+        cycle: 0,
+        detail: { findings: [finding] },
+      });
+    }
+    assert.equal(await s.may("fix", "h9"), "park no-progress-only-minor-findings");
   });
 
   it("measures time from the recorded opt-in", async () => {
@@ -242,6 +363,9 @@ describe("storeGovernor", () => {
     s.grants.add(THREAD, "c1", "h1", START);
     await assert.rejects(s.may("review", "h1"), TransientError);
     assert.equal(s.grants.rows[0]?.use, null);
+    // Only a planning question may go on without a size: the job that runs the step asks again.
+    const planned = await setup({ measure: () => Promise.resolve(NOT_MEASURED_YET) });
+    assert.equal(await planned.may("review", "h1"), "continue");
     const t = await setup({ measure: () => Promise.resolve(sized(1501)) });
     assert.equal(await t.may("review", "h1"), "stop limit-pr-max-changed-lines");
   });
