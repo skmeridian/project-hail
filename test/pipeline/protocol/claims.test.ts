@@ -16,11 +16,9 @@ import type {
 import type { FixClaimCheck } from "../../../src/pipeline/types.js";
 
 const sha = "d".repeat(40);
-const withTest = {
-  ...{ finding: "F1", kind: "fixed", sha },
-  ...{ test: "test/widgets/retry.test.ts", testName: "retries once" },
-} as const;
 const noTest = { finding: "F1", kind: "fixed", sha } as const;
+const fileOnly = { ...noTest, test: "test/widgets/retry.test.ts" } as const;
+const withTest = { ...fileOnly, testName: "retries once" } as const;
 const lax: FixClaimPolicy = { requireTest: false, requireFailFirst: false };
 const good: FixClaimObservation = {
   shaOnBranch: true,
@@ -54,7 +52,6 @@ describe("judgeFixClaim", () => {
 
   it("leaves a claim that names no test for a person, whatever else passed", () => {
     assert.equal(outcome({}, lax, noTest), "unproven");
-    const { testName: _, ...fileOnly } = withTest;
     assert.equal(judgeFixClaim(fileOnly, good, lax).kind, "unproven");
   });
 
