@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) keeps secrets and known vulnerabilities out of the pull requests it drives. Everything on this page is decided by code on the host. No model is asked whether something is a secret, a vulnerability or a risky change.
 
-**Status: pre-alpha.** The logic described here exists in `src/security` as pure functions with tests. `composeScans` runs both scans on a real checkout, with tests, but no command calls it yet: nothing scans a pull request, refuses a push or blocks a merge. The repository does scan itself with the secret scanner in CI.
+**Status: pre-alpha.** The logic described here exists in `src/security` as pure functions with tests. `hail worker` runs both scans on a pull request before the merge gate decides, in shadow mode only, and no event reaches that gate in a deployment until the loop governor is composed. The scan before a push is written (`scanPushFor`), but the fix role that would use it is not composed. The repository does scan itself with the secret scanner in CI.
 
 ## What it does
 
@@ -174,7 +174,8 @@ What an audit command gets:
 - A history longer than 16 Mi characters, and a merge of more than two parents, are `unreadable`.
 - A tool that reads settings from a file Hail does not know takes them from the pull request until `config_files` names it.
 - Secrets in commit messages, branch names and the pull request text are not looked for.
-- A worker without a workspace cannot scan. It answers from remembered results and is otherwise `unreadable`.
+- Only a worker that takes agent jobs (`--capabilities agent`) and has `workspace.root` and `workspace.host_root` can scan. Any other answers from remembered results and is otherwise `unreadable`: the gate looks again for a while and then posts one notice. The gate is a short job, so any worker may claim it. Where most workers have no workspace, that notice can come before a worker with one has scanned.
+- A first scan runs inside the gate's job and can take minutes.
 
 ## Risky-change rules
 

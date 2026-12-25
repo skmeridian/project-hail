@@ -4,6 +4,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
 import { PgHoldStore } from "../../core/holds.js";
+import { PgResourceStore } from "../../core/resourcesPg.js";
 import { PgThreadStore } from "../../core/threads.js";
 import { PgWaitStore } from "../../core/waits.js";
 import { DecisionFence } from "../../core/decisionFence.js";
@@ -30,6 +31,7 @@ import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
+import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
@@ -38,10 +40,11 @@ import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
+import { composeScans } from "./scans.js";
 import { assertRootIsolation } from "./startChecks.js";
-import { unavailableAgentStep } from "./unavailableAgentStep.js";
+import { composeSteps } from "./steps.js";
+import { composeGateStep } from "./gateStep.js";
 import { unavailableGovernor } from "./unavailableGovernor.js";
-import { unavailableMergeStep } from "./unavailableMergeStep.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -50,6 +53,8 @@ export interface ComposeWorkerOptions {
   readonly capabilities: ReadonlySet<JobNeed>;
   /** Replaces the loop governor. Default: `unavailableGovernor`, which starts no round. */
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
+  /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
+  readonly configDir?: string;
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
@@ -157,7 +162,7 @@ export async function composeWorker(
   }
   await assertRootIsolation(config, options);
 
-  const { log, forges, db } = await composeBase(config, runtime, options);
+  const { log, forges, db, protect } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -187,6 +192,27 @@ export async function composeWorker(
     log,
   );
   const state = createStateStores(db, forges, fence);
+  const closeAndThrow = async (error: unknown): Promise<never> => {
+    await db.close().catch(() => undefined);
+    throw error;
+  };
+  const agentStep = await composeSteps({
+    ...{ config, runtime, forges, db, log, protect, state, fence },
+    ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
+  }).catch(closeAndThrow);
+  const { root: workRoot, host_root: hostRoot } = config.workspace;
+  const scans = await composeScans({
+    ...{ config, db, fence, forges, clock, log },
+    ...{ hostname: runtime.hostname, env: runtime.env, identity: commitIdentity(config) },
+    tracker: new PgResourceStore({
+      query: (text, values) => db.query(text, values as readonly SqlParam[]),
+    }),
+    leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+    // Only a worker that takes agent jobs has a workspace; the others answer from remembered results.
+    ...(options.capabilities.has("agent") && workRoot !== undefined && hostRoot !== undefined
+      ? { roots: { workRoot, hostRoot } }
+      : {}),
+  }).catch(closeAndThrow);
   const threadStore = new PgThreadStore(db, { fence });
   const deps = composeHandlerDeps({
     config,
@@ -212,11 +238,8 @@ export async function composeWorker(
     clock,
     log,
     loopGovernor: options.loopGovernor ?? unavailableGovernor,
-    agentStep: unavailableAgentStep(runtime.hostname, {
-      verdicts: state.verdicts,
-      steps: state.steps,
-    }),
-    mergeStep: unavailableMergeStep(),
+    agentStep,
+    mergeStep: composeGateStep({ config, forges, db, clock, scans }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
