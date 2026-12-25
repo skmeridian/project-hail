@@ -46,19 +46,27 @@ function regexEnd(text: string, from: number): number | null {
 
 /**
  * Follows brackets, strings, templates, comments and regular expressions
- * from `start` to the end of the text, or, with `toBrace`, to the brace that
- * closes the block it started in. Null when the text cannot be followed.
+ * from `start` to the end of the text, or, with `blocks`, to the brace that
+ * closes the block it started in; `blocks` then gets the start and the end of
+ * every block inside. `each` sees the state before every step. Null when the
+ * text cannot be followed.
  */
-function scan(text: string, start: number, toBrace = false): Scan | null {
-  const open: { char: string; head: string }[] = [];
+function scan(
+  text: string,
+  start: number,
+  blocks: Map<number, number> | null = null,
+  each?: (state: Scan) => void,
+): Scan | null {
+  const open: { char: string; head: string; from: number }[] = [];
   let last = "";
   let i = start;
   while (i < text.length) {
+    each?.({ open, last, end: i });
     const c = text.charAt(i);
     if (open.at(-1)?.char === "`") {
       if (c === "\\") i += 2;
       else if (text.startsWith("${", i)) {
-        open.push({ char: "{", head: "`" });
+        open.push({ char: "{", head: "`", from: i + 2 });
         last = "{";
         i += 2;
       } else {
@@ -92,12 +100,14 @@ function scan(text: string, start: number, toBrace = false): Scan | null {
       i = string.lastIndex;
       last = '"';
     } else if ("([{`".includes(c)) {
-      open.push({ char: c, head: last });
+      open.push({ char: c, head: last, from: i + 1 });
       last = c;
       i += 1;
     } else if (c in CLOSES) {
-      if (toBrace && open.length === 0) return c === "}" ? { open, last, end: i } : null;
-      if (open.pop()?.char !== CLOSES[c]) return null;
+      if (blocks !== null && open.length === 0) return c === "}" ? { open, last, end: i } : null;
+      const block = open.pop();
+      if (block?.char !== CLOSES[c]) return null;
+      if (c === "}") blocks?.set(block.from, i);
       last = c;
       i += 1;
     } else {
@@ -108,18 +118,34 @@ function scan(text: string, start: number, toBrace = false): Scan | null {
       i += last.length;
     }
   }
-  return toBrace ? null : { open, last, end: i };
+  each?.({ open, last, end: i });
+  return blocks !== null ? null : { open, last, end: i };
 }
 
-/** Whether new statements may start at the end of `before` without being inside a test, hook or function. */
-function betweenTests(before: string): boolean {
-  const at = scan(before, 0);
-  if (at === null || !["", ";", "{", "}"].includes(at.last)) return false;
-  return at.open.every(({ char, head }, index) =>
+/** How deep groups of tests may stand in one another before a text is not followed any more. */
+const MAX_GROUPS = 100;
+
+/** Whether new statements may start at this place without being inside a test, hook or function. */
+function betweenTests({ open, last }: Scan): boolean {
+  if (!["", ";", "{", "}"].includes(last) || open.length > 2 * MAX_GROUPS) return false;
+  return open.every(({ char, head }, index) =>
     index % 2 === 0
       ? char === "(" && GROUPS.has(head)
       : char === "{" && (head === ">" || head === ")"),
   );
+}
+
+/** The places of `places` where new statements may start, found in one pass over the text. */
+function placesBetweenTests(text: string, places: readonly number[]): Set<number> {
+  const wanted = [...new Set(places)].sort((a, b) => a - b);
+  const found = new Set<number>();
+  let next = 0;
+  scan(text, 0, null, (state) => {
+    // A place that was passed over is inside a string or a comment.
+    while ((wanted[next] ?? Infinity) < state.end) next += 1;
+    if (wanted[next] === state.end && betweenTests(state)) found.add(state.end);
+  });
+  return found;
 }
 
 const STRING = String.raw`"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'`;
@@ -132,6 +158,10 @@ const REPLACES_MODULE =
 
 /** Whether a text is nothing but complete tests and groups of tests. */
 function isOnlyTests(text: string): boolean {
+  /** The blocks of the group that was read, so that the groups inside are not read again. */
+  const blocks = new Map<number, number>();
+  /** Where the open groups end. */
+  const groups: number[] = [];
   let i = 0;
   const skip = (pattern: RegExp): RegExpExecArray | null => {
     pattern.lastIndex = i;
@@ -141,19 +171,29 @@ function isOnlyTests(text: string): boolean {
   };
   for (;;) {
     skip(GAP);
+    if (i === groups.at(-1)) {
+      groups.pop();
+      i += 1;
+      if (skip(/\s*\)\s*;?/uy) === null) return false;
+      continue;
+    }
     if (i >= text.length) return true;
     const call = skip(new RegExp(TEST_CALL, "uy"));
     if (call === null) return false;
-    const body = scan(text, i, true);
-    if (body === null) return false;
-    const inside = text.slice(i, body.end);
-    if (GROUPS.has(call[1] ?? "") ? !isOnlyTests(inside) : REPLACES_MODULE.test(inside)) {
-      return false;
+    const end = blocks.get(i) ?? scan(text, i, blocks)?.end;
+    if (end === undefined) return false;
+    if (GROUPS.has(call[1] ?? "")) {
+      if (groups.push(end) > MAX_GROUPS) return false;
+      continue;
     }
-    i = body.end + 1;
+    if (REPLACES_MODULE.test(text.slice(i, end))) return false;
+    i = end + 1;
     if (skip(/\s*\)\s*;?/uy) === null) return false;
   }
 }
+
+/** A longer test file is not judged: its changes stay guarded. */
+const MAX_TEST_FILE = 2 * 1024 * 1024;
 
 /**
  * Whether insertions into an existing test file add complete new tests and
@@ -166,11 +206,20 @@ export function addsOnlyTests(
   insertions: readonly Insertion[],
 ): boolean {
   if (!READABLE.test(file) || insertions.length === 0) return false;
-  const lines = newText.replace(/\r\n/gu, "\n").split("\n");
-  return insertions.every(({ from, count }) => {
-    const before = lines.slice(0, from - 1).join("\n");
-    return betweenTests(before) && isOnlyTests(lines.slice(from - 1, from - 1 + count).join("\n"));
-  });
+  const text = newText.replace(/\r\n/gu, "\n");
+  if (text.length > MAX_TEST_FILE) return false;
+  const lines = text.split("\n");
+  const starts = [0];
+  for (const line of lines) starts.push((starts.at(-1) ?? 0) + line.length + 1);
+  const startOf = (line: number): number => Math.min(starts[line - 1] ?? text.length, text.length);
+  const between = placesBetweenTests(
+    text,
+    insertions.map(({ from }) => startOf(from)),
+  );
+  return insertions.every(
+    ({ from, count }) =>
+      between.has(startOf(from)) && isOnlyTests(lines.slice(from - 1, from - 1 + count).join("\n")),
+  );
 }
 
 const TEST_SCRIPT = /test|spec|e2e|check|verify/iu;
