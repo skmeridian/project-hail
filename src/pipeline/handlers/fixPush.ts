@@ -8,6 +8,7 @@ import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { fixRejectedNotice } from "../notices.js";
+import { dispositionCoverage } from "../protocol/coverage.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import { decideRetry } from "../stepBudget.js";
 import type { ParsedResult } from "../types.js";
@@ -28,9 +29,16 @@ export const FIX_STEP = "fix";
 
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
 export interface Pushed {
+  /** The head the round ended at: the pushed head, the local head of a dry run, or the unchanged head. */
   readonly newHead: string;
   readonly result: CheckedFixResult;
   readonly judged: readonly JudgedClaim[];
+  /**
+   * `pushed`: commits left the host. `shadow`: a dry run passed every check
+   * and nothing left. `answered`: the fixer changed nothing and answered
+   * every finding by declining or deferring it, which is a finished round.
+   */
+  readonly mode: "pushed" | "shadow" | "answered";
 }
 
 /** What the fix handler knows about the job it runs for. */
@@ -57,8 +65,12 @@ export interface FixScene {
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
  * - A push is sent only when the repository's write mode is `live`. In
- *   shadow mode the same checks run, `effect.would` is logged and the job
- *   ends there: no push, no reply, no follow-up at a head that never moved.
+ *   shadow mode the same checks run as a dry run, `effect.would` is logged
+ *   and the step goes on against the local head, so what follows a push is
+ *   exercised as held-back effects too.
+ * - A fix round is counted after the push, or when the fixer validly
+ *   answered every finding without a change. A run that pushed nothing else
+ *   is not a round.
  * - Every push outcome is answered; none is treated as success by default.
  *
  * `keep.work` says whether the work in the tree should be preserved when
@@ -98,7 +110,7 @@ export async function finishInCheckout(
     return stopWith(notice, "the fixer produced no usable result within its retries");
   }
   const result = parsed.value;
-  await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+  const judge = (): Promise<JudgedClaim[]> => judgeClaims(checkout, result, scene.specLines, fix);
   // An agent may be unable to commit in its sandbox: the host commits what it left in the tree.
   await checkout.commitLeftovers();
 
@@ -151,24 +163,31 @@ export async function finishInCheckout(
         target: threadKey,
         detail: { startHead: headSha, files: push.files },
       });
-      return {
-        kind: "done",
-        reason: "fix-shadowed",
-        summary: "shadow mode: the fix passed the push checks and was not pushed",
-      };
+      // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
+      return { newHead: push.head, result, judged: await judge(), mode: "shadow" };
     }
     case "pushed": {
       keep.work = false;
       if (!live) throw new Error("a dry-run push reported that it sent commits");
-      const judged = await judgeClaims(checkout, result, scene.specLines, fix);
-      return { newHead: push.head, result, judged };
+      // Counted only now: a run that pushed nothing is not a fix round.
+      await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+      return { newHead: push.head, result, judged: await judge(), mode: "pushed" };
     }
     case "nothing-to-push": {
       keep.work = false;
+      const answered =
+        result.dispositions.length > 0 &&
+        result.dispositions.every((item) => item.kind !== "fixed") &&
+        dispositionCoverage(scene.findings, result).complete;
+      if (answered) {
+        // Every finding was declined or deferred: a finished round, not a failure.
+        await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+        return { newHead: headSha, result, judged: await judge(), mode: "answered" };
+      }
       const notice = stopNotice("fix-failed", at, {
         reason: "no-change",
         what: "The fixer changed nothing.",
-        why: "The fixer's run ended without a commit, so the findings of this commit are still open.",
+        why: "The fixer's run ended without a commit and without answering every finding, so the findings of this commit are still open.",
       });
       return stopWith(notice, "the fixer made no change");
     }

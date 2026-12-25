@@ -3,12 +3,17 @@ import { test } from "node:test";
 
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
-import { overallClaim } from "../../../src/pipeline/handlers/fixAfter.js";
+import {
+  claimForThread,
+  findingsOfThread,
+  renderThreadReply,
+} from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
 import type { NoncedRunRequest } from "../../../src/pipeline/handlers/ports.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import type { Finding } from "../../../src/pipeline/types.js";
+import { formatMarker } from "../../../src/util/markers.js";
 import { THREAD, answer, fails, fakeRunner, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
@@ -534,39 +539,193 @@ test("threads are answered by the host and resolved only on verified claims", as
   );
 });
 
-test("one claim that does not hold keeps every thread open", () => {
-  const claim = (judgement: JudgedClaim["judgement"]): JudgedClaim => ({
-    finding: "F1",
+test("a thread rests on its own findings and on no other", () => {
+  const claim = (finding: string, judgement: JudgedClaim["judgement"]): JudgedClaim => ({
+    finding,
     claimed: "fixed",
     judgement,
   });
-  assert.equal(overallClaim([]), null);
-  assert.equal(overallClaim([claim("deferred")]), null);
-  assert.equal(overallClaim([claim("verified"), claim("accepted")]), "verified");
-  assert.equal(overallClaim([claim("verified"), claim("infra-error")]), "infra-error");
-  assert.equal(
-    overallClaim([claim("verified"), claim("infra-error"), claim("refuted")]),
-    "refuted",
-  );
-  assert.equal(overallClaim([claim("verified"), claim("rejected")]), "refuted");
+  const placed = [
+    { id: "F1", file: "src/widget.ts", line: 2 },
+    { id: "F2", file: "src/widget.ts", line: 40 },
+    { id: "F3", file: "src/other.ts", line: 2 },
+    { id: "F4" },
+  ];
+  assert.deepEqual(findingsOfThread({ path: "src/widget.ts", line: 1 }, placed), ["F1"]);
+  assert.deepEqual(findingsOfThread({ path: "src/widget.ts", line: null }, placed), []);
+  assert.deepEqual(findingsOfThread({ path: null, line: 1 }, placed), []);
+
+  const judged = [claim("F1", "verified"), claim("F2", "deferred"), claim("F3", "refuted")];
+  assert.equal(claimForThread(["F1"], judged), "verified");
+  assert.equal(claimForThread(["F2"], judged), null, "a deferred finding closes nothing");
+  assert.equal(claimForThread(["F1", "F2"], judged), null);
+  assert.equal(claimForThread(["F1", "F3"], judged), "refuted");
+  assert.equal(claimForThread(["F9"], judged), null, "an unanswered finding closes nothing");
+  assert.equal(claimForThread([], judged), null, "another finding's fix never counts");
+  assert.equal(claimForThread(["F1"], [claim("F1", "infra-error")]), "infra-error");
+  assert.equal(claimForThread(["F1"], [claim("F1", "accepted")]), "accepted");
+  assert.equal(claimForThread(["F1"], [claim("F1", "rejected")]), "refuted");
 });
 
-test("shadow mode: the fixer runs and the push checks run, but nothing is pushed or posted", async () => {
+test("a verified fix resolves only the thread of its own finding", async () => {
+  const w = await ready({
+    findings: [
+      F1,
+      {
+        id: "F2",
+        severity: "MAJOR",
+        title: "Leak",
+        body: "Never closed.",
+        file: "src/pool.ts",
+        line: 9,
+      },
+    ],
+  });
+  const own = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
+  const deferred = w.host.addThread(w.pr, { path: "src/pool.ts", line: 9 });
+  const unrelated = w.host.addThread(w.pr, { path: "docs/guide.md", line: 3 });
+  w.agents.script(
+    fixed({
+      dispositions: [
+        { finding: "F1", kind: "fixed", sha: COMMIT },
+        { finding: "F2", kind: "deferred", note: "Larger change.", tracking: "follow-up" },
+      ],
+      threadReplies: [own, deferred, unrelated].map((thread) => ({
+        threadId: thread.id,
+        body: "Done.",
+        resolves: true,
+      })),
+    }),
+  );
+  await run(w);
+
+  const after = new Map(w.host.peekThreads(w.pr).map((thread) => [thread.id, thread]));
+  assert.equal(after.get(own.id)?.resolved, true);
+  assert.equal(after.get(deferred.id)?.resolved, false, "a deferred finding's thread stays open");
+  assert.equal(after.get(unrelated.id)?.resolved, false, "no finding maps to it");
+  assert.match(
+    after.get(own.id)?.replies[0]?.body ?? "",
+    /^\*\*Hail:\*\* F1: claimed fixed, verified\./u,
+  );
+  assert.match(after.get(deferred.id)?.replies[0]?.body ?? "", /F2: claimed deferred, deferred/u);
+  assert.match(after.get(unrelated.id)?.replies[0]?.body ?? "", /no finding of the last review/u);
+});
+
+test("a reply whose outcome is unknown is found again by its marker, not by its exact text", async () => {
   const w = await ready();
+  const newHead = "1".repeat(40);
+  const thread = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
+  // An earlier attempt reached the forge, which stored the text its own way; the ledger never saw it confirmed.
+  const marker = formatMarker("hail", "fix-reply", { head: newHead, thread: thread.id });
+  await w.host.threads.reply(w.pr, thread.id, `Stored its own way.\n\n${marker}`);
+  w.effects.seed(THREAD, "thread-reply", `${newHead}:${thread.id}`, "attempted", newHead);
+  w.agents.script(
+    fixed({ threadReplies: [{ threadId: thread.id, body: "Renamed.", resolves: true }] }),
+  );
+  await run(w);
+
+  const [after] = w.host.peekThreads(w.pr);
+  assert.equal(after?.replies.length, 1, "the reply is not posted a second time");
+  assert.equal(after?.resolved, true, "and it counts as published");
+});
+
+test("a reply carries a hidden marker naming the head and the thread", () => {
+  const judged: JudgedClaim[] = [{ finding: "F1", claimed: "fixed", judgement: "verified" }];
+  const settings = { markerNamespace: "hail", commandTags: ["bot:fix"] };
+  const body = renderThreadReply(
+    { threadId: "thread-1", body: "Renamed. bot:fix" },
+    judged,
+    "a".repeat(40),
+    settings,
+  );
+  assert.ok(body.startsWith("**Hail:** F1: claimed fixed, verified."));
+  assert.ok(
+    body.includes(formatMarker("hail", "fix-reply", { head: "a".repeat(40), thread: "thread-1" })),
+  );
+  const bare = renderThreadReply({ threadId: "thread-1", body: "x" }, [], "a".repeat(40), {
+    ...settings,
+    markerNamespace: null,
+  });
+  assert.doesNotMatch(bare, /<!--/u);
+});
+
+test("a run that pushed nothing is not a fix round; a push is", async () => {
+  const refused = await ready();
+  refused.fixCheckouts.pushOutcome = {
+    kind: "refused",
+    violations: [{ rule: "protected-path", action: "needs-human" }],
+  };
+  refused.agents.script(fixed());
+  const head = refused.head();
+  await run(refused);
+  assert.equal(await refused.steps.read({ threadKey: THREAD, headSha: head, step: "fix-run" }), 0);
+
+  const pushed = await ready();
+  const start = pushed.head();
+  await pushed.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
+  pushed.agents.script(fixed());
+  await run(pushed);
+  assert.equal(await pushed.steps.read({ threadKey: THREAD, headSha: start, step: "fix-run" }), 1);
+  assert.equal((await pushed.harness.threads.get(THREAD))?.cycle, 1, "the round is handed back");
+});
+
+test("declining or deferring every finding is a finished round with nothing to push", async () => {
+  const w = await ready();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: w.head() };
+  await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
+  const head = w.head();
+  w.agents.script(
+    fixed({
+      dispositions: [
+        { finding: "F1", kind: "deferred", note: "Needs a design.", tracking: "follow-up" },
+      ],
+    }),
+  );
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fix-answered");
+  assert.equal(notices(outcome).length, 0, "a success, not a stop");
+  assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
+  assert.equal(outcome.followUps?.[0]?.payload["headSha"], head);
+  assert.equal(w.head(), head);
+  assert.equal(await w.steps.read({ threadKey: THREAD, headSha: head, step: "fix-run" }), 1);
+  assert.equal((await w.harness.threads.get(THREAD))?.cycle, 1);
+  assert.match(w.posted()[0] ?? "", /nothing to push/u);
+  assert.match(w.posted()[0] ?? "", /F1: claimed deferred, deferred/u);
+});
+
+test("shadow mode: every step runs as a held-back effect; nothing is pushed, posted or resolved", async () => {
+  const w = await ready();
+  const thread = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
+  await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
   const before = w.head();
   w.harness.mode = "shadow";
-  w.agents.script(fixed());
+  w.agents.script(
+    fixed({ threadReplies: [{ threadId: thread.id, body: "Renamed.", resolves: true }] }),
+  );
   const outcome = await run(w);
 
   assert.equal(outcome.reason, "fix-shadowed");
   assert.equal(w.agents.calls.length, 1);
-  assert.deepEqual(w.fixCheckouts.calls, ["commitLeftovers", "pendingDiff", "push:dry-run"]);
+  assert.deepEqual(
+    w.fixCheckouts.calls,
+    ["commitLeftovers", "pendingDiff", "push:dry-run", "observeClaim"],
+    "the claim check runs against the local head",
+  );
   assert.equal(w.head(), before);
   assert.deepEqual(w.posted(), []);
+  const [after] = w.host.peekThreads(w.pr);
+  assert.equal(after?.replies.length, 0);
+  assert.equal(after?.resolved, false);
   assert.deepEqual(outcome.followUps ?? [], [], "the head never moved: nothing is queued at it");
-  const would = w.log.events.filter((event) => event.name === "effect.would");
-  assert.equal(would.length, 1);
-  assert.equal(would[0]?.fields["op"], "git.push");
+  assert.deepEqual(
+    w.log.events
+      .filter((event) => event.name === "effect.would")
+      .map((event) => event.fields["op"]),
+    ["git.push", "threads.reply", "threads.setResolved", "comments.post"],
+  );
+  assert.equal((await w.harness.threads.get(THREAD))?.cycle, 0, "a shadow run is not a round");
+  assert.equal(await w.steps.read({ threadKey: THREAD, headSha: before, step: "fix-run" }), 0);
   assert.equal(w.fixCheckouts.released, 1);
 });
 

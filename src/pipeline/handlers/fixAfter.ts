@@ -5,10 +5,12 @@
  */
 import type { HandlerContext } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
+import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
 import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { FixClaimCheck } from "../types.js";
+import { FINGERPRINT_LINE_WINDOW } from "../types.js";
+import type { Finding, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
@@ -89,20 +91,53 @@ export async function judgeClaims(
   return judged;
 }
 
+/** The part of a finding that places it in the diff. */
+type Placed = Pick<Finding, "id" | "file" | "line">;
+
 /**
- * The judgement a thread reply rests on. A reply does not name the finding
- * it answers, so it rests on all of them: one claim that did not hold keeps
- * every thread open.
+ * The findings a review thread is about: those on the thread's file within
+ * a few lines of it. A reply does not name a finding, and the host does not
+ * take the fixer's word for which one it answers, so the link is computed
+ * from positions the host already holds. A thread with no position, or a
+ * finding with none, links to nothing.
  */
-export function overallClaim(judged: readonly JudgedClaim[]): FixClaimCheck["kind"] | null {
-  const failed = (claim: JudgedClaim): boolean =>
-    claim.judgement === "refuted" || claim.judgement === "rejected";
-  if (judged.some(failed)) return "refuted";
-  if (judged.some((claim) => claim.judgement === "infra-error")) return "infra-error";
-  const closed = judged.some(
-    (claim) => claim.judgement === "verified" || claim.judgement === "accepted",
-  );
-  return closed ? "verified" : null;
+export function findingsOfThread(
+  thread: Pick<ReviewThread, "path" | "line">,
+  findings: readonly Placed[],
+): string[] {
+  const { path, line } = thread;
+  if (path === null || line === null) return [];
+  return findings
+    .filter(
+      (finding) =>
+        finding.file === path &&
+        finding.line !== undefined &&
+        Math.abs(finding.line - line) <= FINGERPRINT_LINE_WINDOW,
+    )
+    .map((finding) => finding.id);
+}
+
+/**
+ * The judgement one thread's reply rests on: that of the thread's own
+ * findings and of no other.
+ *
+ * Invariant: a thread is closed only by its own findings. Every one of them
+ * must be verified (or its decline accepted); a refuted claim, a rejected
+ * decline or an unmeasurable claim among them says so; a deferred or
+ * unanswered finding, or a thread no finding maps to, is "no claim" and the
+ * thread stays open. Another finding's verified fix never counts.
+ */
+export function claimForThread(
+  findingIds: readonly string[],
+  judged: readonly JudgedClaim[],
+): FixClaimCheck["kind"] | "accepted" | null {
+  if (findingIds.length === 0) return null;
+  const own = findingIds.map((id) => judged.find((claim) => claim.finding === id));
+  const kinds = own.map((claim) => claim?.judgement ?? "deferred");
+  if (kinds.some((kind) => kind === "refuted" || kind === "rejected")) return "refuted";
+  if (kinds.includes("infra-error")) return "infra-error";
+  if (kinds.includes("deferred")) return null;
+  return kinds.every((kind) => kind === "accepted") ? "accepted" : "verified";
 }
 
 const MAX_REPLIES = 20;
@@ -113,20 +148,80 @@ export interface FixAudience {
   readonly ctx: HandlerContext;
   readonly scope: Scope;
   readonly threadKey: string;
-  /** The head the fix was pushed as. */
+  /** The head the fix round ended at: the pushed head, or the unchanged one. */
   readonly newHead: string;
 }
 
-/** True when the thread carries this exact reply, published, by one of the bot's own account ids. */
-const published = (
+const cleanId = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").slice(0, 40);
+
+/** One host-written statement per finding: what was claimed and what the host found. */
+function statement(claim: JudgedClaim): string {
+  const why = claim.reason === undefined ? "" : ` (${cleanId(claim.reason)})`;
+  return `${cleanId(claim.finding)}: claimed ${claim.claimed}, ${claim.judgement}${why}`;
+}
+
+/** The effect kind and marker kind of a thread reply. */
+const REPLY_MARKER = "fix-reply";
+
+/**
+ * Renders a thread reply in its canonical form: a host-written first line
+ * that states what the host found for the thread's own findings, then the
+ * fixer's text through the outbound guard, then (where the forge keeps
+ * hidden markers) a marker naming the head and the thread.
+ *
+ * Invariant: what people read first is the host's judgement, never the
+ * fixer's claim, and the marker is what a read-back looks for.
+ */
+export function renderThreadReply(
+  reply: { readonly threadId: string; readonly body: string },
+  own: readonly JudgedClaim[],
+  newHead: string,
+  settings: Pick<AgentStepSettings, "markerNamespace" | "commandTags">,
+): string {
+  const first =
+    own.length === 0
+      ? "**Hail:** no finding of the last review maps to this thread; the reply below is the fixer's own and the thread stays open."
+      : `**Hail:** ${own.map(statement).join("; ")}.`;
+  const text = guardOutbound(reply.body, {
+    origin: "untrusted",
+    maxChars: MAX_REPLY_CHARS,
+    commandTags: settings.commandTags,
+  }).text;
+  const marker = replyMarker(reply.threadId, newHead, settings);
+  return [first, "", text, ...(marker === null ? [] : ["", marker])].join("\n");
+}
+
+function replyMarker(
+  threadId: string,
+  newHead: string,
+  settings: Pick<AgentStepSettings, "markerNamespace">,
+): string | null {
+  return settings.markerNamespace === null
+    ? null
+    : formatMarker(settings.markerNamespace, REPLY_MARKER, { head: newHead, thread: threadId });
+}
+
+/**
+ * True when the thread carries this round's reply: published, written by one
+ * of the bot's own account ids, and carrying the hidden marker for this head
+ * and thread. The body is not compared: a forge may normalise text it
+ * stores. Where the forge keeps no markers, the host-written first line
+ * stands in for one.
+ */
+function published(
   thread: ReviewThread | undefined,
   selfIds: readonly string[],
-  text: string,
-): boolean =>
-  thread?.replies.some((reply) => {
-    const id = reply.author?.id;
-    return reply.published && id !== undefined && selfIds.includes(id) && reply.body === text;
-  }) === true;
+  needle: string,
+): boolean {
+  return (
+    thread?.replies.some((reply) => {
+      const id = reply.author?.id;
+      return (
+        reply.published && id !== undefined && selfIds.includes(id) && reply.body.includes(needle)
+      );
+    }) === true
+  );
+}
 
 /**
  * Posts the fixer's thread replies and resolves the threads that earned it.
@@ -136,10 +231,12 @@ const published = (
  *   through the kit's `effect()` (ownership, lease, shadow mode), after the
  *   outbound guard. A reply counts as posted only when it is read back as
  *   written by the bot's own account id.
- * - A thread is resolved only when the fixer asked, the claims held, the
- *   reply was read back as published, and the repository lets the host
- *   resolve that thread. A reply to a thread the host does not know, or one
- *   already resolved, is dropped.
+ * - A thread is resolved only when the fixer asked, the claims for THAT
+ *   thread's findings held (`claimForThread`), the reply was read back as
+ *   published, and the repository lets the host resolve that thread. A reply
+ *   to a thread the host does not know, or one already resolved, is dropped.
+ * - In shadow mode nothing is sent: the reply and the resolve it would have
+ *   earned are both logged as `effect.would`.
  *
  * @returns how many threads were resolved.
  */
@@ -147,7 +244,8 @@ export async function answerThreads(
   deps: AgentStepDeps,
   to: FixAudience,
   result: Pick<CheckedFixResult, "threadReplies">,
-  claim: ReturnType<typeof overallClaim>,
+  findings: readonly Placed[],
+  judged: readonly JudgedClaim[],
   settings: AgentStepSettings,
   fix: FixSettings,
 ): Promise<number> {
@@ -167,18 +265,17 @@ export async function answerThreads(
       ctx.log.event("fix.reply.dropped", { reason: "unknown-or-resolved-thread" });
       continue;
     }
-    const text = guardOutbound(reply.body, {
-      origin: "untrusted",
-      maxChars: MAX_REPLY_CHARS,
-      commandTags: settings.commandTags,
-    }).text;
+    const ids = findingsOfThread(thread, findings);
+    const own = judged.filter((claim) => ids.includes(claim.finding));
+    const text = renderThreadReply(reply, own, newHead, settings);
+    const needle = replyMarker(thread.id, newHead, settings) ?? text.split("\n", 1)[0] ?? text;
     const readBack = async (): Promise<boolean | null> => {
       try {
         const threads = await host.threads.list(pr);
         return published(
           threads.find((item) => item.id === thread.id),
           selfIds,
-          text,
+          needle,
         );
       } catch {
         return null;
@@ -192,12 +289,13 @@ export async function answerThreads(
       () => host.threads.reply(pr, thread.id, text),
       async () => ({ happened: (await readBack()) === true }),
     );
-    // Held back by shadow mode or by a lost ownership: nothing exists to resolve on.
-    if (replied.status === "shadowed" || replied.status === "not-owned") continue;
+    if (replied.status === "not-owned") continue;
+    // In shadow mode no reply exists to read back; the resolve it would earn is logged the same way.
+    const shadow = replied.status === "shadowed";
     const decision = decideThreadResolution({
       requested: reply.resolves,
-      claim,
-      replyPublished: await readBack(),
+      claim: claimForThread(ids, judged),
+      replyPublished: shadow ? true : await readBack(),
     });
     const canResolve = host.threads.setResolved !== undefined;
     if (!decision.resolve || !fix.mayResolveThread(thread) || !canResolve) {
@@ -228,8 +326,10 @@ export async function answerThreads(
 const short = (sha: string): string => sha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12);
 
 /** The first line of a fix summary; also how a posted summary is found again. */
-export function fixHeading(newHead: string): string {
-  return `**Fix pushed as \`${short(newHead)}\`**`;
+export function fixHeading(newHead: string, pushed = true): string {
+  return pushed
+    ? `**Fix pushed as \`${short(newHead)}\`**`
+    : `**Fix round at \`${short(newHead)}\`: nothing to push**`;
 }
 
 /**
@@ -243,10 +343,11 @@ export function renderFixSummary(
   judged: readonly JudgedClaim[],
   unanswered: readonly string[],
   settings: AgentStepSettings,
+  pushed = true,
 ): string {
-  const id = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").slice(0, 40);
+  const id = cleanId;
   const lines = [
-    fixHeading(newHead),
+    fixHeading(newHead, pushed),
     "",
     guardOutbound(summary.trim(), {
       origin: "untrusted",
@@ -255,10 +356,7 @@ export function renderFixSummary(
     }).text,
   ];
   if (judged.length > 0) lines.push("", "What the host found:");
-  for (const claim of judged) {
-    const why = claim.reason === undefined ? "" : ` (${id(claim.reason)})`;
-    lines.push(`- ${id(claim.finding)}: claimed ${claim.claimed}, ${claim.judgement}${why}`);
-  }
+  for (const claim of judged) lines.push(`- ${statement(claim)}`);
   if (unanswered.length > 0) {
     lines.push("", `Not answered by the fixer: ${unanswered.map(id).join(", ")}`);
   }
@@ -274,8 +372,9 @@ export function postFixSummary(
   deps: AgentStepDeps,
   to: FixAudience,
   body: string,
+  pushed = true,
 ): Promise<PostResult> {
-  const needle = fixHeading(to.newHead);
+  const needle = fixHeading(to.newHead, pushed);
   return postOnce(deps.kit, to.ctx, to.scope, {
     threadKey: to.threadKey,
     effectKind: FIX_POST_EFFECT,

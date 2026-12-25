@@ -13,7 +13,7 @@ import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
-import { answerThreads, overallClaim, postFixSummary, renderFixSummary } from "./fixAfter.js";
+import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import type { FixCheckout } from "./fixPorts.js";
@@ -240,37 +240,63 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     if (!("newHead" in ended)) return ended;
 
-    // The push happened. What follows is outward text: consent is read once more.
-    const { newHead, result, judged } = ended;
-    const next = stepJob(nextStageKind("fix", settings.stages), threadKey, newHead);
+    // The round ended. What follows is outward text: consent is read once more.
+    const { newHead, result, judged, mode } = ended;
     const coverage = dispositionCoverage(findings, result);
     log.event("fix.claims", {
       head: newHead,
+      mode,
       verified: judged.filter((claim) => claim.judgement === "verified").length,
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
+    if (mode !== "shadow") {
+      // The round is handed back: a compare-and-set, so a repeated job counts it once at most.
+      const thread = await kit.threads.get(threadKey);
+      if (thread !== null) await kit.threads.beginCycle(threadKey, thread.cycle);
+    }
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
+    const pushed = mode !== "answered";
     const resolvedThreads = await answerThreads(
       deps,
       audience,
       result,
-      overallClaim(judged),
+      findings,
+      judged,
       settings,
       fix,
     );
     await postFixSummary(
       deps,
       audience,
-      renderFixSummary(newHead, result.summary, judged, coverage.unanswered, settings),
+      renderFixSummary(newHead, result.summary, judged, coverage.unanswered, settings, pushed),
+      pushed,
     );
+    const tally = `${String(resolvedThreads)} thread(s) resolved`;
+    if (mode === "shadow") {
+      // The remote head never moved: nothing is queued at a head that does not exist there.
+      return {
+        kind: "done",
+        reason: "fix-shadowed",
+        summary: "shadow mode: the fix passed every check and nothing was pushed or posted",
+      };
+    }
+    if (mode === "answered") {
+      // The head is unchanged and was reviewed: the thread moves on behind the internal review.
+      return {
+        kind: "done",
+        reason: "fix-answered",
+        summary: `every finding was declined or deferred; nothing to push; ${tally}`,
+        followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, newHead)],
+      };
+    }
     return {
       kind: "done",
       reason: "fix-pushed",
-      summary: `fix pushed as ${newHead.slice(0, 12)}; ${String(resolvedThreads)} thread(s) resolved`,
-      followUps: [next],
+      summary: `fix pushed as ${newHead.slice(0, 12)}; ${tally}`,
+      followUps: [stepJob(nextStageKind("fix", settings.stages), threadKey, newHead)],
     };
   };
 }
