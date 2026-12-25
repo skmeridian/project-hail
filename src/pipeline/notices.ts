@@ -94,6 +94,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "runner-unavailable": "No agent runner available",
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
+  "wait-expired": "Waiting ended without an answer",
   merged: "Merged",
 };
 
