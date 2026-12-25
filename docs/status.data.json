@@ -947,10 +947,13 @@
         {
           "item": "External review handler",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/externalReview.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` composes no reviewer: a repository with a configured chain ends in a failure notice. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+          "evidence": [
+            "test/pipeline/handlers/externalReview.test.ts",
+            "test/cli/compose/externalReviewers.test.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` builds the configured comment-pattern, native-review and status-check reviewers and runs the step in shadow mode only. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
           "covers": ["job:run.external-review"]
         },
         {
@@ -1707,14 +1710,15 @@
         {
           "item": "External reviewers (comment-summoned, native review, status check, agent), chains, summon budget",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/reviewers/kinds.test.ts",
             "test/reviewers/chain.test.ts",
-            "test/reviewers/commentSummoned.test.ts"
+            "test/reviewers/commentSummoned.test.ts",
+            "test/cli/compose/externalReviewers.test.ts"
           ],
-          "limits": "Judged on invented activity. No real reviewer bot has been summoned and no real reply parsed."
+          "limits": "Judged on invented activity. The worker builds every kind but agent reviewers from the configuration. No real reviewer bot has been summoned and no real reply parsed."
         },
         {
           "item": "Authorization: roles, permission matrix, command rules, rate limits",
