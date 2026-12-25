@@ -93,6 +93,26 @@ describe("router", () => {
     assert.equal(await harness.optIns.get(harness.threadKey(pr.ref)), null);
   });
 
+  it("records who applied the opt-in label and when, and opts in without a name when nobody is named", async () => {
+    const harness = createHarness();
+    const pr = harness.addOptedInPr();
+    const threadKey = harness.threadKey(pr.ref);
+    const { consent } = harness.settings ?? {};
+    assert.ok(consent?.mode === "label");
+    const target = { kind: "pr" as const, ...pr.ref };
+    const grant = await harness.host.editHistory?.labelAppliedBy?.(target, consent.label);
+    assert.ok(grant?.actor.id !== undefined);
+    await harness.run(harness.jobFor("pr.labeled", pr.ref));
+    assert.equal(harness.optIns.openedBy.get(threadKey), grant.actor.id);
+    assert.equal((await harness.optIns.get(threadKey))?.at, grant.at);
+
+    const byBranch = createHarness({ settings: { consent: { mode: "branch", pattern: "*" } } });
+    const unnamed = byBranch.addOptedInPr({ headBranch: "widget" });
+    await byBranch.run(byBranch.jobFor("pr.opened", unnamed.ref));
+    assert.notEqual(await byBranch.optIns.get(byBranch.threadKey(unnamed.ref)), null);
+    assert.equal(byBranch.optIns.openedBy.size, 0);
+  });
+
   it("treats a label applied by an account that may not opt in as no consent", async () => {
     const harness = createHarness();
     const pr = harness.host.addPr({ author: ALICE });
