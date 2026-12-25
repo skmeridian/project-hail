@@ -26,10 +26,9 @@ import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { FIX_RUN_STEP } from "./review.js";
+import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
 import { repairPrompt, storedFindings } from "./reviewPrompt.js";
 import {
-  DECLINE_SOURCE,
-  declinePassAt,
   enterStep,
   governRound,
   internalAt,
@@ -107,7 +106,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     const shadow = writeModeOf(host, scope.repo) === "shadow";
     const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
-    if (declinePassAt(history, headSha, shadow) !== null) {
+    if (newestReviewAt(history, headSha, shadow)?.source === DECLINE_SOURCE) {
       skipped("already-answered");
       return {
         kind: "ignored",

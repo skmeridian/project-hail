@@ -14,14 +14,13 @@ import type { TicketRefusal } from "./agentTurn.js";
 import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { LoopState } from "./deps.js";
-import { SHADOW_FLAG } from "./effect.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
+import { INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { firstStage, stageAfter } from "./stages.js";
 import type { StageKind } from "./stages.js";
 
-/** The verdict source name of the internal reviewer in the verdict log. */
-export const INTERNAL_SOURCE = "internal";
+export { INTERNAL_SOURCE };
 
 /**
  * The category of a finding about the size of the change. The host computes
@@ -196,32 +195,6 @@ export async function governRound(
     notice,
     `the loop governor ${parked ? "parked" : "stopped"} the ${state.step} round`,
   );
-}
-
-/**
- * The verdict source under which a head whose blocking findings were all
- * declined on a trusted instruction is recorded as passed.
- */
-export const DECLINE_SOURCE = "decline";
-
-/**
- * The pass that accepted declines gave a head, or null.
- *
- * Invariants: it counts only while it is newer than the internal verdict it
- * answers, and one recorded in shadow mode (`detail.shadow`) counts only in
- * shadow mode, because its replies were never posted.
- */
-export function declinePassAt(
-  history: readonly VerdictRecord[],
-  headSha: string,
-  shadow: boolean,
-): VerdictRecord | null {
-  const at = history.filter((record) => record.headSha === headSha);
-  const newest = at
-    .filter((record) => record.source === INTERNAL_SOURCE || record.source === DECLINE_SOURCE)
-    .filter((record) => shadow || record.detail[SHADOW_FLAG] !== true)
-    .at(-1);
-  return newest?.source === DECLINE_SOURCE && newest.verdict === "pass" ? newest : null;
 }
 
 /** The internal reviewer's records at one head, newest last. */
