@@ -9,6 +9,7 @@ import { BUNDLED_ADAPTERS } from "../../runners/adapters/index.js";
 import { createDirectRunner, directRunnerFromSettings } from "../../runners/direct/index.js";
 import { createRunnerRegistry } from "../../runners/registry.js";
 import type { CliRunnerConfig } from "../../runners/registry.js";
+import { parseAdapterSpec } from "../../runners/spec/schema.js";
 import type { ProcessHost, RunnerAuth, RunnerRegistry, Runner } from "../../runners/types.js";
 import { parseDuration } from "../../util/duration.js";
 
@@ -33,6 +34,8 @@ export interface ComposedRunners {
   authOf(agentId: string): RunnerAuth;
   /** @throws for an id that is not configured. */
   limitsOf(agentId: string): AgentLimits;
+  /** The names of the sign-in token variables the agents' adapters declare. Their values belong in redaction. */
+  readonly tokenEnv: readonly string[];
 }
 
 /** What {@link composeRunners} needs from the host. */
@@ -74,12 +77,18 @@ export function forgeCredentialEnv(config: HailConfig): ReadonlySet<string> {
 }
 
 /** @throws {RunnerConfigError} when the agent would be handed a variable that is not for agents. */
-function assertNoHostCredential(id: string, agent: AgentConfig, forbidden: ReadonlySet<string>) {
+function assertNoHostCredential(
+  id: string,
+  agent: AgentConfig,
+  forbidden: ReadonlySet<string>,
+  tokenEnv?: string,
+) {
   const folded = new Set([...forbidden].map((name) => name.toUpperCase()));
   const named = [
     ...agent.env_passthrough,
     ...(agent.auth.api_key_env ?? []),
     ...(agent.auth.config_home_env === undefined ? [] : [agent.auth.config_home_env]),
+    ...(tokenEnv === undefined ? [] : [tokenEnv]),
   ];
   for (const name of named) {
     // Windows reads names without regard to case, so they are compared that way everywhere.
@@ -134,6 +143,7 @@ export async function composeRunners(
   const direct: Runner[] = [];
   const auths = new Map<string, RunnerAuth>();
   const limits = new Map<string, AgentLimits>();
+  const tokenEnv = new Set<string>();
   for (const [id, agent] of Object.entries(config.agents)) {
     assertNoHostCredential(id, agent, forbidden);
     limits.set(id, {
@@ -166,6 +176,11 @@ export async function composeRunners(
       },
     });
     const { mode, api_key_env: apiKeyEnv, config_home_env: configHomeEnv } = agent.auth;
+    const token = parseAdapterSpec(spec).auth[mode]?.token_env;
+    if (token !== undefined) {
+      assertNoHostCredential(id, agent, forbidden, token);
+      tokenEnv.add(token);
+    }
     auths.set(id, {
       mode,
       passthroughEnv,
@@ -189,17 +204,24 @@ export async function composeRunners(
     registry,
     authOf: (id) => known(auths, id),
     limitsOf: (id) => known(limits, id),
+    tokenEnv: [...tokenEnv],
   };
 }
 
 /**
- * The VALUES of the API keys the configured agents may read, so they can be
- * registered for redaction. Secret: for that use only. Never log, store or
- * pass them on.
+ * The VALUES of the API keys and sign-in tokens (`tokenEnv`) the configured
+ * agents may read, so they can be registered for redaction. Secret: for that
+ * use only. Never log, store or pass them on.
  */
-export function agentKeyValues(config: HailConfig, env: ConfigEnv): string[] {
-  return Object.values(config.agents)
-    .flatMap((agent) => agent.auth.api_key_env ?? [])
+export function agentKeyValues(
+  config: HailConfig,
+  env: ConfigEnv,
+  tokenEnv: readonly string[],
+): string[] {
+  return [
+    ...Object.values(config.agents).flatMap((agent) => agent.auth.api_key_env ?? []),
+    ...tokenEnv,
+  ]
     .map((name) => env[name] ?? "")
     .filter((value) => value !== "");
 }
