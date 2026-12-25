@@ -5,7 +5,7 @@ import type { Checks, CiPipelines, CiReruns } from "../../../src/forge/types.js"
 import type { Comments, EditHistory } from "../../../src/forge/types.js";
 import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
 import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
-import { copy, settled } from "./world.js";
+import { copy, lastEditorOf, settled } from "./world.js";
 import type { World } from "./world.js";
 
 /** The header the fake's webhook source reads its shared secret from. */
@@ -352,7 +352,13 @@ export function fakeEditHistory(world: World): EditHistory {
         return Promise.resolve({ body: copy(author), title: copy(author) });
       }
       const record = world.pr(target);
-      return Promise.resolve({ body: copy(record.bodyEditor), title: copy(record.titleEditor) });
+      const body = record.bodies[0]?.editor ?? null;
+      return Promise.resolve({ body: copy(body), title: copy(record.titleEditor) });
+    },
+    bodyHistory: (pull, options) => {
+      world.enter("editHistory.bodyHistory", pull.ref, options);
+      const record = world.pr(pull.ref);
+      return Promise.resolve({ editor: lastEditorOf(record), revisions: copy(record.bodies) });
     },
     labelAddedAt: (target, label) => {
       world.enter("editHistory.labelAddedAt", target, label);
