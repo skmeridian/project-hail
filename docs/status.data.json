@@ -32,7 +32,7 @@
     "**No full loop has ever run end to end.** There is no worker command and no end-to-end test in the tree. Every job handler except the ones that route events, run commands, post notices, run the internal review and run the fixer is a placeholder that ends a job as unhandled, so no pull request has ever been reviewed, fixed or merged by Hail.",
     "**No write has ever been sent to a real code host.** The GitHub adapter's read paths were run once, read-only, against github.com; every other code-host adapter was written from documentation and is tested against stubs only.",
     "**No agent CLI session and no model API call has ever been made by Hail.** Two bundled CLI adapters had their flags checked against the installed CLI's help text; none has run a session.",
-    "**The only command that does anything is `hail config check`** (besides `--version` and `--help`). There is no `serve`, `worker`, `tick`, `gc`, `migrate`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
+    "**The only commands that do anything are `hail config check` and `hail migrate`** (besides `--version` and `--help`). There is no `serve`, `worker`, `tick`, `gc`, `status`, `supervise` or `reload` command, so none of the deployment manifests can start.",
     "**Nothing has been deployed anywhere:** no VM, cluster, cloud account or Windows service. CI builds the container image and runs `hail --version` in it.",
     "**What is solid:** the Postgres job queue, migration runner, effect ledger, thread and wait stores, resource ledger, ownership lease and several other stores are tested against a real Postgres in CI; the process host, the agent executor, the workspace git code and the supervisor are tested with real child processes and real `git` on Linux and Windows.",
     "**macOS is not covered by CI at all.**"
@@ -733,12 +733,23 @@
           "limits": "Never used by a running worker."
         },
         {
-          "item": "Verdict store and agent-run store",
+          "item": "Verdict log, opt-in, limit-grant, command-consent and step-budget stores",
+          "level": "integration",
+          "wired": "no",
+          "date": "2026-12-24",
+          "evidence": [
+            "test/pipeline/stores/stateStores.dbtest.ts",
+            "test/pipeline/stores/mode.test.ts"
+          ],
+          "limits": "Includes concurrent writers, lost answers and the separation of shadow rows from live ones. No job handler in the tree uses them yet, and the ownership fence is only a place to plug one in."
+        },
+        {
+          "item": "Agent-run store",
           "level": "not-built",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": ["src/core/README.md"],
-          "limits": "Contracts only. No Postgres implementation and no migration, so a review verdict cannot be stored durably yet."
+          "limits": "Contract only. No Postgres implementation and no migration."
         },
         {
           "item": "Usage ledger, budget ledger, breaker store, preserved-work store",
@@ -977,7 +988,7 @@
             "test/pipeline/consent/policy.test.ts",
             "test/pipeline/consent/command.test.ts"
           ],
-          "limits": "Decisions over supplied facts. There is no Postgres store for `command` consent. Per-forge support is in the code-host table."
+          "limits": "Decisions over supplied facts. Per-forge support is in the code-host table."
         },
         {
           "item": "Trust by provenance and the outbound guard",
@@ -1452,12 +1463,16 @@
         },
         {
           "item": "`hail migrate`",
-          "level": "not-built",
-          "wired": "no",
+          "level": "integration",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["src/cli/README.md"],
-          "limits": "Would apply database migrations. The migration runner exists as a library.",
-          "covers": ["planned-command:migrate"]
+          "evidence": [
+            "test/cli/migrate.dbtest.ts",
+            "test/core/migrate.dbtest.ts",
+            "test/cli/run.test.ts"
+          ],
+          "limits": "Works against Postgres 17 in tests: applies pending migrations under one lock, records a checksum per file, refuses an edited migration and a database that is ahead of the build. Never run against a production database.",
+          "covers": ["command:migrate"]
         },
         {
           "item": "`hail status`",
