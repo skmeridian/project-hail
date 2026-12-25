@@ -2,7 +2,8 @@ import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
 import { claimTestNotes } from "./checks/claimTests.js";
-import { fixCheckNotes } from "./checks/fixChecks.js";
+import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
+import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
@@ -276,6 +277,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ...selfReviewWarnings(config),
     ...noPassWarnings(config),
     ...unboundCheckWarnings(config),
+    ...uncheckedFixWarnings(config),
     ...noEffectWarnings(config),
   ];
   for (const repo of Object.values(repos)) {
@@ -301,6 +303,7 @@ export function checkConfig(source: unknown): ConfigCheck {
       ...stageFindings.notes,
       ...fixCheckNotes(config),
       ...claimTestNotes(config),
+      ...unreadHostRuleNotes(config),
       ...repoOffNotes(config),
     ],
     stages: Object.values(repos).map(stagesOf),

@@ -103,7 +103,7 @@ All faults share one reason code, so a broken plugin produces one notice per hea
 
 ## Risky changes and human approval
 
-A risky-change rule with `requires: "human-approval"` blocks the merge until a person approves the **current head commit**. An approval by a bot account, an approval of an older commit, and an approval the code host does not tie to a commit do not count. The condition is checked again immediately before the merge.
+A risky-change rule with `requires: "human-approval"` blocks the merge until a person who may approve merges approves the **current head commit**. [Whose approval counts](authorization.md#whose-approval-counts) says who that is. An approval by the author, by an account without that right, by a bot account, an approval of an older commit, and an approval the code host does not tie to a commit do not count. The condition is checked again immediately before the merge.
 
 ## Planned wiring
 

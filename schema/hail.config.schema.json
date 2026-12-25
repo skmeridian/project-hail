@@ -575,7 +575,8 @@
           "type": "object",
           "properties": {
             "enabled": { "default": true, "type": "boolean" },
-            "secret": { "$ref": "#/$defs/__schema1" }
+            "secret": { "$ref": "#/$defs/__schema1" },
+            "previous_secret": { "$ref": "#/$defs/__schema1" }
           },
           "additionalProperties": false
         },

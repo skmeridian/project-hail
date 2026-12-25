@@ -1,5 +1,4 @@
-import { configFor } from "../../config/resolve.js";
-import type { HailConfig, RepoConfig } from "../../config/types.js";
+import type { HailConfig } from "../../config/types.js";
 import { mayActOn, readOwnership } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
 import type { Clock, Logger, RepoOwnershipStore } from "../../core/types.js";
@@ -9,6 +8,7 @@ import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
 import { ownAccountIds, externalReviewerIds, toAuthzOptions } from "./access.js";
+import { listedRepo } from "./forges.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
 import { toReviewStages } from "./review.js";
@@ -50,11 +50,6 @@ export interface HandlerDepsInput {
   readonly mergeStep: HandlerDeps["mergeStep"];
 }
 
-function listed(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
-  const found = configFor(config, repo.slug);
-  return found === undefined || found.forge !== repo.forgeId ? undefined : found;
-}
-
 /**
  * Whether this instance may act on a repository right now, with the reason
  * when it may not. Reads the lease from the store on every call.
@@ -68,7 +63,7 @@ export async function ownershipOf(
   input: Pick<HandlerDepsInput, "config" | "forges" | "ownership" | "identities" | "instanceId">,
   repo: RepoRef,
 ): Promise<OwnershipDecision> {
-  const settings = listed(input.config, repo);
+  const settings = listedRepo(input.config, repo);
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
@@ -103,7 +98,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     threadKeyFor(pr, forges.defaultForgeId);
 
   const settingsFor = (repo: RepoRef): RepoSettings | null => {
-    const settings = listed(config, repo);
+    const settings = listedRepo(config, repo);
     const forge = config.forges[repo.forgeId];
     if (settings === undefined || forge === undefined) return null;
     const host = forges.get(repo.forgeId);

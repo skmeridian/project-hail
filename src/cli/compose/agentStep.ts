@@ -217,7 +217,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     configDir: input.configDir,
     processHost: host,
   });
-  agentKeyValues(config, env).forEach(input.protect);
+  agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
@@ -300,7 +300,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const executor = createAgentExecutor({
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
-    hostScratchRoot: path.join(layout.hostRoot, "runs"),
+    hostScratchRoot: layout.hostRuns,
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */

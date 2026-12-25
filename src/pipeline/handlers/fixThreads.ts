@@ -34,9 +34,10 @@ export interface FixThread {
  * What the fixer may do with an account's review text.
  *
  * - `trusted`: read it.
- * - `outsider`: withheld. A bot, a blocked account, or one known to have no role.
+ * - `outsider`: withheld. A bot, a blocked or deleted account, or one known
+ *   to have no role.
  * - `unsettled`: withheld, and somebody has to look. The account has a role
- *   that may not start a fix, or its role could not be read, or it has no id.
+ *   that may not start a fix, or its role could not be read, or the code host names it without an id.
  */
 export type TextTrust = "trusted" | "outsider" | "unsettled";
 
@@ -70,8 +71,10 @@ export function fixTrust(
   };
   const known = new Map<string, Promise<TextTrust>>();
   return (author) => {
-    if (author?.id === undefined || author.id === "") {
-      return Promise.resolve(author?.isBot === true ? "outsider" : "unsettled");
+    // The code host names nobody: the account is gone, and nobody could ever settle its role.
+    if (author === null) return Promise.resolve("outsider");
+    if (author.id === undefined || author.id === "") {
+      return Promise.resolve(author.isBot === true ? "outsider" : "unsettled");
     }
     const answer = known.get(author.id) ?? judge(author, author.id);
     known.set(author.id, answer);

@@ -1,9 +1,9 @@
 {
   "item": "VM with systemd units (`deploy/systemd`)",
-  "level": "not-built",
+  "level": "docs",
   "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["deploy/README.md", "docs/deployment.md"],
-  "limits": "The units run `hail serve`, `hail worker` and `hail tick`, which do not exist. Never installed on a host. No test reads the unit files.",
+  "date": "2026-12-25",
+  "evidence": ["test/deploy/manifests.test.ts", "deploy/README.md", "docs/deployment.md"],
+  "limits": "Never installed on a host. A test checks that every command the units start exists, with its flags; nothing checks the rest of the units. `hail worker` runs in shadow mode only.",
   "covers": ["deploy:systemd"]
 }

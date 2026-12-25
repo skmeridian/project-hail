@@ -7,6 +7,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -199,7 +200,10 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
  * - The holds are read again before the push. A hold, or holds that cannot
- *   be read, mean no push; the work is preserved.
+ *   be read, mean no push; the work is preserved. The ownership is read once
+ *   more after them, before anything is written, and again inside the send
+ *   itself. That holds for every push: a fix, a merged base branch and a
+ *   resolved conflict all leave through here.
  * - A pull request in a merge queue is taken out of it before the push. When
  *   that fails or cannot be confirmed, nothing is pushed.
  * - A push is sent only when the repository's write mode is `live`. In
@@ -274,13 +278,16 @@ export async function finishInCheckout(
     followUps:
       head === null ? [] : [stepJob(nextStageKind("fix", settings.stages), threadKey, head)],
   });
+  /** A push is a write: it is sent only under the ownership epoch the job started with. */
+  const stillOwned = async (): Promise<void> => {
+    const grant = await ownership(deps.kit, scope.repo);
+    if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
+  };
   /** The outcome that ends the job here, or null while the push is still wanted. */
   const noLongerWanted = async (): Promise<OutcomeWithFollowUps | null> => {
     const consent = await readConsentOrRetry(deps.kit, pr);
     if (!consent.granted) return withoutConsent(consent);
-    // A push is a write: it is sent only under the ownership epoch the job started with.
-    const grant = await ownership(deps.kit, scope.repo);
-    if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
+    await stillOwned();
     const fresh = await host.prs.get(pr);
     if (fresh.state !== "open") return replan(null);
     // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
@@ -333,6 +340,8 @@ export async function finishInCheckout(
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
+  // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
+  await stillOwned();
 
   // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
   const live = !unpushed && writeModeOf(host, pr.repo) === "live";
@@ -348,7 +357,10 @@ export async function finishInCheckout(
       await size?.record(null);
     }
   }
-  const push = await checkout.push(live ? "send" : "dry-run", commit);
+  // The ownership is asked again inside the send, after the lease and right before the commits leave.
+  const push = await withFurtherSendCheck(stillOwned, () =>
+    checkout.push(live ? "send" : "dry-run", commit),
+  );
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
   // An unknown outcome stays unknown: whoever adds up the rounds asks the code host.
   if (live && push.kind !== "unknown") await size?.record(push.kind === "pushed");

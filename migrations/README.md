@@ -18,6 +18,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `150`-`159` | State of the job handlers, by mode                           |
 | `160`-`169` | Security scan results                                        |
 | `170`-`179` | Commits of shadow mode                                       |
+| `180`-`189` | Identity of the installation                                 |
 | `200`-`209` | Decisions of shadow mode                                     |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
@@ -63,6 +64,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `130_audit.sql`                | `audit` (append-only), and `authz_counter`, which `131` drops                                                                                                    | `src/authz/pgStores.ts`                                 |
 | `131_authz_account_ids.sql`    | Adds `audit.actor_id`; creates `authz_command_spend` for sliding-window command rate limits; drops `authz_counter`                                               | `src/authz/pgStores.ts`                                 |
 | `141_poll_cursor.sql`          | `poll_cursor`: what the last poll saw of each repository                                                                                                         | `src/pipeline/poll/pgCursorStore.ts`                    |
+| `142_event_thread.sql`         | Adds `processed_event.thread_key`: the pull request a comment or review belongs to, for its retention                                                            | `src/core/processedEventsPg.ts`                         |
 | `150_opt_in.sql`               | `opt_in`: when a pull request's current opt-in began                                                                                                             | `src/pipeline/stores/optIns.ts`                         |
 | `151_limit_grant.sql`          | `limit_grant`: raises of the loop limits, one per comment, and what each was spent on                                                                            | `src/pipeline/stores/limitGrants.ts`                    |
 | `152_command_consent.sql`      | `command_consent`: the newest consent command, and whether a refresh is unfinished                                                                               | `src/pipeline/stores/commandConsent.ts`                 |
@@ -70,9 +72,12 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `154_step_budget.sql`          | `step_budget`: how often a step was spent at a head                                                                                                              | `src/pipeline/stores/stepLedger.ts`                     |
 | `156_work_log.sql`             | `work_log`: when a job of a pull request was running, written by a trigger on `job`                                                                              | `src/core/workLog.ts`                                   |
 | `157_conflict_try.sql`         | `conflict_try`: every attempt of a model to resolve a merge conflict, with its files, and whether the result is confirmed                                        | `src/pipeline/stores/conflictTries.ts`                  |
-| `158_thread_closed.sql`        | Adds `thread.closed_at`: since when the pull request has been closed, for the retention of `conflict_try`                                                        | `src/core/threads.ts`                                   |
+| `158_thread_closed.sql`        | Adds `thread.closed_at`: since when the pull request has been closed, for retention                                                                              | `src/core/threads.ts`                                   |
+| `159_thread_checked.sql`       | Adds `thread.checked_at`: when `hail tick` last asked the code host about an open pull request that had been silent                                              | `src/pipeline/poll/unseen.ts`                           |
 | `160_scan_result.sql`          | `scan_result`: the newest conclusive secret and vulnerability scan of a pull request, bound to head, base and settings                                           | `src/core/scanResultsPg.ts`                             |
 | `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
+| `180_installation.sql`         | `installation`: the id of the installation this database belongs to; written once                                                                                | `src/core/installation.ts`                              |
+| `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
 | `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
 
 ## Status

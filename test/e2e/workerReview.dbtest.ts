@@ -16,6 +16,7 @@ import { readMigrations } from "../../src/core/migrate.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
+import { signGitHubBody } from "../../src/forge/github/signature.js";
 import { pullJson } from "../forge/github/restFixtures.js";
 import { makeOrigin, makeTempRoot } from "../workspace/support/harness.js";
 import type { TempRoot } from "../workspace/support/harness.js";
@@ -27,6 +28,7 @@ const SLUG = "octo-org/widgets";
 const BRANCH = "feature/widget";
 const SOURCE = "const widget = 1;\nconst size = 2;\n";
 const CREDENTIAL = "invented-bot-credential-value";
+const READER = "invented-read-only-value";
 const PAGE = { hasNextPage: false, endCursor: null };
 
 /** A comment as GraphQL returns it. */
@@ -64,6 +66,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   /** Comments on the pull request, as GraphQL nodes. A test adds one to play the reviewer. */
   const comments: CommentNode[] = [];
   let pull: Record<string, unknown>;
+  /** What git must send; undefined while the repository is public. */
+  let gitPassword: string | undefined;
 
   before(async () => {
     root = await makeTempRoot();
@@ -101,6 +105,9 @@ describe("hail worker with an agent, in shadow mode", () => {
     const diff = `diff --git a/src/widget.ts b/src/widget.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/widget.ts\n${patch}\n`;
     github = await startFakeGitHub({
       gitDir: origin.url,
+      get gitPassword() {
+        return gitPassword;
+      },
       rest: (requested, accept) =>
         ({
           [`/repos/${SLUG}`]: { id: 11, full_name: SLUG, default_branch: "main" },
@@ -183,7 +190,7 @@ describe("hail worker with an agent, in shadow mode", () => {
         },
         // The adapter is a path relative to this file, not to the working directory.
         agents: { helper: { type: "cli", adapter: "helper.json", auth: { mode: "api-key" } } },
-        workspace: { ...workspace, accept_detection_only: true },
+        workspace: { ...workspace, accept_detection_only: true, min_free_disk: "1B" },
         defaults: {
           trust: { maintainers: [{ id: "101", login: "alice" }] },
           roles: { review: { agents: ["helper"] } },
@@ -201,6 +208,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     );
     await writeFile(record, "");
     github.seen.splice(0);
+    github.gitPasswords.splice(0);
   });
   after(async () => {
     await github.close();
@@ -214,6 +222,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       env: {
         ...process.env,
         HAIL_BOT_CREDENTIAL: CREDENTIAL,
+        HAIL_READ_CREDENTIAL: READER,
         HAIL_DATABASE_URL: testDatabaseUrl(),
       },
       files: nodeConfigFiles,
@@ -253,7 +262,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       [],
     );
     assert.deepEqual(github.unknown, []);
-    assert.ok(!text.includes(CREDENTIAL));
+    for (const secret of [CREDENTIAL, READER]) assert.ok(!text.includes(secret));
   };
 
   it("refuses to start when an agent cannot be run, naming the agent", async () => {
@@ -304,7 +313,151 @@ describe("hail worker with an agent, in shadow mode", () => {
     const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
     // Only the object cache outlives the job: measuring and the review shared it, and it has an expiry.
     assert.deepEqual(held.rows, [{ kind: "cache" }]);
-    assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+    assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
+    assertNothingWritten(text);
+  });
+
+  describe("a private repository", () => {
+    const review = async (): Promise<string> => {
+      gitPassword = READER;
+      try {
+        assert.equal((await hail("poll", "--once")).code, 0);
+        return (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
+      } finally {
+        gitPassword = undefined;
+      }
+    };
+
+    it("is cloned with the read-only token", async () => {
+      const good = await readFile(configFile, "utf8");
+      const one = '"token":"${secret:bot}"';
+      const both = `${one},"read_token":"\${env:HAIL_READ_CREDENTIAL}"`;
+      assert.ok(good.includes(one));
+      try {
+        await writeFile(
+          configFile,
+          good.replace(one, () => both),
+        );
+        const text = await review();
+        assert.deepEqual([...new Set(github.gitPasswords)], [READER]);
+        assert.equal((await agentRuns())[0]?.["file"], SOURCE, text);
+        assertNothingWritten(text);
+      } finally {
+        await writeFile(configFile, good);
+      }
+    });
+
+    it("is not cloned with a token that could push, and the log says why", async () => {
+      const text = await review();
+      assert.match(text, /"event":"credential\.withheld"/u);
+      assert.deepEqual([...new Set(github.gitPasswords)], [undefined]);
+      assert.deepEqual(await agentRuns(), []);
+      assertNothingWritten(text);
+    });
+  });
+
+  it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {
+    const good = await readFile(configFile, "utf8");
+    const drain = () => hail("worker", "--mode", "drain", "--capabilities", "agent");
+    try {
+      await writeFile(configFile, good.replace('"min_free_disk":"1B"', '"min_free_disk":"8000TB"'));
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const full = await drain();
+      assert.equal(full.code, 0, full.text);
+      assert.deepEqual(await jobs(), [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+      ]);
+      const again = await drain();
+      const blocked = eventsOf(full.text + again.text).filter(
+        (line) => line["event"] === "disk.blocked",
+      );
+      assert.equal(blocked.length, 1);
+      assert.deepEqual(await agentRuns(), []);
+    } finally {
+      await writeFile(configFile, good);
+    }
+    const { text } = await drain();
+    assert.ok(eventsOf(text).some((line) => line["event"] === "disk.recovered"));
+    assert.equal((await agentRuns()).length, 1, "the job was only waiting");
+  });
+
+  it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
+    const good = await readFile(configFile, "utf8");
+    const secret = "invented-webhook-secret-value";
+    const { context, out, err } = contextOf();
+    let stop = (): void => undefined;
+    const asked = new Promise<void>((resolve) => {
+      stop = resolve;
+    });
+    try {
+      const webhook = `"webhook":{"enabled":true,"secret":"\${env:HAIL_WEBHOOK_SECRET}"}`;
+      const receiving = good.replace('"webhook":{"enabled":false}', webhook);
+      assert.notEqual(receiving, good);
+      await writeFile(configFile, receiving);
+      const argv = ["serve", "--port", "0", "--config", configFile, "--schema", scratch.schema];
+      const serving = runCli(argv, {
+        ...context,
+        env: { ...context.env, HAIL_BOT_CREDENTIAL: undefined, HAIL_WEBHOOK_SECRET: secret },
+        onStop: (listener) => {
+          void asked.then(listener);
+          return () => undefined;
+        },
+      });
+      const listening = () => eventsOf(out()).find((line) => line["event"] === "server.listening");
+      while (listening() === undefined) {
+        const ended = await Promise.race([serving, systemClock.sleep(20)]);
+        assert.equal(ended, undefined, err());
+      }
+      const url = `http://127.0.0.1:${String(listening()?.["port"])}`;
+      const send = async (body: string, signedWith: string, id = "delivery-1") => {
+        const signature = signGitHubBody(new TextEncoder().encode(body), signedWith);
+        const headers = {
+          ...{ "content-type": "application/json", "x-github-event": "pull_request" },
+          ...{ "x-github-delivery": id, "x-hub-signature-256": signature },
+        };
+        const answer = await fetch(`${url}/webhook/main`, { method: "POST", headers, body });
+        return [answer.status, ((await answer.json()) as { status: string }).status];
+      };
+      const opened = JSON.stringify({
+        ...{ action: "opened", number: 7, pull_request: pull },
+        ...{ repository: { full_name: SLUG }, sender: { login: "alice", id: 101 } },
+      });
+      // Not JSON: an answer other than 401 would mean that it was parsed.
+      assert.deepEqual(await send("not json", "another-invented-value"), [401, "rejected"]);
+      assert.deepEqual(await send("not json", secret), [400, "rejected"]);
+      const foreign = opened.replaceAll(SLUG, "octo-org/unlisted");
+      assert.notEqual(foreign, opened);
+      assert.deepEqual(await send(foreign, secret, "delivery-2"), [200, "ignored"]);
+      const deliveries = await scratch.db.query("SELECT 1 FROM delivery");
+      assert.equal(deliveries.rowCount, 0, "an event of a repository not configured leaves no row");
+      assert.deepEqual(await jobs(), []);
+      assert.deepEqual(await send(opened, secret), [202, "accepted"]);
+      assert.deepEqual(await send(opened, secret), [200, "duplicate"]);
+      assert.equal((await fetch(`${url}/health`)).status, 200);
+      stop();
+      assert.equal(await serving, 0, err());
+      const text = out() + err();
+      assert.match(text, /"event":"server\.closed"/u);
+      for (const hidden of [secret, "not json", "alice"]) assert.ok(!text.includes(hidden), hidden);
+      assert.deepEqual(github.seen, [], "it asks the code host nothing");
+    } finally {
+      stop();
+      await writeFile(configFile, good);
+    }
+    const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+    assert.deepEqual(
+      await jobs(),
+      [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-changes" },
+        // What follows a poll as well: this repository has no fixer, which is said once.
+        { kind: "run.fixer", state: "done", attempts: 1, reason: "no-fixer" },
+        { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
+      ],
+      text,
+    );
+    assert.equal((await agentRuns()).length, 1);
     assertNothingWritten(text);
   });
 
@@ -416,7 +569,7 @@ describe("hail worker with an agent, in shadow mode", () => {
         "the refused fix is not tried again",
       );
       assertNothingWritten(text);
-      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
     } finally {
       await writeFile(configFile, good);
     }
@@ -490,7 +643,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
       const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
       assert.deepEqual(held.rows, [{ kind: "cache" }], "the shared object cache, which expires");
-      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+      assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
       assertNothingWritten(first);
 
       // A worker without a workspace judges the same head by the stored result.

@@ -1,0 +1,1 @@
+Fixed: the commits that shadow mode keeps in the database no longer pile up. They are deleted when the pull request is closed or merged, and an open one keeps the newest three, besides any that a waiting round needs.

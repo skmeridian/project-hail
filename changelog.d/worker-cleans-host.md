@@ -1,0 +1,1 @@
+Added: a worker cleans the disk of its own host by itself: a long-running one when it starts (`cleanup.on_worker_start`) and every 15 minutes, the others after their last job when that is due. No timer for `hail gc` is needed.
