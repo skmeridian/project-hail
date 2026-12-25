@@ -6,40 +6,53 @@ Agents never merge. The host does, from facts it has just read, and only for the
 
 ## The decision
 
+Whether a pull request may merge is decided in exactly one place: the gate (`universalGate` in [`src/pipeline/gate`](../src/pipeline/gate)), an ordered list of pure predicates over a fresh snapshot. The merge module does not evaluate any of those conditions again. It receives the gate's result as `facts.eligibility`, computed on a snapshot read immediately before the decision, and adds only what the merge alone knows.
+
 `planMerge(facts, config, capabilities, now)` returns one of two things:
 
 - a **plan**: mode, strategy, the expected head commit, the commit message, and whether the branch is deleted afterwards; or
-- a **refusal**: the precondition that decided, a stable reason code, what the loop does instead, and, where a person is needed, exactly one notice saying what stopped, why, and what they can do.
+- a **refusal**: the condition that decided, a stable reason code, what the loop does instead, and, where a person is needed, exactly one notice saying what stopped, why, and what they can do.
 
-Every fact is read again immediately before the decision, and each carries its own readability. **A fact that could not be read is a refusal, never a plan.** There are no defaults.
+A plan exists only when the gate passed for exactly the expected head. A blocked gate result is passed on as it is: the first blocker's predicate, reason code, stop and route. **A fact that could not be read is never a plan.** There are no defaults.
 
-### Preconditions, in order
+### The gate's predicates, in order
 
-The first one that does not hold decides.
+The first one that does not pass decides.
 
-| #   | Precondition      | Holds when                                                                    | Otherwise                                                              |
-| --- | ----------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| 1   | consent           | The pull request is opted in and its author is trusted.                       | Stop silently. Unreadable consent is absent consent.                   |
-| 2   | pull request      | It is open and its head is still the expected commit.                         | Stop silently (merged, closed, or a new head that gets its own cycle). |
-| 3   | kill switch       | The operator has not stopped all merging.                                     | Refuse.                                                                |
-| 4   | hold              | No hold marker is in force.                                                   | Refuse.                                                                |
-| 5   | review            | A passing review is recorded for exactly this head.                           | Route to a review (none, or another head); refuse (changes requested). |
-| 6   | external review   | No reviewer chain is configured, or it approved exactly this head.            | Park (waiting), route (another head), refuse (changes, stalled).       |
-| 7   | threads           | No review thread is unresolved.                                               | Refuse.                                                                |
-| 8   | checks            | The [checks verdict](checks.md) is `green` and is for this head.              | Park (pending, missing), refuse (red, unreadable).                     |
-| 9   | security          | The scan of this head found no secret and no vulnerability above policy.      | Refuse; re-scan when the result is for another head.                   |
-| 10  | mergeable         | No conflict with the base.                                                    | Route to conflict resolution; bounded wait while unknown (below).      |
-| 11  | draft             | The pull request is not a draft.                                              | Park with a notice.                                                    |
-| 12  | up to date        | The head contains the base, where that is required (below).                   | Route to a branch update, or refuse.                                   |
-| 13  | budget            | No budget stop is in force.                                                   | Refuse.                                                                |
-| 14  | window            | Now is inside a merge window and outside every freeze.                        | Wait until merging opens, with one notice.                             |
-| 15  | strategy and mode | The repository allows the configured strategy and offers the configured mode. | Refuse (a configuration problem).                                      |
-| 16  | queue             | In queue mode: the queue has not already rejected this head.                  | Refuse.                                                                |
-| 17  | already requested | The queue entry or auto-merge this plan would create does not exist yet.      | Stop silently.                                                         |
+| #   | Predicate             | Passes when                                                         | Otherwise                                                                    |
+| --- | --------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| 1   | `trusted-author`      | The author is on the allowlist.                                     | Stop silently.                                                               |
+| 2   | `consent`             | The pull request is opted in.                                       | Stop silently. Unreadable consent waits and never counts as consent.         |
+| 3   | `open`                | It is open and not a draft.                                         | Stop silently (closed, merged); park (draft).                                |
+| 4   | `hold`                | No hold marker is in force.                                         | Refuse.                                                                      |
+| 5   | `human-review`        | No person has requested changes.                                    | Refuse.                                                                      |
+| 6   | `budget`              | No budget stop is in force.                                         | Refuse.                                                                      |
+| 7   | `approval-at-head`    | A passing review is recorded for exactly this head.                 | Route to a review (none, or another head) or to the fixer (changes).         |
+| 8   | `pending-instruction` | No trusted instruction is newer than the review.                    | Route to the fixer.                                                          |
+| 9   | `external-review`     | No reviewer chain is configured, or it approved exactly this head.  | Park (pending), route (another head, changes), refuse (stalled).             |
+| 10  | `threads-resolved`    | No review thread is unresolved.                                     | Refuse.                                                                      |
+| 11  | `secrets-clean`       | The secret scan of this head is clean.                              | Refuse, also when the scan is for another head or did not complete.          |
+| 12  | `vulns-within-policy` | The vulnerability check of this head is within policy.              | Refuse, likewise.                                                            |
+| 13  | `checks-green`        | The [checks verdict](checks.md) is `green` and is for this head.    | Park (pending, missing), route to the fixer or refuse (red), wait (unknown). |
+| 14  | `mergeable`           | No conflict, and the head contains the base where that is required. | Route to conflict resolution or a branch update, wait (unknown), or refuse.  |
 
-Consent is first on purpose: without it Hail does nothing on a pull request, and posting a notice is doing something.
+An input the gate could not read is a wait (a refusal for the security scans), never a pass.
 
-This list is the one merge-eligibility rule (`mergeEligibility`). The gate, the merge, reconcile and re-drive are meant to ask this same function on fresh facts rather than keep rules of their own.
+### The merge's own conditions, in order
+
+| #   | Condition         | Holds when                                                                    | Otherwise                                                             |
+| --- | ----------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| 1   | gate              | The gate passed, and for exactly the expected head.                           | The gate's own stop; stop silently when the pass is for another head. |
+| 2   | pull request      | It is still open at the expected head.                                        | Stop silently (already merged, closed, a new head).                   |
+| 3   | kill switch       | The operator has not stopped all merging.                                     | Refuse.                                                               |
+| 4   | window            | Now is inside a merge window and outside every freeze.                        | Wait until merging opens, with one notice.                            |
+| 5   | strategy and mode | The repository allows the configured strategy and offers the configured mode. | Refuse (a configuration problem).                                     |
+| 6   | queue             | In queue mode: the queue has not already rejected this head.                  | Refuse.                                                               |
+| 7   | already requested | The queue entry or auto-merge this plan would create does not exist yet.      | Stop silently.                                                        |
+
+The gate comes first on purpose: without consent Hail does nothing on a pull request, and posting a notice is doing something.
+
+The gate is built with `gateConfigForMerge(mergeConfig)`, so it knows whether this merge needs an up-to-date branch (the sync policy, or the `fast-forward` strategy) and who may update it. The gate, the merge, reconcile and re-drive all ask the same rule; none keeps conditions of its own.
 
 ### What a refusal leads to
 
@@ -58,7 +71,7 @@ A notice is posted once per reason and head. Notices are built from fixed text, 
 
 Code hosts sometimes get stuck. Each known case has an age limit and ends in one notice instead of an endless wait or a premature refusal.
 
-- **Mergeability unknown.** After a push a code host may report "unknown" while it computes. Hail waits quietly up to `merge.mergeability_wait`, measured from when the head was first seen. After that it tells a person once and keeps waiting for the answer; it does not refuse the merge on "unknown" alone.
+- **Mergeability unknown.** After a push a code host may report "unknown" while it computes. The gate answers "wait"; the merge bounds that wait. Hail waits quietly up to `merge.mergeability_wait`, measured from when the head was first seen. After that it tells a person once and keeps waiting for the answer; it does not refuse the merge on "unknown" alone.
 - **A check queued forever** is handled by the checks model; see [checks](checks.md).
 - **A stuck merge-queue entry** is reported after `merge.queue_stuck_after` (below).
 
@@ -76,7 +89,7 @@ Code hosts sometimes get stuck. Each known case has an age limit and ends in one
 | `manual`     | Only marks the pull request ready (status, label or comment). A person merges. |
 | `dry-run`    | Writes nothing and logs the plan.                                              |
 
-Every mode goes through the same preconditions.
+Every mode goes through the same gate and the same conditions.
 
 ### The commit message
 
@@ -98,9 +111,9 @@ Keeping a branch never blocks the merge.
 
 ## Base drift
 
-Whether a head that is behind its base must be updated is one decision (`decideBaseDrift`):
+Whether a head that is behind its base must be updated is one decision (`decideBaseDrift`), asked by the gate's `mergeable` predicate:
 
-- If being up to date is not required (`merge.sync.require_up_to_date` is off and the strategy is not `fast-forward`), drift is ignored. Conflicts are a separate precondition.
+- If being up to date is not required (`merge.sync.require_up_to_date` is off and the strategy is not `fast-forward`), drift is ignored. Conflicts are checked first, by the same predicate.
 - If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update, `require-human` and `never` ask a person.
 - "Could not find out" is never read as "up to date".
 

@@ -1,117 +1,46 @@
 /**
- * Merge preconditions about the forge's view of the pull request, and about
- * when and how this installation may merge.
+ * The conditions that belong to the merge alone: the operator's stop, when
+ * and how this installation may merge, and whether the merge was already
+ * made or requested. Whether the pull request MAY merge is the gate's
+ * decision; see `eligibility.ts`.
  */
-import { decideBaseDrift } from "./drift.js";
 import type { MergePrecondition } from "./refusal.js";
 import { need, NOT_MERGED, refusal } from "./refusal.js";
 import type { MergeRefusal } from "./types.js";
 import { evaluateMergeWindow } from "./window.js";
 
-/** No conflict with the base. "Unknown" is a bounded wait that ends in a notice, never an immediate refusal. */
-export const mergeable: MergePrecondition = {
-  id: "mergeable",
+/**
+ * The pull request this plan is for is still open at the expected head. The
+ * plan is built from these facts (branch names, fork flag), so they are
+ * bound to the head the gate passed for.
+ */
+export const pullRequest: MergePrecondition = {
+  id: "pull-request",
   check: (ctx) =>
-    need(ctx, "mergeable", "whether the pull request can merge", ctx.facts.mergeability, (m) => {
-      if (m.conflicts === "none") return null;
-      if (m.conflicts === "conflicting") {
-        return refusal(ctx, "mergeable", "conflict", "route", { routeTo: "run.resolve-conflict" });
-      }
-      // The forge is still computing. That is a wait, never a refusal; only its age makes it a person's problem.
-      const since = ctx.facts.headSince?.getTime();
-      const limit = Math.max(0, ctx.config.mergeabilityWaitMs);
-      if (since !== undefined && !Number.isNaN(since) && ctx.now.getTime() - since < limit) {
-        return refusal(ctx, "mergeable", "mergeability-unknown", "wait", {
-          retryAt: new Date(since + limit),
-        });
-      }
-      return refusal(ctx, "mergeable", "mergeability-stuck", "park", {
-        say: {
-          what: "The pull request is waiting and has not been merged.",
-          why: "The code host has not said whether this pull request can merge, for longer than the configured wait.",
-          actions: [
-            "Open the pull request on the code host; viewing it or pushing an empty commit usually makes the host recompute.",
-            "Hail continues by itself once the code host answers.",
-          ],
-        },
-      });
+    need(ctx, "pull-request", "the pull request", ctx.facts.pr, (pr) => {
+      if (pr.state === "merged") return refusal(ctx, "pull-request", "already-merged", "skip");
+      if (pr.state === "closed") return refusal(ctx, "pull-request", "closed", "skip");
+      // A new head gets its own review and its own gate; this decision is void.
+      if (pr.headSha !== ctx.facts.expectedHead)
+        return refusal(ctx, "pull-request", "head-moved", "skip");
+      return null;
     }),
 };
 
-/** The pull request is not a draft. */
-export const draft: MergePrecondition = {
-  id: "draft",
+/** The operator has not stopped all merging. */
+export const killSwitch: MergePrecondition = {
+  id: "kill-switch",
   check: (ctx) =>
-    need(ctx, "draft", "the pull request", ctx.facts.pr, (pr) =>
-      pr.draft
-        ? refusal(ctx, "draft", "draft", "park", {
-            say: {
-              what: "The pull request is ready to merge but is still a draft.",
-              why: "Hail does not merge drafts.",
-              actions: ["Mark the pull request as ready for review."],
-            },
-          })
-        : null,
-    ),
-};
-
-/** The head contains the base where that is required; otherwise drift is ignored. */
-export const upToDate: MergePrecondition = {
-  id: "up-to-date",
-  check: (ctx) =>
-    need(
-      ctx,
-      "up-to-date",
-      "whether the branch is behind its base",
-      ctx.facts.mergeability,
-      (m) => {
-        const decision = decideBaseDrift({
-          behindBase: m.behindBase,
-          policy: ctx.config.sync.policy,
-          requireUpToDate: ctx.config.sync.requireUpToDate,
-          strategy: ctx.config.strategy,
-          at: "gate",
-        });
-        switch (decision.kind) {
-          case "proceed":
-            return null;
-          case "update-branch":
-            return refusal(ctx, "up-to-date", "behind-base", "route", {
-              routeTo: "run.update-branch",
-            });
-          case "leave":
-          case "require-human":
-            return refusal(ctx, "up-to-date", "behind-base-human", "refuse", {
-              say: {
-                what: NOT_MERGED,
-                why: "The branch is behind its base, and the configuration does not let Hail update it.",
-                actions: ["Merge the base branch into this branch (do not rebase), then push."],
-              },
-            });
-          case "unknown":
-            return refusal(ctx, "up-to-date", "base-drift-unknown", "refuse", {
-              say: {
-                what: NOT_MERGED,
-                why: "Hail could not establish whether the branch contains the latest base commit, and the merge needs it to.",
-                actions: ["Check the code host's status, then ask for a retry."],
-              },
-            });
-        }
-      },
-    ),
-};
-
-/** No budget stop is in force for the thread. */
-export const budget: MergePrecondition = {
-  id: "budget",
-  check: (ctx) =>
-    need(ctx, "budget", "the budget state", ctx.facts.budget, (b) =>
-      b.stopped
-        ? refusal(ctx, "budget", "budget-stopped", "refuse", {
+    need(ctx, "kill-switch", "the global stop setting", ctx.facts.killSwitch, (on) =>
+      on
+        ? refusal(ctx, "kill-switch", "kill-switch", "refuse", {
             say: {
               what: NOT_MERGED,
-              why: "This pull request was stopped because a budget ran out.",
-              actions: ["Raise the budget or resume the pull request, then ask for a retry."],
+              why: "An operator has stopped all merging by this Hail installation.",
+              actions: [
+                "Ask the operator to lift the stop, then ask for a retry.",
+                "Or merge by hand.",
+              ],
             },
           })
         : null,

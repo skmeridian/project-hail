@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { decideStop, UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type {
   MergeCapabilities,
   MergeConfig,
   MergeDecision,
-  MergeFacts,
   MergeRefusal,
 } from "../../../src/pipeline/merge/index.js";
 import {
@@ -19,6 +19,8 @@ import {
   CAPS,
   checks,
   CONFIG,
+  factsFor,
+  gateResult,
   GOOD,
   HEAD,
   NOW,
@@ -29,14 +31,25 @@ import {
   THREAD,
   UNREADABLE,
 } from "./fixtures.js";
+import type { Scenario } from "./fixtures.js";
 
+/** Plans from the gate's result for the scenario: `planMerge` never sees the gate's inputs. */
 function plan(
-  facts: Partial<MergeFacts> = {},
+  facts: Partial<Scenario> = {},
   config: Partial<MergeConfig> = {},
   caps: Partial<MergeCapabilities> = {},
 ): MergeDecision {
-  return planMerge({ ...GOOD, ...facts }, { ...CONFIG, ...config }, { ...CAPS, ...caps }, NOW);
+  const merged = { ...CONFIG, ...config };
+  return planMerge(factsFor({ ...GOOD, ...facts }, merged), merged, { ...CAPS, ...caps }, NOW);
 }
+
+/** Every commit-bound gate input moved to another head, as after a push that was reviewed again. */
+const AT_OTHER_HEAD: Partial<Scenario> = {
+  pr: ok({ ...PR, headSha: OTHER_HEAD }),
+  review: ok({ verdict: "pass", headSha: OTHER_HEAD }),
+  checks: checks("green", OTHER_HEAD),
+  security: ok({ headSha: OTHER_HEAD, secretsClean: true, vulnsWithinPolicy: true }),
+};
 
 /** Checks the invariants every refusal must satisfy and returns it. */
 function refused(decision: MergeDecision): MergeRefusal {
@@ -108,7 +121,10 @@ describe("planMerge: the happy path", () => {
   });
 
   it("an external approval at this head, and satisfied optional facts, still plan", () => {
-    assert.equal(plan({ external: ok({ kind: "approved", at: HEAD }) }).kind, "plan");
+    assert.equal(
+      plan({ external: ok({ kind: "approved", at: HEAD, by: ["reviewer-a"] }) }).kind,
+      "plan",
+    );
     assert.equal(plan({ mergeability: ok({ conflicts: "none" }) }).kind, "plan");
     assert.equal(plan({ queueFailure: UNREADABLE }).kind, "plan", "only read in queue mode");
     assert.equal(
@@ -130,7 +146,7 @@ describe("planMerge: the happy path", () => {
 describe("planMerge: refusals", () => {
   const rows: readonly (readonly [
     title: string,
-    facts: Partial<MergeFacts>,
+    facts: Partial<Scenario>,
     predicate: string,
     reason: string,
     stop: StopKind,
@@ -148,36 +164,31 @@ describe("planMerge: refusals", () => {
     [
       "author not trusted",
       { consent: ok({ granted: true, authorTrusted: false }) },
-      "consent",
-      "author-not-trusted",
+      "trusted-author",
+      "untrusted-author",
       "skip",
       false,
     ],
-    ["no expected head", { expectedHead: "" }, "pull-request", "head-unknown", "refuse", true],
+    ["no expected head", { expectedHead: "" }, "gate", "head-unknown", "refuse", true],
+    ["already merged", { pr: ok({ ...PR, state: "merged" }) }, "open", "not-open", "skip", false],
+    ["closed", { pr: ok({ ...PR, state: "closed" }) }, "open", "not-open", "skip", false],
     [
-      "already merged",
-      { pr: ok({ ...PR, state: "merged" }) },
-      "pull-request",
-      "already-merged",
-      "skip",
-      false,
-    ],
-    ["closed", { pr: ok({ ...PR, state: "closed" }) }, "pull-request", "closed", "skip", false],
-    [
-      "head moved",
+      "a new head nobody reviewed",
       { pr: ok({ ...PR, headSha: OTHER_HEAD }) },
-      "pull-request",
-      "head-moved",
-      "skip",
+      "approval-at-head",
+      "no-review-at-head",
+      "route",
       false,
+      "run.internal-review",
     ],
+    ["a gate pass for another head", AT_OTHER_HEAD, "gate", "head-moved", "skip", false],
     ["kill switch on", { killSwitch: ok(true) }, "kill-switch", "kill-switch", "refuse", true],
     ["a hold", { holds: ok(["waiting for the release"]) }, "hold", "hold", "refuse", true],
     [
       "no review recorded",
       { review: ok(null) },
-      "review",
-      "review-missing",
+      "approval-at-head",
+      "no-review-at-head",
       "route",
       false,
       "run.internal-review",
@@ -185,8 +196,8 @@ describe("planMerge: refusals", () => {
     [
       "review of another head",
       { review: ok({ verdict: "pass", headSha: OTHER_HEAD }) },
-      "review",
-      "review-stale",
+      "approval-at-head",
+      "no-review-at-head",
       "route",
       false,
       "run.internal-review",
@@ -194,22 +205,23 @@ describe("planMerge: refusals", () => {
     [
       "review asked for changes",
       { review: ok({ verdict: "changes", headSha: HEAD }) },
-      "review",
+      "approval-at-head",
       "review-changes",
-      "refuse",
-      true,
+      "route",
+      false,
+      "run.fixer",
     ],
     [
       "external reviewers still to answer",
-      { external: ok({ kind: "waiting" }) },
+      { external: ok({ kind: "waiting", on: ["reviewer-a"] }) },
       "external-review",
-      "external-waiting",
+      "external-pending",
       "park",
       false,
     ],
     [
       "external review stalled",
-      { external: ok({ kind: "stalled" }) },
+      { external: ok({ kind: "stalled", reason: "no-answer" }) },
       "external-review",
       "external-stalled",
       "refuse",
@@ -217,7 +229,7 @@ describe("planMerge: refusals", () => {
     ],
     [
       "external approval of another head",
-      { external: ok({ kind: "approved", at: OTHER_HEAD }) },
+      { external: ok({ kind: "approved", at: OTHER_HEAD, by: ["reviewer-a"] }) },
       "external-review",
       "external-stale",
       "route",
@@ -225,77 +237,75 @@ describe("planMerge: refusals", () => {
       "run.external-review",
     ],
     [
-      "external changes at this head",
-      { external: ok({ kind: "changes", at: HEAD }) },
+      "external changes",
+      { external: ok({ kind: "changes", at: HEAD, findings: [] }) },
       "external-review",
       "external-changes",
-      "refuse",
-      true,
-    ],
-    [
-      "external changes at another head",
-      { external: ok({ kind: "changes", at: OTHER_HEAD }) },
-      "external-review",
-      "external-stale",
       "route",
       false,
-      "run.external-review",
+      "run.fixer",
     ],
     [
       "unresolved threads",
       { unresolvedThreads: ok(2) },
-      "threads",
+      "threads-resolved",
       "threads-unresolved",
       "refuse",
       true,
     ],
     [
-      "a nonsense thread count",
-      { unresolvedThreads: ok(Number.NaN) },
-      "threads",
-      "threads-unresolved",
-      "refuse",
-      true,
+      "checks pending",
+      { checks: checks("pending") },
+      "checks-green",
+      "checks-pending",
+      "park",
+      false,
     ],
     [
-      "a negative thread count",
-      { unresolvedThreads: ok(-1) },
-      "threads",
-      "threads-unresolved",
-      "refuse",
-      true,
+      "checks missing",
+      { checks: checks("missing") },
+      "checks-green",
+      "checks-missing",
+      "park",
+      false,
     ],
-    ["checks pending", { checks: checks("pending") }, "checks", "checks-pending", "park", false],
-    ["checks missing", { checks: checks("missing") }, "checks", "checks-missing", "park", false],
-    ["checks red", { checks: checks("red") }, "checks", "checks-red", "refuse", true],
+    [
+      "checks red",
+      { checks: checks("red") },
+      "checks-green",
+      "checks-red",
+      "route",
+      false,
+      "run.fixer",
+    ],
     [
       "checks unreadable",
       { checks: checks("unreadable") },
-      "checks",
+      "checks-green",
       "checks-unreadable",
-      "refuse",
-      true,
+      "wait",
+      false,
     ],
     [
       "green checks for another head",
       { checks: checks("green", OTHER_HEAD) },
-      "checks",
-      "checks-wrong-head",
-      "retry",
+      "checks-green",
+      "checks-unreadable",
+      "wait",
       false,
     ],
     [
       "security scan of another head",
       { security: ok({ headSha: OTHER_HEAD, secretsClean: true, vulnsWithinPolicy: true }) },
-      "security",
-      "security-stale",
-      "retry",
-      false,
+      "secrets-clean",
+      "secrets-clean-unreadable",
+      "refuse",
+      true,
     ],
     [
       "a secret in the change",
       { security: ok({ headSha: HEAD, secretsClean: false, vulnsWithinPolicy: true }) },
-      "security",
+      "secrets-clean",
       "secrets-found",
       "refuse",
       true,
@@ -303,8 +313,8 @@ describe("planMerge: refusals", () => {
     [
       "a vulnerability above policy",
       { security: ok({ headSha: HEAD, secretsClean: true, vulnsWithinPolicy: false }) },
-      "security",
-      "vulnerabilities",
+      "vulns-within-policy",
+      "vulns-blocked",
       "refuse",
       true,
     ],
@@ -317,15 +327,8 @@ describe("planMerge: refusals", () => {
       false,
       "run.resolve-conflict",
     ],
-    ["a draft", { pr: ok({ ...PR, draft: true }) }, "draft", "draft", "park", true],
-    [
-      "budget stopped",
-      { budget: ok({ stopped: true }) },
-      "budget",
-      "budget-stopped",
-      "refuse",
-      true,
-    ],
+    ["a draft", { pr: ok({ ...PR, draft: true }) }, "open", "draft", "park", false],
+    ["budget stopped", { budget: { stopped: true } }, "budget", "budget-exhausted", "refuse", true],
   ];
   for (const [title, facts, predicate, reason, stop, notice, routeTo] of rows) {
     it(`${title}: ${reason} (${stop})`, () => {
@@ -340,47 +343,62 @@ describe("planMerge: refusals", () => {
 });
 
 describe("planMerge: every unreadable precondition is a refusal, never a plan", () => {
-  const facts: readonly (readonly [field: keyof MergeFacts, predicate: string])[] = [
-    ["consent", "consent"],
-    ["pr", "pull-request"],
-    ["killSwitch", "kill-switch"],
+  /** Facts the gate reads. Unreadable is a wait there, never a pass and never a guess. */
+  const facts: readonly (readonly [field: keyof Scenario, predicate: string])[] = [
+    ["consent", "trusted-author"],
+    ["pr", "open"],
     ["holds", "hold"],
-    ["review", "review"],
+    ["review", "approval-at-head"],
     ["external", "external-review"],
-    ["unresolvedThreads", "threads"],
-    ["security", "security"],
+    ["unresolvedThreads", "threads-resolved"],
     ["mergeability", "mergeable"],
-    ["budget", "budget"],
+    ["security", "secrets-clean"],
+    ["killSwitch", "kill-switch"],
   ];
   for (const [field, predicate] of facts) {
     it(`${field} unreadable`, () => {
       const r = refused(plan({ [field]: UNREADABLE }));
       assert.equal(r.predicate, predicate);
-      assert.equal(r.reason, `${predicate}-unreadable`);
-      if (field === "consent") {
-        // Unreadable consent is absent consent: nothing happens, not even a notice.
-        assert.equal(r.stop, "skip");
-      } else {
+      if (field === "killSwitch" || field === "security") {
+        // The merge's own fact, and a scan that did not complete: a person is told.
+        assert.equal(r.reason, `${predicate}-unreadable`);
         assert.equal(r.stop, "refuse");
         assert.ok(r.notice);
+      } else {
+        assert.equal(r.reason, "unreadable");
+        assert.equal(r.stop, "wait");
+        assert.equal(r.notice, null);
       }
     });
 
     it(`${field} rate-limited`, () => {
       const r = refused(plan({ [field]: RATE_LIMITED }));
       assert.equal(r.predicate, predicate);
-      if (field === "consent") {
-        assert.equal(r.stop, "skip");
-      } else {
+      if (field === "killSwitch") {
         assert.equal(r.stop, "retry");
-        assert.equal(r.reason, `${predicate}-rate-limited`);
+        assert.equal(r.reason, "kill-switch-rate-limited");
+        assert.equal(r.notice, null);
+      } else if (field === "security") {
+        assert.equal(r.stop, "refuse");
+      } else {
+        assert.equal(r.stop, "wait");
+        assert.equal(r.reason, "rate-limited");
         assert.equal(r.notice, null);
       }
     });
   }
 
+  it("the pull request being unreadable to the merge alone is a refusal", () => {
+    const merged = factsFor(GOOD, CONFIG);
+    const r = refused(planMerge({ ...merged, pr: UNREADABLE }, CONFIG, CAPS, NOW));
+    assert.deepEqual(
+      [r.predicate, r.reason, r.stop],
+      ["pull-request", "pull-request-unreadable", "refuse"],
+    );
+  });
+
   it("the checks verdict being unreadable is a refusal", () => {
-    assert.equal(refused(plan({ checks: checks("unreadable") })).stop, "refuse");
+    assert.equal(refused(plan({ checks: checks("unreadable") })).stop, "wait");
   });
 
   it("the queue history being unreadable refuses in queue mode", () => {
@@ -390,8 +408,9 @@ describe("planMerge: every unreadable precondition is a refusal, never a plan", 
   });
 
   it("covers every readable fact a precondition uses", () => {
-    // If a fact is added to MergeFacts, it must be added to one of the tables here.
-    const covered = new Set<string>([...facts.map(([f]) => f), "checks", "queueFailure"]);
+    // If a fact is added to the scenario, it must be added to one of the tables here.
+    // `budget` and `checks` are other modules' decisions, not reads; their rows are above.
+    const covered = new Set<string>([...facts.map(([f]) => f), "checks", "budget", "queueFailure"]);
     const informational = new Set([
       "threadKey",
       "expectedHead",
@@ -405,7 +424,7 @@ describe("planMerge: every unreadable precondition is a refusal, never a plan", 
   });
 
   it("with everything unreadable at once, the answer is still a refusal in every mode", () => {
-    const all: Partial<MergeFacts> = Object.fromEntries(facts.map(([f]) => [f, UNREADABLE]));
+    const all: Partial<Scenario> = Object.fromEntries(facts.map(([f]) => [f, UNREADABLE]));
     for (const mode of ["direct", "auto-merge", "queue", "manual", "dry-run"] as const) {
       refused(plan({ ...all, checks: checks("unreadable"), queueFailure: UNREADABLE }, { mode }));
     }
@@ -427,26 +446,15 @@ describe("planMerge: order", () => {
   it("checks preconditions in the documented order", () => {
     assert.deepEqual(
       MERGE_PRECONDITIONS.map((p) => p.id),
-      [
-        "consent",
-        "pull-request",
-        "kill-switch",
-        "hold",
-        "review",
-        "external-review",
-        "threads",
-        "checks",
-        "security",
-        "mergeable",
-        "draft",
-        "up-to-date",
-        "budget",
-        "window",
-        "strategy",
-        "queue",
-        "already-requested",
-      ],
+      ["gate", "pull-request", "kill-switch", "window", "strategy", "queue", "already-requested"],
     );
+  });
+
+  it("keeps no condition the gate evaluates", () => {
+    const gateIds = new Set(UNIVERSAL_PREDICATES.map((p) => p.id));
+    for (const precondition of MERGE_PRECONDITIONS) {
+      assert.equal(gateIds.has(precondition.id), false, precondition.id);
+    }
   });
 
   it("without consent nothing else is reported, whatever else is wrong", () => {
@@ -464,15 +472,115 @@ describe("planMerge: order", () => {
   });
 
   it("the first failing precondition decides", () => {
-    const r = refused(
-      plan({ holds: ok(["x"]), checks: checks("red"), budget: ok({ stopped: true }) }),
-    );
+    const r = refused(plan({ holds: ok(["x"]), checks: checks("red"), budget: { stopped: true } }));
     assert.equal(r.reason, "hold");
   });
 
   it("a hold's text is not repeated in the notice", () => {
     const r = refused(plan({ holds: ok(["@alice please run bot:fix now"]) }));
     assert.equal(JSON.stringify(r.notice).includes("alice"), false);
+  });
+});
+
+describe("the gate and the merge cannot disagree", () => {
+  const scenarios: readonly Partial<Scenario>[] = [
+    {},
+    AT_OTHER_HEAD,
+    { consent: ok({ granted: false, authorTrusted: true }) },
+    { consent: ok({ granted: true, authorTrusted: false }) },
+    { consent: UNREADABLE },
+    { pr: ok({ ...PR, state: "closed" }) },
+    { pr: ok({ ...PR, draft: true }) },
+    { pr: RATE_LIMITED },
+    { holds: ok(["x"]) },
+    { holds: UNREADABLE },
+    { review: ok(null) },
+    { review: ok({ verdict: "changes", headSha: HEAD }) },
+    { review: UNREADABLE },
+    { external: ok({ kind: "waiting", on: ["reviewer-a"] }) },
+    { external: ok({ kind: "stalled", reason: "no-answer" }) },
+    { external: ok({ kind: "approved", at: OTHER_HEAD, by: ["reviewer-a"] }) },
+    { unresolvedThreads: ok(1) },
+    { unresolvedThreads: UNREADABLE },
+    { checks: checks("pending") },
+    { checks: checks("red") },
+    { checks: checks("missing") },
+    { checks: checks("unreadable") },
+    { checks: checks("green", OTHER_HEAD) },
+    { security: ok({ headSha: HEAD, secretsClean: false, vulnsWithinPolicy: true }) },
+    { security: ok({ headSha: HEAD, secretsClean: true, vulnsWithinPolicy: false }) },
+    { security: UNREADABLE },
+    { mergeability: ok({ conflicts: "conflicting" }) },
+    { mergeability: ok({ conflicts: "unknown" }) },
+    { mergeability: ok({ conflicts: "none", behindBase: true }) },
+    { mergeability: ok({ conflicts: "none" }) },
+    { mergeability: UNREADABLE },
+    { budget: { stopped: true } },
+  ];
+  const configs: readonly Partial<MergeConfig>[] = [
+    {},
+    { sync: { policy: "merge-base", requireUpToDate: true } },
+    { sync: { policy: "require-human", requireUpToDate: true } },
+    { strategy: "fast-forward" },
+    { mode: "manual" },
+    { mode: "queue" },
+  ];
+
+  it("a plan exists only where the gate passed for that head, and a block is passed on as it is", () => {
+    let plans = 0;
+    let blocks = 0;
+    for (const facts of scenarios) {
+      for (const config of configs) {
+        const merged = { ...CONFIG, ...config };
+        const scenario = { ...GOOD, ...facts };
+        const gate = gateResult(scenario, merged);
+        const caps = { ...CAPS, strategies: [merged.strategy] };
+        const decision = planMerge(factsFor(scenario, merged), merged, caps, NOW);
+        const label = JSON.stringify([facts, config]);
+        if (decision.kind === "plan") {
+          plans += 1;
+          assert.ok(gate.kind === "pass", `planned past a blocked gate: ${label}`);
+          assert.equal(decision.expectedHead, gate.head, label);
+          continue;
+        }
+        if (gate.kind === "pass") {
+          // The gate passed for a head the merge was not asked to merge.
+          assert.notEqual(gate.head, scenario.expectedHead, label);
+          assert.equal(decision.reason, "head-moved", label);
+          continue;
+        }
+        blocks += 1;
+        const stop = decideStop(gate);
+        assert.ok(stop.kind !== "merge");
+        assert.equal(decision.predicate, stop.blocker.predicate, label);
+        // The one adjustment: an old "mergeability unknown" is reported instead of waited on in silence.
+        if (stop.blocker.reason === "mergeability-unknown") {
+          assert.match(decision.reason, /^mergeability-(?:unknown|stuck)$/u, label);
+          continue;
+        }
+        assert.equal(decision.reason, stop.blocker.reason, label);
+        assert.equal(decision.stop, stop.kind, label);
+        assert.equal(decision.routeTo, stop.kind === "route" ? stop.routeTo : undefined, label);
+        assert.equal(decision.notice !== null, stop.notice, label);
+      }
+    }
+    assert.ok(plans >= configs.length && blocks > scenarios.length, "both sides were exercised");
+  });
+
+  it("no merge-specific fact can open a gate that is blocked", () => {
+    const blocked = factsFor({ ...GOOD, holds: ok(["x"]) }, CONFIG);
+    for (const mode of ["direct", "auto-merge", "queue", "manual", "dry-run"] as const) {
+      const decision = planMerge(blocked, { ...CONFIG, mode }, CAPS, NOW);
+      assert.equal(decision.kind, "refusal", mode);
+    }
+  });
+
+  it("a blocked gate result without a blocker is never a plan", () => {
+    const facts = {
+      ...factsFor(GOOD, CONFIG),
+      eligibility: { kind: "blocked" as const, blockers: [] },
+    };
+    assert.throws(() => planMerge(facts, CONFIG, CAPS, NOW), TypeError);
   });
 });
 

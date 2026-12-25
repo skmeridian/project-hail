@@ -1,6 +1,5 @@
 import type { JobKind } from "../../core/types.js";
-import type { ChecksVerdict } from "../checks/types.js";
-import type { Notice, Readable, StopKind } from "../types.js";
+import type { GateResult, Notice, Readable, StopKind } from "../types.js";
 
 /**
  * How a pull request gets merged once every condition holds.
@@ -76,11 +75,10 @@ export interface MergeCapabilities {
   readonly headGuard: "native" | "emulated";
 }
 
-/** The pull request facts a merge decision needs. */
+/** The pull request facts a merge plan needs. */
 export interface MergePrFacts {
   readonly number: number;
   readonly state: "open" | "closed" | "merged";
-  readonly draft: boolean;
   readonly headSha: string;
   readonly headBranch: string;
   readonly baseBranch: string;
@@ -90,13 +88,6 @@ export interface MergePrFacts {
   /** The pull request is already in the merge queue. */
   readonly inQueue?: boolean;
 }
-
-/** The external reviewer chain's answer, in the shape the reviewer contract uses. */
-export type ExternalFacts =
-  | { readonly kind: "approved"; readonly at: string }
-  | { readonly kind: "changes"; readonly at: string }
-  | { readonly kind: "waiting" }
-  | { readonly kind: "stalled" };
 
 /** A recorded merge-queue failure. It is bound to the head it happened at. */
 export interface QueueFailure {
@@ -113,34 +104,17 @@ export interface MergeFacts {
   readonly threadKey: string;
   /** The head the gate passed on. The merge is for this commit and no other. */
   readonly expectedHead: string;
-  readonly consent: Readable<{ readonly granted: boolean; readonly authorTrusted: boolean }>;
+  /**
+   * The gate's answer: the one merge-eligibility rule (`universalGate`, built
+   * with `gateConfigForMerge`) applied to a snapshot read immediately before
+   * this decision. The merge module never evaluates eligibility itself.
+   */
+  readonly eligibility: GateResult;
   /** The operator's global stop. */
   readonly killSwitch: Readable<boolean>;
   readonly pr: Readable<MergePrFacts>;
-  /** Reasons of hold markers in a trusted body. */
-  readonly holds: Readable<readonly string[]>;
-  /** The stored internal-review verdict; null when none is recorded. */
-  readonly review: Readable<{
-    readonly verdict: "pass" | "changes";
-    readonly headSha: string;
-  } | null>;
-  /** null when no external reviewer chain is configured. */
-  readonly external: Readable<ExternalFacts | null>;
-  readonly unresolvedThreads: Readable<number>;
-  readonly checks: ChecksVerdict;
-  /** The security gate's result and the head it was computed for. */
-  readonly security: Readable<{
-    readonly headSha: string;
-    readonly secretsClean: boolean;
-    readonly vulnsWithinPolicy: boolean;
-  }>;
-  readonly mergeability: Readable<{
-    readonly conflicts: "none" | "conflicting" | "unknown";
-    readonly behindBase?: boolean;
-  }>;
   /** When the current head was first seen; the age of "mergeability unknown" is measured from it. */
   readonly headSince: Date | null;
-  readonly budget: Readable<{ readonly stopped: boolean }>;
   /** The last recorded merge-queue failure for this thread, if any. Read only in queue mode. */
   readonly queueFailure: Readable<QueueFailure | null>;
   /** How many other open pull requests use the head branch as their base. */

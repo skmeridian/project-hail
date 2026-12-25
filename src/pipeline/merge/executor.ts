@@ -9,7 +9,9 @@ import type { MergeFacts, MergePlan } from "./types.js";
  *
  * The order the handler must follow:
  * 1. `effectState`, then `resumeMerge`: plan, confirm by read, or stop.
- * 2. `readFacts` (fresh), then `planMerge`. A refusal ends here with at most one notice.
+ * 2. `readFacts` (fresh), then `planMerge`. `readFacts` takes a new snapshot and
+ *    asks the gate (`universalGate` with `gateConfigForMerge`) for `eligibility`.
+ *    A refusal ends here with at most one notice.
  * 3. `reserveEffect`, then `markAttempted` immediately before the call.
  * 4. Exactly one of `merge`, `armAutoMerge`, `enqueue`, `markReady` (none for `dry-run`).
  * 5. `readAfter`, then `interpretMergeResult`: `confirmEffect`, `releaseEffect`, or leave it attempted and come back.

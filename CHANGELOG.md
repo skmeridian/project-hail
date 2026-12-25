@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Merge eligibility has one rule. `planMerge` no longer evaluates consent, holds, reviews, threads, checks, the security scans, mergeability, drafts, base drift or budgets itself; it takes the gate's result (`MergeFacts.eligibility`, from `universalGate` built with `gateConfigForMerge`) and keeps only the merge-specific conditions: the kill switch, merge windows, strategy and mode, the merge queue and a merge already made or requested. **Behaviour change:** refusals for the shared conditions now carry the gate's predicate ids, reason codes and stops (for example a `changes` review routes to the fixer instead of refusing, and a draft parks without a notice). The gate's `mergeable` predicate now applies the sync policy and no longer reads "base drift not known" as up to date when an up-to-date branch is required.
+- Findings have one fingerprint: the protocol module's own fingerprint type and comparison are removed in favour of the contract's `FindingFingerprint` and `sameFinding`. `judgeFixClaim` returns the contract's `FixClaimCheck`.
 - Contracts: a check result that names no commit is no longer counted as current for a head; the default job payload merge removes a field the newer payload sets to `null`, and `mergePayloadDroppingHeadBound` drops head-bound fields when the head changes; `fixRounds` counts fixer runs per head instead of distinct heads.
 
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main

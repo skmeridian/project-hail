@@ -271,6 +271,20 @@ describe("universalGate", () => {
       "route:run.update-branch:behind-base",
     );
   });
+
+  it("hands a branch behind its base to a person when the sync policy says so", () => {
+    const behind = { mergeability: readable({ conflicts: "none", behindBase: true } as const) };
+    for (const sync of ["require-human", "never"] as const) {
+      assert.equal(gate(behind, {}, { requireUpToDate: true, sync }), "refuse:behind-base-human");
+      assert.equal(gate(behind, {}, { requireUpToDate: false, sync }), "merge");
+    }
+  });
+
+  it("never reads unknown base drift as up to date when being up to date is required", () => {
+    const unknown = { mergeability: readable({ conflicts: "none" } as const) };
+    assert.equal(gate(unknown), "merge");
+    assert.equal(gate(unknown, {}, { requireUpToDate: true }), "refuse:base-drift-unknown");
+  });
 });
 
 describe("unreadable inputs", () => {

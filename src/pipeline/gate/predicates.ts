@@ -1,5 +1,7 @@
 import type { JobKind } from "../../core/types.js";
 import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import { decideBaseDrift } from "../merge/drift.js";
+
 import type { GateContext, ScanInput } from "./inputs.js";
 
 /**
@@ -338,8 +340,10 @@ export const vulnsWithinPolicy: Predicate = scanPredicate(
 
 /**
  * The pull request merges cleanly. A conflict routes to the resolver; a
- * forge that is still computing is a wait, never a refusal; a head behind
- * its base is updated first when configuration requires it.
+ * forge that is still computing is a wait, never a refusal. When
+ * configuration requires an up-to-date head, a head behind its base is
+ * updated first or handed to a person, as the sync policy says, and "not
+ * known" is never read as "up to date".
  */
 export const mergeable: Predicate = {
   id: "mergeable",
@@ -362,14 +366,40 @@ export const mergeable: Predicate = {
         "wait",
       );
     }
-    return context.config.requireUpToDate && state.behindBase === true
-      ? route(
+    // The strategy's own need for an up-to-date branch is already folded into `requireUpToDate`.
+    const drift = decideBaseDrift({
+      behindBase: state.behindBase,
+      policy: context.config.sync ?? "merge-base",
+      requireUpToDate: context.config.requireUpToDate,
+      strategy: "merge",
+      at: "gate",
+    });
+    switch (drift.kind) {
+      case "proceed":
+        return "pass";
+      case "update-branch":
+        return route(
           "mergeable",
           "behind-base",
           "The branch lacks commits from its base.",
           "run.update-branch",
-        )
-      : "pass";
+        );
+      case "unknown":
+        return block(
+          "mergeable",
+          "base-drift-unknown",
+          "Hail could not establish whether the branch contains the latest base commit, and the merge needs it to.",
+          "refuse",
+        );
+      case "leave":
+      case "require-human":
+        return block(
+          "mergeable",
+          "behind-base-human",
+          "The branch is behind its base, and the configuration does not let Hail update it.",
+          "refuse",
+        );
+    }
   },
   onUnreadable: "wait",
   onFail: { route: "run.resolve-conflict" },

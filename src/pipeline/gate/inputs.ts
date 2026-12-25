@@ -49,6 +49,12 @@ export interface GateInputs {
 export interface GateConfig {
   /** True: a head that lacks base commits is updated before merging. Default false. */
   readonly requireUpToDate: boolean;
+  /**
+   * Who brings a head that is behind its base up to date, when that is
+   * required. `merge-base` (the default): the host merges the base in.
+   * `require-human` and `never`: a person must.
+   */
+  readonly sync?: "merge-base" | "require-human" | "never";
   /** True: a red required check goes back to the fixer instead of stopping with a notice. */
   readonly fixOnRedChecks: boolean;
   /**
