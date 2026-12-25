@@ -307,6 +307,8 @@ describe("GitHubAppTokens", () => {
       { repositories: ["widgets"], permissions: GITHUB_TOKEN_PERMISSIONS.read },
       { repositories: ["widgets"], permissions: { contents: "read" } },
     ]);
+    // Reading which workflow produced a check run needs `actions`; reads never need to write it.
+    assert.equal(GITHUB_TOKEN_PERMISSIONS.read["actions"], "read");
     for (const [use, permissions] of Object.entries(GITHUB_TOKEN_PERMISSIONS)) {
       assert.equal("workflows" in permissions, false, `${use} can never change workflow files`);
       if (use !== "write")

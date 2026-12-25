@@ -20,6 +20,7 @@ import {
 } from "./policy.js";
 import { observability, policy, REPO_MODES, routing, secrets, supervisor } from "./platform.js";
 import { forgeId, id } from "./primitives.js";
+import { rules } from "./rules.js";
 import { security } from "./security.js";
 
 /**
@@ -38,6 +39,7 @@ const repoSettingsShape = {
   external_review: externalReview,
   approval,
   gate,
+  rules,
   checks,
   security,
   merge,

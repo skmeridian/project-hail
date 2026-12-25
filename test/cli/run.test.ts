@@ -171,10 +171,8 @@ describe("hail config check", () => {
   });
 
   it("with --strict exits 1 on a warning and 0 without one", async () => {
-    // A review stage that does not block a merge is a warning of its own, so
-    // the clean file switches the only repository off: nothing is left to warn about.
-    const clean = MINIMAL.replace("octo-org/widgets: {}", 'octo-org/widgets: { mode: "off" }');
-    assert.notEqual(clean, MINIMAL);
+    // The recommended starting configuration must pass `--strict` as it is.
+    const clean = MINIMAL;
     const warned = clean.replace(/^secrets:$/mu, "secrets:\n  unused_one: env:UNUSED_NAME");
     assert.notEqual(warned, clean);
     const files = { "warned.yaml": warned, "clean.yaml": clean };

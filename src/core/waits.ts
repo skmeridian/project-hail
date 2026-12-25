@@ -1,0 +1,212 @@
+import { randomUUID } from "node:crypto";
+
+import type { Db, Queryable } from "./db.js";
+import { asJsonObject, isRecord } from "./jobRow.js";
+import { upsertJobs } from "./queueSql.js";
+import { isJobKind } from "./types.js";
+import type { NewJob, PayloadMergers, WaitExpiryAction, WaitFollowUp } from "./types.js";
+import type { WaitOptions, WaitRecord, WaitStore, WaitTrigger } from "./types.js";
+
+const COLUMNS = `thread_key, head, reason, resume_on, created_at, expires_at, on_expiry, follow_up`;
+
+interface WaitRow {
+  readonly thread_key: string;
+  readonly head: string;
+  readonly reason: string;
+  readonly resume_on: readonly string[];
+  readonly created_at: Date;
+  readonly expires_at: Date | null;
+  readonly on_expiry: string;
+  readonly follow_up: unknown;
+}
+
+function toFollowUp(value: unknown): WaitFollowUp | undefined {
+  if (!isRecord(value)) return undefined;
+  const kind = value["kind"];
+  if (typeof kind !== "string" || !isJobKind(kind)) return undefined;
+  const dedupeKey = value["dedupeKey"];
+  return {
+    kind,
+    payload: asJsonObject(value["payload"]),
+    ...(typeof dedupeKey === "string" ? { dedupeKey } : {}),
+  };
+}
+
+function toRecord(row: WaitRow): WaitRecord {
+  const followUp = toFollowUp(row.follow_up);
+  const onExpiry: WaitExpiryAction = row.on_expiry === "notice" ? "notice" : "resume";
+  return {
+    threadKey: row.thread_key,
+    head: row.head,
+    reason: row.reason,
+    // Triggers are an open vocabulary in the row; a trigger this version does
+    // not know simply never matches a resume it performs.
+    resumeOn: row.resume_on as readonly WaitTrigger[],
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    onExpiry,
+    ...(followUp !== undefined ? { followUp } : {}),
+  };
+}
+
+/**
+ * The job a wait hands over to. The dedupe key defaults to
+ * `<threadKey>:<kind>`, so two waits of one thread ending at once queue one job.
+ */
+export function followUpJob(wait: Pick<WaitRecord, "threadKey" | "followUp">): NewJob | null {
+  const followUp = wait.followUp;
+  if (followUp === undefined) return null;
+  return {
+    kind: followUp.kind,
+    threadKey: wait.threadKey,
+    dedupeKey: followUp.dedupeKey ?? `${wait.threadKey}:${followUp.kind}`,
+    payload: followUp.payload,
+  };
+}
+
+/** Orders waits by expiry (soonest first), then by age and reason, so results are deterministic. */
+export function byExpiryThenAge(a: WaitRecord, b: WaitRecord): number {
+  const expiry = (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity);
+  if (expiry !== 0 && !Number.isNaN(expiry)) return expiry;
+  const age = a.createdAt.getTime() - b.createdAt.getTime();
+  if (age !== 0) return age;
+  return a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0;
+}
+
+/** Options for {@link PgWaitStore}. */
+export interface WaitStoreOptions {
+  /**
+   * Expiry given to a wait whose caller named none, in seconds. Every wait
+   * gets an expiry: a wait on an event that never comes must end on its own.
+   */
+  readonly defaultExpirySeconds?: number;
+  /** Per-kind payload merges, for a follow-up that lands on a queued twin. */
+  readonly payloadMerge?: PayloadMergers;
+}
+
+/** Default lifetime of a wait whose caller named no expiry: one day. */
+export const DEFAULT_WAIT_EXPIRY_SECONDS = 86_400;
+
+/**
+ * Parked threads on Postgres. Removing a wait and enqueueing its follow-up
+ * job are one transaction, so a crash between "woke up" and "enqueued"
+ * cannot strand a thread; and each wait is handed to exactly one caller.
+ */
+export class PgWaitStore implements WaitStore {
+  private readonly defaultExpirySeconds: number;
+  private readonly merges: PayloadMergers;
+
+  constructor(
+    private readonly db: Db,
+    options: WaitStoreOptions = {},
+  ) {
+    this.defaultExpirySeconds = Math.max(
+      1,
+      options.defaultExpirySeconds ?? DEFAULT_WAIT_EXPIRY_SECONDS,
+    );
+    this.merges = options.payloadMerge ?? {};
+  }
+
+  async wait(
+    threadKey: string,
+    head: string,
+    reason: string,
+    resumeOn: readonly WaitTrigger[],
+    expiresAt?: Date,
+    options: WaitOptions = {},
+  ): Promise<void> {
+    await this.db.retry("replay-safe", () =>
+      this.db.query(
+        `INSERT INTO thread_wait (thread_key, head, reason, resume_on, expires_at, on_expiry, follow_up)
+         VALUES ($1, $2, $3, $4::text[],
+                 COALESCE($5::timestamptz, now() + make_interval(secs => $6)), $7, $8::jsonb)
+         ON CONFLICT (thread_key, head, reason) DO UPDATE
+           SET resume_on = EXCLUDED.resume_on, expires_at = EXCLUDED.expires_at,
+               on_expiry = EXCLUDED.on_expiry, follow_up = EXCLUDED.follow_up`,
+        [
+          threadKey,
+          head,
+          reason,
+          [...resumeOn],
+          expiresAt ?? null,
+          this.defaultExpirySeconds,
+          options.onExpiry ?? "resume",
+          options.followUp === undefined ? null : JSON.stringify(options.followUp),
+        ],
+      ),
+    );
+  }
+
+  /**
+   * Replaying after a lost connection is safe for the thread: the follow-ups
+   * were enqueued with the removal. The replay returns no records, which the
+   * caller must read as "nothing left to resume here".
+   */
+  async resume(threadKey: string, trigger: WaitTrigger, head: string): Promise<WaitRecord[]> {
+    // Every wait that listens for the trigger is removed, but only those
+    // decided on the current head hand over and are returned: a decision
+    // parked at an old commit must never resume against a new one.
+    const removed = await this.take(
+      `DELETE FROM thread_wait WHERE thread_key = $1 AND $2 = ANY(resume_on) RETURNING ${COLUMNS}`,
+      [threadKey, trigger],
+      (wait) => wait.head === head,
+    );
+    return removed.filter((wait) => wait.head === head);
+  }
+
+  /** A wait with `onExpiry: "notice"` is returned without a job: the caller posts the notice. */
+  takeExpired(now: Date, limit: number): Promise<WaitRecord[]> {
+    return this.take(
+      `DELETE FROM thread_wait w
+       USING (
+         SELECT thread_key, head, reason FROM thread_wait
+         WHERE expires_at <= $1
+         ORDER BY expires_at
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       ) due
+       WHERE w.thread_key = due.thread_key AND w.head = due.head AND w.reason = due.reason
+       RETURNING w.thread_key, w.head, w.reason, w.resume_on, w.created_at, w.expires_at,
+                 w.on_expiry, w.follow_up`,
+      [now, Math.max(0, Math.floor(limit))],
+      (wait) => wait.onExpiry !== "notice",
+    );
+  }
+
+  async list(threadKey: string): Promise<WaitRecord[]> {
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<WaitRow>(
+        `SELECT ${COLUMNS} FROM thread_wait WHERE thread_key = $1 ORDER BY created_at, head, reason`,
+        [threadKey],
+      ),
+    );
+    return result.rows.map(toRecord);
+  }
+
+  async clear(threadKey: string): Promise<number> {
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query(`DELETE FROM thread_wait WHERE thread_key = $1`, [threadKey]),
+    );
+    return result.rowCount;
+  }
+
+  /** Removes waits and, in the same transaction, enqueues the follow-ups of those that hand over. */
+  private take(
+    sql: string,
+    params: readonly (string | number | Date)[],
+    handsOver: (wait: WaitRecord) => boolean,
+  ): Promise<WaitRecord[]> {
+    return this.db.retry("replay-safe", () =>
+      this.db.transaction(async (tx: Queryable) => {
+        const removed = await tx.query<WaitRow>(sql, params);
+        const waits = removed.rows.map(toRecord).sort(byExpiryThenAge);
+        const jobs = waits
+          .filter(handsOver)
+          .map(followUpJob)
+          .filter((job): job is NewJob => job !== null);
+        await upsertJobs(tx, jobs, this.merges, randomUUID);
+        return waits;
+      }),
+    );
+  }
+}

@@ -5,7 +5,7 @@ import { ConfigError, formatPath } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
 import { isPlainObject } from "./merge.js";
 import { parseConfig, readYaml } from "./parse.js";
-import { reviewStagesOf } from "./reviewStages.js";
+import { anyReviewRequired, reviewStagesOf } from "./reviewStages.js";
 import type { HailConfig } from "./types.js";
 
 /** One effective setting: its path and its value as text. */
@@ -24,6 +24,8 @@ export interface ConfigCheck {
   readonly problems: readonly ConfigIssue[];
   /** Things worth fixing that do not stop loading, such as a declared secret nothing refers to. */
   readonly warnings: readonly ConfigIssue[];
+  /** Choices worth seeing that are not problems, such as a review stage set to advisory. Never fail `--strict`. */
+  readonly notes: readonly ConfigIssue[];
   /** The installation-wide settings with every default applied. Empty unless `ok`. */
   readonly installation: readonly EffectiveSetting[];
   /** Per repository, by slug: its settings with defaults and overrides applied. Empty unless `ok`. */
@@ -54,8 +56,48 @@ export function isSecretLike(path: readonly PropertyKey[]): boolean {
   return (typeof leaf === "string" && SECRET_LIKE.test(leaf)) || path.includes("headers");
 }
 
+/**
+ * A URL as it may be printed: scheme, host and path only. User, password,
+ * query string and fragment are dropped, because any of them can carry a
+ * credential, and a path segment that looks like a token is replaced. Text that is not an http(s) URL is returned unchanged.
+ */
+export function printableUrl(value: string): string {
+  if (!/^https?:\/\//iu.test(value)) return value;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return value;
+  }
+  const path = url.pathname
+    .split("/")
+    .map((segment) => (isTokenLike(segment) ? HIDDEN_SEGMENT : segment))
+    .join("/");
+  return `${url.protocol}//${url.host}${path}`;
+}
+
+/** Printed in place of a path segment that may be a credential. */
+export const HIDDEN_SEGMENT = "(hidden)";
+
+/**
+ * True when a path segment may be a credential, as in a webhook URL whose
+ * path is the secret: a known secret shape, or one opaque run of at least 20
+ * letters, digits, `-` and `_` that mixes letters and digits. Erring towards
+ * hiding costs a readable id; erring the other way prints a secret.
+ */
+function isTokenLike(segment: string): boolean {
+  let text = segment;
+  try {
+    text = decodeURIComponent(segment);
+  } catch {
+    // Not valid percent-encoding: judge the segment as written.
+  }
+  if (looksLikeSecret(text)) return true;
+  return /^[A-Za-z0-9_-]{20,}$/u.test(text) && /[0-9]/u.test(text) && /[A-Za-z]/u.test(text);
+}
+
 function render(value: unknown): string {
-  return typeof value === "string" ? JSON.stringify(value) : String(value);
+  return typeof value === "string" ? JSON.stringify(printableUrl(value)) : String(value);
 }
 
 /**
@@ -100,38 +142,55 @@ function secretWarnings(config: HailConfig): ConfigIssue[] {
   }));
 }
 
-const STAGE_WARNING = {
+const STAGE_NOTE = {
   advisory: "is advisory: the review runs and its verdict is posted, but it does not block a merge",
   off: "is off: this review never runs",
 } as const;
 
 /**
- * One warning per review stage that somebody turned down, so a weakened loop
- * is never silent. A stage is warned about when it is `advisory`, or `off` by
- * an explicit setting. The external stage being off only because no reviewer
- * chain is configured is the ordinary state of a repository with no external
- * reviewer, not a weakening, and is not warned about.
+ * What `hail config check` says about the review stages of each repository.
+ *
+ * One warning per repository when no stage is `required`: nothing then
+ * reviews a change in a way that can block its merge, whatever combination
+ * of `advisory` and `off` produced that. The default (internal required, no
+ * external reviewer configured) says nothing. A stage somebody set to
+ * `advisory` or `off` while another stage is still required is a note: a
+ * choice worth seeing, not a problem.
  */
-function reviewStageWarnings(config: HailConfig): ConfigIssue[] {
+function reviewStageFindings(config: HailConfig): {
+  readonly warnings: ConfigIssue[];
+  readonly notes: ConfigIssue[];
+} {
   const warnings: ConfigIssue[] = [];
+  const notes: ConfigIssue[] = [];
   for (const repo of Object.values(config.repos)) {
     if (repo.mode === "off") continue;
     const stages = reviewStagesOf(repo);
+    if (!anyReviewRequired(stages)) {
+      const merges =
+        repo.merge.mode === "manual" || repo.merge.mode === "dry-run"
+          ? `a person merges (merge.mode ${repo.merge.mode})`
+          : "Hail merges such a pull request itself (merge.allow_unreviewed is true)";
+      warnings.push({
+        path: formatPath(["repos", repo.slug, "review"]),
+        message: `NO REVIEW IS REQUIRED: internal is ${stages.internal} and external is ${stages.external}, so no review can block a merge; ${merges}`,
+      });
+      continue;
+    }
+    const chosen = {
+      internal: repo.review.internal !== undefined || !repo.review.enabled,
+      external: repo.review.external !== undefined,
+    };
     for (const stage of ["internal", "external"] as const) {
       const mode = stages[stage];
-      if (mode === "required") continue;
-      const unconfigured =
-        stage === "external" &&
-        repo.review.external === undefined &&
-        repo.external_review.reviewers.length === 0;
-      if (unconfigured) continue;
-      warnings.push({
+      if (mode === "required" || !chosen[stage]) continue;
+      notes.push({
         path: formatPath(["repos", repo.slug, "review", stage]),
-        message: STAGE_WARNING[mode],
+        message: STAGE_NOTE[mode],
       });
     }
   }
-  return warnings;
+  return { warnings, notes };
 }
 
 /**
@@ -152,10 +211,18 @@ export function checkConfig(source: unknown): ConfigCheck {
     config = parseConfig(typeof source === "string" ? readYaml(source) : source);
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
-    return { ok: false, problems: error.issues, warnings: [], installation: [], effective: {} };
+    return {
+      ok: false,
+      problems: error.issues,
+      warnings: [],
+      notes: [],
+      installation: [],
+      effective: {},
+    };
   }
   const { repos, ...installation } = config;
-  const warnings = [...secretWarnings(config), ...reviewStageWarnings(config)];
+  const stageFindings = reviewStageFindings(config);
+  const warnings = [...secretWarnings(config), ...stageFindings.warnings];
   for (const repo of Object.values(repos)) {
     if (!repo.owned) {
       warnings.push({
@@ -168,6 +235,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ok: true,
     problems: [],
     warnings,
+    notes: stageFindings.notes,
     installation: flattenSettings(installation),
     effective: Object.fromEntries(
       Object.entries(repos).map(([slug, repo]) => [slug, flattenSettings(repo)]),
@@ -194,6 +262,7 @@ export function formatConfigCheck(check: ConfigCheck): string {
   lines.push(check.ok ? "configuration is valid" : "configuration is NOT valid");
   list("problems", check.problems);
   list("warnings", check.warnings);
+  list("notes", check.notes);
   const block = (title: string, settings: readonly EffectiveSetting[]): void => {
     lines.push("", `${title}:`);
     for (const setting of settings) lines.push(`  ${setting.path} = ${setting.value}`);
