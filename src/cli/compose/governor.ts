@@ -31,6 +31,7 @@ import { toReviewStages } from "./review.js";
 const PUSH_NOTHING: PushPolicy = {
   protectedPaths: ["**"],
   testPaths: [],
+  harnessPaths: [],
   lockfiles: [],
   maxFiles: 0,
   maxFileBytes: 0,
