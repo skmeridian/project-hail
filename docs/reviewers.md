@@ -238,6 +238,15 @@ Then decide who merges:
 
 [configuration.md](configuration.md#review) describes how the review stages combine.
 
+## Threads that an external reviewer opens
+
+The merge gate looks at every review thread, also when the review is `advisory`. A thread lets the merge through when both of these hold:
+
+1. **It is resolved.** Hail does not resolve threads that others opened. The reviewer does, or a person.
+2. **It has an answer.** An answer is a reply from a trusted account, or Hail's own reply to a fix it verified, to a decline on a maintainer's instruction, or to a deferral with an issue number. A thread that the code host marks as outdated needs no answer.
+
+So a thread that the external reviewer resolved by itself still needs a reply from a trusted account when the fix is `unproven`. Without [`checks.claim_tests`](configuration.md#checks) every fix is. With it, Hail runs the test the fix names and answers the thread itself when the claim is `verified`, which avoids that step. The fixer must have answered the thread while it was still open, and named a test for it.
+
 ## When the reviewer does not answer
 
 Silence, a refusal and an answer Hail does not recognise are never a pass.
