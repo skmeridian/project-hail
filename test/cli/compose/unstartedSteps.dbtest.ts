@@ -201,3 +201,23 @@ it("repeats itself in the log only, less and less often, for as long as it lasts
   assert.equal(first.fields["count"], 1);
   assert.equal((await notices()).length, 1);
 });
+
+it("announces a step again when its notice failed for good, three times in all", async () => {
+  await queue("run.internal-review");
+  await age(1);
+  const failed = (hours: number) =>
+    scratch.db.query(
+      `UPDATE job SET state = 'failed', finished_at = now() - $1 * interval '1 hour'
+       WHERE kind = 'run.notice'`,
+      [hours],
+    );
+  for (const time of [1, 2, 3]) {
+    assert.equal(await look(), 1, `announcement ${String(time)}`);
+    assert.equal(await look(), 0, "one is queued");
+    await failed(5);
+    assert.equal(await look(), 0, "not at once");
+    await failed(7);
+  }
+  assert.equal(await look(), 0, "never a stream of messages");
+  assert.equal((await notices()).length, 3);
+});
