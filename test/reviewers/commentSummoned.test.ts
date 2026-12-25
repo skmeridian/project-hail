@@ -189,6 +189,11 @@ const cases: Case[] = [
     expect: "changes",
   },
   {
+    name: "an approval that says the review still runs is pending",
+    activity: { comments: [comment(BOT, `Review in progress.\n${ok(HEAD)}`, 5)] },
+    expect: "pending",
+  },
+  {
     name: "a decline phrase is declined with the host's reason, not the reviewer's text",
     activity: { comments: [comment(BOT, "Sorry, I could not finish. token=abc", 5)] },
     expect: "declined",
