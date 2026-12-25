@@ -1,6 +1,9 @@
-import { commandAuthors } from "../forge/types.js";
-import type { Actor, Comment } from "../forge/types.js";
-import { mentionsTag, scanProse } from "../util/tags.js";
+import { authorizeCommand } from "../authz/command.js";
+import type { CommandPolicy } from "../authz/command.js";
+import { editStateOf } from "../authz/types.js";
+import type { Action, DenyReason, RoleFacts } from "../authz/types.js";
+import type { Actor, Comment, IsoTime } from "../forge/types.js";
+import { scanProse } from "../util/tags.js";
 
 import type { BodyTrust } from "./types.js";
 
@@ -11,11 +14,23 @@ import type { BodyTrust } from "./types.js";
  */
 export type Account = Actor & { readonly id?: string };
 
-/** One allowlist entry. With an `id` the entry is bound to that account whatever it is called today. */
+/** One of Hail's own identities. A match on the id or on the login is enough to withhold trust. */
 export interface AccountRef {
   readonly login: string;
   /** The forge's stable account id. Set it wherever the forge has one. */
   readonly id?: string;
+}
+
+/**
+ * One allowlist entry: an account by the forge's stable id. The login is for
+ * people to read and is never compared, because a login can be renamed and
+ * then registered again by someone else.
+ */
+export interface TrustedAccount {
+  /** Display only. */
+  readonly login: string;
+  /** The forge's stable account id. An entry without one matches nobody. */
+  readonly id: string;
 }
 
 /**
@@ -30,7 +45,7 @@ export interface AccountRef {
  */
 export interface TrustPolicy {
   /** Accounts whose pull requests may be opted in. Empty means nobody: there is no default allowlist. */
-  readonly trustedAuthors: readonly AccountRef[];
+  readonly trustedAuthors: readonly TrustedAccount[];
   /**
    * Every account Hail (or a co-tenant bot it shares the repository with)
    * writes under: the bot identity and the operator identity. Text from these
@@ -67,17 +82,16 @@ export function isSelf(account: Account | null | undefined, policy: TrustPolicy)
 /**
  * True when the account's pull requests may be opted in.
  *
- * Invariant: fails closed. An entry that carries an id matches only an
- * account with that same id, so renaming an account, or registering a
- * trusted account's old name, grants nothing. An entry without an id
- * matches by login. An unknown account, an empty login or an empty
+ * Invariant: fails closed, and only the account id decides. An entry
+ * matches only an account with that same id, so renaming an account, or
+ * registering a trusted account's old name, grants nothing. An entry without
+ * an id matches nobody, and so does an account whose id the forge did not
+ * report. Logins are never compared. An unknown account or an empty
  * allowlist is not trusted.
  */
 export function isTrustedAuthor(account: Account | null | undefined, policy: TrustPolicy): boolean {
   if (account === null || account === undefined) return false;
-  return policy.trustedAuthors.some((entry) =>
-    entry.id !== undefined && entry.id !== "" ? sameId(entry, account) : sameLogin(entry, account),
-  );
+  return policy.trustedAuthors.some((entry) => sameId(entry, account));
 }
 
 /**
@@ -267,84 +281,89 @@ export const DEFAULT_COMMAND_TAGS: CommandTags = {
   retry: "bot:retry",
 };
 
+/** The authorization action each command asks for. */
+const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
+  fix: "command.fix",
+  review: "command.review",
+  retry: "retry",
+};
+
 /** The result of reading a comment for commands. */
 export type CommandReading =
   | { readonly kind: "commands"; readonly commands: readonly CommandName[] }
   | {
       readonly kind: "none";
-      /** Stable lowercase code, for the `route.*` log events. */
-      readonly reason:
-        | "no-tag"
-        | "minimized"
-        | "edit-unknown"
-        | "self"
-        | "bot"
-        | "untrusted-author"
-        | "untrusted-editor";
+      /** The authorization module's refusal code, for the `route.*` and `authz.denied` log events. */
+      readonly reason: DenyReason;
     };
 
-/**
- * Finds command tags without reference to trust. `mentionsTag` in
- * `src/util/tags.ts` is the only reader of what counts as a tag.
- */
-function tagsIn(body: string, tags: CommandTags): CommandName[] {
-  return (Object.keys(tags) as CommandName[]).filter((name) => mentionsTag(body, tags[name]));
-}
+/** A forge comment, with the account ids where the adapter supplies them. */
+export type CommandComment = Omit<Comment, "author" | "lastEditor"> & {
+  readonly author: Account;
+  readonly lastEditor?: Account | null;
+};
 
-/**
- * SEAM (single command-trust predicate). Whether the accounts behind a
- * comment may command is decided here and nowhere else in the pipeline.
- * `src/authz` does not yet expose a predicate over the same facts
- * (`authorizeCommand` decides from roles and still reads edits differently).
- * When it does, this function's body becomes a call to it and the checks
- * below are deleted, so exactly one predicate exists.
- *
- * Returns null when the comment may command, otherwise the refusal code.
- */
-function commandTrustRefusal(
-  comment: Comment,
-  policy: TrustPolicy,
-): Exclude<Extract<CommandReading, { kind: "none" }>["reason"], "no-tag"> | null {
-  if (comment.minimized === true) return "minimized";
-  if (comment.lastEditor === undefined && comment.updatedAt === undefined) return "edit-unknown";
-  const authors = commandAuthors(comment);
-  if (authors === null || authors.length === 0) return "edit-unknown";
-  for (const [index, account] of authors.entries()) {
-    if (isSelf(account, policy)) return "self";
-    if (account.isBot === true) return "bot";
-    if (!isInstructionSource(account, policy)) {
-      return index === 0 ? "untrusted-author" : "untrusted-editor";
-    }
-  }
-  return null;
+/** What the authorization predicate needs besides the comment. All of it is read at act time. */
+export interface CommandContext {
+  /** The repository's authorization settings. Hail's own identities belong in `sources.botIds`. */
+  readonly policy: CommandPolicy;
+  /** Facts for the comment author's role, read immediately before this call. */
+  readonly authorFacts: RoleFacts;
+  /** Facts for the last editor's role; null when they were not read, which refuses an edited comment. */
+  readonly editorFacts: RoleFacts | null;
+  /** When the pull request's current opt-in began; null when it is not opted in. */
+  readonly optIn: Parameters<typeof authorizeCommand>[0]["optIn"];
 }
 
 /**
  * Reads a comment for commands.
  *
- * Invariants:
- * - Who must be trusted is decided by the one shared rule, `commandAuthors`
- *   in the forge contract: the author and, when the comment was edited, its
- *   last editor. Every one of them must be an instruction source.
- * - Fails closed on what is not known. A comment whose edit state the forge
- *   does not report at all (no last editor and no update time) is not a
- *   command, and neither is one the shared rule cannot attribute.
- * - A comment by one of Hail's own identities, or by any bot account, is
- *   never a command: such comments can carry model output, and the bot's
- *   own writes must not start work.
- * - A hidden comment is not a command.
- * - A tag counts only where `mentionsTag` says it opens a line of prose: not
- *   in a fenced or indented code block (in a list too), a quote, an HTML
- *   comment or a code span, even one that began on an earlier line.
+ * Invariant: this function decides nothing about trust. For each configured
+ * tag it asks `authorizeCommand` in `src/authz`, the one command-trust
+ * predicate, and reports what that says. The edit state handed over is
+ * derived by `editStateOf`, so "the forge did not say" is never read as
+ * "nobody edited it". What `authorizeCommand` guarantees therefore holds
+ * here unchanged: the tag opens a line of prose (one scanner,
+ * `src/util/tags.ts`); the comment is not hidden; no bot or listed bot
+ * identity commands; an unknown edit history refuses; accounts are told
+ * apart by id, so an account without an id commands nothing; the author
+ * holds the role now; and the comment is newer than the opt-in.
+ *
+ * When no command is allowed, the reason is the first refusal that is about
+ * a tag the comment does carry, or `not-a-command` when it carries none.
  */
 export function readCommands(
-  comment: Comment,
-  policy: TrustPolicy,
+  comment: CommandComment,
+  context: CommandContext,
   tags: CommandTags = DEFAULT_COMMAND_TAGS,
 ): CommandReading {
-  const commands = tagsIn(comment.body, tags);
-  if (commands.length === 0) return { kind: "none", reason: "no-tag" };
-  const refusal = commandTrustRefusal(comment, policy);
-  if (refusal !== null) return { kind: "none", reason: refusal };
-  return { kind: "commands", commands };
+  const createdAt: IsoTime = comment.createdAt;
+  const subject = {
+    id: comment.id,
+    author: {
+      id: comment.author.id ?? "",
+      login: comment.author.login,
+      ...(comment.author.isBot === undefined ? {} : { isBot: comment.author.isBot }),
+    },
+    body: comment.body,
+    createdAt,
+    edit: editStateOf(comment),
+    ...(comment.minimized === undefined ? {} : { minimized: comment.minimized }),
+  };
+  const commands: CommandName[] = [];
+  let reason: DenyReason = "not-a-command";
+  for (const name of Object.keys(tags) as CommandName[]) {
+    const decision = authorizeCommand({
+      action: COMMAND_ACTIONS[name],
+      tag: tags[name],
+      comment: subject,
+      authorFacts: context.authorFacts,
+      editorFacts: context.editorFacts,
+      optIn: context.optIn,
+      policy: context.policy,
+    });
+    if (decision.allowed) commands.push(name);
+    else if (reason === "not-a-command") reason = decision.reason;
+  }
+  return commands.length > 0 ? { kind: "commands", commands } : { kind: "none", reason };
 }

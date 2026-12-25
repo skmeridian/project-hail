@@ -2,7 +2,7 @@
 
 **Responsibility:** the job handlers that make up the loop: internal review, fixer, external review, merge gate, merge, and conflict resolution. Handlers decide what to do from stored state and fresh code-host facts, then ask adapters to do it.
 
-**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/util`.
+**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/util`, and `src/authz`. For layering `src/authz` sits beside `src/core`: it depends on `src/util` and on types from `src/core` and `src/forge` only, and the pipeline asks it who may do what instead of deciding that itself (`readCommands` in `trust.ts` delegates to `authorizeCommand`).
 
 **Rules:**
 
