@@ -45,6 +45,7 @@ const UNREAD_FACTS: GateFactSources = {
     const scan = { head: pr.headSha, outcome: "unreadable" } as const;
     return Promise.resolve({ secrets: scan, vulnerabilities: scan });
   },
+  runScans: () => Promise.reject(new Error("nothing to scan with")),
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
   trustedIds: () => [],
