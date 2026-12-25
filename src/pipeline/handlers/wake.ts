@@ -101,8 +101,10 @@ export const COMMENT_LOOK_MS = 2 * 60_000;
  *
  * Invariants:
  * - Only a wake. Who wrote the comment and what it says is judged by the step
- *   when it reads the comments itself, so an author without a role, a bot or
- *   an unknown author wakes it like anybody else.
+ *   when it reads the comments itself, so an author without a role or a bot
+ *   wakes it like anybody else. An event need not name the author.
+ * - A comment that the code host itself returns without an account id wakes
+ *   nothing: it could be Hail's own.
  * - The wait stays until the step has looked, so the thread is carried all along.
  * - A queued look is left alone: a second enqueue would put it off again, and
  *   steady comments would put it off for ever.
@@ -115,7 +117,8 @@ export async function lookAfterComment(
 ): Promise<NewJob[]> {
   const { threadKey } = ctx.job;
   const { id } = comment.author;
-  if (id !== undefined && deps.self(scope.repo.forgeId).accountIds.includes(id)) return [];
+  if (id === undefined || id === "" || deps.self(scope.repo.forgeId).accountIds.includes(id))
+    return [];
   const waiting = (await deps.waits.list(threadKey)).filter((wait) =>
     wait.resumeOn.includes("comment"),
   );

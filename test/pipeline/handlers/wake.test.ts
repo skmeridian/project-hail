@@ -174,7 +174,7 @@ describe("a comment while the external review is awaited", () => {
   };
 
   it("makes the step look soon, whoever wrote it, and keeps the wait until then", async () => {
-    for (const author of [BOB, REVIEWER, { login: "unknown" }]) {
+    for (const author of [BOB, REVIEWER]) {
       const { h, key, say } = await scene();
       const report = await say(author);
       assert.equal(report.job.outcome?.reason, "not-a-command");
@@ -190,6 +190,14 @@ describe("a comment while the external review is awaited", () => {
     const report = await say(REVIEWER, { author: REVIEWER.login });
     assert.equal(report.job.outcome?.reason, "author-unidentified");
     assert.deepEqual(brief(report.queued), [`${key} run.external-review`]);
+  });
+
+  it("wakes nothing for a comment whose author the code host does not identify: it could be Hail's own", async () => {
+    for (const hints of [{}, { author: BOT.login }]) {
+      const { h, key, say } = await scene();
+      assert.deepEqual((await say({ login: BOT.login }, hints)).queued, []);
+      assert.equal((await h.waits.list(key)).length, 1, "the wait goes on");
+    }
   });
 
   it("ignores Hail's own comment, whether or not the event names its author", async () => {
