@@ -5,16 +5,11 @@ import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
 import type { FindingFingerprint } from "../types.js";
 import { decideLoop } from "./governor.js";
-import {
-  externalRounds,
-  FIX_ROUND_STEP,
-  fixRoundCount,
-  reviewHistory,
-  reviewRounds,
-} from "./loopFacts.js";
+import { reviewHistory, roundCount } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { LoopState, LoopStep } from "./loopTypes.js";
+import { ROUND_STEPS } from "./roundSteps.js";
 import type { SizeFacts } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
@@ -42,10 +37,7 @@ export interface StoreGovernorDeps {
 }
 
 /** How far one grant raises a limit: one round, or for size and time as much again as is configured. */
-function amountFor(
-  decision: Exclude<LoopDecision, { kind: "continue" }>,
-  limits: LoopLimitsConfig,
-) {
+function amountFor(decision: Extract<LoopDecision, { limit: LimitId }>, limits: LoopLimitsConfig) {
   if (decision.finding !== undefined) return decision.finding.max;
   if (decision.limit === "max_elapsed") return Math.ceil(limits.maxElapsedMs.max / 60_000);
   return 1;
@@ -81,7 +73,7 @@ export function decideWithGrants(
   const planned = new Map<string, GrantUseRecord>();
   let decision = decideLoop({ ...state, grants }, limits);
   for (const grant of stored) {
-    if (decision.kind === "continue") break;
+    if (decision.kind === "continue" || decision.kind === "unmeasured") break;
     const expired = !(state.now.getTime() < grant.grantedAt.getTime() + ttl);
     if (grant.use !== null || grant.head !== state.headSha || expired) continue;
     const amount = amountFor(decision, limits);
@@ -110,6 +102,8 @@ export function decideWithGrants(
  * - Fail closed: a read that fails throws, so the job is retried and no
  *   round runs on facts nobody could read. The same holds for a thread with
  *   no recorded opt-in, which has no start time.
+ * - A change that could not be measured throws too: retried, then one
+ *   failure notice. It never passes in silence.
  * - A grant is recorded as spent before the answer is `continue`. If another
  *   job spent it first the question fails and is asked again.
  * - Asking twice about one round is harmless: a spent grant stays in force
@@ -121,9 +115,11 @@ export function storeGovernor(
   return async (question) => {
     const { threadKey, headSha, step } = question;
     const { limits, blockingSeverities } = deps.limitsFor(threadKey);
-    const [log, fixes, optIn, grants, claims, size] = await Promise.all([
+    const [log, reviews, fixes, externals, optIn, grants, claims, size] = await Promise.all([
       deps.verdicts.history(threadKey),
-      deps.steps.byHead(threadKey, FIX_ROUND_STEP),
+      deps.steps.byHead(threadKey, ROUND_STEPS.review),
+      deps.steps.byHead(threadKey, ROUND_STEPS.fix),
+      deps.steps.byHead(threadKey, ROUND_STEPS.external),
       deps.optIns.get(threadKey),
       deps.grants.list(threadKey),
       deps.fixClaims(threadKey),
@@ -131,9 +127,9 @@ export function storeGovernor(
     ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
-      review: reviewRounds(log, headSha),
-      fix: fixRoundCount(fixes, headSha),
-      external: externalRounds(log, headSha),
+      review: roundCount(reviews, headSha),
+      fix: roundCount(fixes, headSha),
+      external: roundCount(externals, headSha),
     };
     const now = deps.clock.now();
     const state = {
@@ -155,6 +151,9 @@ export function storeGovernor(
     }
     for (const { key } of decision.warnings) {
       deps.log.event("limit.warned", { threadKey, head: headSha, limit: key });
+    }
+    if (decision.kind === "unmeasured") {
+      throw new TransientError("the size of the change is unknown");
     }
     if (decision.kind !== "continue") {
       const { limit, reached } = decision;

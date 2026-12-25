@@ -125,7 +125,7 @@ export interface LoopState {
 
 /** A limit that was passed but only warns. Post once per `(key, head)`. */
 export interface LoopWarning {
-  /** Stable code, for example `limit.file.max_lines` or `size.unmeasured`. */
+  /** Stable code, for example `limit.file.max_lines`. */
   readonly key: string;
   readonly finding?: SizeFinding;
 }
@@ -142,6 +142,15 @@ export interface LoopNotice {
 
 /** The governor's answer. */
 export type LoopDecision =
+  | {
+      /**
+       * No limit is reached, but the change could not be measured, so nobody
+       * knows that it is within the size limits. No round may start: the
+       * caller asks again later. Never a silent `continue`.
+       */
+      readonly kind: "unmeasured";
+      readonly warnings: readonly LoopWarning[];
+    }
   | {
       readonly kind: "continue";
       readonly warnings: readonly LoopWarning[];

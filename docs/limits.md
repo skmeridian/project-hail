@@ -4,7 +4,7 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 
 > **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. They are **not yet wired** into a running worker. The `extend` command records a grant, and `storeGovernor` spends it.
 >
-> Two inputs have no source yet: nothing measures a real pull request (its size limits are then not judged, and the log says `size.unmeasured`), and nothing stores what the fixer claimed to have fixed, so `no_progress.max_repeated_findings` cannot trip.
+> Two inputs have no source yet: nothing measures a real pull request yet, and an unmeasured change never lets a round start; and nothing stores what the fixer claimed to have fixed, so `no_progress.max_repeated_findings` cannot trip.
 
 ## Principles
 
@@ -38,7 +38,7 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 | `fix.max_growth.floor_lines`        | 200     | 5000    | (same limit)   | The growth always allowed, so a small pull request is not held to a few lines. Written beside `percent`.           | As above.                                                                                |
 | `fix.max_rounds_per_head`           | 2       | 10      | `stop`         | Fixer rounds at one commit.                                                                                        | Push a commit (a new commit has its own count). Extend once.                             |
 | `fix.max_rounds_per_pr`             | 5       | 30      | `stop`         | Fixer rounds over the life of the pull request. A new commit does not reset it.                                    | Finish by hand, or open a smaller pull request. Extend once.                             |
-| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review rounds at one commit.                                                                              | Push a commit. Extend once.                                                              |
+| `review.max_rounds_per_head`        | 2       | 10      | `stop`         | Internal review runs at one commit, those with an unusable answer included.                                        | Push a commit. Extend once.                                                              |
 | `review.max_rounds_per_pr`          | 6       | 40      | `stop`         | Internal review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |
 | `external.max_rounds_per_head`      | 3       | 10      | `stop`         | External review rounds at one commit.                                                                              | Ask the reviewer directly. Push a commit. Extend once.                                   |
 | `external.max_rounds_per_pr`        | 6       | 30      | `stop`         | External review rounds over the life of the pull request.                                                          | Finish by hand. Extend once.                                                             |

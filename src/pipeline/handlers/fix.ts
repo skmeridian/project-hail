@@ -25,7 +25,7 @@ import type { FixScene, Pushed } from "./fixPush.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
-import { FIX_RUN_STEP } from "./review.js";
+import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
 import { repairPrompt, storedFindings } from "./reviewPrompt.js";
 import {
@@ -71,7 +71,7 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   instruction is recorded as passed (source `decline`), and is not handed
  *   to a model again. A deferred finding stays open and is a human's to decide.
  * - The handler keeps no loop count of its own: a finished round is spent
- *   once in the step ledger (`FIX_RUN_STEP`), which the governor reads.
+ *   once in the step ledger (`ROUND_STEPS.fix`), which the governor reads.
  * - A repository that changes hands during the job stops it before the next
  *   write, and the job comes back later (paused), without a verdict or a notice.
  * - Shadow mode counts and records what live does. The head never moves
@@ -169,7 +169,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
 
     const files = await host.prs.files(pr);
     const diff = await host.prs.diff(pr);
-    const fixRuns = await deps.steps.byHead(threadKey, FIX_RUN_STEP);
+    const fixRuns = await deps.steps.byHead(threadKey, ROUND_STEPS.fix);
     const governed = await governRound(deps, { threadKey, headSha, step: "fix" }, log);
     if (governed !== null) {
       skipped("loop-governor");

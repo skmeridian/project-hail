@@ -21,7 +21,7 @@ import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
-import { FIX_RUN_STEP } from "./review.js";
+import { ROUND_STEPS } from "../limits/roundSteps.js";
 import type { StoredFinding } from "./reviewPrompt.js";
 import { nextStageKind, ownershipLost, stopNotice, stopWith, withoutConsent } from "./shared.js";
 import { stepJob } from "./stages.js";
@@ -166,7 +166,7 @@ export async function finishInCheckout(
   const judge = (): Promise<JudgedClaim[]> => judgeClaims(checkout, result, scene.specLines, fix);
   const pushed = async (head: string, files: number): Promise<void> => {
     // Counted only now: a run that pushed nothing is not a fix round.
-    await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+    await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
     const done = { threadKey, kind: FIX_PUSH_EFFECT, key: head, head };
     await markDone(deps.kit, scope, done, { startHead: headSha, files });
   };
@@ -240,7 +240,7 @@ export async function finishInCheckout(
       const rejected = judged.filter((claim) => claim.judgement === "rejected").length;
       if (answered && rejected === 0) {
         // Every finding was declined on good ground or deferred: a finished round, not a failure.
-        await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
         return { newHead: headSha, result, judged, mode: "answered" };
       }
       if (rejected > 0) {

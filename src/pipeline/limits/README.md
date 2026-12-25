@@ -10,6 +10,7 @@
 | `progress.ts`                          | `detectNoProgress`                                                                        |
 | `governor.ts`, `loopNotice.ts`         | `decideLoop`: continue, stop or park, with one notice                                     |
 | `verdict.ts`                           | The governor's answer in the handler kit's terms, and its notice kinds                    |
+| `roundSteps.ts`                        | `ROUND_STEPS`: the step names rounds are spent and counted under                          |
 | `loopFacts.ts`                         | Round counts and review history from stored rows (pure)                                   |
 | `storeGovernor.ts`                     | `storeGovernor`: reads the stores, decides, records spent extensions. The only IO in here |
 
@@ -17,17 +18,15 @@
 
 `storeGovernor` is the only place where rounds are counted for a limit. A handler asks `{ threadKey, headSha, step }` and passes no count. It reads:
 
-| Fact                      | Rows                                                                                                                                            |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Review rounds             | Verdict log, source `internal`, one round per record                                                                                            |
-| External review rounds    | Verdict log, every other source except `decline`; a head counts as many rounds as its busiest reviewer answered                                 |
-| Fix rounds                | Step budget, step `fix-run` (`FIX_ROUND_STEP`), one row per head, spent by the fix handler when a round is finished                             |
-| Findings per round        | The `findings[].fingerprint` of the same verdict records; blocking severities only                                                              |
-| Start of the loop         | The opt-in in force                                                                                                                             |
-| Extensions, and their use | Limit grants                                                                                                                                    |
-| Claimed fixes             | The `fixClaims` reader. No store holds the fixer's claims yet; without them the "same finding came back" rule cannot fire, the others can       |
-| Size of the change        | The `measure` reader. Null means not measured: the size limits are then not judged, and the governor says so with the warning `size.unmeasured` |
+| Fact                      | Rows                                                                                                                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rounds of every step      | Step ledger (`step_budget`), steps `review-run`, `fix-run` and `external-run` (`ROUND_STEPS`), one row per head, spent by the handler that ran the round               |
+| Findings per round        | The `findings[].fingerprint` of the same verdict records; blocking severities only                                                                                     |
+| Start of the loop         | The opt-in in force                                                                                                                                                    |
+| Extensions, and their use | Limit grants                                                                                                                                                           |
+| Claimed fixes             | The `fixClaims` reader. No store holds the fixer's claims yet; without them the "same finding came back" rule cannot fire, the others can                              |
+| Size of the change        | The `measure` reader. Null means not measured: no round starts then. `storeGovernor` throws a `TransientError`, so the job is retried and ends with one failure notice |
 
-A verdict carried over from an earlier head is not a round. `thread.cycle` is not read: it is a display and compare-and-set value, never a limit.
+Rounds are never counted from the verdict log, so a verdict carried over from an earlier head or an accepted decline is not a round. `thread.cycle` is not read: it is a display and compare-and-set value, never a limit.
 
-A round that ended without a recorded result is not counted here. The retry brake of the step bounds those, and an external reviewer that never answers is bounded by its wait and by `max_elapsed`.
+A review run is a round as soon as it hands back an answer, usable or not. A run without an answer (a crash, a timeout) is bounded by the retry brake of its step, and an external reviewer that never answers by its wait and by `max_elapsed`.
