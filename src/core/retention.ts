@@ -31,6 +31,8 @@ export interface RetentionDays {
   readonly resource: number | null;
   /** Processed object versions (`processed_event`). */
   readonly processedEvent: number | null;
+  /** Remembered security scans (`scan_result`). A deleted one is only scanned again. */
+  readonly scanResult: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -42,6 +44,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   audit: 365,
   resource: 30,
   processedEvent: 30,
+  scanResult: 30,
 };
 
 /**
@@ -58,6 +61,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
   return [
     { table: "delivery", timeColumn: "received_at", keepDays: days.delivery },
     { table: "processed_event", timeColumn: "recorded_at", keepDays: days.processedEvent },
+    { table: "scan_result", timeColumn: "scanned_at", keepDays: days.scanResult },
     {
       table: "agent_run",
       timeColumn: "finished_at",
