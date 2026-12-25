@@ -1,0 +1,181 @@
+import type { AuditStore } from "../../authz/audit.js";
+import type { CommandPolicy } from "../../authz/command.js";
+import type { DenialNoticeMode } from "../../authz/denialNotice.js";
+import type { CommandRateLimits, CommandSpendStore } from "../../authz/rateLimit.js";
+import type { PermissionLookup } from "../../authz/types.js";
+import type { SelfIdentity } from "../../core/selfEvents.js";
+import type { Clock, EffectLedger, HoldActor, HoldStore, JobStore } from "../../core/types.js";
+import type { Logger, ThreadStore, WaitStore } from "../../core/types.js";
+import type { ConsentPolicy, ForgeRegistry, IsoTime, RepoRef } from "../../forge/types.js";
+import type { CommandConsentStore, ConsentContext, ConsentReader } from "../consent/index.js";
+
+/**
+ * Whether a review stage runs for a repository. `required`: it runs and its
+ * verdict gates the merge. `advisory`: it runs and its verdict is posted but
+ * does not block. `off`: it never runs and no model is called for it.
+ */
+export type StageMode = "required" | "advisory" | "off";
+
+/** Which review stages a repository runs. Configuration decides; a missing verdict never does. */
+export interface StagePolicy {
+  readonly internal: StageMode;
+  readonly external: StageMode;
+}
+
+/** What the loop governor is asked about: one more round of one stage, on one thread, at one head. */
+export interface LoopState {
+  readonly threadKey: string;
+  readonly head: string;
+  /** The step about to be enqueued. */
+  readonly step: "internal-review" | "fix" | "external-review";
+  /** Rounds the thread has completed (`Thread.cycle`). */
+  readonly cycle: number;
+}
+
+/**
+ * The governor's answer. `continue`: enqueue the step. `stop`: the loop ends
+ * with one notice. `park`: the thread waits, with an expiry, for a human
+ * command. `reason` is a stable lowercase code and `detail` is host-written.
+ */
+export type LoopVerdict =
+  | { readonly action: "continue" }
+  | { readonly action: "stop"; readonly reason: string; readonly detail: string }
+  | {
+      readonly action: "park";
+      readonly reason: string;
+      readonly detail: string;
+      readonly until: Date;
+    };
+
+/**
+ * Hail's own record of when a pull request's current opt-in began. A command
+ * counts only when its comment was created after this time, so text written
+ * before a maintainer opted the pull request in can never start work.
+ */
+export interface OptInStore {
+  /** The opt-in in force, or null when the pull request is not opted in. Throws when unreadable. */
+  get(threadKey: string): Promise<{ readonly at: IsoTime } | null>;
+  /** Records an opt-in. Idempotent: an opt-in already in force keeps its time. */
+  open(threadKey: string, at: IsoTime): Promise<{ readonly at: IsoTime }>;
+  /** Ends the opt-in in force. A later `open` starts a new one. */
+  close(threadKey: string): Promise<void>;
+}
+
+/** A one-time raise of the loop limits for one pull request at one head, given by an authorised human. */
+export interface LimitGrant {
+  readonly threadKey: string;
+  readonly head: string;
+  readonly grantedBy: HoldActor;
+  /** The comment that carried the command; one grant per comment. */
+  readonly commentId: string;
+}
+
+/**
+ * Durable limit grants. The loop governor reads them; the `extend` command
+ * writes them. A grant never removes a limit: it lets the governor allow a
+ * bounded extra amount, once.
+ */
+export interface LimitGrantStore {
+  /** Records a grant. Idempotent per `(threadKey, commentId)`. @returns true when newly recorded. */
+  grant(grant: LimitGrant): Promise<boolean>;
+}
+
+/** The plain-text command tags in force for a repository. All configurable. */
+export interface CommandTagSet {
+  readonly review: string;
+  readonly fix: string;
+  readonly retry: string;
+  readonly extend: string;
+  readonly hold: string;
+  readonly unhold: string;
+  readonly on: string;
+  readonly off: string;
+  readonly approve: string;
+}
+
+/** Default command tags. */
+export const DEFAULT_COMMAND_TAG_SET: CommandTagSet = {
+  review: "bot:review",
+  fix: "bot:fix",
+  retry: "bot:retry",
+  extend: "bot:extend",
+  hold: "bot:hold",
+  unhold: "bot:unhold",
+  on: "bot:on",
+  off: "bot:off",
+  approve: "bot:approve",
+};
+
+/**
+ * The settings of one repository that handlers decide from, already resolved
+ * by composition code from the configuration on the BASE branch. Handlers
+ * never read configuration themselves and never read it from a pull request.
+ */
+export interface RepoSettings {
+  readonly consent: ConsentPolicy;
+  /** The identity questions consent asks; used when command consent is refreshed. */
+  readonly consentContext: ConsentContext;
+  /** Role sources, the permission matrix and the edited-comment rule. */
+  readonly authz: CommandPolicy;
+  readonly rateLimits: CommandRateLimits;
+  readonly denialNotice: DenialNoticeMode;
+  readonly tags: CommandTagSet;
+  /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
+  readonly markerNamespace: string | null;
+}
+
+/**
+ * The slice of the metrics registry handlers record to. Structurally the
+ * observability module's `Metrics.inc`, declared here because the pipeline
+ * does not depend on that module. Recording never throws.
+ */
+export interface HandlerMetrics {
+  inc(name: string, labels?: Readonly<Record<string, string>>, value?: number): void;
+}
+
+/**
+ * Everything a pipeline handler may touch, as interfaces. Composition code
+ * builds one bundle per worker process; tests build it from the in-memory
+ * fakes. A handler takes nothing else: no global, no environment value, no
+ * configuration file, and no memory shared with another job.
+ *
+ * Handlers continue a thread by returning follow-up jobs with their outcome
+ * (stored with the ending in one write), so the bundle carries no `enqueue`.
+ */
+export interface HandlerDeps {
+  /** The code host per forge id. Every fact a handler acts on is read from it, fresh. */
+  readonly forges: ForgeRegistry;
+  /** Queue reads and the supersede of queued work; never `enqueue` (see above). */
+  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued">;
+  readonly threads: ThreadStore;
+  /** Idempotency of every side effect; the record that a notice or a command happened. */
+  readonly effects: EffectLedger;
+  readonly waits: WaitStore;
+  readonly holds: HoldStore;
+  readonly optIns: OptInStore;
+  readonly limitGrants: LimitGrantStore;
+  readonly audit: AuditStore;
+  readonly commandSpend: CommandSpendStore;
+  readonly commandConsent: CommandConsentStore;
+  /** The live permission lookup of a forge, or undefined where the adapter has none (grants nothing). */
+  permissions(forgeId: string): PermissionLookup | undefined;
+  /** Reads consent fresh. Never throws: every failure is "no consent". */
+  readonly readConsent: ConsentReader;
+  /**
+   * The ownership seam: true only when this installation owns the repository
+   * and may act on it now. A handler treats a rejection or a throw as false.
+   */
+  mayAct(repo: RepoRef): Promise<boolean>;
+  /** The resolved settings of a repository, or null when it is not configured (nothing is done). */
+  settingsFor(repo: RepoRef): RepoSettings | null;
+  /** Which review stages the repository runs. */
+  stages(repo: RepoRef): StagePolicy;
+  /** Bounds every loop: asked before each review or fix round is enqueued. */
+  loopGovernor(state: LoopState): Promise<LoopVerdict>;
+  /** The bot's own accounts on a forge, for the self-event rule and for proving a comment is the bot's. */
+  self(forgeId: string): SelfIdentity;
+  readonly clock: Clock;
+  readonly log: Logger;
+  readonly metrics: HandlerMetrics;
+  // ---- agent-step dependencies (review and fix handlers) are added below this line ----
+}

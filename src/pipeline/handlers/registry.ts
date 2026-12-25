@@ -1,0 +1,83 @@
+import { createHandlerRegistry } from "../../core/handlers.js";
+import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/types.js";
+
+import type { HandlerDeps } from "./deps.js";
+
+/** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
+export type HandlerFactory = (deps: HandlerDeps) => Handler;
+
+/** Reason code of the outcome a kind without an implementation ends with. */
+export const UNHANDLED_REASON = "unhandled";
+
+/**
+ * The handler of a job kind nobody has implemented yet.
+ *
+ * Invariant: never a silent success. The job ends `ignored` with the reason
+ * `unhandled` and one `handler.unhandled` log event, so a kind that is
+ * queued but does nothing is visible in the job table and in the log.
+ */
+export function notImplemented(kind: JobKind): HandlerFactory {
+  return () => (ctx) => {
+    ctx.log.event("handler.unhandled", { kind });
+    const outcome: Outcome = {
+      kind: "ignored",
+      summary: `no handler is implemented for job kind "${kind}"`,
+      reason: UNHANDLED_REASON,
+    };
+    return Promise.resolve(outcome);
+  };
+}
+
+/**
+ * The handler factory of every job kind.
+ *
+ * Invariant: the type is exhaustive over the job kinds contract, so adding a
+ * kind without deciding who handles it fails the type check. One line per
+ * kind; replace `notImplemented` with the real factory when it exists.
+ */
+export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
+  comment: notImplemented("comment"),
+  review: notImplemented("review"),
+  "pr.opened": notImplemented("pr.opened"),
+  "pr.synchronize": notImplemented("pr.synchronize"),
+  "pr.closed": notImplemented("pr.closed"),
+  "pr.reopened": notImplemented("pr.reopened"),
+  "pr.edited": notImplemented("pr.edited"),
+  "pr.labeled": notImplemented("pr.labeled"),
+  "pr.unlabeled": notImplemented("pr.unlabeled"),
+  push: notImplemented("push"),
+  check_suite: notImplemented("check_suite"),
+  workflow_run: notImplemented("workflow_run"),
+
+  "run.fixer": notImplemented("run.fixer"),
+
+  "run.internal-review": notImplemented("run.internal-review"),
+
+  "run.external-review": notImplemented("run.external-review"),
+  "run.merge": notImplemented("run.merge"),
+  "run.resolve-conflict": notImplemented("run.resolve-conflict"),
+  "run.update-branch": notImplemented("run.update-branch"),
+  "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),
+  "reconcile.repo": notImplemented("reconcile.repo"),
+
+  "run.notice": notImplemented("run.notice"),
+};
+
+/**
+ * Registers a handler for every job kind and returns the registry the worker
+ * reads. `factories` replaces individual kinds (tests; an installation that
+ * swaps one handler).
+ *
+ * Invariant: every kind gets exactly one handler, built from the same
+ * dependency bundle, so a claimed job can never meet "no handler".
+ */
+export function registerHandlers(
+  deps: HandlerDeps,
+  factories: Readonly<Partial<Record<JobKind, HandlerFactory>>> = {},
+  registry: HandlerRegistry = createHandlerRegistry(),
+): HandlerRegistry {
+  for (const kind of Object.keys(HANDLER_FACTORIES) as JobKind[]) {
+    registry.register(kind, (factories[kind] ?? HANDLER_FACTORIES[kind])(deps));
+  }
+  return registry;
+}

@@ -2,7 +2,7 @@
 
 **Responsibility:** the job handlers that make up the loop: internal review, fixer, external review, merge gate, merge, and conflict resolution. Handlers decide what to do from stored state and fresh code-host facts, then ask adapters to do it.
 
-**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/util`.
+**Allowed dependencies:** `src/core`, `src/forge` (the interface), `src/runners`, `src/reviewers`, `src/authz`, `src/util`.
 
 **Rules:**
 
@@ -11,3 +11,15 @@
 - A stop that needs a person posts exactly one notice; which stop kinds do is stated in [`AGENTS.md`](../../AGENTS.md) invariant 7.
 
 Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)), and the decisions the handlers will make are implemented and tested as pure libraries: consent policies (`consent/`), trust by provenance and the outbound guard, notices, the result protocol (`protocol/`), verdict acceptance, check verdicts and reactions (`checks/`), merge preconditions, plan and executor (`merge/`), budgets, step budgets and the exhaustion policy, rule-based skipping of model calls, context budgeting and prompt rendering. Not in the tree yet: every job handler (routing, internal review, fixer, external review, merge, conflict resolution, reconcile). Nothing here runs until they exist.
+
+## Handlers
+
+`handlers/` holds the job handlers: thin IO shells the worker's job runner calls with a job. The kit is in place; the handlers themselves arrive one pull request at a time.
+
+| File                   | What it provides                                                                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handlers/deps.ts`     | `HandlerDeps`, the one bundle of interfaces a handler may touch, plus the per-repository `RepoSettings`, the review-stage policy, the loop governor and the two small stores handlers own |
+| `handlers/registry.ts` | `HANDLER_FACTORIES`, exhaustive over the job kinds so a kind without a handler fails the type check; `registerHandlers(deps)`; `notImplemented`, which ends a job `ignored` / `unhandled` |
+| `handlers/stages.ts`   | The stage order (internal review, external review, gate) under the per-repository stage policy, and the step job builder                                                                  |
+
+Handlers return their follow-up jobs with the outcome, so the next step is stored in the same write as the ending. `test/pipeline/handlers/harness.ts` builds the bundle from the in-memory fakes and runs one job through the real job runner.
