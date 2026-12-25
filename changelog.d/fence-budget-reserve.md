@@ -1,0 +1,1 @@
+Changed: Reserving budget for an agent run now requires the instance to hold the repository, so an instance that lost it can no longer start a paid run or hold budget the new owner needs. Recording what a run spent stays possible after the repository is lost.
