@@ -155,7 +155,7 @@ describe("hail tick against Postgres", () => {
 
   it("polls as well where a forge has polling enabled, and never writes there", async () => {
     const { seen, events } = await tick(true);
-    const about = events.filter(({ task }) => task === "ingest.poll");
+    const about = events.filter(({ task }) => task === "ingest.poll:main");
     assert.ok(about.length > 0, "the polling task ran");
     assert.ok(seen.length > 0);
     assert.deepEqual(
