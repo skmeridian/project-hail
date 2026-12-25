@@ -2,6 +2,7 @@ import { HostError } from "../types.js";
 import type { Actor, ConsentGrant, EditHistory, Target } from "../types.js";
 import { ownerAndName } from "./api.js";
 import type { GitHubApi } from "./api.js";
+import { readBodyEditor } from "./bodyEditor.js";
 import { at, isRecord, optString, reqArray, reqString } from "./json.js";
 import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 
@@ -92,6 +93,8 @@ export function createEditHistory(api: GitHubApi): Required<EditHistory> {
         title: lastRename === undefined ? author : graphqlActor(at(lastRename, "actor")),
       };
     },
+
+    bodyEditor: (pull) => readBodyEditor(api, pull),
 
     async labelAddedAt(target: Target, label: string): Promise<string | null> {
       return (await lastApplication(api, target, label))?.at ?? null;

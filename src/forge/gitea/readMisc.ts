@@ -7,14 +7,14 @@ import { withQuery } from "./context.js";
 import type { GiteaContext } from "./context.js";
 import { toActor, toCheckRun, toComment } from "./mappers.js";
 import { listAll } from "./paginate.js";
-import { asWire, child, optSha, sha, str } from "./wire.js";
+import { asWire, child, int, optSha, sha, str } from "./wire.js";
 
 /** The read half of {@link Comments}. */
 export type CommentReads = Pick<Comments, "list" | "get">;
 /** The read half of {@link Labels}. */
 export type LabelReads = Pick<Labels, "list">;
 /** {@link RepoMeta} without the one write it contains. */
-export type RepoReads = Omit<RepoMeta, "deleteBranch">;
+export type RepoReads = Omit<RepoMeta, "deleteBranch"> & Required<Pick<RepoMeta, "stableId">>;
 /** {@link Identity} without credential hand-out. */
 export type IdentityReads = Omit<Identity, "gitCredentials" | "pushCredentials">;
 
@@ -122,15 +122,18 @@ export function createRepoReads(context: GiteaContext): RepoReads {
     const { owner, name } = splitSlug(repo.slug);
     return `${context.instance}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
   };
+  const repository = async (repo: RepoRef) => {
+    assertOwnRepo(context, repo);
+    const response = await context.transport.request({ method: "GET", path: repoPath(repo), repo });
+    return asWire(response.json, "repository");
+  };
   return {
+    async stableId(repo: RepoRef): Promise<string> {
+      return String(int(await repository(repo), "id", "repository"));
+    },
+
     async defaultBranch(repo: RepoRef): Promise<string> {
-      assertOwnRepo(context, repo);
-      const response = await context.transport.request({
-        method: "GET",
-        path: repoPath(repo),
-        repo,
-      });
-      const branch = str(asWire(response.json, "repository"), "default_branch", "repository");
+      const branch = str(await repository(repo), "default_branch", "repository");
       if (branch === "") throw new HostError("validation", "the repository has no default branch");
       return branch;
     },
