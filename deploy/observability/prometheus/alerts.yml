@@ -40,6 +40,14 @@ groups:
           summary: "More than 20% of jobs are failing"
           description: "Look at job.failed log events for the error and the job kind."
 
+      - alert: HailMergeQueueNotLeft
+        expr: sum by (reason) (increase(hail_merge_queue_not_left_total[20m])) > 2
+        labels:
+          severity: critical
+        annotations:
+          summary: "A pull request that must not merge is still in the merge queue ({{ $labels.reason }})"
+          description: "Hail cannot take its entry out. Take the pull request out of the queue on the code host. The merge.queue_left.warn and merge.held log events name it."
+
       - alert: HailNoticeNotPosted
         expr: sum by (reason) (increase(hail_notices_failed_total[1h])) > 0
         labels:

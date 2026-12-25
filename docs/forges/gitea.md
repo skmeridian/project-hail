@@ -95,6 +95,7 @@ Points that follow from the payload documentation:
 | `mergeHeadGuard`  | `emulated`     | See [Merge](#merge).                                                                                                                                              |
 | `mergeQueue`      | no             | Gitea's reference lists merge-queue routes; Forgejo's does not. Not implemented.                                                                                  |
 | `checks`          | yes            | Commit statuses.                                                                                                                                                  |
+| `requiredChecks`  | no             | Not implemented yet. The branch response documents `status_check_contexts`, which can be patterns.                                                                |
 | `approvals`       | `commit-bound` | A review carries `commit_id`.                                                                                                                                     |
 | `webhookAuth`     | `hmac-sha256`  | See above.                                                                                                                                                        |
 | `editHistory`     | no             | No documented route reports who last edited a body. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. |

@@ -1,0 +1,8 @@
+{
+  "item": "GitLab: consent modes",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitlab.md", "test/forge/gitlab/trustFields.test.ts"],
+  "limits": "`label` consent reads who applied the label from label events; assumes every way of adding a label writes an event. Neither it nor `reviewer` consent was exercised on an instance."
+}
