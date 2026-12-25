@@ -77,7 +77,21 @@ A trusted author posts a comment with the `on` tag. A later comment with the `of
 - Only comments by trusted authors count. A comment by anyone else is data, whatever it says, and that includes `bot:off`: a person who is not trusted cannot switch someone else's loop off with this tag. (Anyone with permission on the pull request can still stop Hail by other means, such as a hold marker or closing it.)
 - The bot's own comments are never commands.
 - A comment that contains both tags means `off`.
-- Comments are read as they are now. Editing the tag out of a comment withdraws that command.
+- Comments are read as they are now. A trusted person who edits the tag out of a comment withdraws that command.
+- **`on` counts only from a text that is surely a trusted person's.** Everybody with write access can edit or hide somebody else's comment. So the comment must be shown, and either unchanged or last changed by a trusted account, by id. If not, it gives no consent, and the log event `consent.on-refused` says why: `hidden`, `editor-not-trusted` or `editor-unknown`. The remedy is a new comment.
+- **`off` counts from any comment of a trusted author,** also a changed or hidden one. Once Hail has recorded an `off`, only a newer `on` ends it, or a trusted person who edits the tag out. Deleting the comment, or an edit by somebody else, does not (`consent.off-kept` in the log).
+- Hiding a comment sends no event. Hail notices it when the next comment on the pull request arrives.
+
+Whether a changed `on` can count depends on what the code host tells Hail:
+
+| Code host       | A changed `on` comment                                         |
+| --------------- | -------------------------------------------------------------- |
+| GitHub          | Counts when a trusted account changed it last                  |
+| GitLab          | Never counts: the API that Hail reads does not name the editor |
+| Gitea, Forgejo  | Never counts: the API does not name the editor                 |
+| Bitbucket Cloud | Never counts: the API does not name the editor                 |
+| Azure DevOps    | Never counts: the API does not name the editor                 |
+
 - The person who opted in must still be trusted when consent is checked. The stored state keeps their account id (and their login, for readers only); removing that account from the allowlist withdraws the consent it gave, and a stored state without an account id grants nothing.
 
 The current state is stored by Hail, one row per pull request, so checking it does not mean re-reading every comment. It is recomputed from the full comment list whenever a comment on the pull request is created, edited or deleted. The row is marked stale before the comments are read and the mark is cleared only when the new state is written; a stale row reads as "no consent". If the refresh fails half-way, consent stays closed until a later refresh succeeds.

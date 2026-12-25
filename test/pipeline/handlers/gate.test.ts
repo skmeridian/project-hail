@@ -5,6 +5,7 @@ import type { Job, JobKind } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
+import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/fixAfter.js";
 import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
@@ -468,6 +469,24 @@ describe("run.merge handler: the gate", () => {
     const { queued } = await s.run();
     assert.equal(notices(queued)[0]?.payload["reason"], "threads-unanswered");
     s.h.world.verifiedFixes = [s.pr.headSha];
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+  });
+
+  it("refuse: the bot's decline counts only by Hail's record, whatever the reply says now", async () => {
+    const s = scene();
+    const thread = s.h.host.addThread(s.pr.ref, {
+      resolved: true,
+      replies: [{ author: BOT, body: "Declined. Spec: caching is opt-in", published: true }],
+    });
+    const { queued } = await s.run();
+    assert.equal(notices(queued)[0]?.payload["reason"], "threads-unanswered");
+    const record = async (id: string): Promise<void> => {
+      await s.h.effects.reserve(s.key, THREAD_SETTLED_EFFECT, id, s.pr.headSha);
+      await s.h.effects.confirm(s.key, THREAD_SETTLED_EFFECT, id, {});
+    };
+    await record("another-thread");
+    assert.notEqual((await s.run()).job.outcome?.reason, "gate-pass");
+    await record(thread.id);
     assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
   });
 

@@ -128,6 +128,13 @@ export interface GateInputs {
      * names one of these. Absent: none is verified, so no such reply counts.
      */
     readonly verifiedFixes?: readonly string[];
+    /**
+     * The threads for which the host recorded that the bot's reply declines or
+     * defers the finding in the canonical form. Such a reply answers only
+     * these, whatever its text says now: an account with write access can
+     * change it. Absent: none.
+     */
+    readonly settledThreads?: readonly string[];
     /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
     readonly selfIds?: readonly string[];
   };
