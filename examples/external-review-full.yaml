@@ -94,6 +94,12 @@ defaults:
       max_rounds_per_pr: { max: 6, action: park }
   merge:
     mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # Decides and logs, and writes nothing to the code host.

@@ -167,6 +167,7 @@ describe("checkConfig", () => {
       [
         "secrets.spare",
         'repos["octo-org/widgets"].review.distinct_from_fixer',
+        'repos["octo-org/widgets"].checks.commands',
         'repos["octo-org/widgets"]',
       ],
     );
