@@ -182,6 +182,23 @@ describe("run.external-review handler", () => {
     assert.match(s.summons().at(-1) ?? "", new RegExp(`head=${head} attempt=1`, "u"));
   });
 
+  it("takes back Hail's own check when findings go to the fixer without the gate", async () => {
+    for (const mode of ["required", "advisory"] as const) {
+      const s = scene(mode);
+      if (s.h.settings !== null) s.h.settings = { ...s.h.settings, reviewCheck: "hail/review" };
+      await s.run();
+      s.h.host.addThread(s.pr.ref, { author: HELPER, body: "Null check missing", line: 7 });
+      await s.run();
+      const states = s.h.host.callsTo("checks.publishOwn").map(({ args }) => args[1]);
+      const failed = { name: "hail/review", sha: s.pr.headSha, state: "failure" };
+      const wanted = mode === "required" ? [failed] : [];
+      assert.deepEqual(
+        states.map((state) => ({ ...(state as typeof failed), summary: undefined })),
+        wanted.map((state) => ({ ...state, summary: undefined })),
+      );
+    }
+  });
+
   it("routes findings to the fixer with external fingerprints that never equal an internal one", async () => {
     const s = scene();
     await s.run();

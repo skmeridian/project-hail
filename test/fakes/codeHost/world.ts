@@ -32,6 +32,8 @@ export type FakeOp =
   | `reviews.${"list" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
+  | "checks.ownSource"
+  | "checks.publishOwn"
   | "checks.requiredFor"
   | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
   | `identity.${"whoami" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
@@ -50,6 +52,7 @@ export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
   "prs.setDraft",
   "prs.merge",
   "comments.post",
+  "checks.publishOwn",
   "labels.add",
   "labels.remove",
   "labels.ensure",

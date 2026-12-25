@@ -1,12 +1,15 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { HostError, singleHeader } from "../../../src/forge/types.js";
-import type { Checks, CiPipelines, CiReruns } from "../../../src/forge/types.js";
+import type { CheckRun, Checks, CiPipelines, CiReruns } from "../../../src/forge/types.js";
 import type { Comments, EditHistory } from "../../../src/forge/types.js";
 import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
 import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
 import { copy, settled } from "./world.js";
 import type { World } from "./world.js";
+
+/** The producer id of the checks the fake account publishes. */
+export const OWN_SOURCE = "app:4242";
 
 /** The header the fake's webhook source reads its shared secret from. */
 export const FAKE_WEBHOOK_HEADER = "x-fake-webhook-secret";
@@ -111,6 +114,26 @@ export function fakeChecks(world: World): Checks {
     atCommit: (repo, sha) => {
       world.enter("checks.atCommit", repo, sha);
       return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
+    },
+    ownSource: () => {
+      world.enter("checks.ownSource");
+      return Promise.resolve(OWN_SOURCE);
+    },
+    publishOwn: (repo, check) => {
+      world.enter("checks.publishOwn", repo, check);
+      const { name, sha, state } = check;
+      const at = world.repo(repo).checks;
+      const others = (at.get(sha) ?? []).filter(
+        (run) => run.name !== name || run.sourceId !== OWN_SOURCE,
+      );
+      const run: CheckRun = {
+        ...{ name, headSha: sha, sourceId: OWN_SOURCE },
+        ...(state === "pending"
+          ? { status: "in_progress" }
+          : { status: "completed", conclusion: state }),
+      };
+      at.set(sha, [...others, run]);
+      return Promise.resolve();
     },
   };
   if (!world.config.capabilities.requiredChecks) return settled(checks);

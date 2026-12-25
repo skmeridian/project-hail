@@ -200,7 +200,7 @@ describe("checks and merge", () => {
     );
     assert.equal(resolved.use_branch_protection, true);
     assert.deepEqual(resolved.commands, [{ name: "test", run: ["pnpm", "test"], timeout: "15m" }]);
-    assert.deepEqual(resolved.publish, { enabled: true, review: "hail/review", gate: "hail/gate" });
+    assert.deepEqual(resolved.publish, { enabled: false, review: "hail/review" });
     assertIssue(
       inDefaults({ checks: { commands: [{ name: "test", run: "pnpm test" }] } }),
       "defaults.checks.commands[0].run",

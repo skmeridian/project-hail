@@ -134,14 +134,34 @@ Every block has a stable reason code and says what a person can do. The notice i
 | `checks-unreadable`        | The checks could not be read before the deadline.                                 |
 | `checks-head-mismatch`     | The verdict and the waiting period are for different commits.                     |
 
-## Hail's own statuses
+## Hail's own check
 
-Where the code host allows, Hail publishes two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
+Hail can publish the result of its reviews as a check on the head commit, so that a rule of the code host can require it. This is off unless `checks.publish.enabled` is `true`, and it works on GitHub with a GitHub App only: nobody else can create a check run there. It was never run against GitHub yet; the calls are tested against stubs.
 
-- `hail/review`: `pending` while a review is queued or running, `success` for a recorded pass at this head (or when a rule decided no review was needed), `failure` when changes were requested, `error` when the review produced no usable result.
-- `hail/gate`: `success` when every merge condition holds for this head, `pending` while waiting, `failure` when blocked, `error` when the conditions could not be evaluated.
+The check is named `hail/review` (`checks.publish.review`) and says one of three things about one commit:
 
-The prefix is configurable. Descriptions are built from fixed words, counts and validated reason codes only: no pull request text, check name or model output is ever published in a status.
+| State   | When                                                                                                                                                  |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| success | The internal review passed at exactly this commit, and the external one is clear at exactly this commit where `review.external` is `required`.        |
+| failure | The internal review, or a required external one, asks for changes at this commit.                                                                     |
+| pending | Anything else: a review is missing, still running, or belongs to an older commit. A review that could not be read just now leaves the check as it is. |
+
+- **It is about reviews and nothing else.** Tests, holds, approvals and scans are not in it. The merge gate checks those itself, and a rule of the code host has its own way to ask for them.
+- **A pass can be taken back.** When a later review of the same commit asks for changes, the check fails at once.
+- **Fixed words only.** No text from the pull request and no model output is published in it.
+- **Consent holds here too.** Nothing is published in shadow mode, or on a pull request that did not opt in or lost its consent.
+- **Hail does not wait for its own check.** It is left out of the checks Hail requires, also when the code host or `checks.required` names it, because the gate asks for the same reviews itself. A failed one is never given to the fixer as a failed test. If it is the only required check, no check is left, and `checks.allow_no_checks` decides what that means.
+
+To use it on GitHub:
+
+1. Give the App the repository permission "Checks: write" and accept the change in the installation. **Without it** reviews and fixes go on as before, but nothing is published, and Hail does not merge: where it would have merged, it stops with one notice (`review-check-not-published`) that names the permission.
+2. Set `review.internal: required` and `checks.publish.enabled: true`. `hail config check` refuses the setting without the first one or without an App. It cannot see which permissions the App has.
+3. Let Hail publish the check once. Then require it in the branch protection or the ruleset, and **select the App as the expected source**. A rule that takes the name from any source accepts it from everybody who can write a status. GitHub offers an App as a source only when it also has the permission "Commit statuses: write" and has published a check recently; Hail itself does not use that permission.
+
+Know this before you require it:
+
+- **It is required for every pull request to that branch,** also for those Hail does not act on. Nobody publishes the check there, so they wait.
+- **It does not work in a merge queue.** The queue tests a commit of its own, which nobody reviewed, and Hail publishes nothing there. `hail config check` warns when both are on.
 
 ## Configuration keys
 

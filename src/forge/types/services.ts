@@ -189,6 +189,29 @@ export interface Checks {
    * Throws `rate_limited` and `transient`; anything lasting is in `unread`.
    */
   requiredFor?(repo: RepoRef, branch: string): Promise<RequiredChecks>;
+  /**
+   * The `CheckRun.sourceId` of the checks this account publishes. Optional,
+   * together with `publishOwn`: absent where the adapter cannot publish a
+   * check that a rule can bind to this account.
+   */
+  ownSource?(): Promise<string>;
+  /**
+   * Publishes a check of this account at a commit; it replaces an earlier
+   * one of the same name there. Throws `forbidden` when the account may not.
+   */
+  publishOwn?(repo: RepoRef, check: OwnCheck): Promise<void>;
+}
+
+/** What Hail's own check can say. */
+export type OwnCheckState = "pending" | "success" | "failure";
+
+/** A check Hail publishes. Its text is host-written: no pull request text, no model output. */
+export interface OwnCheck {
+  readonly name: string;
+  readonly sha: Sha;
+  readonly state: OwnCheckState;
+  /** One plain sentence. */
+  readonly summary: string;
 }
 
 /** Issues. Needed only by the planned issue-to-pull-request builder. */

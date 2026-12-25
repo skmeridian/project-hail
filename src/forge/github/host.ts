@@ -1,6 +1,7 @@
 import type { Clock } from "../../core/types.js";
 import type {
   BranchSync,
+  Checks,
   CiPipelines,
   CodeHost,
   EditHistory,
@@ -19,6 +20,7 @@ import { createEditHistory } from "./editHistory.js";
 import { createIdentity } from "./identity.js";
 import { createLabelReads, createLabelWrites } from "./labels.js";
 import { createMergeQueue } from "./mergeQueue.js";
+import { createOwnChecks } from "./ownChecks.js";
 import { createWritePacer } from "./pacing.js";
 import type { WritePacer } from "./pacing.js";
 import { createPullRequestWrites } from "./pullWrites.js";
@@ -50,6 +52,14 @@ export interface GitHubCodeHostOptions {
   readonly fetchTokens?: TokenProvider;
   /** For pushing only. Defaults to `tokens`. */
   readonly pushTokens?: TokenProvider;
+  /**
+   * For publishing Hail's own check: a transport whose token may write checks
+   * and the App's id. Absent (no App): the host cannot publish one.
+   */
+  readonly ownChecks?: {
+    readonly transport: HttpTransport;
+    readonly appId: () => Promise<number>;
+  };
   /** Webhook secrets; at least one. */
   readonly webhookSecrets: readonly string[];
   /** Web base URL. Default public GitHub. */
@@ -86,7 +96,7 @@ export interface GitHubCodeHost extends CodeHost {
     Partial<GitHubReviewWrites> &
     Pick<GitHubReviewWrites, "approve">;
   readonly threads: Required<ReviewThreads>;
-  readonly checks: GitHubChecks;
+  readonly checks: GitHubChecks & Pick<Checks, "ownSource" | "publishOwn">;
   readonly repo: RepoMeta;
   readonly identity: Identity;
   readonly webhooks: WebhookSource;
@@ -134,14 +144,17 @@ const SYSTEM_CLOCK: Pick<Clock, "now" | "sleep"> = {
  */
 export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
   const clock = options.clock ?? SYSTEM_CLOCK;
-  const api = new GitHubApi({
-    transport: options.transport,
-    ...(options.readTransport === undefined ? {} : { readTransport: options.readTransport }),
+  const shared = {
     now: () => clock.now(),
     ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
     ...(options.graphqlUrl === undefined ? {} : { graphqlUrl: options.graphqlUrl }),
     ...(options.apiVersion === undefined ? {} : { apiVersion: options.apiVersion }),
     ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
+  };
+  const api = new GitHubApi({
+    transport: options.transport,
+    ...(options.readTransport === undefined ? {} : { readTransport: options.readTransport }),
+    ...shared,
   });
   const pacer = options.pacer ?? createWritePacer({ clock });
   const webUrl = (options.webUrl ?? DEFAULT_WEB_URL).replace(/\/+$/u, "");
@@ -172,7 +185,16 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
         : {}),
     },
     threads: createReviewThreads(api, pacer),
-    checks: createChecks(api),
+    checks: {
+      ...createChecks(api),
+      ...(options.ownChecks === undefined
+        ? {}
+        : createOwnChecks({
+            api: new GitHubApi({ transport: options.ownChecks.transport, ...shared }),
+            pacer,
+            appId: options.ownChecks.appId,
+          })),
+    },
     repo: { ...repoReads, deleteBranch },
     identity: createIdentity({
       api,
