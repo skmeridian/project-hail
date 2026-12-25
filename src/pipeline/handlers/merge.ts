@@ -7,10 +7,10 @@ import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
 import { ignore, isOutcome, ownership, scopeOf } from "./common.js";
-import { describeEffect, liveKeyOf, markDone } from "./effect.js";
+import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
-import { finishMerged, trackQueue } from "./mergeAfter.js";
+import { finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
@@ -49,8 +49,8 @@ const MAX_READS = 3;
  *   the live key, in shadow mode too: the mode may change at any moment.
  *   A mode that changed since the plan stops the job, which plans again.
  * - Shadow mode makes the same transitions with every record flagged and
- *   nothing sent; once the repository is live the merge is made for real
- *   under a key of its own. `dry-run` logs the plan and records nothing.
+ *   nothing sent, whatever the mode is by the time they are written; once the
+ *   repository is live the merge is made for real under a key of its own. `dry-run` logs the plan and records nothing.
  * - Every ending leaves one state: a queued job, one notice job, or the
  *   merged (or handed over) pull request.
  */
@@ -81,6 +81,7 @@ export function mergeHandler(deps: GateDeps): Handler {
     switch (resumeMerge(row?.state ?? "absent")) {
       case "done": {
         const state = row?.detail?.["state"];
+        if (row?.detail?.[SHADOW_FLAG] === true) return finishShadowed(run, "merge-already-done");
         if (state === "merged") return finishMerged(run, "merge-already-done");
         if (state === "requested" && row?.detail?.["mode"] === "queue") {
           return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
@@ -163,16 +164,16 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
 
 /**
  * Shadow mode held the call back: the state moves as if it had been sent.
- * The attempt is given up first, so the row that stands is flagged.
+ *
+ * Invariant: the attempt becomes a flagged row in one write, whatever the
+ * mode is by now, because what the plan held back was not a merge. When the
+ * mode has changed, the job plans again and merges for real.
  */
 async function shadowMerged(run: MergeRun, plan: MergePlan): Promise<StageOutcome> {
-  const { deps, scope, threadKey, head, rowKey } = run;
-  await deps.effects.release(threadKey, MERGE_EFFECT, rowKey, true);
-  const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
-  await markDone(deps, scope, key);
   // No queue entry exists to follow, so a shadow enqueue ends where the queue would have: merged.
-  await describeEffect(deps, scope, key, { mode: plan.mode, state: "merged" });
-  return finishMerged(run, "merge-shadowed");
+  const detail = { mode: plan.mode, state: "merged", [SHADOW_FLAG]: true };
+  await run.deps.effects.confirm(run.threadKey, MERGE_EFFECT, run.rowKey, detail);
+  return finishShadowed(run, "merge-shadowed");
 }
 
 /** `manual` mode: one comment says the pull request is ready; a person merges. */

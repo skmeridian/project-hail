@@ -11,7 +11,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone } from "./effect.js";
+import { isDone, markDone, recordShadow } from "./effect.js";
 import { postOnce, readConsentOrRetry } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -159,7 +159,8 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     }
     if (!(await isDone(deps, scope, terminal))) {
       ctx.log.event("notice.withheld", { notice: notice.kind, reason: notice.reason, head });
-      await markDone(deps, scope, terminal, { kind: notice.kind, reason: notice.reason });
+      // Flagged whatever the mode is by now: nobody was told.
+      await recordShadow(deps, terminal, { kind: notice.kind, reason: notice.reason });
     }
     return { kind: "done", summary: "writes are off: the notice was logged", reason: "writes-off" };
   }

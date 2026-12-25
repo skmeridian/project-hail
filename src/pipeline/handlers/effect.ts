@@ -187,6 +187,30 @@ export async function markDone(
 }
 
 /**
+ * Records that `key` was held back: flagged as a shadow row, under the plain key.
+ *
+ * Invariant: the write mode is not asked, because the caller already knows
+ * that nothing was sent. So a mode that changes in the meantime can never
+ * turn the row into one that stands for a real write. Sends nothing. A row
+ * that is confirmed or attempted already is left as it is.
+ *
+ * @throws {TransientError} when another worker holds the key; the job is retried.
+ */
+export async function recordShadow(
+  deps: HandlerDeps,
+  key: EffectKey,
+  detail: JsonObject = {},
+): Promise<void> {
+  const taken = await deps.effects.reserve(key.threadKey, key.kind, key.key, key.head);
+  if (!taken.reserved) {
+    if (taken.existing.state !== "reserved") return;
+    throw new TransientError(`effect ${key.kind} is held by another worker; settling later`);
+  }
+  const stored = { ...detail, [SHADOW_FLAG]: true };
+  await deps.effects.confirm(key.threadKey, key.kind, key.key, stored);
+}
+
+/**
  * True when the effect or state named by `key` stands in the repository's
  * current mode: a live row always, a shadow row only while nothing is sent
  * (writes in shadow mode or off).

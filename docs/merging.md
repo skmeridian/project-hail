@@ -112,7 +112,7 @@ For `squash` and `merge`, the title and body come from operator-written template
 
 ### Deleting the branch
 
-With `merge.delete_branch`, the head branch is deleted after a confirmed merge, unless:
+With `merge.delete_branch`, the head branch is deleted after a confirmed merge. Directly before the deletion the pull request and the opt-in are read again: only a pull request that is merged at the expected commit loses its branch, and what cannot be read is kept. The branch is also kept when:
 
 - another open pull request targets it, **or whether one does could not be read**;
 - it belongs to a fork;
@@ -161,7 +161,7 @@ A call that errored after the request was sent has an **unknown** outcome, not a
 
 For `auto-merge` and `queue`, the re-read looks for the armed flag or the queue entry instead of a merged state.
 
-After a confirmed merge the waits of the pull request are dropped and the branch is deleted if planned. Hail does not revert automatically.
+After a confirmed merge the waits of the pull request are dropped and the branch is deleted where that is safe. Hail does not revert automatically.
 
 ## The merge queue
 

@@ -1,8 +1,13 @@
+import { TransientError } from "../../core/types.js";
 import type { JsonObject } from "../../core/types.js";
-import { decideBranchDeletion } from "../merge/plan.js";
+import type { PullRequest } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
+import { decideBranchDeletion, forecastBranchDeletion } from "../merge/plan.js";
 import { nextQueueStep } from "../merge/queue.js";
+import { readable } from "../types.js";
+import type { Readable } from "../types.js";
 
-import { effect } from "./effect.js";
+import { effect, recordShadow } from "./effect.js";
 import { attempt } from "./gateFacts.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.js";
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
@@ -15,11 +20,58 @@ export const BRANCH_DELETE_EFFECT = "merge-branch-delete";
 /** Effect kind of taking a pull request out of the merge queue: key = the enqueued head. */
 export const DEQUEUE_EFFECT = "merge-dequeue";
 
+/** How many other open pull requests target the head branch of `pull`. */
+function dependentsOf(run: MergeRun, pull: PullRequest): Promise<Readable<number>> {
+  const { host, repo } = run.scope;
+  return attempt(async () => {
+    const open = await host.prs.list(repo, { state: "open", baseBranch: pull.headBranch });
+    return open.filter((other) => other.ref.number !== pull.ref.number).length;
+  });
+}
+
+/** Whether the branch still points at the merged head. Unreadable counts as moved. */
+async function unmoved(run: MergeRun, branch: string): Promise<boolean> {
+  const tip = await attempt(() => run.scope.host.repo.branchHead(run.scope.repo, branch));
+  return tip.ok && tip.value === run.head;
+}
+
+/** Deletes the head branch when the last reads before the call say that it is safe. */
+async function deleteHeadBranch(run: MergeRun): Promise<void> {
+  const { deps, ctx, scope, setup, threadKey, head } = run;
+  const { host, repo } = scope;
+  const read = () => attempt(() => host.prs.get(scope.pr));
+  const first = await read();
+  const branch = first.ok ? first.value.headBranch : null;
+  const dependents: Readable<number> = first.ok ? await dependentsOf(run, first.value) : first;
+  const still = branch !== null && (await unmoved(run, branch));
+  const { granted } = await readConsentOrRetry(deps, scope.pr);
+  // The last read: that the pull request IS merged. A record of a merge is no proof of one.
+  const now = await read();
+  const facts = now.ok ? readable(prFacts(now.value)) : now;
+  const decided = decideBranchDeletion(facts, head, dependents, setup.merge);
+  const same = still && now.ok && now.value.headBranch === branch;
+  const remove = decided.delete && same && granted;
+  const kept = !decided.delete ? decided.reason : same ? "no-consent" : "branch-moved";
+  ctx.log.event("merge.branch", { head, delete: remove, reason: remove ? "safe" : kept });
+  if (!remove) return;
+  await effect(
+    deps,
+    ctx,
+    scope,
+    { threadKey, kind: BRANCH_DELETE_EFFECT, key: head, head },
+    () => host.repo.deleteBranch(repo, branch),
+    async () => ({ happened: (await host.repo.branchHead(repo, branch)) === null }),
+  );
+}
+
 /**
  * Ends the thread of a merged head: drops its waits and deletes the head
  * branch where that is safe. Safe to run again: every step is idempotent.
  *
  * Invariants:
+ * - The branch is deleted only when the pull request, read directly before
+ *   the deletion, is merged at this head (`decideBranchDeletion`). The
+ *   ledger's word for it is not enough.
  * - A branch another open pull request targets is never deleted, and "could
  *   not find out" counts as targeted; both are read here, after the merge.
  * - Only a branch that still points at the merged head is deleted, so a
@@ -27,35 +79,50 @@ export const DEQUEUE_EFFECT = "merge-dequeue";
  * - Consent is read again before the deletion.
  */
 export async function finishMerged(run: MergeRun, reason = "merged"): Promise<StageOutcome> {
-  const { deps, ctx, scope, setup, threadKey, head } = run;
-  const { host, repo } = scope;
+  const { deps, ctx, setup, threadKey, head } = run;
   await deps.waits.clear(threadKey);
-  const pull = await attempt(() => host.prs.get(scope.pr));
-  if (pull.ok && setup.merge.deleteBranch) {
-    const { headBranch, ref } = pull.value;
-    const dependents = await attempt(async () => {
-      const open = await host.prs.list(repo, { state: "open", baseBranch: headBranch });
-      return open.filter((other) => other.ref.number !== ref.number).length;
-    });
-    const deletion = decideBranchDeletion(prFacts(pull.value), dependents, setup.merge);
-    const tip = await attempt(() => host.repo.branchHead(repo, headBranch));
-    const unmoved = tip.ok && tip.value === head;
-    const remove = deletion.delete && unmoved && (await readConsentOrRetry(deps, scope.pr)).granted;
-    const kept = !deletion.delete ? deletion.reason : unmoved ? "no-consent" : "branch-moved";
-    ctx.log.event("merge.branch", { head, delete: remove, reason: remove ? "safe" : kept });
-    if (remove) {
-      await effect(
-        deps,
-        ctx,
-        scope,
-        { threadKey, kind: BRANCH_DELETE_EFFECT, key: head, head },
-        () => host.repo.deleteBranch(repo, headBranch),
-        async () => ({ happened: (await host.repo.branchHead(repo, headBranch)) === null }),
-      );
-    }
-  }
+  if (setup.merge.deleteBranch) await deleteHeadBranch(run);
   ctx.log.event("merge.done", { head });
   return ended(reason, "merged at the expected head");
+}
+
+/** @throws {TransientError} when the repository left shadow mode, so the job plans again in the mode that holds now. */
+function assertStillShadow(run: MergeRun): void {
+  if (writeModeOf(run.scope.host, run.scope.repo) === "shadow") return;
+  throw new TransientError("the write mode changed after the merge was held back");
+}
+
+/**
+ * Ends the thread of a head whose merge was held back in shadow mode, with
+ * the transitions {@link finishMerged} makes for a real one.
+ *
+ * Invariants: the pull request is still open, so nothing here can send: the
+ * branch's deletion is logged and recorded as held back, never attempted.
+ * When shadow mode ended in the meantime the job is retried, and the retry
+ * merges for real under the live key.
+ *
+ * @throws {TransientError} when the repository left shadow mode.
+ */
+export async function finishShadowed(run: MergeRun, reason: string): Promise<StageOutcome> {
+  const { deps, ctx, scope, setup, threadKey, head } = run;
+  assertStillShadow(run);
+  await deps.waits.clear(threadKey);
+  const pull = setup.merge.deleteBranch
+    ? await attempt(() => scope.host.prs.get(scope.pr))
+    : undefined;
+  if (pull?.ok === true) {
+    const { headBranch } = pull.value;
+    const dependents = await dependentsOf(run, pull.value);
+    const { wouldDelete } = forecastBranchDeletion(prFacts(pull.value), dependents, setup.merge);
+    const safe = wouldDelete && (await unmoved(run, headBranch));
+    if (safe && (await readConsentOrRetry(deps, scope.pr)).granted) {
+      ctx.log.event("effect.would", { effect: BRANCH_DELETE_EFFECT, head });
+      await recordShadow(deps, { threadKey, kind: BRANCH_DELETE_EFFECT, key: head, head });
+    }
+  }
+  assertStillShadow(run);
+  ctx.log.event("merge.done", { head, shadow: true });
+  return ended(reason, "shadow mode: the merge was planned and held back");
 }
 
 /**
