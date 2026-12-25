@@ -58,7 +58,7 @@ The bounds are settings under `limits`; [limits.md](limits.md) has every default
 | `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                        |
 | `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up.   |
 | `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                   |
-| `agents.<id>.idle_timeout`, `timeout`                             | Raise the idle limit to about 20 minutes for an agent that is quiet while it thinks. Keep the overall limit as well.     |
+| `agents.<id>.idle_timeout`, `timeout`                             | Keep the defaults (20 minutes, 2 hours). Raise the idle limit when a quiet command of yours takes longer. Keep both.     |
 | `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                        |
 
 Choose `park` when someone will look soon: the pull request waits for a command. Choose `stop` when nobody will. For one pull request that deserves more, a maintainer can raise a limit once with the `extend` command. That is better than raising it for everyone.
