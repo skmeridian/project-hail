@@ -162,10 +162,22 @@ export interface AgentRunEnd {
   readonly failure: string | null;
 }
 
+/**
+ * The write mode a job is pinned to: whether what it does to the code host is
+ * really sent. A store that keeps the state of a shadow run apart from live
+ * state takes it with a write, so a row says what the job did and not what
+ * the repository's mode happens to be by then. Same values as the write
+ * guard's `WriteMode`.
+ */
+export type JobWriteMode = "live" | "shadow" | "off";
+
 /** Store for {@link AgentRunRecord} rows. The row is written before the process is created. */
 export interface AgentRunStore {
-  /** Records a run in state `starting`, before anything is spawned. */
-  start(run: NewAgentRun): Promise<AgentRunRecord>;
+  /**
+   * Records a run in state `starting`, before anything is spawned.
+   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
+   */
+  start(run: NewAgentRun, writes?: JobWriteMode): Promise<AgentRunRecord>;
   /** Heartbeats the run and applies progress. @returns false when the run is already finished. */
   touch(runId: string, progress?: AgentRunProgress): Promise<boolean>;
   /** Ends the run. Idempotent: the first terminal state wins. */

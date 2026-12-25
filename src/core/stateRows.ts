@@ -1,6 +1,8 @@
 import type { Db, Queryable, ReplaySafety } from "./db.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions } from "./ownershipFence.js";
+import { TransientError } from "./types.js";
+import type { JobWriteMode } from "./types.js";
 
 /**
  * What every store of per-thread pipeline state is given.
@@ -18,6 +20,18 @@ export interface StateStoreOptions extends FencedStoreOptions {
   readonly isShadow: (threadKey: string) => boolean;
 }
 
+/**
+ * Thrown when a job writes state in a mode that no longer holds for the
+ * thread's repository. Nothing was written. Transient: the job starts over in
+ * the mode that holds then.
+ */
+export class StateModeChangedError extends TransientError {
+  constructor(threadKey: string) {
+    super(`the write mode of ${threadKey} changed while the job ran; nothing was recorded`);
+    this.name = "StateModeChangedError";
+  }
+}
+
 /** First key of the advisory lock that serialises writes to one thread's state rows. */
 const STATE_LOCK_SPACE = 4_241_003;
 
@@ -32,6 +46,11 @@ async function lockState(tx: Queryable, threadKey: string): Promise<void> {
  *
  * `fn` gets the row mode, decided once for the whole call, and the try
  * number (see `withDbRetry`).
+ *
+ * `writes` is the mode the calling job is pinned to. A row of one mode is
+ * never written by a job of the other.
+ *
+ * @throws {StateModeChangedError} when `writes` is given and is not the mode of the thread now.
  */
 export async function writeState<T>(
   db: Db,
@@ -39,8 +58,12 @@ export async function writeState<T>(
   threadKey: string,
   safety: ReplaySafety,
   fn: (tx: Queryable, shadow: boolean, attempt: number) => Promise<T>,
+  writes?: JobWriteMode,
 ): Promise<T> {
   const shadow = options.isShadow(threadKey);
+  if (writes !== undefined && (writes !== "live") !== shadow) {
+    throw new StateModeChangedError(threadKey);
+  }
   return fencedWrite(db, options.fence, threadKey, safety, async (tx, attempt) => {
     await lockState(tx, threadKey);
     return fn(tx, shadow, attempt);

@@ -322,7 +322,7 @@ export async function spendOnce(
   const spent = { threadKey, kind: step, key: `${head}:${key}`, head };
   if (await isDone(deps, target, spent)) return;
   assertSameMode(target);
-  await deps.agentStep.steps.spend({ threadKey, headSha: head, step });
+  await deps.agentStep.steps.spend({ threadKey, headSha: head, step }, target.writes);
   await markDone(deps, knownOf(target.writes), spent);
 }
 

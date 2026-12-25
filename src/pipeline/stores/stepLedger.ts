@@ -1,5 +1,6 @@
 import type { Db } from "../../core/db.js";
 import { writeState } from "../../core/stateRows.js";
+import type { JobWriteMode } from "../../core/types.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { StepKey } from "../stepBudget.js";
@@ -28,19 +29,26 @@ export class PgStepLedger implements StepLedger {
     return result.rows[0]?.used ?? 0;
   }
 
-  spend(key: StepKey): Promise<number> {
-    return writeState(this.db, this.options, key.threadKey, "no-replay", async (tx, shadow) => {
-      const result = await tx.query<{ used: number }>(
-        `INSERT INTO step_budget (thread_key, shadow, step, head, used) VALUES ($1, $2, $3, $4, 1)
+  spend(key: StepKey, writes?: JobWriteMode): Promise<number> {
+    return writeState(
+      this.db,
+      this.options,
+      key.threadKey,
+      "no-replay",
+      async (tx, shadow) => {
+        const result = await tx.query<{ used: number }>(
+          `INSERT INTO step_budget (thread_key, shadow, step, head, used) VALUES ($1, $2, $3, $4, 1)
          ON CONFLICT (thread_key, shadow, step, head)
          DO UPDATE SET used = step_budget.used + 1, updated_at = now()
          RETURNING used`,
-        [key.threadKey, shadow, key.step, key.headSha],
-      );
-      const row = result.rows[0];
-      if (row === undefined) throw new Error("step budget: the counter row was not returned");
-      return row.used;
-    });
+          [key.threadKey, shadow, key.step, key.headSha],
+        );
+        const row = result.rows[0];
+        if (row === undefined) throw new Error("step budget: the counter row was not returned");
+        return row.used;
+      },
+      writes,
+    );
   }
 
   async byHead(threadKey: string, step: string): Promise<Readonly<Record<string, number>>> {

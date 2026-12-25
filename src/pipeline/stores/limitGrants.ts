@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { Db } from "../../core/db.js";
 import { writeState } from "../../core/stateRows.js";
+import type { JobWriteMode } from "../../core/types.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import type { LimitGrant, LimitGrantStore } from "../handlers/deps.js";
 
@@ -59,32 +60,39 @@ export class PgLimitGrantStore implements LimitGrantLog {
     private readonly options: StateStoreOptions,
   ) {}
 
-  grant(grant: LimitGrant): Promise<boolean> {
+  grant(grant: LimitGrant, writes?: JobWriteMode): Promise<boolean> {
     const writeId = randomUUID();
-    return writeState(this.db, this.options, grant.threadKey, "replay-safe", async (tx, shadow) => {
-      await tx.query(
-        `INSERT INTO limit_grant
+    return writeState(
+      this.db,
+      this.options,
+      grant.threadKey,
+      "replay-safe",
+      async (tx, shadow) => {
+        await tx.query(
+          `INSERT INTO limit_grant
            (thread_key, shadow, comment_id, head, granted_by_id, granted_by_login, write_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (thread_key, shadow, comment_id) DO NOTHING`,
-        [
-          grant.threadKey,
-          shadow,
-          grant.commentId,
-          grant.head,
-          grant.grantedBy.id,
-          grant.grantedBy.login,
-          writeId,
-        ],
-      );
-      // Asked by write id, so a replay after a lost answer still reports its own row as new.
-      const own = await tx.query(
-        `SELECT 1 FROM limit_grant
+          [
+            grant.threadKey,
+            shadow,
+            grant.commentId,
+            grant.head,
+            grant.grantedBy.id,
+            grant.grantedBy.login,
+            writeId,
+          ],
+        );
+        // Asked by write id, so a replay after a lost answer still reports its own row as new.
+        const own = await tx.query(
+          `SELECT 1 FROM limit_grant
          WHERE thread_key = $1 AND shadow = $2 AND comment_id = $3 AND write_id = $4`,
-        [grant.threadKey, shadow, grant.commentId, writeId],
-      );
-      return own.rowCount > 0;
-    });
+          [grant.threadKey, shadow, grant.commentId, writeId],
+        );
+        return own.rowCount > 0;
+      },
+      writes,
+    );
   }
 
   async list(threadKey: string): Promise<StoredLimitGrant[]> {

@@ -111,14 +111,17 @@ async function recordVerdicts(
     // For the reader of the log only: this reviewer's own count. No limit reads it.
     const cycle = earlier.length + 1;
     assertSameMode(target);
-    await deps.verdicts.record({
-      threadKey,
-      headSha: head,
-      source: id,
-      verdict: outcome,
-      cycle,
-      detail,
-    });
+    await deps.verdicts.record(
+      {
+        threadKey,
+        headSha: head,
+        source: id,
+        verdict: outcome,
+        cycle,
+        detail,
+      },
+      target.writes,
+    );
   }
 }
 

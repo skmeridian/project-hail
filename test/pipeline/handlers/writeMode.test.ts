@@ -67,3 +67,29 @@ it("a store that flags its rows itself is called in the breath that checked the 
   }
   assert.ok(calls >= 4, `only ${String(calls)} calls were found`);
 });
+
+/** The arguments of the call whose opening bracket ends at `from`. */
+function argumentsAt(code: string, from: number): string {
+  let depth = 1;
+  let end = from;
+  while (depth > 0 && end < code.length) {
+    if (code[end] === "(") depth += 1;
+    if (code[end] === ")") depth -= 1;
+    end += 1;
+  }
+  return code.slice(from, end - 1);
+}
+
+it("a store that flags its rows itself is told the mode the job is pinned to", () => {
+  const writes = new RegExp(`${FLAGGED_BY_STORE.source}|\\bruns\\s*\\.\\s*start\\(`, "gu");
+  let calls = 0;
+  for (const file of readdirSync(HANDLERS).filter((name) => name.endsWith(".ts"))) {
+    const code = codeOf(file);
+    for (const call of code.matchAll(writes)) {
+      calls += 1;
+      const given = argumentsAt(code, call.index + call[0].length);
+      assert.match(given, /,\s*[\w.]+\.writes,?\s*$/u, `${file}: ${call[0]} is not given it`);
+    }
+  }
+  assert.ok(calls >= 11, `only ${String(calls)} calls were found`);
+});

@@ -146,7 +146,7 @@ export async function finishInCheckout(
     const reason = parsed.ok ? "wrong-start-head" : "no-result";
     ctx.log.event("fix.unusable", { reason, head: headSha });
     assertSameMode(scope);
-    const spent = await deps.steps.spend(key);
+    const spent = await deps.steps.spend(key, scope.writes);
     if (decideRetry(key, spent, settings.maxAutoRetries).kind === "retry") {
       return {
         kind: "done",

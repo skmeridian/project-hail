@@ -1,4 +1,5 @@
 import type { JsonObject } from "./json.js";
+import type { JobWriteMode } from "./stores.js";
 
 /**
  * A verdict the host accepted and stored. Pull request state is host-owned:
@@ -69,8 +70,9 @@ export interface VerdictStore {
    * `(threadKey, headSha, source)` again adds a newer record; readers take the
    * highest `seq`. (Contract v1 described this as "latest write wins"; the
    * observable result for `atHead` and `latest` is unchanged.)
+   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
    */
-  record(verdict: Omit<VerdictRecord, "recordedAt" | "seq">): Promise<void>;
+  record(verdict: Omit<VerdictRecord, "recordedAt" | "seq">, writes?: JobWriteMode): Promise<void>;
   /** The newest verdict of each source for exactly this head. */
   atHead(threadKey: string, headSha: string): Promise<VerdictRecord[]>;
   /** The newest verdict of one source at any head, or null. */

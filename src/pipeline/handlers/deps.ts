@@ -5,7 +5,7 @@ import type { CommandRateLimits, CommandSpendStore } from "../../authz/rateLimit
 import type { PermissionLookup } from "../../authz/types.js";
 import type { SelfIdentity } from "../../core/selfEvents.js";
 import type { Clock, EffectLedger, HoldActor, HoldStore, JobStore } from "../../core/types.js";
-import type { Logger, ThreadStore, WaitStore } from "../../core/types.js";
+import type { JobWriteMode, Logger, ThreadStore, WaitStore } from "../../core/types.js";
 import type { ConsentPolicy, ForgeRegistry, IsoTime, RepoRef } from "../../forge/types.js";
 import type { MergeStepPorts } from "./gateFacts.js";
 import type { AgentStepPorts } from "./ports.js";
@@ -80,8 +80,14 @@ export interface OptInStore {
    * Records an opt-in. Idempotent: an opt-in already in force keeps its time
    * and its actor. `byId` is the stable account id of who opted the pull
    * request in, for the record only; pass it whenever the forge named one.
+   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
    */
-  open(threadKey: string, at: IsoTime, byId?: string): Promise<{ readonly at: IsoTime }>;
+  open(
+    threadKey: string,
+    at: IsoTime,
+    byId?: string,
+    writes?: JobWriteMode,
+  ): Promise<{ readonly at: IsoTime }>;
   /** Ends the opt-in in force. A later `open` starts a new one. */
   close(threadKey: string): Promise<void>;
 }
@@ -101,8 +107,11 @@ export interface LimitGrant {
  * bounded extra amount, once.
  */
 export interface LimitGrantStore {
-  /** Records a grant. Idempotent per `(threadKey, commentId)`. @returns true when newly recorded. */
-  grant(grant: LimitGrant): Promise<boolean>;
+  /**
+   * Records a grant. Idempotent per `(threadKey, commentId)`. @returns true when newly recorded.
+   * `writes` is the mode the job is pinned to; when it is not the mode that holds now, nothing is recorded and it rejects as transient.
+   */
+  grant(grant: LimitGrant, writes?: JobWriteMode): Promise<boolean>;
 }
 
 /** The plain-text command tags in force for a repository. All configurable. */

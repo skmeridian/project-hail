@@ -27,6 +27,7 @@ function turn(w: World, patch: Partial<TurnInput> = {}): TurnInput {
     repoConfigTrusted: true,
     now: w.clock.now(),
     log: w.log,
+    writes: "live",
     ...patch,
   };
 }

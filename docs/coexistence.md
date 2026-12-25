@@ -63,7 +63,7 @@ A process reads the mode from the configuration it loaded at start and keeps it,
 
 Hail does not depend on the drain to keep its own records right:
 
-- A job reads the mode once, when it starts, and keeps it. Should the mode change inside the process, the job stops before its next write to the code host and starts over in the new mode; it never holds a push back and then announces it.
+- A job reads the mode once, when it starts, and keeps it. Should the mode change inside the process, the job stops before its next write to the code host and starts over in the new mode; it never holds a push back and then announces it. The same holds for what it stores: a verdict, a round or an opt-in of a job that began in shadow mode is refused, not stored, once the repository is live.
 - What a job held back is recorded as held back, so it is done for real once the repository is live.
 
 A write that was already sent stays sent.

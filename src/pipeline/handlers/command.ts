@@ -216,7 +216,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     case "extend": {
       const grant = { threadKey, head, grantedBy: by, commentId: comment.id };
       assertSameMode(scope);
-      if (await deps.limitGrants.grant(grant)) {
+      if (await deps.limitGrants.grant(grant, scope.writes)) {
         await deps.audit.append({
           actor: actor.login,
           actorId: actor.id,
@@ -249,7 +249,12 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       // Consent itself was refreshed from the comments above; this only starts the loop when it now stands.
       if (!(await deps.readConsent(scope.pr)).granted) return [];
       assertSameMode(scope);
-      await deps.optIns.open(threadKey, comment.createdAt, actor.id === "" ? undefined : actor.id);
+      await deps.optIns.open(
+        threadKey,
+        comment.createdAt,
+        actor.id === "" ? undefined : actor.id,
+        scope.writes,
+      );
       return tryAgain(a);
     }
     case "off":
@@ -369,7 +374,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
       if (value === null) {
         const { at, byId } = await optInFacts(deps, scope, threadKey);
         assertSameMode(scope);
-        value = await deps.optIns.open(threadKey, at, byId);
+        value = await deps.optIns.open(threadKey, at, byId, scope.writes);
       }
       optIn = { ok: true, value };
     } catch {
