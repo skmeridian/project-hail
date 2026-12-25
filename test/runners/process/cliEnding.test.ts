@@ -57,13 +57,19 @@ describe("decideCliEnding", () => {
     for (const exit of [
       { postFinalKilled: true, exitCode: null },
       { idleKilled: true, exitCode: null },
-      { timedOut: true, exitCode: null },
     ]) {
       const { ending, asked } = decide(exit, ANSWER);
       assert.equal(ending.ok, true, JSON.stringify(exit));
       assert.equal(ending.interrupted, undefined);
       assert.equal(asked, 0);
     }
+  });
+
+  it("reports a run that reached the wall clock as a timeout, even after a final answer", () => {
+    const { ending } = decide({ timedOut: true, exitCode: null }, ANSWER);
+    assert.equal(ending.ok, false);
+    assert.equal(ending.interrupted, "timeout");
+    assert.match(ending.failure.detail ?? "", /wall-clock limit/u);
   });
 
   it("fails a killed run without asking the adapter, so a kill cannot open a breaker", () => {

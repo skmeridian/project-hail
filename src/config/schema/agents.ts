@@ -22,9 +22,9 @@ const agentAuth = z.strictObject({
 
 const common = {
   effort: z.enum(EFFORT_LEVELS).optional(),
-  /** Wall-clock limit for one run. */
-  timeout: duration.default("30m"),
-  /** Kill a run after this long without output. */
+  /** The last bound on one run, whatever it is doing: it ends a run that prints for ever. */
+  timeout: duration.default("2h"),
+  /** The normal end of a stuck run: this long without output. A run that keeps printing is alive. */
   idle_timeout: duration.default("10m"),
   /** Other variables the runner may inherit (a proxy, a certificate bundle). Never a code-host credential. */
   env_passthrough: z.array(envName).default([]),
