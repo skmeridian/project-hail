@@ -143,6 +143,8 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
 
     const jobId = row?.detail?.["jobId"];
     if (row === null || jobId === ctx.job.id) {
+      // The router's own first write. It also settles whose key this is after a rename.
+      await deps.threads.ensure(threadKey, repo.slug, pr.ref.number, pr.ref.repo.id);
       await recordFact(deps, scope, key, { at: now.toISOString(), jobId: ctx.job.id });
       deps.metrics.inc("hail_reconcile_total", { result: "planned" });
       ctx.log.event(PLANNED_EVENT, { thread_key: threadKey, head });

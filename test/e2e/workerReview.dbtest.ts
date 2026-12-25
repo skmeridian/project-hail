@@ -312,6 +312,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   it("plans a review again whose job was lost, once, and leaves a stop that was told alone", async () => {
     assert.equal((await hail("poll", "--once")).code, 0);
     await hail("worker", "--mode", "once", "--capabilities", "agent");
+    // That worker may have queued a look of its own. The test says when an hour has passed.
+    await scratch.db.query("DELETE FROM job WHERE kind = 'reconcile.repo'");
     const lost = await scratch.db.query(
       "DELETE FROM job WHERE kind = 'run.internal-review' AND state = 'queued'",
     );
@@ -336,10 +338,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       text,
     );
     const looked = (await kinds()).filter((kind) => !kind.startsWith("run.notice"));
-    assert.deepEqual(looked.slice(-3), [
+    assert.deepEqual(looked.slice(-4), [
       "reconcile.repo work-was-lost",
       "pr.synchronize job",
       "run.internal-review review-changes",
+      "run.fixer no-fixer",
     ]);
     assert.equal((await agentRuns()).length, 1, "one review");
 

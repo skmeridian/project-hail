@@ -2,7 +2,7 @@ import type { DecisionFence } from "../../core/decisionFence.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
 import type { WaitStore } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { prRefFromThreadKey } from "../../forge/types.js";
+import { isThreadOf } from "../../forge/types.js";
 
 /** How many waits one sweep hands over; the rest follow at the next one. */
 const WAITS_PER_SWEEP = 100;
@@ -44,10 +44,9 @@ export function expiredWaitsSweep(deps: ExpiredWaitsDeps): () => Promise<number>
         const decision = await deps.decide(repo);
         const repoId = deps.leaseKeyOf(repo);
         if (!decision.allowed || repoId === null) continue;
-        decisions.bind({ repoId, instanceId, epoch: decision.epoch }, (threadKey) => {
-          const of = prRefFromThreadKey(threadKey, deps.defaultForgeId)?.repo;
-          return of?.slug === repo.slug && of.forgeId === repo.forgeId;
-        });
+        decisions.bind({ repoId, instanceId, epoch: decision.epoch }, (threadKey) =>
+          isThreadOf(repo, threadKey, deps.defaultForgeId),
+        );
       }
       return (await deps.waits.takeExpired(deps.now(), WAITS_PER_SWEEP)).length;
     });

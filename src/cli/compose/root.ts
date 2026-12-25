@@ -20,7 +20,7 @@ import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
-import { prRefFromThreadKey } from "../../forge/types.js";
+import { isThreadOf, prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
 import { noopExporter } from "../../observability/noop.js";
@@ -322,8 +322,12 @@ export async function composeWorker(
               onOwned: async ({ job }, repo, epoch) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId === null) return;
-                decisions.bind({ repoId, instanceId, epoch }, (key) => key === job.threadKey);
-                const pr = prRefFromThreadKey(job.threadKey, forges.defaultForgeId);
+                const { defaultForgeId } = forges;
+                const pr = prRefFromThreadKey(job.threadKey, defaultForgeId);
+                // A job about the whole repository may write for its pull requests, under the same lease.
+                const covers = (key: string): boolean =>
+                  key === job.threadKey || (pr === null && isThreadOf(repo, key, defaultForgeId));
+                decisions.bind({ repoId, instanceId, epoch }, covers);
                 if (pr === null) return;
                 const id = repoIdOfLease(repoId);
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);

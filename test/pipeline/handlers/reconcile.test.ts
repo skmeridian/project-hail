@@ -48,7 +48,9 @@ const events = (h: Harness, name: string) => h.log.events.filter((entry) => entr
 describe("reconcile.repo", () => {
   it("hands a pull request nobody works on to the router, once, by the key of an event", async () => {
     const { h, pr, key, look } = scene();
+    assert.equal(await h.deps.threads.get(key), null, "Hail never saw it");
     const first = await look();
+    assert.ok(await h.deps.threads.get(key), "known before anything is stored about it");
     const ordinary = h.jobFor("pr.synchronize", pr.ref);
     assert.deepEqual(
       first.queued.map((job) => [job.kind, job.dedupeKey]),
