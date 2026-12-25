@@ -12,6 +12,7 @@ import {
   isShadowed,
   onceWhenLive,
   pinWriteMode,
+  sendWhenLive,
   writeModeOf,
 } from "../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../src/forge/writeGuard.js";
@@ -470,5 +471,73 @@ describe("pinWriteMode", () => {
     assert.deepEqual(p.fake.writes(), []);
     const row = await p.effects.get(effect.threadKey, effect.kind, effect.key);
     assert.deepEqual([row?.state, row?.detail], ["confirmed", { shadow: true }]);
+  });
+});
+
+describe("the recorded write mode", () => {
+  type Recorded = () => Promise<WriteMode>;
+  const push = { op: "git.push", target: "octo-org/widgets@feature/x", detail: {} };
+
+  function recording(mode: WriteMode | (() => WriteMode), recorded: Recorded) {
+    const { fake, world } = setup("live");
+    const log = new MemoryLogger();
+    const decide = typeof mode === "function" ? mode : (): WriteMode => mode;
+    return { fake, world, log, host: guardWrites(fake, decide, { log, recorded }) };
+  }
+
+  const refusals: Readonly<Record<string, Recorded>> = {
+    "recorded-mode-stricter": () => Promise.resolve("shadow"),
+    "recorded-mode-unreadable": () => Promise.reject(new Error("connection lost")),
+  };
+  for (const [reason, recorded] of Object.entries(refusals)) {
+    it(`${reason}: no write and no push is sent, also through a pinned host`, async () => {
+      const p = recording("live", recorded);
+      const pinned = pinWriteMode(p.host, p.world.repo);
+      for (const host of [p.host, pinned.host]) {
+        for (const op of OPS) {
+          await assert.rejects(CALLS[op](host, p.world), WriteModeChangedError, op);
+        }
+        const send = (): Promise<never> => Promise.reject(new Error("was sent"));
+        await assert.rejects(sendWhenLive(host, p.world.repo, push, send), WriteModeChangedError);
+      }
+      assert.deepEqual(p.fake.writes(), []);
+      const reasons = p.log.events.map((event) => event.fields["reason"]);
+      assert.deepEqual([...new Set(reasons)], [reason]);
+    });
+  }
+
+  it("frees the effect of a refused write, so it is done once the repository is live", async () => {
+    const p = recording("live", () => Promise.resolve("off"));
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const { host } = pinWriteMode(p.host, p.world.repo);
+    const effect = { threadKey: "octo-org/widgets#1", kind: "notice", key: "k" };
+    const run = onceWhenLive({ host, repo: p.world.repo, effects }, effect, () =>
+      CALLS["comments.post"](host, p.world),
+    );
+    await assert.rejects(run, WriteModeChangedError);
+    assert.equal(await effects.get(effect.threadKey, effect.kind, effect.key), null);
+  });
+
+  it("never makes a stricter configuration looser, and is not asked for a write that is held back", async () => {
+    let asked = 0;
+    const p = recording("shadow", () => {
+      asked += 1;
+      return Promise.resolve("live");
+    });
+    await CALLS["comments.post"](p.host, p.world);
+    assert.deepEqual([p.fake.writes().length, asked], [0, 0]);
+  });
+
+  it("asks the configuration again after the record was read", async () => {
+    const now: { mode: WriteMode } = { mode: "live" };
+    const p = recording(
+      () => now.mode,
+      () => {
+        now.mode = "off";
+        return Promise.resolve("live");
+      },
+    );
+    await assert.rejects(CALLS["comments.post"](p.host, p.world), WriteRefusedError);
+    assert.deepEqual(p.fake.writes(), []);
   });
 });

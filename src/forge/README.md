@@ -30,7 +30,7 @@ A typical composition is `withWriteThrottle(new FetchTransport({ tokens, budget,
 
 ## The write guard (shadow mode's chokepoint)
 
-`guardWrites(host, decide, { log })` in [`writeGuard.ts`](writeGuard.ts) wraps a `CodeHost` so that every write is decided per repository at the moment it is made:
+`guardWrites(host, decide, { log })` in [`writeGuard.ts`](writeGuard.ts) wraps a `CodeHost` so that every write is decided per repository at the moment it is made (with the optional `recorded` reader, a write is sent only while the mode another process recorded is `live` too):
 
 | Mode     | What a write does                                                                                                                  |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |

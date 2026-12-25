@@ -57,9 +57,12 @@ What shadow mode does not hold back: agent runs still cost tokens (a review is n
 
 ### Switching the mode
 
-**Drain the workers before you change a repository's `mode`.** Stop them so that they finish the job they hold and exit, change the configuration, then start them again.
+A worker process reads each repository's mode from the configuration it loaded at start and keeps it, so a changed file does nothing until a worker starts with it. During a rolling restart, or while a supervised old generation finishes its jobs (up to `supervisor.drain_timeout`, two hours by default, before an operator is told), two processes can hold different modes. What happens then depends on the direction:
 
-A process reads the mode from the configuration it loaded at start and keeps it, so the mode does not change under a running job. Two processes can still disagree: during a rolling restart, or while a supervised old generation finishes its jobs (up to `supervisor.drain_timeout`, two hours by default, before an operator is told), the old process works in the old mode beside the new one. A repository you have just switched to `shadow` or `off` can then still receive a comment, a push or a merge from a job that started before.
+- **Stricter (`live` to `shadow` or `off`, or the repository is no longer listed): at once.** Before its first job, a starting worker records the mode of every repository in Postgres (`runtime_config`, with an audit row for each switch). Before every write that would really be sent, a worker reads that record; if it does not say `live`, or cannot be read, the write is refused and the job starts over later. A request that was already on its way is not called back.
+- **Looser (`shadow` or `off` to `live`): when the old worker has ended.** A process never writes in a looser mode than its own configuration says, so jobs of the old one stay held back. **Drain the workers for this direction**: stop them so that they finish the job they hold and exit, change the configuration, then start them again.
+
+The record is that of the worker that started **last**. Do not start a worker with an older configuration after a switch, for example from an autoscaler that still has the old file: it would record the old mode again. A repository moved to another Hail instance is protected by the ownership lease, not by this record.
 
 Hail does not depend on the drain to keep its own records right:
 
@@ -74,6 +77,6 @@ A write that was already sent stays sent.
 2. **Shadow.** List the repository with `mode: shadow`. Leave the old system in charge. Compare Hail's `effect.would` events with what the old system actually did on the same pull requests: the same verdicts at the same commits, the same merges, no notice the old system would not have posted.
 3. **Drain.** Stop the old system from starting new work on the repository and let what it has in flight finish. Two systems must never both be live on one pull request; there is no lease between Hail and a foreign bot, so this step is the operator's.
 4. **Go live.** Remove the repository from the old system's configuration, drain Hail's workers (see [Switching the mode](#switching-the-mode)), then set `mode: live`. Hail starts from the pull requests' current state on the forge; it does not import the old system's history.
-5. **Back out** by draining the workers and setting `mode: shadow` or `off` again. `off` refuses writes outright.
+5. **Back out** by setting `mode: shadow` or `off` again and starting a worker with it; workers that still run stop writing at once. `off` refuses writes outright.
 
 Moving a repository from one Hail instance to another is the same shape with the lease doing step 3: take the repository out of the old instance's `owned_repos` and stop it cleanly (it releases the lease), or let its lease expire; the new instance takes the lease on its next tick.

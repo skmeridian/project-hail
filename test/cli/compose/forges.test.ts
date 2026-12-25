@@ -73,6 +73,7 @@ describe("composed forges: conditional reads", () => {
       fetch,
       clock,
       log: new MemoryLogger(),
+      recorded: () => Promise.resolve("live"),
     });
     const repo = { forgeId: "main", slug: "octo-org/widgets" };
     assert.equal(await forges.get("main").repo.defaultBranch(repo), "main");

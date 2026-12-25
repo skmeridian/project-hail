@@ -35,6 +35,7 @@ import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
+import { recordWriteModes } from "./recordedModes.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { assertRootIsolation } from "./startChecks.js";
@@ -180,6 +181,7 @@ export async function composeWorker(
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
+  const runtimeConfig = new PgRuntimeConfigStore(db);
   const identities = repoIdentities(
     forges,
     served.map((slug) => ({ forgeId: config.repos[slug]?.forge ?? config.default_forge, slug })),
@@ -248,6 +250,8 @@ export async function composeWorker(
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
+        // Before the first claim: an older process stops sending where this configuration is stricter.
+        await recordWriteModes(runtimeConfig, config, instanceId);
         // Renewal is a convenience, not a guard: every job and every write reads the lease again.
         const renew = (): void => {
           if (released) return;
@@ -275,7 +279,7 @@ export async function composeWorker(
             failureNotice: defaultFailureNotice,
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
-            runtimeConfig: new PgRuntimeConfigStore(db),
+            runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,

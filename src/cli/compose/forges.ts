@@ -25,6 +25,8 @@ export interface ForgeDeps {
   readonly fetch: FetchFn;
   readonly clock: Clock;
   readonly log: Logger;
+  /** Reads the write mode the newest process of this instance recorded; see `WriteGuardDeps.recorded`. */
+  readonly recorded: (repo: RepoRef) => Promise<WriteMode>;
 }
 
 /**
@@ -183,7 +185,8 @@ async function githubHost(
  * - Only the guarded host leaves this function. The unguarded one is not
  *   returned, stored or logged, so no caller can write around shadow mode or
  *   around a repository that is off.
- * - The mode is decided per write from configuration ({@link writeModeFor}).
+ * - The mode is decided per write from configuration ({@link writeModeFor}),
+ *   and a write is sent only while the recorded mode is `live` too.
  * - API reads travel with a read-only credential; only the write transport
  *   holds one that can change anything.
  * - A forge whose kind has no composed adapter is an error when a served
@@ -203,7 +206,10 @@ export async function composeForges(config: HailConfig, deps: ForgeDeps): Promis
       );
     }
     const host = await githubHost(forgeId, forge, config.default_forge, deps);
-    hosts.set(forgeId, guardWrites(host, decide, { log: deps.log, clock: deps.clock }));
+    hosts.set(
+      forgeId,
+      guardWrites(host, decide, { log: deps.log, clock: deps.clock, recorded: deps.recorded }),
+    );
   }
   return {
     defaultForgeId: config.default_forge,

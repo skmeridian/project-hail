@@ -40,6 +40,13 @@ export interface WriteGuardDeps {
   readonly effects?: WouldEffectSink;
   /** Stamps synthetic results. Defaults to the system time. */
   readonly clock?: Pick<Clock, "now">;
+  /**
+   * The mode the newest process of this instance recorded for a repository,
+   * read afresh. Asked before every write that would really be sent: anything
+   * but `live`, and any failure to read it, refuses the write. It can only
+   * make the guard stricter. Absent: the decider alone decides.
+   */
+  readonly recorded?: (repo: RepoRef) => Promise<WriteMode>;
 }
 
 /** Longest string kept in an `effect.would` event; the rest is counted, not logged. */
@@ -72,13 +79,19 @@ export class WriteRefusedError extends Error implements ClassifiedError {
 
 /**
  * Thrown by a host pinned with {@link pinWriteMode} when the repository's
- * mode is no longer the pinned one. Transient: the job runs again and starts
- * in the mode that holds then. The write that met it was not sent; an earlier
- * one of the same job may have been.
+ * mode is no longer the pinned one, and by any guarded host when a write
+ * would be sent but the recorded mode ({@link WriteGuardDeps.recorded}) is
+ * stricter or unreadable. Transient: the job runs again and starts in the
+ * mode that holds then. The write that met it was not sent; an earlier one of
+ * the same job may have been.
  */
 export class WriteModeChangedError extends TransientError {
-  constructor(repo: string) {
-    super(`the write mode of ${repo} changed while the job ran`);
+  constructor(
+    repo: string,
+    what = `the write mode of ${repo} changed while the job ran`,
+    options?: ErrorOptions,
+  ) {
+    super(what, options);
     this.name = "WriteModeChangedError";
   }
 }
@@ -210,7 +223,7 @@ export type SendResult<T> =
 /**
  * The chokepoint for a write that is not a `CodeHost` method: `git push` and
  * anything like it. The mode is decided here, immediately before `send`, by
- * the same decider that guards the host's own writes.
+ * the same decider and the same recorded mode that guard the host's own writes.
  *
  * - `live`: `send` runs and its value is returned.
  * - `shadow`: `send` does not run; `effect.would` is logged (and passed to the
@@ -224,13 +237,14 @@ export async function sendWhenLive<T>(
   write: OutboundWrite,
   send: () => Promise<T>,
 ): Promise<SendResult<T>> {
-  const mode = assertWritable(host, repo, write.op);
   const state = guards.get(host);
-  if (mode === "live") {
-    if (state !== undefined) state.sent.count += 1;
+  // An unguarded host has no state; assertWritable refuses it.
+  if (state === undefined) {
+    assertWritable(host, repo, write.op);
+  } else if ((await decideToSend(write.op, repo, state)) === "live") {
+    state.sent.count += 1;
     return { sent: true, value: await send() };
-  }
-  if (state !== undefined) {
+  } else {
     await holdBack(write.op, { repo, target: write.target, detail: write.detail }, state);
   }
   return { sent: false, shadowed: true };
@@ -435,6 +449,37 @@ function decideOrRefuse(op: string, repo: RepoRef, state: GuardState): "live" | 
   throw new WriteRefusedError(op, repo.slug, "writes are off for this repository");
 }
 
+/**
+ * {@link decideOrRefuse} for a write that is about to go out. A live one also
+ * needs the recorded mode to be `live`, and the decider is asked again after
+ * that read, so it still answers immediately before the write is sent.
+ */
+async function decideToSend(
+  op: string,
+  repo: RepoRef,
+  state: GuardState,
+): Promise<"live" | "shadow"> {
+  const mode = decideOrRefuse(op, repo, state);
+  const { recorded } = state.deps;
+  if (mode !== "live" || recorded === undefined) return mode;
+  const refuse = (reason: string, what: string, cause?: unknown): never => {
+    state.deps.log.event("effect.refused", { op, repo: repo.slug, reason });
+    throw new WriteModeChangedError(repo.slug, `write ${op} to ${repo.slug} refused: ${what}`, {
+      cause,
+    });
+  };
+  let newest: WriteMode;
+  try {
+    newest = await recorded(repo);
+  } catch (error) {
+    return refuse("recorded-mode-unreadable", "the recorded write mode could not be read", error);
+  }
+  if (newest !== "live") {
+    return refuse("recorded-mode-stricter", "a newer process recorded a stricter write mode");
+  }
+  return decideOrRefuse(op, repo, state);
+}
+
 /** Logs a write that shadow mode did not send, and tells the sink. */
 async function holdBack(
   op: string,
@@ -453,7 +498,7 @@ async function holdBack(
 function guardedWrite(op: string, send: Method, spec: Spec, state: GuardState): Method {
   return async (...args) => {
     const would = spec(...args);
-    if (decideOrRefuse(op, would.repo, state) === "live") {
+    if ((await decideToSend(op, would.repo, state)) === "live") {
       state.sent.count += 1;
       const sent: unknown = await send(...args);
       if (op === PUSH_CREDENTIALS_OP && typeof sent === "object" && sent !== null) {
@@ -521,7 +566,8 @@ function guardedService(name: ServiceKey, service: object, state: GuardState): o
  * composition wraps every `CodeHost` it builds, and nothing else holds the
  * unwrapped one.
  *
- * - `live`: the write is passed through unchanged.
+ * - `live`: the write is passed through unchanged, unless the recorded mode
+ *   ({@link WriteGuardDeps.recorded}) is stricter or unreadable.
  * - `shadow`: nothing is sent. The guard logs `effect.would` (operation,
  *   target, redacted and size-capped arguments) and returns a stand-in: nothing
  *   for a write that returns nothing, otherwise a synthetic value whose ids

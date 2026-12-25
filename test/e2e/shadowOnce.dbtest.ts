@@ -215,6 +215,12 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       assert.ok(await worker.deps.optIns.get(THREAD), "the opt-in the router wrote is in Postgres");
+      const recorded = await worker.db.query<{ key: string; value: string }>(
+        "SELECT key, value FROM runtime_config WHERE key LIKE 'write-mode:%'",
+      );
+      assert.deepEqual(recorded.rows, [
+        { key: "write-mode:hail-e2e:main:octo-org/widgets", value: "shadow" },
+      ]);
       await assert.rejects(
         worker.deps.optIns.open(THREAD, new Date().toISOString()),
         OwnershipLostError,

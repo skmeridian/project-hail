@@ -1,9 +1,11 @@
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import { createLogger } from "../../core/log.js";
+import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { Logger } from "../../core/types.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import { composeForges } from "./forges.js";
+import { recordedMode } from "./recordedModes.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
@@ -65,7 +67,13 @@ export async function composeBase(
     sinks: [{ write: (line) => runtime.logLine(secrets.registry.scrub(line)) }],
     ...(instanceId === undefined ? {} : { base: { instance_id: instanceId } }),
   });
-  const forges = await composeForges(config, { secrets, fetch: runtime.fetch, clock, log });
+  const forges = await composeForges(config, {
+    secrets,
+    fetch: runtime.fetch,
+    clock,
+    log,
+    recorded: (repo) => recordedMode(new PgRuntimeConfigStore(db), instanceId ?? "", repo),
+  });
   const db = runtime.connectDb({
     connectionString: url,
     ...(options.schema === undefined ? {} : { schema: options.schema }),

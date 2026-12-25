@@ -109,6 +109,7 @@ describe("composeForges", () => {
         fetch: this.net.fetch,
         clock: new FakeClock(),
         log: this.log,
+        recorded: () => Promise.reject(new Error("no database in this test")),
       });
     },
   });
@@ -126,6 +127,14 @@ describe("composeForges", () => {
     const would = setup.log.events.filter((event) => event.name === "effect.would");
     assert.equal(would.length, 1);
     assert.equal(would[0]?.fields["op"], "comments.post");
+  });
+
+  it("sends nothing for a live repository while the recorded mode cannot be read", async () => {
+    const setup = deps(config("live"));
+    const host = (await setup.build()).get("main");
+    const post = host.comments.post({ kind: "pr", repo: REPO, number: 7 }, "hello");
+    await assert.rejects(post, { name: "WriteModeChangedError" });
+    assert.deepEqual(setup.net.seen, []);
   });
 
   it("refuses a write to a repository that is off or not listed", async () => {
