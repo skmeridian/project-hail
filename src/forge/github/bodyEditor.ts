@@ -44,7 +44,9 @@ export function bodyEditorOf(node: JsonRecord, pull: PullRequest): Actor | null 
   const edits = reqInt(node, "userContentEdits.totalCount", WHAT);
   const newest = reqArray(node, "userContentEdits.nodes", WHAT)[0];
 
-  if (editedAt === undefined && editor === null && edits === 0 && newest === undefined) {
+  // The field itself: a deleted editor has no account and still edited.
+  const noEditor = (at(node, "editor") ?? null) === null;
+  if (editedAt === undefined && noEditor && edits === 0 && newest === undefined) {
     const id = graphqlActor(at(node, "author"))?.id;
     return id !== undefined && id === pull.author.id ? null : undefined;
   }

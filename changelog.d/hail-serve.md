@@ -1,0 +1,1 @@
+Added: `hail serve` receives GitHub webhooks, checks their signature and queues jobs for `hail worker`. It needs the webhook secret and the database, and no credential for the code host. `forges.*.webhook.previous_secret` keeps the old secret valid while you change it.

@@ -1,0 +1,3 @@
+Added: `hail gc` cleans up a host and the database in one pass: what ended or crashed jobs left (processes first, then checkouts and other files), files nobody registered under Hail's own marker, whatever is over the disk budget and safe to remove, and database rows past their retention. Run it from a timer on every host that takes agent jobs; no worker starts it yet. `--dry-run` shows what would go.
+
+Fixed: the janitor keeps the checkout of a job while an agent run that the job started has not ended, also when the job's own lease is gone. Reusing a resource now counts as a use, so a shared store in daily use is no longer taken for an idle one.
