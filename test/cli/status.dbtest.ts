@@ -25,7 +25,7 @@ const FORBIDDEN = {
   branch: "feature/secret-launch",
   path: "src/billing/prices.ts",
   diff: "-  const rate = 1; +  const rate = 2;",
-  mail: "alice@example.test",
+  mail: ["alice", "example.test"].join("@"),
   person: "alice-the-reviewer",
   host: "worker-07.internal.example.test",
   address: "192.0.2.17",
