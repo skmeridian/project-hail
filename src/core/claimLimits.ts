@@ -55,14 +55,31 @@ export function parseClaimLimits(value: JsonValue | null): ClaimLimits | null {
   return { agentTotal, defaultRepo, perRepo: Object.fromEntries(perRepo) };
 }
 
+/** True when `configured` changes a value that is already stored, not when it only adds repositories. */
+function replaces(before: ClaimLimits, configured: ClaimLimits): boolean {
+  return (
+    before.agentTotal !== configured.agentTotal ||
+    !isDeepStrictEqual(before.defaultRepo, configured.defaultRepo) ||
+    Object.entries(configured.perRepo).some(([repo, limits]) => {
+      const stored = before.perRepo[repo];
+      return stored !== undefined && !isDeepStrictEqual(stored, limits);
+    })
+  );
+}
+
 /**
  * Stores this worker's configured limits as the ones in force and returns
  * the function that reads them before every claim.
  *
- * Invariant: every worker claims under the limits stored in the database,
- * never under its own file, so workers whose files differ still apply one
- * set: that of the worker started last. Replacing another worker's limits is
- * logged as `worker.limits.replaced.warn`.
+ * Invariant: every worker claims under the limits stored in the database, so
+ * workers whose files differ still apply one set: for every value both name,
+ * that of the worker started last. Replacing a value another worker stored
+ * is logged as `worker.limits.replaced.warn`.
+ *
+ * Instances that serve different repositories share the queue, so the
+ * stored limits are the union: a repository this worker does not list keeps
+ * what is stored for it. If two workers start at the same moment and one
+ * loses its entries, it still uses its own for the repositories it lists.
  *
  * A read that fails keeps the last limits read; before the first one, the
  * worker's own apply. A failed write is logged and the stored ones stand.
@@ -78,23 +95,29 @@ export async function shareClaimLimits(
     parseClaimLimits(await store.get(RUNTIME_KEY_CLAIM_LIMITS));
   try {
     const before = await read();
-    if (!isDeepStrictEqual(before, configured)) {
+    const perRepo = { ...before?.perRepo, ...configured.perRepo };
+    if (!isDeepStrictEqual(before, { ...configured, perRepo })) {
       const value = {
         agentTotal: configured.agentTotal,
         defaultRepo: { ...configured.defaultRepo },
         perRepo: Object.fromEntries(
-          Object.entries(configured.perRepo).map(([repo, limits]) => [repo, { ...limits }]),
+          Object.entries(perRepo).map(([repo, limits]) => [repo, { ...limits }]),
         ),
       };
       await store.set(RUNTIME_KEY_CLAIM_LIMITS, value, `worker ${workerId}`);
-      if (before !== null) log.event("worker.limits.replaced.warn");
+      if (before !== null && replaces(before, configured)) {
+        log.event("worker.limits.replaced.warn");
+      }
     }
   } catch (err) {
     log.event("worker.limits.error", { error: errorText(err) });
   }
   return async () => {
     try {
-      last = (await read()) ?? last;
+      const stored = await read();
+      if (stored !== null) {
+        last = { ...stored, perRepo: { ...configured.perRepo, ...stored.perRepo } };
+      }
     } catch (err) {
       log.event("worker.limits.error", { error: errorText(err) });
     }
