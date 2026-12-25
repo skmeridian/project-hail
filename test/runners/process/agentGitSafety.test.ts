@@ -81,7 +81,8 @@ function plantedRepo(id: string): Planted {
   mkdirSync(repo, { recursive: true });
   git(repo, "init", "--quiet");
   git(repo, "config", "user.name", "hail-bot");
-  git(repo, "config", "user.email", "hail-bot@example.invalid");
+  // Not an address: git only needs a non-empty value here.
+  git(repo, "config", "user.email", "hail-bot.invalid");
   git(repo, "config", "commit.gpgsign", "false");
   writeFileSync(path.join(repo, "widget.txt"), "one\n");
   git(repo, "add", "-A");
