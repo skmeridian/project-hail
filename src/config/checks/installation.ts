@@ -41,6 +41,9 @@ export function checkInstallation(config: Root, issues: IssueList): void {
     if (!(AUTH_BY_KIND[forge.kind] ?? []).includes(forge.auth.type)) {
       issues.add([...at, "auth", "type"], `is not available for a forge of kind ${forge.kind}`);
     }
+    if (forge.allow_ci_reruns && forge.kind !== "github") {
+      issues.add([...at, "allow_ci_reruns"], "is available for a forge of kind github only");
+    }
     if (forge.webhook.enabled && forge.webhook.secret === undefined) {
       issues.add(
         [...at, "webhook", "secret"],

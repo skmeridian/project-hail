@@ -1,6 +1,7 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { ciRerunNotes } from "./checks/ciReruns.js";
 import { claimTestNotes } from "./checks/claimTests.js";
 import { noPassWarnings } from "./checks/noPass.js";
 import { secretDeclarations } from "./checks/secrets.js";
@@ -293,7 +294,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ok: true,
     problems: [],
     warnings,
-    notes: [...stageFindings.notes, ...claimTestNotes(config)],
+    notes: [...stageFindings.notes, ...claimTestNotes(config), ...ciRerunNotes(config)],
     stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),
     effective: Object.fromEntries(

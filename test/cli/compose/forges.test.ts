@@ -86,3 +86,43 @@ describe("composed forges: conditional reads", () => {
     assert.equal(new Set(seen.map(({ credential }) => credential)).size, 2);
   });
 });
+
+describe("composed forges: re-running CI", () => {
+  const composed = async (allow: boolean) => {
+    const config = parseConfig(
+      minimal({
+        secrets: { one: "env:ONE", one_read: "env:ONE_READ", hook: "env:HOOK" },
+        forges: { main: { ...forge("one"), allow_ci_reruns: allow } },
+        repos: { "octo-org/widgets": { mode: "live" } },
+      }),
+    );
+    const clock = new FakeClock();
+    const seen: string[] = [];
+    const forges = await composeForges(config, {
+      secrets: composeSecrets(config, {
+        ...{ env, files: new FakeConfigFiles({}), now: () => clock.now() },
+      }),
+      fetch: (url, init) => {
+        seen.push(`${init.method} ${new URL(url).pathname}`);
+        return Promise.resolve({
+          status: init.method === "POST" ? 201 : 200,
+          headers: { forEach: (callback) => void callback("application/json", "content-type") },
+          text: () => Promise.resolve('{"total_count":1,"workflow_runs":[{"id":900}]}'),
+        });
+      },
+      ...{ clock, log: new MemoryLogger() },
+    });
+    return { reruns: forges.get("main").ciReruns, seen };
+  };
+
+  it("is there only where the operator allowed it", async () => {
+    assert.equal((await composed(false)).reruns, undefined);
+    const { reruns, seen } = await composed(true);
+    const repo = { forgeId: "main", slug: "octo-org/widgets" };
+    await reruns?.rerun(repo, "500", { failedOnly: true });
+    assert.deepEqual(seen, [
+      "GET /repos/octo-org/widgets/actions/runs",
+      "POST /repos/octo-org/widgets/actions/runs/900/rerun-failed-jobs",
+    ]);
+  });
+});

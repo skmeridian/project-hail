@@ -152,9 +152,19 @@ Request shapes verified against the documentation on 2026-12-24. **None was run.
 
 ### Re-running checks
 
-Starting a failed workflow run again needs the repository permission **Actions: write**. Hail does not ask for it in its default permissions, and a host built without the matching credential cannot re-run anything.
+Starting a failed workflow run again needs the repository permission **Actions: write**. Hail does not ask for it in its default permissions. Without `allow_ci_reruns: true` on the forge ([configuration](../configuration.md#forges)) Hail starts nothing again, and `hail config check` says so for a repository that uses a merge queue.
 
 Grant it only when you want re-runs, because it allows more than that. With Actions: write an App can also start, enable and disable workflows, approve and cancel runs, and delete runs, their logs, artifacts and caches. Hail calls only the re-run. For an App it uses a token minted for that one purpose; a personal access token is a single token and carries whatever it was given.
+
+Hail runs checks again only when the log of every failed job proves that the code was not the reason ([Merging](../merging.md)). **Confirm these on your first real runs;** if one differs, Hail takes the failure for real and starts nothing:
+
+| What Hail relies on                                                                                        | How far it was checked                                                 |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| A step opens with the line `##[group]Run ...`, and an error of the runner starts with `##[error]`          | Seen in a real job log                                                 |
+| Runner stopped: `The runner has received a shutdown signal`                                                | The text is in the public source of the runner; not seen in a log      |
+| Runner gone: `... lost communication with the server`                                                      | Not checked. GitHub may show it only on the run's page, not in the log |
+| Disk full: `No space left on device`, printed by the runner itself                                         | Not checked                                                            |
+| The failed jobs of a run can be started again after GitHub deleted the temporary branch of the merge queue | Not checked                                                            |
 
 GitHub allows a run to be started again for 30 days after it first ran, and at most 50 times. A re-run tests the same commit again; it does not put a pull request back into a merge queue.
 

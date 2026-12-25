@@ -65,6 +65,8 @@ interface GitHubTokenSet {
    */
   readonly fetch?: TokenProvider;
   readonly push: TokenProvider;
+  /** For starting a failed CI run again. Present only where the operator allowed it. */
+  readonly rerun?: TokenProvider;
 }
 
 /**
@@ -101,6 +103,7 @@ async function githubTokens(
       write: tokens.forUse("write"),
       fetch: tokens.forUse("git-fetch"),
       push: tokens.forUse("git-push"),
+      ...(forge.allow_ci_reruns ? { rerun: tokens.forUse("ci-rerun") } : {}),
     };
   }
   if (auth.type === "token") {
@@ -111,8 +114,9 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
+    const rerun = forge.allow_ci_reruns ? { rerun: tokens } : {};
     if (auth.read_token === undefined) {
-      return { read: tokens, write: tokens, push: tokens };
+      return { read: tokens, write: tokens, push: tokens, ...rerun };
     }
     // A separate read-only token: reads and clones never carry the credential that can write.
     const readOnly = await deps.secrets.read(auth.read_token);
@@ -122,7 +126,7 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
-    return { read: reader, write: tokens, fetch: reader, push: tokens };
+    return { read: reader, write: tokens, fetch: reader, push: tokens, ...rerun };
   }
   throw new ComposeError(`forges.${forgeId}.auth.type must be app or token for a GitHub forge`);
 }
@@ -166,6 +170,7 @@ async function githubHost(
     tokens: tokens.read,
     ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
     pushTokens: tokens.push,
+    ...(tokens.rerun === undefined ? {} : { ciRerunTransport: transport(tokens.rerun) }),
     // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
     webhookSecrets: [secret === undefined ? randomUUID() : await deps.secrets.read(secret)],
     selfLogins: forge.bot_login === undefined ? [] : [forge.bot_login],

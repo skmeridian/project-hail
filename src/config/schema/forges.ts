@@ -91,6 +91,11 @@ export const forge = z.strictObject({
   /** A human account's token, used only where a forge or an external reviewer ignores bot accounts. */
   operator_token: secretRef.optional(),
   /**
+   * Whether Hail may start failed CI runs again on this forge. GitHub only.
+   * Off by default: the permission it needs allows an app much more than that.
+   */
+  allow_ci_reruns: z.boolean().default(false),
+  /**
    * Accounts of other bots on this forge (a co-tenant bot, a dependency
    * updater). Their writes never start work, their comments are never
    * commands, and nothing they post is trusted.
