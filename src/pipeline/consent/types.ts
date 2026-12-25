@@ -43,6 +43,8 @@ export interface ConsentDecision {
   readonly detail?: string;
   /** Set for `rate-limited` when the forge stated a reset time. */
   readonly retryAt?: Date;
+  /** Set for `unreadable` when the forge gave an answer that will be the same next time (forbidden, not found). */
+  readonly lasting?: true;
 }
 
 /**

@@ -1,7 +1,7 @@
 import type { OwnershipDecision } from "../../core/ownership.js";
 import type { ClaimedJob, ClassifiedError, Logger, Outcome } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { prRefFromThreadKey } from "../../forge/types.js";
+import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
 
 /**
  * "Not now" for a job whose repository this instance does not hold at the
@@ -46,20 +46,23 @@ export interface OwnedJobsDeps {
  * configuration does not list or has switched off goes on to the handler,
  * which ends the job as ignored: nobody here will ever do that work.
  *
- * A job that names no pull request is not about a repository and goes on.
+ * An event about a whole repository (a check at a commit, a push) is held to
+ * the same rule. A job that names neither goes on.
  */
 export function ownedOrNotNow(
   deps: OwnedJobsDeps,
 ): (claimed: ClaimedJob) => Promise<Outcome | null> {
   return async (claimed) => {
     const { job } = claimed;
-    const pr = prRefFromThreadKey(job.threadKey, deps.defaultForgeId);
-    if (pr === null) return null;
+    const repo =
+      prRefFromThreadKey(job.threadKey, deps.defaultForgeId)?.repo ??
+      repoRefFromKey(job.threadKey, deps.defaultForgeId);
+    if (repo === null) return null;
     let reason: string;
     try {
-      const decision = await deps.decide(pr.repo);
+      const decision = await deps.decide(repo);
       if (decision.allowed) {
-        await deps.onOwned?.(claimed, pr.repo, decision.epoch);
+        await deps.onOwned?.(claimed, repo, decision.epoch);
         return null;
       }
       if (decision.reason === "not-listed" || decision.reason === "off") return null;
