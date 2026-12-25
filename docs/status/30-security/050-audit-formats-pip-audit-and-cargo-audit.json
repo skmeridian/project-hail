@@ -1,0 +1,8 @@
+{
+  "item": "Audit formats `pip-audit` and `cargo-audit`",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/security-gate.md"],
+  "limits": "Accepted by the configuration schema and rejected when the settings are built, with a message asking for a mapping."
+}
