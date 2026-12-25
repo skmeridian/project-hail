@@ -191,7 +191,7 @@ export class PgJobStore implements JobStoreExt {
     const excluded = new Set(options.excludeKinds);
     const kinds = (options.includeKinds ?? JOB_KINDS).filter((kind) => !excluded.has(kind));
     if (kinds.length === 0) return null;
-    const { workerId, priorityThreads = [] } = options;
+    const { workerId, priorityThreads = [], limits } = options;
     const token = this.newToken();
 
     return this.db.retry("replay-safe", async (attempt) => {
@@ -202,7 +202,7 @@ export class PgJobStore implements JobStoreExt {
       for (let race = 0; race < MAX_CLAIM_RACES; race += 1) {
         try {
           return await this.db.transaction((tx) =>
-            claimNext(tx, { workerId, kinds, priorityThreads, token }),
+            claimNext(tx, { workerId, kinds, priorityThreads, token, limits }),
           );
         } catch (err) {
           if (!isUniqueViolation(err, CLAIMED_THREAD_INDEX)) throw err;

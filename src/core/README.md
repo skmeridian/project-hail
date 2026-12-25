@@ -42,6 +42,7 @@ Also implemented and tested as libraries: error classification and retry decisio
 Queue rules worth knowing before changing the SQL:
 
 - Repositories take turns: a claim goes to the repository and lane (`claimLane`: agent, sync, short) served longest ago, and the last turn is a row in `claim_turn`. Inside a repository a priority thread goes first, then first in, first out ([ADR 0008](../../docs/decisions/0008-fair-claims-under-one-lock.md)).
+- `ClaimLimits` bound the claimed agent and sync jobs per repository and the agent jobs overall. They are counted in the claim statement over every worker; the claim lock makes the count and the claim one step.
 - Claims run one after another under a transaction-level advisory lock. Do nothing else in that transaction.
 - One claimed job per thread is enforced by a partial unique index. A claimer that loses a race with a worker of a previous version, which does not take the lock, is told by the index and looks again.
 - A lease carries a token generated fresh for each claim, and every write by the holder presents it. A holder that was reaped or superseded can never write again, even if the same worker claims the job again with the same attempt number.

@@ -64,6 +64,11 @@ export const jobs = z
   .strictObject({
     /** Agent jobs one worker runs at a time. */
     concurrency: positiveInt.default(2),
+    /**
+     * Agent jobs all workers together run at a time, over all repositories.
+     * Counted in the database, so adding a worker does not raise it.
+     */
+    max_agent_jobs: positiveInt.default(8),
     /** Short jobs (routing, gate, merge, notices) one worker runs at a time. */
     short_concurrency: positiveInt.default(4),
     /** A claimed job with no heartbeat for this long is reaped. */

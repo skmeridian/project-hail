@@ -55,6 +55,20 @@ Repositories take turns. A free worker slot goes to the repository that was serv
 
 An operator can put pull requests at the front of their own repository's queue with the runtime setting `queue.priority_threads`, a list of thread keys such as `octo-org/widgets#7`. It never takes another repository's turn. There is no command to set it yet.
 
+### Limits across workers
+
+`jobs.concurrency` limits one worker. Two more limits are counted in Postgres over every worker, so they hold however many workers run:
+
+| Setting                             | Default | Why this default                                                                                                                                                      |
+| ----------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs.max_agent_jobs`               | `8`     | Agents share provider accounts, and every push they make starts a CI run. This is four workers at their default. Raise it when the accounts and the CI can take more. |
+| `queue.max_working`, per repository | `4`     | The more pull requests of one repository are worked on at once, the more often one merge makes the others out of date.                                                |
+| `queue.max_sync`, per repository    | `1`     | Bringing a branch up to date starts a CI run and nobody waits for it.                                                                                                 |
+
+A pull request counts only while an agent job of it is running, not while it is open and waiting. A job kept back by a limit stays in the queue in its place, spends no attempt, and causes no notice; short jobs are never limited. A worker that died still counts until its lease is reaped.
+
+There is no separate limit per runner account. `jobs.max_agent_jobs` bounds them all together, and a runner that reports a usage or capacity limit is paused by its breaker (see [budgets](budgets.md)).
+
 ## Topology 1: one VM
 
 Everything on one machine (or a few), supervised by systemd. Files: [`deploy/systemd/`](../deploy/systemd/).

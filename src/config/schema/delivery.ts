@@ -1,5 +1,15 @@
 import { z } from "zod";
-import { argv, count, duration, glob, globs, namedCommand, size, text } from "./primitives.js";
+import {
+  argv,
+  count,
+  duration,
+  glob,
+  globs,
+  namedCommand,
+  positiveInt,
+  size,
+  text,
+} from "./primitives.js";
 
 /** Check names Hail publishes on a pull request, so branch protection can require them. */
 const publish = z
@@ -168,5 +178,18 @@ export const sync = z
     max_attempts: count.default(3),
     backoff: duration.default("10m"),
     lockfiles: z.array(lockfile).default([]),
+  })
+  .prefault({});
+
+/** How much of one repository's queue may run at a time, over all workers. */
+export const queue = z
+  .strictObject({
+    /**
+     * Pull requests agents may review, fix or resolve at the same time. Open
+     * pull requests that wait for something do not count.
+     */
+    max_working: positiveInt.default(4),
+    /** Background jobs (bringing branches up to date, reconciling) at the same time. */
+    max_sync: positiveInt.default(1),
   })
   .prefault({});

@@ -306,6 +306,7 @@
       "type": "object",
       "properties": {
         "concurrency": { "default": 2, "$ref": "#/$defs/__schema9" },
+        "max_agent_jobs": { "default": 8, "$ref": "#/$defs/__schema9" },
         "short_concurrency": { "default": 4, "$ref": "#/$defs/__schema9" },
         "lease": { "default": "5m", "$ref": "#/$defs/__schema3" },
         "heartbeat": { "default": "30s", "$ref": "#/$defs/__schema3" },
@@ -465,14 +466,15 @@
         "checks": { "$ref": "#/$defs/__schema72" },
         "security": { "$ref": "#/$defs/__schema74" },
         "merge": { "$ref": "#/$defs/__schema81" },
-        "sync": { "$ref": "#/$defs/__schema87" }
+        "sync": { "$ref": "#/$defs/__schema87" },
+        "queue": { "$ref": "#/$defs/__schema88" }
       },
       "additionalProperties": false
     },
     "repos": {
       "type": "object",
-      "propertyNames": { "$ref": "#/$defs/__schema88" },
-      "additionalProperties": { "$ref": "#/$defs/__schema89" }
+      "propertyNames": { "$ref": "#/$defs/__schema89" },
+      "additionalProperties": { "$ref": "#/$defs/__schema90" }
     }
   },
   "required": ["version", "forges", "agents", "repos"],
@@ -1680,8 +1682,17 @@
       },
       "additionalProperties": false
     },
-    "__schema88": { "type": "string" },
-    "__schema89": {
+    "__schema88": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "max_working": { "default": 4, "$ref": "#/$defs/__schema9" },
+        "max_sync": { "default": 1, "$ref": "#/$defs/__schema9" }
+      },
+      "additionalProperties": false
+    },
+    "__schema89": { "type": "string" },
+    "__schema90": {
       "type": "object",
       "properties": {
         "forge": { "$ref": "#/$defs/__schema7" },
@@ -1702,7 +1713,8 @@
         "checks": { "$ref": "#/$defs/__schema72" },
         "security": { "$ref": "#/$defs/__schema74" },
         "merge": { "$ref": "#/$defs/__schema81" },
-        "sync": { "$ref": "#/$defs/__schema87" }
+        "sync": { "$ref": "#/$defs/__schema87" },
+        "queue": { "$ref": "#/$defs/__schema88" }
       },
       "additionalProperties": false
     }

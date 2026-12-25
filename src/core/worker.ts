@@ -5,6 +5,7 @@ import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
 import type { RetryPolicy } from "./retry.js";
 import type {
+  ClaimLimits,
   Clock,
   HandlerRegistry,
   JobErrorHook,
@@ -111,6 +112,8 @@ export interface WorkerDeps {
    * Default: {@link readPriorityThreads} from `runtimeConfig`, when given.
    */
   readonly priorityThreads?: () => readonly string[] | Promise<readonly string[]>;
+  /** Limits counted over every worker that shares the store; see `ClaimLimits`. */
+  readonly claimLimits?: ClaimLimits;
   /** Polled before every claim; true stops claiming. See `ClaimLoopDeps.drainRequested`. */
   readonly drainRequested?: () => boolean | Promise<boolean>;
   /** Counts retries per `(thread, head, step)`; see `RetryBudgetStore`. */
@@ -267,6 +270,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
           includeKinds,
           excludeKinds,
           priorityThreads: await priorityThreads(),
+          ...(deps.claimLimits === undefined ? {} : { limits: deps.claimLimits }),
         }),
       runJob: (claimed) =>
         runJob(

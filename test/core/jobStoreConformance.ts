@@ -12,6 +12,7 @@ import { describe, it } from "node:test";
 
 import type {
   ClaimedJob,
+  ClaimLimits,
   Job,
   JobKind,
   JobStore,
@@ -241,6 +242,48 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
           ["octo-org/widgets#2", "octo-org/widgets#3", "octo-org/widgets#1"],
         );
         assert.ok(order.indexOf("octo-org/gadgets#1") < 2, "the other repository kept its turn");
+      }));
+
+    it("limits agent and sync jobs per repository and agent jobs overall, never short jobs", () =>
+      withStore(async ({ store }) => {
+        const repos = ["octo-org/gadgets", "octo-org/tools@forge-b", "octo-org/widgets"];
+        for (const repo of repos) {
+          const [name = "", forge] = repo.split("@");
+          for (let n = 1; n <= 3; n += 1) {
+            const thread = (offset: number): string =>
+              `${name}#${String(offset + n)}${forge === undefined ? "" : `@${forge}`}`;
+            await store.enqueue(job("run.internal-review", {}, thread(0)));
+            await store.enqueue(job("run.update-branch", {}, thread(10)));
+            await store.enqueue(job("comment", {}, thread(20)));
+          }
+        }
+        const limits: ClaimLimits = {
+          agentTotal: 4,
+          defaultRepo: { agent: 2, sync: 1 },
+          perRepo: { "octo-org/tools@forge-b": { agent: 1, sync: 2 } },
+        };
+        const held: ClaimedJob[] = [];
+        for (;;) {
+          const claimed = await store.claim({ workerId: WORKER_A, limits });
+          if (claimed === null) break;
+          held.push(claimed);
+        }
+        const count = (kind: JobKind, repo = ""): number =>
+          held.filter((c) => c.job.kind === kind && c.job.threadKey.startsWith(repo)).length;
+        assert.equal(count("comment"), 9, "short jobs are not limited");
+        assert.equal(count("run.internal-review"), 4, "the overall limit");
+        assert.equal(count("run.internal-review", "octo-org/tools"), 1, "its own limit");
+        assert.ok(count("run.internal-review", "octo-org/gadgets") <= 2);
+        assert.equal(count("run.update-branch", "octo-org/tools"), 2);
+        assert.equal(count("run.update-branch"), 4);
+
+        // A finished job frees its place for the next one, on any worker.
+        const done = held.find((c) => c.job.kind === "run.internal-review");
+        assert.ok(done !== undefined);
+        await store.finish(done.lease, { kind: "done", summary: "ok" });
+        const next = await store.claim({ workerId: WORKER_B, limits });
+        assert.equal(next?.job.kind, "run.internal-review");
+        assert.equal(await store.claim({ workerId: WORKER_B, limits }), null);
       }));
 
     it("issues a fresh lease token with every claim and refuses a lease without one", () =>

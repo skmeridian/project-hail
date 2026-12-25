@@ -4,6 +4,7 @@ import { claimLane, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import { inMemoryTransaction } from "./memoryTx.js";
 import type {
   ClaimedJob,
+  ClaimLimits,
   ClaimOptions,
   EnqueueResult,
   FailOptions,
@@ -126,7 +127,8 @@ export class MemoryJobStore implements JobStore {
         row.availableAt.getTime() <= now.getTime() &&
         !busy.has(row.threadKey) &&
         (options.includeKinds === undefined || options.includeKinds.includes(row.kind)) &&
-        !(options.excludeKinds ?? []).includes(row.kind),
+        !(options.excludeKinds ?? []).includes(row.kind) &&
+        this.belowLimits(row, options.limits),
     );
     // The repository and lane served longest ago, then priority, then first in, first out
     // (insertion order, which the stable sort keeps).
@@ -158,6 +160,18 @@ export class MemoryJobStore implements JobStore {
         token: row.token,
       },
     });
+  }
+
+  private belowLimits(row: Row, limits: ClaimLimits | undefined): boolean {
+    const lane = claimLane(row.kind);
+    if (limits === undefined || lane === "short") return true;
+    const running = this.rows.filter(
+      (other) => other.state === "claimed" && claimLane(other.kind) === lane,
+    );
+    const repo = repoKey(row.threadKey);
+    const cap = (limits.perRepo[repo] ?? limits.defaultRepo)[lane];
+    if (running.filter((other) => repoKey(other.threadKey) === repo).length >= cap) return false;
+    return lane !== "agent" || running.length < limits.agentTotal;
   }
 
   heartbeat(lease: Lease, activityAt?: Date): Promise<boolean> {

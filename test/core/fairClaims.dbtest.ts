@@ -102,6 +102,46 @@ describe("fair claims", () => {
     assert.deepEqual(kinds.sort(), ["run.internal-review", "run.merge"]);
   });
 
+  it("never exceeds a limit while claimers race", async () => {
+    const store = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+    const total = 60;
+    for (const repo of ["octo-org/gadgets", "octo-org/tools", "octo-org/widgets"]) {
+      for (const entry of jobsOf(repo, total / 3, "run.internal-review")) {
+        await store.enqueue(entry);
+      }
+    }
+    const limits = { agentTotal: 5, defaultRepo: { agent: 2, sync: 1 }, perRepo: {} };
+    let finished = 0;
+    let most = 0;
+    let mostInRepo = 0;
+    const loop = async (workerId: string): Promise<void> => {
+      while (finished < total) {
+        const claimed = await store.claim({ workerId, limits });
+        if (claimed === null) {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          continue;
+        }
+        // Long enough that the other claimers come round while this job runs.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const seen = await testDb.db.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM job WHERE state = 'claimed' GROUP BY repo_key`,
+        );
+        const counts = seen.rows.map((row) => row.n);
+        most = Math.max(
+          most,
+          counts.reduce((sum, n) => sum + n, 0),
+        );
+        mostInRepo = Math.max(mostInRepo, ...counts);
+        await store.finish(claimed.lease, { kind: "done", summary: "ok" });
+        finished += 1;
+      }
+    };
+    await Promise.all(Array.from({ length: CLAIMERS }, (_, n) => loop(`host-a:${String(n)}`)));
+    assert.equal(finished, total);
+    assert.ok(most <= 5 && mostInRepo <= 2, `saw ${String(most)} and ${String(mostInRepo)}`);
+    assert.ok(most > 2, "the claimers did run at the same time");
+  });
+
   it("follows a job to its repository's new name", async () => {
     const store = new PgJobStore(testDb.db, { onExhausted: stopNotice });
     const { jobId } = await store.enqueue({

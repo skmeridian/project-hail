@@ -11,6 +11,7 @@ import {
   toPolicyPlugins,
   toRetentionDays,
   toRetryPolicy,
+  toClaimLimits,
   toSecretDeclarations,
 } from "../../../src/cli/compose/host.js";
 import {
@@ -21,6 +22,7 @@ import {
   toMergeConfig,
   utcOffsetMinutes,
 } from "../../../src/cli/compose/loop.js";
+import { formatThreadKey } from "../../../src/util/threadKey.js";
 import { parseConfig, parseConfigText } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { RepoConfig } from "../../../src/config/types.js";
@@ -247,6 +249,20 @@ describe("host mappers", () => {
       ],
       [6, 45, 300, 200],
     );
+  });
+
+  it("maps the claim limits, naming repositories as thread keys do", () => {
+    const limits = toClaimLimits(config);
+    assert.equal(limits.agentTotal, 6);
+    assert.deepEqual(limits.perRepo["octo-org/widgets"], { agent: 3, sync: 1 });
+    for (const [slug, repo] of Object.entries(config.repos)) {
+      const thread = formatThreadKey(
+        slug.toLowerCase(),
+        1,
+        repo.forge === config.default_forge ? undefined : repo.forge,
+      );
+      assert.ok(thread.replace("#1", "") in limits.perRepo, slug);
+    }
   });
 
   it("maps declared secrets and policy plugins without any value", () => {

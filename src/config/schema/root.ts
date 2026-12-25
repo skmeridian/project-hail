@@ -3,7 +3,7 @@ import { isValidRepoSlug } from "../../util/threadKey.js";
 import { authz } from "./access.js";
 import { agent, roles } from "./agents.js";
 import { budgets, exhaustion } from "./budgets.js";
-import { checks, merge, sync } from "./delivery.js";
+import { checks, merge, queue, sync } from "./delivery.js";
 import { forge } from "./forges.js";
 import { cleanup, jobs, notices, reconcile, retention, workspace } from "./host.js";
 import {
@@ -44,6 +44,7 @@ const repoSettingsShape = {
   security,
   merge,
   sync,
+  queue,
 };
 
 /** Names of the per-repository sections, in documentation order. */
