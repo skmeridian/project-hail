@@ -12,5 +12,13 @@ CREATE TABLE IF NOT EXISTS limit_grant (
   -- Id of the call that wrote the row, so a call whose answer was lost can
   -- tell its own row from another caller's.
   write_id         text        NOT NULL,
-  PRIMARY KEY (thread_key, shadow, comment_id)
+  -- What the grant was spent on, all null until then. A grant is spent once:
+  -- the limit it raised, by how much, and how long the review history was.
+  used_limit       text,
+  used_amount      integer     CHECK (used_amount > 0),
+  used_history     integer     CHECK (used_history >= 0),
+  used_at          timestamptz,
+  use_write_id     text,
+  PRIMARY KEY (thread_key, shadow, comment_id),
+  CHECK (num_nonnulls(used_limit, used_amount, used_history, used_at, use_write_id) IN (0, 5))
 );

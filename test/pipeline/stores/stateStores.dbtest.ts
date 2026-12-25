@@ -80,6 +80,8 @@ const grant = (commentId: string) => ({
   commentId,
 });
 
+const USE = { limit: "fix_rounds", amount: 1, historyLength: 3 };
+
 const consent = (state: "on" | "off", at = T1): CommandConsentRecord => ({
   threadKey: KEY,
   state,
@@ -146,8 +148,8 @@ describe("PgLimitGrantStore", () => {
     assert.deepEqual(
       stored.map(({ grantedAt, ...rest }) => [grantedAt instanceof Date, rest]),
       [
-        [true, grant("1")],
-        [true, grant("2")],
+        [true, { ...grant("1"), use: null }],
+        [true, { ...grant("2"), use: null }],
       ],
     );
   });
@@ -156,6 +158,29 @@ describe("PgLimitGrantStore", () => {
     assert.equal(await live(loseCommitOnce(testDb.db)).limitGrants.grant(grant("1")), true);
     assert.equal((await live().limitGrants.list(KEY)).length, 1);
     assert.equal(await live(loseCommitOnce(testDb.db)).limitGrants.grant(grant("1")), false);
+  });
+
+  it("is spent exactly once, whoever asks", async () => {
+    const { limitGrants } = live();
+    await limitGrants.grant(grant("1"));
+    const spent = await times(8, () => limitGrants.use(KEY, "1", USE));
+    assert.equal(spent.filter(Boolean).length, 1);
+    assert.equal(await limitGrants.use(KEY, "1", { ...USE, limit: "other" }), false);
+    assert.equal(await limitGrants.use(KEY, "unknown", USE), false);
+    assert.equal(await limitGrants.grant(grant("1")), false, "the comment cannot grant again");
+    assert.deepEqual((await limitGrants.list(KEY))[0]?.use, USE);
+  });
+
+  it("reports a grant as spent by this call when the answer to its write was lost", async () => {
+    await live().limitGrants.grant(grant("1"));
+    assert.equal(await live(loseCommitOnce(testDb.db)).limitGrants.use(KEY, "1", USE), true);
+    assert.equal(await live(loseCommitOnce(testDb.db)).limitGrants.use(KEY, "1", USE), false);
+  });
+
+  it("does not spend a live grant in shadow mode", async () => {
+    await live().limitGrants.grant(grant("1"));
+    assert.equal(await shadow().limitGrants.use(KEY, "1", USE), false);
+    assert.equal(await live().limitGrants.use(KEY, "1", USE), true);
   });
 
   it("does not raise a live limit with a shadow grant", async () => {
@@ -319,6 +344,7 @@ describe("state stores: the fence", () => {
       () => stale.optIns.open(KEY, T1),
       () => stale.optIns.close(KEY),
       () => stale.limitGrants.grant(grant("1")),
+      () => stale.limitGrants.use(KEY, "1", USE),
       () => stale.commandConsent.markStale(KEY),
       () => stale.commandConsent.set(KEY, consent("on")),
       () => stale.verdicts.record(verdict()),
@@ -341,6 +367,7 @@ describe("state stores: a renamed repository", () => {
     await new PgThreadStore(testDb.db).ensure(OLD, "octo-org/gadgets", 7, "repo-42");
     await optIns.open(OLD, T1);
     await limitGrants.grant({ ...grant("1"), threadKey: OLD });
+    await limitGrants.use(OLD, "1", USE);
     await commandConsent.set(OLD, { ...consent("on"), threadKey: OLD });
     await verdicts.record(verdict({ threadKey: OLD, cycle: 1 }));
     await verdicts.record(verdict({ threadKey: OLD, cycle: 2 }));
@@ -354,7 +381,10 @@ describe("state stores: a renamed repository", () => {
     await rename();
     const now = live();
     assert.deepEqual(await now.optIns.get(KEY), { at: T1 });
-    assert.equal((await now.limitGrants.list(KEY)).length, 1);
+    assert.deepEqual(
+      (await now.limitGrants.list(KEY)).map((entry) => entry.use),
+      [USE],
+    );
     assert.deepEqual((await now.commandConsent.get(KEY)).record, consent("on"));
     assert.equal((await now.verdicts.history(KEY)).length, 2);
     assert.equal(await now.steps.read(step("aaa")), 1);
@@ -373,7 +403,10 @@ describe("state stores: a renamed repository", () => {
     await now.steps.spend(step("aaa"));
     await rename();
     assert.deepEqual(await now.optIns.get(KEY), { at: T2 });
-    assert.equal((await now.limitGrants.list(KEY)).length, 1);
+    assert.deepEqual(
+      (await now.limitGrants.list(KEY)).map((entry) => entry.use),
+      [USE],
+    );
     assert.deepEqual((await now.commandConsent.get(KEY)).record, consent("off", T2));
     assert.deepEqual(
       (await now.verdicts.history(KEY)).map((row) => [row.seq, row.cycle]),

@@ -17,7 +17,7 @@ import { PgStepLedger } from "./stepLedger.js";
 
 export { PgCommandConsentStore } from "./commandConsent.js";
 export { PgLimitGrantStore } from "./limitGrants.js";
-export type { LimitGrantLog, StoredLimitGrant } from "./limitGrants.js";
+export type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "./limitGrants.js";
 export { PgOptInStore } from "./optIns.js";
 export { PgStepLedger } from "./stepLedger.js";
 

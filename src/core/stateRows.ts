@@ -58,7 +58,7 @@ export async function writeState<T>(
  * Moves a thread's state rows to a new key after a rename. Unlike the other
  * tables, these may already hold rows under the new key: consent is refreshed
  * before the thread itself is looked up. What was read under the new key is
- * newer and stands; counters add up; the two verdict logs become one, oldest
+ * newer and stands, except that a spent grant stays spent; counters add up; the two verdict logs become one, oldest
  * first.
  */
 export async function rekeyState(tx: Queryable, from: string, to: string): Promise<void> {
@@ -72,6 +72,13 @@ export async function rekeyState(tx: Queryable, from: string, to: string): Promi
   await tx.query(
     `DELETE FROM command_consent o WHERE o.thread_key = $1
        AND EXISTS (SELECT 1 FROM command_consent n WHERE n.thread_key = $2 AND n.shadow = o.shadow)`,
+    keys,
+  );
+  await tx.query(
+    `DELETE FROM limit_grant n WHERE n.thread_key = $2 AND n.use_write_id IS NULL
+       AND EXISTS (SELECT 1 FROM limit_grant o
+                   WHERE o.thread_key = $1 AND o.shadow = n.shadow AND o.comment_id = n.comment_id
+                     AND o.use_write_id IS NOT NULL)`,
     keys,
   );
   await tx.query(

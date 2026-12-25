@@ -22,7 +22,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 ### Next steps
 
 - Compose the stores into the worker and plug the ownership fence into `StateStoreOptions.fence`.
-- An agent-run store on Postgres is still missing. The limit-grant port records that a human extended the limits, not which limit, by how much or how much was used; the loop governor's grants need that.
+- An agent-run store on Postgres is still missing. `PgLimitGrantStore.use` records what a grant was spent on; the loop governor does not call it yet.
 
 ---
 
