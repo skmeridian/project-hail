@@ -1,7 +1,7 @@
 {
   "item": "Janitor (reaping, orphan sweep, disk budget) and data retention",
   "level": "integration",
-  "wired": "partly",
+  "wired": "no",
   "date": "2026-12-24",
   "evidence": [
     "test/core/retention.dbtest.ts",
