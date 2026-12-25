@@ -20,6 +20,7 @@ import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
 import { entryIdentity, isFollowed } from "./queueEntry.js";
+import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { stepJob } from "./stages.js";
@@ -33,7 +34,7 @@ export const READY_EFFECT = "merge-ready";
 const MAX_READS = 3;
 
 /**
- * The facts of the gate. When they cannot be read while Hail follows its entry
+ * The facts of the gate. When they cannot be read while Hail follows an entry
  * in a merge queue, the job does not fail: a failing job runs out of attempts,
  * and nobody would look at the entry any more.
  */
@@ -45,8 +46,9 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
     if (error instanceof LeaseLostError) throw error;
     const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
     const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, merge));
-    if (row === null || !isFollowed(row)) throw error;
-    return entryUnknown(run, row);
+    if (row !== null && isFollowed(row)) return entryUnknown(run, row);
+    if (await followsForeign(run)) return entryUnknown(run, null);
+    throw error;
   }
 }
 
@@ -125,6 +127,8 @@ export function mergeHandler(deps: GateDeps): Handler {
         break;
     }
 
+    const left = await foreignEntryLeft(run, fresh);
+    if (left !== null) return left;
     const plan = await decide(run, fresh);
     if (plan.kind !== "plan") return plan;
     if (plan.mode === "dry-run") {
@@ -341,9 +345,14 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
  * merge knows (the operator's stop, windows, the queue) is handled here, and
  * every such refusal carries its notice.
  */
-function refused(run: MergeRun, refusal: MergeRefusal, byGate: boolean): StageOutcome {
+async function refused(
+  run: MergeRun,
+  refusal: MergeRefusal,
+  byGate: boolean,
+): Promise<StageOutcome> {
   const { reason, stop, notice, retryAt } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
+  if (reason === "already-queued") return followForeign(run, reason);
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") throw new TransientError(`merge: ${reason}`);
   if (byGate) return replan(run, run.head, reason, RECHECK_MS);

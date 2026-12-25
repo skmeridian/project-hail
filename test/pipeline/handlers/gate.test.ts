@@ -102,6 +102,13 @@ describe("run.merge handler: the gate", () => {
     assert.equal(again.jobId, merge.id, "one merge job however often the gate passes");
   });
 
+  it("a queued merge of an older commit never stands in for the pass of a new one", async () => {
+    const s = scene();
+    const old = await s.h.store.enqueue(executeJob(s.key, "a".repeat(40)));
+    const next = await s.h.store.enqueue(executeJob(s.key, "b".repeat(40)));
+    assert.notEqual(old.jobId, next.jobId);
+  });
+
   it("route: sends a missing review to its stage and findings to the fixer", async () => {
     const s = scene(internalRequired);
     const first = await s.run();

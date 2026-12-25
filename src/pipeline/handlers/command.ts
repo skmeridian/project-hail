@@ -45,6 +45,7 @@ import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
+import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "./queueForeign.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 
@@ -182,6 +183,8 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
       await deps.effects.clearHead(threadKey, kind, head);
     }
   }
+  await deps.effects.clearHead(threadKey, FOREIGN_ENTRY, head);
+  await deps.effects.clearHead(threadKey, FOREIGN_GONE_CLOCK, head);
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
