@@ -6,18 +6,11 @@ import type { PullRequest } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 
-import {
-  ignore,
-  isOutcome,
-  mayBeOwnEcho,
-  noticeJob,
-  otherLiveJobs,
-  readPr,
-  scopeOf,
-} from "./common.js";
+import { ignore, isOutcome, noticeJob, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { firstStage, loopStepOf, stepJob } from "./stages.js";
@@ -104,13 +97,12 @@ export async function planStep(
   ctx: HandlerContext,
   threadKey: string,
   head: string,
-  cycle: number,
   kind: JobKind,
   allowed: () => Promise<void>,
 ): Promise<NewJob[]> {
   const step = loopStepOf(kind);
   if (step !== null) {
-    const verdict = await deps.loopGovernor({ threadKey, head, step, cycle });
+    const verdict = await deps.loopGovernor({ threadKey, headSha: head, step });
     if (verdict.action !== "continue") {
       const { reason, detail } = verdict;
       const notice = noticeJob(threadKey, { kind: "fix-failed", reason, head, detail });
@@ -189,8 +181,9 @@ async function routeConsented(
   // A wait decided on another head is void. The store drops it (without its follow-up) when one
   // of its triggers is resumed at the current head; a wait at this head hands its follow-up over.
   const triggers = new Set<WaitTrigger>();
-  // An event that names no author may be the echo of the bot's own write: it wakes nothing.
-  const own = mayBeOwnEcho(ctx.job) ? undefined : TRIGGERS[ctx.job.kind];
+  // An event with no author (polled events carry none) still wakes what waits for it. Waking is
+  // idempotent: the follow-up is handed over once and a duplicate finds the thread covered.
+  const own = TRIGGERS[ctx.job.kind];
   if (own !== undefined) triggers.add(own);
   if (moved) {
     triggers.add("push");
@@ -209,7 +202,12 @@ async function routeConsented(
       ...(await otherLiveJobs(deps, ctx.job)),
       ...planned.map(() => ({ threadKey, state: "queued" as const })),
     ];
-    const terminal = await deps.effects.has(threadKey, TERMINAL_NOTICE_EFFECT, head);
+    const terminal = await isDone(deps, scope, {
+      threadKey,
+      kind: TERMINAL_NOTICE_EFFECT,
+      key: head,
+      head,
+    });
     const report = assertCoverage({
       threads: [{ threadKey, head }],
       jobs,
@@ -225,7 +223,7 @@ async function routeConsented(
   // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
   if (moved || fresh || before === "uncovered") {
     const stage = firstStage(deps.stages(scope.repo));
-    followUps = await planStep(deps, ctx, threadKey, head, thread.cycle, stage, allowed);
+    followUps = await planStep(deps, ctx, threadKey, head, stage, allowed);
   }
   const state = await covered(followUps);
   if (state === "uncovered") {
@@ -252,9 +250,8 @@ async function routeConsented(
  *   written for a repository this installation does not own (`mayAct`,
  *   deny when it cannot answer).
  * - An event the bot's own account caused is dropped, judged by account id.
- *   An event of a kind the bot produces that names no author may be its own
- *   echo: it never acts as a trigger, and the thread's state is re-derived
- *   from the forge instead. The hints can only make Hail do less.
+ *   An event that names no author (a polled one) is routed like any other:
+ *   routing re-derives everything from the forge and is idempotent.
  * - Consent is re-read from the forge immediately before every state change
  *   (thread row, opt-in record, head, each wait, the enqueue) and fails
  *   closed: withdrawn consent stands the thread down at that point, and an

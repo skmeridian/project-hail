@@ -25,14 +25,21 @@ export interface StagePolicy {
 /** A step the loop governor bounds, under the governor's own names (`src/pipeline/limits`). */
 export type LoopStep = "review" | "fix" | "external";
 
-/** What the loop governor is asked about: one more round of one stage, on one thread, at one head. */
-export interface LoopState {
+/**
+ * What the loop governor is asked: may this thread start one more round of
+ * `step` at `headSha`?
+ *
+ * Invariant: the handler passes no counter of its own. The budget is per
+ * `(thread, head, step)` and per pull request, and the governor builds its
+ * full state for that question (rounds at this head, rounds for the pull
+ * request, review history, size facts, extend grants, elapsed time) from the
+ * stores behind this seam, so there is one count and one place it is kept.
+ */
+export interface LoopQuestion {
   readonly threadKey: string;
-  readonly head: string;
-  /** The step about to be enqueued. */
+  readonly headSha: string;
+  /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
-  /** Rounds the thread has completed (`Thread.cycle`). */
-  readonly cycle: number;
 }
 
 /**
@@ -192,7 +199,7 @@ export interface HandlerDeps {
   /** Which review stages the repository runs. */
   stages(repo: RepoRef): StagePolicy;
   /** Bounds every loop: asked before each review or fix round is enqueued. */
-  loopGovernor(state: LoopState): Promise<LoopVerdict>;
+  loopGovernor(question: LoopQuestion): Promise<LoopVerdict>;
   /** The bot's own accounts on a forge, for the self-event rule and for proving a comment is the bot's. */
   self(forgeId: string): SelfIdentity;
   readonly clock: Clock;

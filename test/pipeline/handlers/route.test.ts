@@ -6,6 +6,7 @@ import type { PrRef } from "../../../src/forge/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { ALICE, BOB, BOT, createHarness } from "./harness.js";
 import type { Harness } from "./harness.js";
+import { assertShadowParity } from "./parity.js";
 
 /** The single state of a thread, per the liveness invariant. */
 async function stateOf(harness: Harness, pr: PrRef): Promise<string> {
@@ -173,7 +174,7 @@ describe("router", () => {
     assert.equal(await stateOf(harness, pr.ref), "job");
   });
 
-  it("does not let an event that names no author wake a parked thread: it may be the bot's own echo", async () => {
+  it("lets a polled event, which names no author, wake a wait, and wakes it once", async () => {
     const harness = createHarness();
     const pr = harness.addOptedInPr();
     const threadKey = harness.threadKey(pr.ref);
@@ -183,11 +184,33 @@ describe("router", () => {
     await harness.waits.wait(threadKey, pr.headSha, "external-pending", ["review"], later, {
       followUp: { kind: "run.merge", payload: { headSha: pr.headSha } },
     });
-    const echo = await harness.run(harness.jobFor("review", pr.ref, {}, "r1"));
-    assert.equal(echo.job.outcome?.reason, "wait");
-    assert.deepEqual(echo.queued, []);
-    const human = await harness.run(harness.jobFor("review", pr.ref, BY_BOB, "r2"));
-    assert.deepEqual(kinds(human.queued), ["run.merge"]);
+    const polled = await harness.run(harness.jobFor("review", pr.ref, {}, "r1"));
+    assert.deepEqual(kinds(polled.queued), ["run.merge"]);
+    const again = await harness.run(harness.jobFor("review", pr.ref, {}, "r2"));
+    assert.deepEqual(kinds(again.queued), ["run.merge"], "a duplicate adds nothing");
+  });
+
+  it("asks the governor about (thread, head, step) and passes no counter of its own", async () => {
+    const harness = createHarness();
+    const pr = harness.addOptedInPr();
+    const asked: unknown[] = [];
+    harness.governor = (question) => {
+      asked.push(question);
+      return { action: "continue" };
+    };
+    await harness.run(harness.jobFor("pr.opened", pr.ref));
+    assert.deepEqual(asked, [
+      { threadKey: harness.threadKey(pr.ref), headSha: pr.headSha, step: "review" },
+    ]);
+  });
+
+  it("in shadow mode makes the same state transitions as live", async () => {
+    await assertShadowParity(async (harness) => {
+      const pr = harness.addOptedInPr();
+      await harness.run(harness.jobFor("pr.opened", pr.ref));
+      harness.host.pushHead(pr.ref);
+      await harness.run(harness.jobFor("pr.synchronize", pr.ref));
+    });
   });
 
   it("re-drives a thread nothing carries, and leaves one with a terminal notice to the human", async () => {

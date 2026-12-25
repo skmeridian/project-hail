@@ -10,7 +10,11 @@ import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { createConsentReader } from "../../../src/pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../../src/pipeline/handlers/deps.js";
-import type { HandlerDeps, LoopState, LoopVerdict } from "../../../src/pipeline/handlers/deps.js";
+import type {
+  HandlerDeps,
+  LoopQuestion,
+  LoopVerdict,
+} from "../../../src/pipeline/handlers/deps.js";
 import type { RepoSettings, StagePolicy } from "../../../src/pipeline/handlers/deps.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
@@ -81,7 +85,7 @@ export interface Harness {
   /** Counter increments recorded through `deps.metrics`, as `name{label=value,…}`. */
   readonly metrics: string[];
   /** What `deps.loopGovernor` answers; replace to stop or park the loop. */
-  governor: (state: LoopState) => LoopVerdict;
+  governor: (state: LoopQuestion) => LoopVerdict;
   /** What `deps.stages` answers. */
   stages: StagePolicy;
   /** The settings `deps.settingsFor` returns; null makes the repository unconfigured. */
