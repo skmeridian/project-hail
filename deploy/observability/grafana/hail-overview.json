@@ -1104,6 +1104,15 @@
           },
           "expr": "sum by (kind) (increase(hail_notices_total[1h]))",
           "legendFormat": "{{kind}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (increase(hail_notices_failed_total[1h]))",
+          "legendFormat": "not posted: {{reason}}"
         }
       ]
     },

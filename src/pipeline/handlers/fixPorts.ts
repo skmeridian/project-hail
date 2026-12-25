@@ -4,6 +4,7 @@
  * that decide what may leave the host.
  */
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
+import type { SecretLocator } from "../checks/failureText.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -28,6 +29,12 @@ export type FixPushOutcome =
       readonly violations: readonly {
         readonly rule: string;
         readonly action: "refuse" | "needs-human";
+        /** For a changed file that is, or may be, a helper of the tests. The paths are untrusted text. */
+        readonly helper?: {
+          readonly path: string;
+          readonly basis: "only-tests" | "unclear" | "limit";
+          readonly importedBy?: string;
+        };
       }[];
     }
   | { readonly kind: "head-moved"; readonly remoteHead: string | null }
@@ -81,6 +88,13 @@ export interface FixCheckout extends Checkout {
    * in between, `send` answers `would-push` and nothing left the host.
    */
   push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
+  /**
+   * Keeps the commit a dry run accepted, so that a later step of shadow mode
+   * can look at it. `too-large`: it exceeds what may be stored, and nothing
+   * was. Called only after `push("dry-run")` answered `would-push`; it throws
+   * for a commit no dry run accepted.
+   */
+  keepCommit(): Promise<"kept" | "too-large">;
   /** Saves every unpushed and uncommitted change as a patch tied to the thread and the starting head. */
   preserve(reason: string): Promise<PreserveOutcome>;
   /**
@@ -103,6 +117,16 @@ export interface FixCheckoutPort {
 export interface FailingCheck {
   readonly name: string;
   readonly url?: string;
+  /** `CheckRun.pipelineId`: names the run whose log is read. Absent: the log is not available. */
+  readonly pipelineId?: string;
+}
+
+/** How the log of a failing check may be handed to the fixer. */
+export interface CheckLogSettings {
+  /** `checks.failure_log_limit`, in bytes, for all failing checks of a round together. */
+  readonly maxBytes: number;
+  /** Finds credentials this installation knows by value (`SecretValueRegistry.spans`). */
+  readonly locateSecrets: SecretLocator;
 }
 
 /** The per-repository settings of the fix step. Read from configuration or the base branch only. */
@@ -124,6 +148,7 @@ export interface FixSettings {
    * it is never "nothing fails".
    */
   failingChecks(pull: PullRequest): Promise<readonly FailingCheck[]>;
+  readonly checkLog: CheckLogSettings;
   /** False for a thread the host must not resolve, such as one an external reviewer opened. */
   mayResolveThread(thread: ReviewThread): boolean;
 }
