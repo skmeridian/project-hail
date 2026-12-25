@@ -1,0 +1,1 @@
+Added: `hail config check` notes a repository with a fixer and no `checks.claim_tests`, and says what that means. The documentation now says that such a repository still merges by itself when the review of the new commit passes, and when a thread of an external reviewer needs a reply from a person.
