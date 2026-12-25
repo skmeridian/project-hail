@@ -425,7 +425,8 @@ describe("decideLoop", () => {
     it("a size grant is used whole, and a time grant is in minutes", () => {
       const size = grant({ limit: "pr.max_changed_lines", amount: 500 });
       const decision = decideLoop(state({ size: { pr: lines(1400) }, grants: [size] }), CONFIG);
-      assert.deepEqual(decision, { ...CONTINUE, consume: [{ grantId: "g1", units: 500 }] });
+      const consume = [{ grantId: "g1", units: 500 }];
+      assert.deepEqual(decision, { ...CONTINUE, lineAllowance: 100, consume });
       assert.equal(
         decideLoop(state({ size: { pr: lines(1501) }, grants: [size] }), CONFIG).kind,
         "stop",
