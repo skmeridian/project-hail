@@ -1,0 +1,79 @@
+/**
+ * Configuration contracts: the shape of a loaded `hail.config.yaml`.
+ *
+ * Other modules do not import configuration. Composition code (the CLI) loads
+ * it once and hands each module plain options; these types are what that
+ * code reads. Keys are spelled as in the file (`snake_case`), durations and
+ * sizes stay strings (parse them with `parseDuration` and `tryParseSize`),
+ * and secrets appear only as references.
+ */
+import type { z } from "zod";
+import type { repoSettings, root } from "./schema/root.js";
+
+export { ConfigError } from "./errors.js";
+export type { ConfigIssue } from "./errors.js";
+export type { SecretRef } from "./schema/primitives.js";
+
+/** Makes a type read-only all the way down. A loaded configuration is frozen. */
+export type DeepReadonly<T> = T extends (infer Item)[]
+  ? readonly DeepReadonly<Item>[]
+  : T extends object
+    ? { readonly [Key in keyof T]: DeepReadonly<T[Key]> }
+    : T;
+
+type Root = z.output<typeof root>;
+type Settings = z.output<typeof repoSettings>;
+
+/** One forge instance (`forges.<id>`). */
+export type ForgeConfig = DeepReadonly<Root["forges"][string]>;
+/** One agent (`agents.<id>`): a CLI adapter or a direct, in-process runner. */
+export type AgentConfig = DeepReadonly<Root["agents"][string]>;
+/** One external reviewer (`reviewers.<id>`). */
+export type ReviewerConfig = DeepReadonly<Root["reviewers"][string]>;
+/** Hail's own budgets. */
+export type BudgetsConfig = DeepReadonly<Root["budgets"]>;
+/** What happens when a budget or a provider runs out. */
+export type ExhaustionConfig = DeepReadonly<Root["exhaustion"]>;
+/** One step of an exhaustion policy. */
+export type ExhaustionActionConfig = ExhaustionConfig["provider"][number];
+/** How one role is staffed. */
+export type RoleConfig = DeepReadonly<NonNullable<Settings["roles"]["review"]>>;
+/** The security gate of one repository. */
+export type SecurityConfig = DeepReadonly<Settings["security"]>;
+/** The checks model of one repository. */
+export type ChecksConfig = DeepReadonly<Settings["checks"]>;
+/** The merge settings of one repository. */
+export type MergeConfig = DeepReadonly<Settings["merge"]>;
+/** The consent policy as configured; `auto` is settled against the forge's capabilities at startup. */
+export type ConsentConfig = DeepReadonly<Settings["consent"]>;
+
+/** Who is trusted in one repository. After loading, both lists are always present and non-empty. */
+export interface TrustConfig {
+  readonly maintainers: readonly string[];
+  readonly command_authors: readonly string[];
+  readonly body_trust: Settings["trust"]["body_trust"];
+}
+
+/**
+ * Everything Hail knows about one repository: `defaults` with the
+ * repository's overrides layered on top and every default applied.
+ */
+export type RepoConfig = DeepReadonly<Omit<Settings, "trust">> & {
+  /** The repository's path on its forge. */
+  readonly slug: string;
+  /** The id of the forge instance it lives on; always a key of `forges`. */
+  readonly forge: string;
+  readonly enabled: boolean;
+  readonly trust: TrustConfig;
+};
+
+/**
+ * A loaded, validated and frozen configuration. `repos` holds the resolved
+ * view of every listed repository; `defaults` is not exposed, because reading
+ * it instead of a repository's view would skip that repository's overrides.
+ */
+export type HailConfig = DeepReadonly<Omit<Root, "defaults" | "repos" | "default_forge">> & {
+  /** The forge whose thread keys carry no suffix; always a key of `forges`. */
+  readonly default_forge: string;
+  readonly repos: Readonly<Record<string, RepoConfig>>;
+};

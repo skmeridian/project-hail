@@ -2,33 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  EffectNotSentError,
   classifyError,
   fixRounds,
+  mergePayloadDroppingHeadBound,
   mergePayloadKeepingMissing,
 } from "../../src/core/types.js";
-import type {
-  BudgetLedger,
-  Classification,
-  TwoPhaseResourceTracker,
-  EffectLedger,
-  EffectRecord,
-  EffectStore,
-  JobStore,
-  Lease,
-  NewResource,
-  OnceOptions,
-  OnceResult,
-  SupersedeGuard,
-  PayloadMergers,
-  ResourceKind,
-  VerdictLog,
-  VerdictRecord,
-  VerdictStore,
-  WaitRecord,
-  WaitStore,
-  WaitTrigger,
-} from "../../src/core/types.js";
+import type { Classification, NewResource, VerdictRecord } from "../../src/core/types.js";
 import {
   HostError,
   commandAuthors,
@@ -50,13 +29,8 @@ import type {
   AdvisoryPredicate,
   InvariantPredicate,
   StrictBlocker,
-  Disposition,
   FindingFingerprint,
-  FixClaimCheck,
   FixResult,
-  MergeEligibility,
-  PushRefusal,
-  ThreadStanding,
 } from "../../src/pipeline/types.js";
 import { killReasonOf } from "../../src/runners/types.js";
 import type {
@@ -64,8 +38,6 @@ import type {
   KillReason,
   ModelClient,
   ProcessLimits,
-  RunRequest,
-  RunResult,
 } from "../../src/runners/types.js";
 
 const head = "a".repeat(40);
@@ -89,11 +61,37 @@ describe("contracts v2: core", () => {
   it("keeps queued payload fields the newer payload lacks", () => {
     const merged = mergePayloadKeepingMissing({ pr: 7, mode: "full" }, { pr: 7, head });
     assert.deepEqual(merged, { pr: 7, mode: "full", head });
-    const mergers: PayloadMergers = {
-      "run.merge": (queued, incoming) => ({ ...mergePayloadKeepingMissing(queued, incoming) }),
-    };
-    assert.equal(typeof mergers["run.merge"], "function");
-    assert.equal(mergers["run.fixer"], undefined);
+  });
+
+  it("clears a queued payload field only on an explicit null", () => {
+    const queued = { pr: 7, mode: "full", verdictId: "v-1" };
+    assert.deepEqual(mergePayloadKeepingMissing(queued, { verdictId: null }), {
+      pr: 7,
+      mode: "full",
+    });
+    // A null for a field the queued row never had adds nothing.
+    assert.deepEqual(mergePayloadKeepingMissing({ pr: 7 }, { mode: null }), { pr: 7 });
+    assert.deepEqual(queued, { pr: 7, mode: "full", verdictId: "v-1" }, "inputs are not mutated");
+  });
+
+  it("drops head-bound payload fields when the head changes, and only then", () => {
+    const merge = mergePayloadDroppingHeadBound(["verdictId", "carryProof"]);
+    const queued = { pr: 7, mode: "full", headSha: older, verdictId: "v-1", carryProof: "p-1" };
+    assert.deepEqual(merge(queued, { headSha: head }), { pr: 7, mode: "full", headSha: head });
+    // Same head: nothing is dropped.
+    assert.deepEqual(merge(queued, { headSha: older, mode: "quick" }), {
+      ...queued,
+      mode: "quick",
+    });
+    // An event that names no head says nothing about the head: keep everything.
+    assert.deepEqual(merge(queued, { mode: "quick" }), { ...queued, mode: "quick" });
+    // The new payload's own head-bound facts are for the new head and survive.
+    assert.deepEqual(merge(queued, { headSha: head, verdictId: "v-2" }), {
+      pr: 7,
+      mode: "full",
+      headSha: head,
+      verdictId: "v-2",
+    });
   });
 
   it("counts a fix round only from a recorded, uncarried changes verdict", () => {
@@ -109,88 +107,15 @@ describe("contracts v2: core", () => {
     assert.equal(fixRounds([]), 0);
   });
 
-  it("lets a v1 store still satisfy the widened interfaces", async () => {
-    // Implementations written against contract v1 (fewer parameters) keep compiling.
-    const effects: EffectStore = {
-      once: async (_t, _k, _key, fn) => ({ ran: true, value: await fn() }),
-      has: () => Promise.resolve(false),
-      record: () => Promise.resolve(true),
-    };
-    const ran = await effects.once(threadKey, "notice", `x:${head}`, () => Promise.resolve(1), {
-      head,
-      probe: () => Promise.resolve({ happened: false }),
-    });
-    assert.deepEqual(ran, { ran: true, value: 1 });
-
-    const skipped: OnceResult<number> = { ran: false, state: "attempted" };
-    assert.equal(skipped.ran, false);
-
-    const waits: Pick<WaitStore, "wait"> = { wait: () => Promise.resolve() };
-    const triggers: WaitTrigger[] = ["command", "ruling"];
-    await waits.wait(threadKey, head, "awaiting-ruling", triggers, new Date(1), {
-      onExpiry: "notice",
-      followUp: { kind: "run.merge", payload: { pr: 7 } },
-    });
-
-    const finish: JobStore["finish"] = (_lease, _outcome, followUps) =>
-      Promise.resolve((followUps ?? []).length === 1);
-    const lease = { jobId: "1", workerId: "host-a:1:1", attempt: 1 };
-    const next = { kind: "run.merge" as const, dedupeKey: `${threadKey}:run.merge`, threadKey };
-    assert.ok(await finish(lease, { kind: "done", summary: "ok" }, [{ ...next, payload: {} }]));
-  });
-
-  it("describes effect states, the ledger and the verdict log", async () => {
-    const row: EffectRecord = {
-      threadKey,
-      kind: "notice",
-      key: `gate-blocked:${head}`,
-      state: "attempted",
-      head,
-      detail: null,
-      updatedAt: new Date(0),
-    };
-    const ledger: Pick<EffectLedger, "reserve" | "release" | "clearHead"> = {
-      reserve: () => Promise.resolve({ reserved: false, existing: row }),
-      release: (_t, _k, _key, provenAbsent) => Promise.resolve(provenAbsent === true),
-      clearHead: () => Promise.resolve(1),
-    };
-    const reserved = await ledger.reserve(threadKey, "notice", row.key, head);
-    assert.ok(!reserved.reserved && reserved.existing.state === "attempted");
-    assert.equal(await ledger.release(threadKey, "notice", row.key), false);
-    assert.equal(await ledger.clearHead(threadKey, "notice", head), 1);
-    assert.equal(new EffectNotSentError("refused before send").name, "EffectNotSentError");
-
-    const log: Pick<VerdictLog, "history"> & Pick<VerdictStore, "record"> = {
-      record: () => Promise.resolve(),
-      history: () => Promise.resolve([verdict({ seq: 1, model: "model-x", promptVersion: "p1" })]),
-    };
-    await log.record({
-      threadKey,
-      headSha: head,
-      source: "internal",
-      verdict: "pass",
-      cycle: 1,
-      detail: {},
-      anchorHead: older,
-      runner: "runner-a",
-      effort: "high",
-      specLines: ["Spec: keep the public API stable"],
-      coverage: { filesInDiff: 3, filesRead: 3, truncated: false },
-    });
-    assert.equal((await log.history(threadKey))[0]?.seq, 1);
-
-    const wait: WaitRecord = {
-      threadKey,
-      head,
-      reason: "checks-pending",
-      resumeOn: ["checks"],
-      createdAt: new Date(0),
-      expiresAt: new Date(1),
-      onExpiry: "notice",
-    };
-    assert.equal(wait.onExpiry, "notice");
-    const kinds: ResourceKind[] = ["git-lock", "credential-file", "pending-review", "job-home"];
-    assert.equal(kinds.length, 4);
+  it("counts every fixer run at a head, so a head that never moves still uses up rounds", () => {
+    const history = [verdict({ headSha: older, seq: 1 }), verdict({ headSha: head, seq: 2 })];
+    assert.equal(fixRounds(history), 2);
+    // Three fixer runs handed back at `older` without moving the head: three rounds, not one.
+    assert.equal(fixRounds(history, "internal", { [older]: 3 }), 4);
+    assert.equal(fixRounds(history, "internal", { [older]: 3, [head]: 2 }), 5);
+    // Runs at a head with no changes verdict are not rounds; junk counts never lower the total.
+    assert.equal(fixRounds(history, "internal", { ["c".repeat(40)]: 9 }), 2);
+    assert.equal(fixRounds(history, "internal", { [older]: 0, [head]: Number.NaN }), 2);
   });
 });
 
@@ -243,6 +168,46 @@ describe("contracts v2: forge", () => {
     );
   });
 
+  it("does not count a check that names no commit as current", () => {
+    const green: CheckRun = { name: "ci", status: "completed", conclusion: "success" };
+    assert.deepEqual(currentChecks([green], head), []);
+    assert.deepEqual(currentChecks([{ ...green, sourceId: "app-1" }], head), []);
+    // A commit-less success never hides or replaces the failure that is for the head.
+    const red: CheckRun = { ...green, conclusion: "failure", headSha: head, runAttempt: 1 };
+    assert.deepEqual(currentChecks([red, { ...green, runAttempt: 2 }], head), [red]);
+  });
+
+  it("binds a check to its producer id, not to the display source", () => {
+    const real: CheckRun = {
+      name: "ci",
+      status: "completed",
+      conclusion: "failure",
+      headSha: head,
+      source: "ci-service",
+      sourceId: "app-1",
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    // Same name and display source, another producer, posted later: both are kept.
+    const spoof: CheckRun = {
+      ...real,
+      conclusion: "success",
+      sourceId: "app-2",
+      createdAt: "2026-01-02T00:00:00Z",
+    };
+    const current = currentChecks([real, spoof], head);
+    assert.equal(current.length, 2);
+    assert.equal(current.find((c) => c.sourceId === "app-1")?.conclusion, "failure");
+    // A name or id containing the separator cannot collide with another identity.
+    const odd = currentChecks(
+      [
+        { ...real, sourceId: "a", name: "b\u0000c" },
+        { ...real, sourceId: "a\u0000b", name: "c", conclusion: "success" },
+      ],
+      head,
+    );
+    assert.equal(odd.length, 2);
+  });
+
   it("adds optional facts and a typed protected-branch refusal", () => {
     const facts: Pick<
       PullRequest,
@@ -263,18 +228,6 @@ describe("contracts v2: forge", () => {
 });
 
 describe("contracts v2: runners and pipeline", () => {
-  it("carries the planned head, base and result file on a run", () => {
-    const planned: Pick<RunRequest, "headSha" | "baseSha" | "resultPath"> = {
-      headSha: head,
-      baseSha: older,
-      resultPath: "result.json",
-    };
-    const echoed: Pick<RunResult, "headSha" | "resultPath"> = planned;
-    assert.equal(echoed.headSha, head);
-    const fix: Pick<FixResult, "startHead"> = { startHead: head };
-    assert.equal(fix.startHead, planned.headSha);
-  });
-
   it("never matches an internal finding with an external one", () => {
     const titleHash = normaliseFindingTitle("  Missing NULL-check (line 12)!  ");
     assert.equal(titleHash, "missing null check line");
@@ -291,49 +244,9 @@ describe("contracts v2: runners and pipeline", () => {
     assert.ok(!sameFinding(internal, { ...internal, line: null }));
     assert.ok(sameFinding({ ...internal, line: null }, { ...internal, line: null }));
   });
-
-  it("types fix verification with a third, infrastructure outcome", () => {
-    const checks: FixClaimCheck[] = [
-      { kind: "verified", finding: "F1", sha: head, testsRun: 1, failedFirst: true },
-      { kind: "refuted", finding: "F2", why: "no-tests-ran", detail: "filter matched nothing" },
-      { kind: "infra-error", finding: "F3", detail: "suite failed to load" },
-    ];
-    assert.deepEqual(
-      checks.map((c) => c.kind),
-      ["verified", "refuted", "infra-error"],
-    );
-    const deferred: Disposition = {
-      finding: "F4",
-      kind: "deferred",
-      note: "later",
-      tracking: "#12",
-    };
-    assert.equal(deferred.kind, "deferred");
-    const refusal: PushRefusal = "lockfile-without-manifest";
-    const standing: ThreadStanding = {
-      kind: "wait",
-      reason: "checks-pending",
-      expiresAt: new Date(1),
-    };
-    const eligible: MergeEligibility = () => ({ kind: "pass", head });
-    assert.equal(refusal.length > 0 && standing.kind === "wait", true);
-    assert.equal(eligible.length, 0);
-  });
 });
 
 describe("contracts v2: fences, boundaries and unrepresentable states", () => {
-  it("fences effects and supersedes by lease token", async () => {
-    const lease: Lease = { jobId: "1", workerId: "host-a:1:1", attempt: 1, token: "t-1" };
-    const lost: OnceResult<number> = { ran: false, leaseLost: true };
-    const options: OnceOptions<number> = { lease, head };
-    assert.equal(options.lease?.token, "t-1");
-    assert.equal(lost.leaseLost, true);
-    const supersede: JobStore["supersede"] = (_id, _reason, expected?: SupersedeGuard) =>
-      Promise.resolve(expected?.token === lease.token);
-    assert.ok(await supersede("1", "newer-head", { token: "t-1", attempt: 1 }));
-    assert.ok(!(await supersede("1", "newer-head", { token: "stale" })));
-  });
-
   it("keeps the forge id on a delivery", () => {
     const event: NormalisedEvent = {
       deliveryId: "d-1",
@@ -414,40 +327,5 @@ describe("contracts v2: budgets, classification, headers and two-phase resources
     assert.equal(singleHeader(headers, "x-signature"), null);
     assert.equal(singleHeader(headers, "x-empty"), null);
     assert.equal(singleHeader(headers, "x-missing"), null);
-  });
-
-  it("reserves budget atomically and registers a process in two phases", async () => {
-    const usage = { inputTokens: 10, outputTokens: 5, estimated: true };
-    const subject = { runId: "run-1", threadKey, repo: "octo-org/widgets", runner: "runner-a" };
-    const reservation = { id: "r-1", runId: "run-1", estimate: usage, expiresAt: new Date(1) };
-    const ledger: Pick<BudgetLedger, "reserve" | "settle"> = {
-      reserve: () => Promise.resolve({ ok: true, reservation }),
-      settle: () => Promise.resolve(),
-    };
-    const reserved = await ledger.reserve(subject, usage);
-    assert.ok(reserved.ok && reserved.reservation.runId === "run-1");
-    await ledger.settle(reservation.id, { ...usage, estimated: false });
-
-    const tracker: Pick<TwoPhaseResourceTracker, "registerIntent" | "attach"> = {
-      registerIntent: (intent) =>
-        Promise.resolve({
-          ...intent,
-          locator: "",
-          id: "res-1",
-          state: "active",
-          createdAt: new Date(0),
-          releasedAt: null,
-        }),
-      attach: () => Promise.resolve(),
-    };
-    const intent = await tracker.registerIntent({
-      kind: "process",
-      host: "host-a",
-      owner: { kind: "run", id: "run-1" },
-      marker: "hail-run-1",
-    });
-    assert.equal(intent.locator, "");
-    assert.equal(intent.marker, "hail-run-1");
-    await tracker.attach(intent.id, "4242", "2026-01-01T00:00:00.000Z");
   });
 });

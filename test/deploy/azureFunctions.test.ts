@@ -90,6 +90,64 @@ describe("createAzureFunctionsHandler", () => {
     }
   });
 
+  it("stops reading an undeclared oversize body at the cap", async () => {
+    const fake = recorder();
+    let reads = 0;
+    let cancelled = 0;
+    let buffered = 0;
+    const endless: AzureHttpRequest = {
+      method: "POST",
+      url: `${URL_BASE}/webhook/github`,
+      headers: [],
+      body: {
+        getReader: () => ({
+          // Never ends: only the cap can stop the read.
+          read: () => {
+            reads += 1;
+            return Promise.resolve({ done: false, value: new Uint8Array(4) });
+          },
+          cancel: () => {
+            cancelled += 1;
+            return Promise.resolve();
+          },
+        }),
+      },
+      arrayBuffer: () => {
+        buffered += 1;
+        return Promise.resolve(new ArrayBuffer(0));
+      },
+    };
+    const response = await createAzureFunctionsHandler(fake.handle, { maxBodyBytes: 8 })(endless);
+    assert.equal(response.status, 413);
+    assert.equal(reads, 3);
+    assert.equal(cancelled, 1);
+    assert.equal(buffered, 0);
+    assert.equal(fake.calls.length, 0);
+  });
+
+  it("assembles a streamed body within the cap byte for byte", async () => {
+    const fake = recorder();
+    const parts = [Uint8Array.from([0x7b, 0xff]), new Uint8Array(0), Uint8Array.from([0x0d, 0x7d])];
+    const streamed: AzureHttpRequest = {
+      method: "POST",
+      url: `${URL_BASE}/webhook/github`,
+      headers: [],
+      body: {
+        getReader: () => ({
+          read: () => {
+            const value = parts.shift();
+            return Promise.resolve(value === undefined ? { done: true } : { done: false, value });
+          },
+          cancel: () => Promise.resolve(),
+        }),
+      },
+      arrayBuffer: () => Promise.reject(new Error("must not be called")),
+    };
+    const response = await createAzureFunctionsHandler(fake.handle, { maxBodyBytes: 4 })(streamed);
+    assert.equal(response.status, 202);
+    assert.deepEqual(fake.calls[0]?.rawBody, Uint8Array.from([0x7b, 0xff, 0x0d, 0x7d]));
+  });
+
   it("turns handler, body-read and URL failures into a bare 500 and reports them", async () => {
     const failure = new Error("connection string invented-secret");
     const cases: { handle: ReturnType<typeof recorder>; req: AzureHttpRequest }[] = [

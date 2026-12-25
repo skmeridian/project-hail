@@ -5,7 +5,8 @@ name: hail-dev
 
 services:
   postgres:
-    image: postgres:17
+    # Pinned by digest; keep in step with the service image in .github/workflows/ci.yml.
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
     environment:
       POSTGRES_USER: hail
       POSTGRES_PASSWORD: hail-dev-only # DEV-ONLY
