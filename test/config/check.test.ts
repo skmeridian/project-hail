@@ -108,6 +108,33 @@ describe("checkConfig", () => {
     ]);
   });
 
+  it("warns when the only agent that may review is one that fixes", () => {
+    const one = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
+    const warned = (defaults: Record<string, unknown>): boolean => {
+      const base = minimal();
+      const agents = { helper: one, second: one };
+      const all = { ...(base["defaults"] as Record<string, unknown>), ...defaults };
+      const check = checkConfig({ ...base, agents, defaults: all });
+      assert.equal(check.ok, true);
+      return check.warnings.some((warning) => warning.path.endsWith("distinct_from_fixer"));
+    };
+    const roles = (review: object, fix: object) => ({ roles: { review, fix } });
+    const helper = { agents: ["helper"] };
+    const both = { agents: ["helper", "second"] };
+    assert.equal(warned(roles(helper, helper)), true);
+    assert.equal(warned(roles({ ...helper, failover: ["helper"] }, helper)), true);
+    assert.equal(warned(roles({ ...both, pinned: "helper" }, both)), true);
+    assert.equal(warned(roles(helper, both)), true, "helper may be the one that fixes");
+    assert.equal(warned(roles(both, helper)), false);
+    assert.equal(warned(roles({ ...helper, failover: ["second"] }, helper)), false);
+    assert.equal(warned(roles({ agents: ["second"] }, helper)), false);
+    assert.equal(warned({ ...roles(helper, helper), fix: { enabled: false } }), false);
+    assert.equal(
+      warned({ ...roles(helper, helper), review: { distinct_from_fixer: false } }),
+      false,
+    );
+  });
+
   it("warns about a declared secret nothing refers to and a repository this instance does not own", () => {
     const check = checkConfig(
       minimal({
@@ -118,7 +145,11 @@ describe("checkConfig", () => {
     assert.equal(check.ok, true);
     assert.deepEqual(
       check.warnings.map((warning) => warning.path),
-      ["secrets.spare", 'repos["octo-org/widgets"]'],
+      [
+        "secrets.spare",
+        'repos["octo-org/widgets"].review.distinct_from_fixer',
+        'repos["octo-org/widgets"]',
+      ],
     );
     const full = checkConfig(example("full.yaml"));
     assert.deepEqual(full.warnings, []);

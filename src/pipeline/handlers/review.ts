@@ -19,6 +19,7 @@ import type { Ticket, TicketRefusal, TurnInput } from "./agentTurn.js";
 import { readPr } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { agentStepDeps } from "./ports.js";
+import { authorsOf } from "./fixAuthor.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
@@ -137,6 +138,10 @@ async function runReview(
  * - The verdict comes only from one valid result block carrying this run's
  *   nonce, and binds to the head the run started on. When the head moved
  *   during the run the result is discarded and the thread planned again.
+ * - With `distinctFromFixer`, no agent that worked on a head Hail's fixer
+ *   pushed reviews it, on failover and repair turns included. When that
+ *   leaves only paused agents the job waits; when it leaves none, it stops
+ *   with one notice.
  * - The checkout is released in `finally`; the budget is settled for every
  *   run that started.
  * - Every stop returns exactly one notice job.
@@ -222,6 +227,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return unusableStop("no-result", "Earlier reviews of this commit produced no usable result.");
     }
 
+    const authors = settings.distinctFromFixer ? await authorsOf(deps, threadKey, headSha) : [];
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
@@ -244,6 +250,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       settings: settings.review,
       round: internal.length + 1,
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
+      exclude: authors,
       now: clock.now(),
       log,
     };

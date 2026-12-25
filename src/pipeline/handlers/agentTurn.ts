@@ -28,6 +28,8 @@ export interface TurnInput {
    * the checkout away from it.
    */
   readonly repoConfigTrusted: boolean;
+  /** Runners that may not take the turn, failover included: those that wrote the change under review. */
+  readonly exclude?: readonly string[];
   readonly now: Date;
   readonly log: Logger;
 }
@@ -86,6 +88,7 @@ export async function openTicket(
       (id) => deps.runnerAuth(id).mode,
     ),
     repoConfigTrusted: input.repoConfigTrusted,
+    ...(input.exclude === undefined ? {} : { exclude: input.exclude }),
   });
   const logged = assignmentLogEvent(role, decision);
   if (logged !== null) input.log.event(logged.event, logged.fields);
@@ -173,7 +176,17 @@ export async function runTicket(
 
 /** The result of running a prompt to an answer, across provider exhaustion. */
 export type TurnOutcome =
-  { readonly kind: "ran"; readonly ticket: Ticket; readonly result: RunResult } | TicketRefusal;
+  | {
+      readonly kind: "ran";
+      readonly ticket: Ticket;
+      readonly result: RunResult;
+      /**
+       * Every runner started for the turn, in order. After a failover the
+       * earlier ones may have changed the checkout too.
+       */
+      readonly started: readonly string[];
+    }
+  | TicketRefusal;
 
 /**
  * Runs a prompt, moving to a failover runner when a provider reports
@@ -193,9 +206,11 @@ export async function runTurn(
   first?: Ticket,
 ): Promise<TurnOutcome> {
   let ticket: Ticket | TicketRefusal | undefined = first;
+  const started: string[] = [];
   for (let tries = 0; tries <= deps.runners.ids().length; tries += 1) {
     ticket ??= await openTicket(deps, input);
     if ("kind" in ticket) return ticket;
+    started.push(ticket.runner.id);
     const result = await runTicket(deps, input, ticket, run);
     const failure = result.failure;
     const event = result.ok
@@ -209,7 +224,7 @@ export async function runTurn(
     if (!result.ok && (failure.class === "capacity" || failure.class === "launch")) {
       throw new TransientError(`the agent could not run (${failure.class})`);
     }
-    return { kind: "ran", ticket, result };
+    return { kind: "ran", ticket, result, started };
   }
   throw new RunnersPausedError("every runner for the role reported exhaustion");
 }

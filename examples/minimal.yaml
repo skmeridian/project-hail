@@ -44,6 +44,10 @@ defaults:
   roles:
     review: { agents: [helper] }
     fix: { agents: [helper] }
+  review:
+    # With one agent, the reviewer is also the author of every fix. The default
+    # (true) would stop at the first review after a fix. A second agent is better.
+    distinct_from_fixer: false
 
 repos:
   octo-org/widgets: {}

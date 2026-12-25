@@ -548,8 +548,10 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 | `blocking_severities`   | `[BLOCKER, MAJOR]`                            | Findings of these severities (`BLOCKER`, `MAJOR`, `MINOR`) send the pull request to the fixer.                                                                                                |
 | `categories`            | `[security, data-loss, correctness, ci-gate]` | The finding categories the reviewer may use.                                                                                                                                                  |
 | `skip_paths`            | `[]`                                          | When every changed file matches one of these globs, no model is called and the review passes by rule.                                                                                         |
-| `distinct_from_fixer`   | `true`                                        | The reviewer is never the agent that wrote the change under review.                                                                                                                           |
+| `distinct_from_fixer`   | `true`                                        | The reviewer is never an agent that worked on the change under review, when Hail's fixer pushed it. Needs a second agent for the review role; see the note below.                             |
 | `max_diff_size`         | `256KB`                                       | The most diff handed to the reviewer. Beyond it, the prompt says what was cut.                                                                                                                |
+
+**One agent for both roles.** With `distinct_from_fixer: true` and a single agent, the first review after a fix stops with one notice, because nobody else may review it. Add a second agent to `roles.review` (`agents` or `failover`), or set `distinct_from_fixer: false` to accept a review by the change's own author. `hail config check` warns about such a configuration. A head that a person pushed excludes nobody. When a fix changed hands during the run, every agent that worked on it is excluded. When the other agents are only paused, the review waits for them.
 
 ### `fix`
 
