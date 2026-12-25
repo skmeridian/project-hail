@@ -1,11 +1,11 @@
 import type { EffectRecord } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
-import type { PullRequest } from "../../forge/types.js";
-import { isShadowed, writeModeOf } from "../../forge/writeGuard.js";
+import type { HostErrorKind, PullRequest } from "../../forge/types.js";
+import { isShadowed, WriteRefusedError, writeModeOf } from "../../forge/writeGuard.js";
+import type { WriteMode } from "../../forge/writeGuard.js";
 import { mergeFactsReader } from "../merge/eligibility.js";
 import type { MergeAfter, MergeCallOutcome } from "../merge/result.js";
 import type { MergeFacts, MergePlan, MergePrFacts } from "../merge/types.js";
-import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import { readable } from "../types.js";
 import type { Readable } from "../types.js";
 
@@ -14,7 +14,11 @@ import { attempt } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
 import { headSince } from "./stageKit.js";
 
-/** Effect kind of the merge of one head: key = the head, bound to it. Detail `{ mode, enqueuedAt?, absent? }`. */
+/**
+ * Effect kind of the merge of one head: key = the head, bound to it. Detail
+ * `{ mode, state, enqueuedAt?, absent? }`, with `state` one of `merged`,
+ * `requested` (in the queue), `other-head`, `evicted`.
+ */
 export const MERGE_EFFECT = "merge";
 /** Effect kind counting the confirmation reads of an unconfirmed merge: key = the head, detail `{ reads }`. */
 export const MERGE_READ_EFFECT = "merge-read";
@@ -58,6 +62,12 @@ export async function readAfter(scope: Scope): Promise<Readable<MergeAfter>> {
   });
 }
 
+/** Whether the title may appear in the commit message. Unknown or unreadable counts as untrusted. */
+async function titleTrusted(deps: GateDeps, pull: PullRequest | null): Promise<boolean> {
+  if (pull === null || deps.facts.titleTrusted === undefined) return false;
+  return deps.facts.titleTrusted(pull).catch(() => false);
+}
+
 /**
  * Assembles the facts of a merge decision: the snapshot and inputs read in
  * this job by the gate handler's own reader (`gateFacts`), asked of the gate
@@ -98,10 +108,8 @@ export function readMergeFacts(
           const open = await host.prs.list(repo, { state: "open", baseBranch: pull.headBranch });
           return open.filter((other) => other.ref.number !== pull.ref.number).length;
         }),
-        pull === null
-          ? false
-          : ((await deps.facts.titleTrusted?.(pull).catch(() => false)) ?? false),
-        headSince(deps, threadKey, expectedHead),
+        titleTrusted(deps, pull),
+        headSince(deps, scope, threadKey, expectedHead),
       ]);
       return {
         killSwitch,
@@ -118,79 +126,76 @@ export function readMergeFacts(
   })();
 }
 
-/** What a merge call did: the forge's answer, or `shadowed` when shadow mode held the write back. */
-export type Sent = MergeCallOutcome | { readonly kind: "shadowed" };
+/**
+ * What a merge call did: the forge's answer (a rate limit with its reset
+ * time), or `held-back` when it is certain that nothing was sent because the
+ * write guard withheld the write.
+ */
+export type Sent =
+  | Exclude<MergeCallOutcome, { kind: "rate-limited" }>
+  | { readonly kind: "rate-limited"; readonly retryAt?: Date }
+  | { readonly kind: "held-back" };
 
-function refusedBy(error: unknown): MergeCallOutcome {
-  if (error instanceof RateLimited || isHostError(error, "rate_limited")) {
-    return { kind: "rate-limited" };
+type RejectedCode = Extract<MergeCallOutcome, { kind: "rejected" }>["code"];
+
+const REJECTIONS: readonly (readonly [HostErrorKind, RejectedCode])[] = [
+  ["head_moved", "head-mismatch"],
+  ["conflict", "conflict"],
+  ["not_mergeable", "not-mergeable"],
+  ["protected_branch", "protected-branch-refused"],
+  ["forbidden", "forbidden"],
+  ["not_found", "not-found"],
+  ["validation", "other"],
+  ["unsupported", "other"],
+];
+
+/** Pure: only an answer that proves nothing was written is a rejection; anything else is unknown. */
+function refusedBy(error: unknown): Sent {
+  if (error instanceof WriteRefusedError) return { kind: "held-back" };
+  if (error instanceof RateLimited) return { kind: "rate-limited", retryAt: error.resetAt };
+  if (isHostError(error, "rate_limited")) return { kind: "rate-limited" };
+  for (const [kind, code] of REJECTIONS) {
+    if (isHostError(error, kind)) return { kind: "rejected", code };
   }
-  const rejected = (
-    code: Extract<MergeCallOutcome, { kind: "rejected" }>["code"],
-  ): MergeCallOutcome => ({
-    kind: "rejected",
-    code,
-  });
-  if (isHostError(error, "head_moved")) return rejected("head-mismatch");
-  if (isHostError(error, "conflict")) return rejected("conflict");
-  if (isHostError(error, "not_mergeable")) return rejected("not-mergeable");
-  if (isHostError(error, "protected_branch")) return rejected("protected-branch-refused");
-  if (isHostError(error, "forbidden")) return rejected("forbidden");
-  if (isHostError(error, "not_found")) return rejected("not-found");
-  if (isHostError(error, "validation") || isHostError(error, "unsupported"))
-    return rejected("other");
   // A timeout, a dropped connection, a server error: the write may or may not have happened.
   return { kind: "unknown" };
 }
 
 /**
- * Sends the one write of a plan through the guarded host and says what the
- * forge answered. Never throws for an answer it can describe.
+ * Sends the one merge (or enqueue) of a plan through the guarded host and
+ * says what the forge answered. Never throws for an answer it can describe.
  *
- * Invariants: the merge and the enqueue carry the plan's expected head; in
- * shadow mode nothing is sent (the guard logs `effect.would`) and the answer
- * is `shadowed`, which no caller records as a merge.
+ * Invariants: the call carries the plan's expected head and the plan's commit
+ * message, which holds trusted fields only; `held-back` is answered only when
+ * it is certain that nothing was sent, and a write mode that changed during
+ * the call makes the answer `unknown`, which is settled by reading.
  */
-export async function sendMerge(
-  scope: Scope,
-  plan: MergePlan,
-  commandTags: readonly string[],
-): Promise<Sent> {
+export async function sendMerge(scope: Scope, plan: MergePlan): Promise<Sent> {
   const { host, pr } = scope;
-  const shadow = writeModeOf(host, scope.repo) === "shadow";
+  const mode = (): WriteMode => writeModeOf(host, scope.repo);
+  const before = mode();
+  const answered = (mergeCommit?: string): Sent => {
+    const after = mode();
+    if (before === "shadow" && after === "shadow") return { kind: "held-back" };
+    if (before !== "live" || after !== "live") return { kind: "unknown" };
+    return mergeCommit === undefined ? { kind: "ok" } : { kind: "ok", mergeCommit };
+  };
   try {
-    switch (plan.mode) {
-      case "direct": {
-        if (plan.strategy === null || plan.strategy === "fast-forward") {
-          return { kind: "rejected", code: "other" };
-        }
-        const merged = await host.prs.merge(pr, {
-          method: plan.strategy,
-          expectedHead: plan.expectedHead,
-        });
-        if (shadow || isShadowed(merged)) return { kind: "shadowed" };
-        return merged.mergeCommit === undefined
-          ? { kind: "ok" }
-          : { kind: "ok", mergeCommit: merged.mergeCommit };
-      }
-      case "queue":
-        if (host.mergeQueue === undefined) return { kind: "rejected", code: "other" };
-        await host.mergeQueue.enqueue(pr, plan.expectedHead);
-        return shadow ? { kind: "shadowed" } : { kind: "ok" };
-      case "manual": {
-        const body = guardOutbound(
-          `Every merge condition holds at \`${plan.expectedHead.slice(0, 12)}\`. This pull request is ready for a person to merge.`,
-          { origin: "host", maxChars: DEFAULT_MAX_COMMENT_CHARS, commandTags },
-        ).text;
-        await host.comments.post({ kind: "pr", ...pr }, body);
-        return shadow ? { kind: "shadowed" } : { kind: "ok" };
-      }
-      case "auto-merge":
-        // The forge contract has no call that arms auto-merge yet.
-        return { kind: "rejected", code: "other" };
-      case "dry-run":
-        return { kind: "shadowed" };
+    if (plan.mode === "queue" && host.mergeQueue !== undefined) {
+      await host.mergeQueue.enqueue(pr, plan.expectedHead);
+      return answered();
     }
+    // Fast-forward and arming auto-merge have no call in the forge contract yet.
+    if (plan.mode !== "direct" || plan.strategy === null || plan.strategy === "fast-forward") {
+      return { kind: "rejected", code: "other" };
+    }
+    const merged = await host.prs.merge(pr, {
+      method: plan.strategy,
+      expectedHead: plan.expectedHead,
+      ...(plan.commitTitle === null ? {} : { commitTitle: plan.commitTitle }),
+      ...(plan.commitBody === null ? {} : { commitBody: plan.commitBody }),
+    });
+    return isShadowed(merged) ? { kind: "held-back" } : answered(merged.mergeCommit);
   } catch (error) {
     return refusedBy(error);
   }
