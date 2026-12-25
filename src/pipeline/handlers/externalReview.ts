@@ -11,7 +11,7 @@ import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
 import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
-import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
+import { OWN_SOURCES } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
 import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome } from "./common.js";
 import { isDone } from "./effect.js";
@@ -25,8 +25,6 @@ const MIN_WAIT_MS = 60_000;
 /** Log event of a job this handler ended without acting. */
 const EVENT = "external.skipped";
 
-/** Verdict sources Hail itself writes. A reviewer under one of these names would speak for the internal review. */
-const RESERVED_SOURCES: readonly string[] = [INTERNAL_SOURCE, DECLINE_SOURCE];
 /** Longest stored text of an agent reviewer's finding. */
 const MAX_STORED_BODY = 10_000;
 
@@ -167,7 +165,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       return { ...skipped, followUps: toGate };
     }
     const setup = deps.externalReview(ref.repo);
-    if (setup === null || setup.chain.reviewers.some((id) => RESERVED_SOURCES.includes(id))) {
+    if (setup === null || setup.chain.reviewers.some((id) => OWN_SOURCES.includes(id))) {
       return stop(
         buildNotice({
           kind: "config-invalid",
@@ -209,6 +207,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     }
     await recordVerdicts(deps, target, threadKey, head, reading.members);
     const { verdict } = reading;
+    // An answer ends the wait for one: left behind, it would only ask for this look again.
+    if (verdict.kind !== "waiting") await deps.waits.clear(threadKey);
     ctx.log.event("external.verdict", {
       head,
       verdict: verdict.kind,

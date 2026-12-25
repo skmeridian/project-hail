@@ -43,6 +43,11 @@ export interface LoopQuestion {
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
   /**
+   * The commit the round is spent at when it is one of shadow mode that the
+   * code host does not have. The change is still measured at `headSha`.
+   */
+  readonly unpushedSha?: string;
+  /**
    * The asker only plans the step, and the job that runs it asks again before
    * a model is called. The router and the gate set it: they run on workers
    * without git, so nothing is measured for them. A stored size is used, and
@@ -103,6 +108,8 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
+      /** A size limit set to `warn` was passed: host-written text for the one notice this commit gets. */
+      readonly warning?: string;
       /** To a planning question only: no size is stored for this head and base tip yet. */
       readonly unmeasured?: true;
       /** To a question that names conflicting files, always. */

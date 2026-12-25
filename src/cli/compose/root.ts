@@ -37,7 +37,7 @@ import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
-import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
+import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
@@ -46,6 +46,7 @@ import { composeScans } from "./scans.js";
 import { assertRootIsolation } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
+import { warnLeftBehind } from "./queueLeftBehind.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -185,7 +186,7 @@ export async function composeWorker(
   const jobs = new PgJobStore(db, {
     fence,
     onExhausted: lostNotices.onExhausted(exhaustedNotice),
-    maxAttempts: config.jobs.max_attempts,
+    ...toQueueLimits(config),
   });
   const ownership = createRepoOwnershipStore(db);
   const repos = served.map((slug) => ({
@@ -280,6 +281,7 @@ export async function composeWorker(
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
+        await warnLeftBehind(db, config, instanceId, log);
         // Renewal is a convenience, not a guard: every job and every write reads the lease again.
         const renew = (): void => {
           if (released) return;

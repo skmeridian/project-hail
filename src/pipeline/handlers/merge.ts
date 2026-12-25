@@ -11,15 +11,15 @@ import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
-import { finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
+import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
 import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
-import type { MergeRun } from "./mergeRun.js";
+import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
-import { entryIdentity } from "./queueEntry.js";
+import { entryIdentity, isFollowed } from "./queueEntry.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { stepJob } from "./stages.js";
@@ -31,6 +31,24 @@ const EVENT = "merge.skipped";
 export const READY_EFFECT = "merge-ready";
 /** Confirmation reads allowed before an unconfirmed merge is handed to a person. */
 const MAX_READS = 3;
+
+/**
+ * The facts of the gate. When they cannot be read while Hail follows its entry
+ * in a merge queue, the job does not fail: a failing job runs out of attempts,
+ * and nobody would look at the entry any more.
+ */
+async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
+  const { deps, scope, threadKey, head } = run;
+  try {
+    return await readGateFacts(deps, scope, threadKey);
+  } catch (error) {
+    if (error instanceof LeaseLostError) throw error;
+    const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
+    const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, merge));
+    if (row === null || !isFollowed(row)) throw error;
+    return entryUnknown(run, row);
+  }
+}
 
 /**
  * The merge executor: the handler of a `run.merge` job that carries the
@@ -76,7 +94,8 @@ export function mergeHandler(deps: GateDeps): Handler {
     const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
     if (outOfQueue !== null) return outOfQueue;
     // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
-    const fresh = await readGateFacts(deps, scope, threadKey);
+    const fresh = await factsOrFollow({ deps, ctx, scope, threadKey, head });
+    if ("kind" in fresh) return fresh;
     const setup = deps.gateFor(scope.repo, fresh.rules);
     if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
     const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
