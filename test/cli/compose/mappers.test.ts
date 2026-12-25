@@ -277,6 +277,7 @@ describe("host mappers", () => {
     assert.deepEqual(janitor.disk, { maxBytes: 40 * 1024 ** 3, minFreeBytes: 5 * 1024 ** 3 });
     const retention = toRetentionDays(config);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
+    assert.equal(retention.shadowCommit, 7);
     const retry = toRetryPolicy(config);
     assert.deepEqual(
       [

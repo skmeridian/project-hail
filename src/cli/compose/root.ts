@@ -32,6 +32,7 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
+import { watchLostNotices } from "./lostNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
@@ -158,7 +159,7 @@ export async function composeWorker(
   }
   await assertRootIsolation(config, options);
 
-  const { log, forges, db, protect } = await composeBase(config, runtime, options);
+  const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -174,11 +175,12 @@ export async function composeWorker(
     await exporter.flush().catch(() => undefined);
   };
 
+  const lostNotices = watchLostNotices({ log, metrics });
   const decisions = new DecisionFence();
   const fence = decisions.check;
   const jobs = new PgJobStore(db, {
     fence,
-    onExhausted: exhaustedNotice,
+    onExhausted: lostNotices.onExhausted(exhaustedNotice),
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
@@ -190,7 +192,7 @@ export async function composeWorker(
   const state = createStateStores(db, forges, fence);
   const effects = new PgEffectLedger(db, { fence });
   const { agentStep, loopGovernor } = await composeSteps({
-    ...{ config, runtime, forges, db, log, protect, state, effects, fence },
+    ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(async (error: unknown) => {
     await db.close().catch(() => undefined);
@@ -302,9 +304,9 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            onJobError: () => {
+            onJobError: (...failure) => {
               failed += 1;
-              return Promise.resolve();
+              return lostNotices.onJobError(...failure);
             },
           },
           {

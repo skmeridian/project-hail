@@ -14,14 +14,15 @@ import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
+import { readCheckLogs } from "./checkLogs.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
+import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
-import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
@@ -70,7 +71,8 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   head, from the internal review and the external reviewers
  *   (`readFixWork`). None, or only size findings: no model call. A size
  *   finding is never handed to the fixer.
- * - A failing required check is work too, when no review finding is open.
+ * - A failing required check is work too, when no review finding is open. Its
+ *   log is redacted and quoted as data; without a log the prompt says so.
  * - Without a fixer, open blocking findings end in one notice to a person;
  *   advisory ones move on.
  * - A gate that keeps sending a head the fixer finds nothing at is stopped
@@ -174,7 +176,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fixSeverities: settings.fixSeverities,
       answeredBefore: await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }),
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
-      failingChecks: () => fix?.failingChecks(pull) ?? Promise.resolve([]),
+      failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });
     const { findings } = work;
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
@@ -212,7 +214,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const newest = newestReviewAt(history, headSha, shadow);
     if (findings.length === 0) {
       const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
-      const reason = answered ? "already-answered" : "nothing-to-fix";
+      // Without a fixer the checks were not read, so this is not "nothing is open".
+      const reason = answered ? "already-answered" : fix === null ? "no-fixer" : "nothing-to-fix";
       skipped(reason);
       if (typeof job.payload["reason"] === "string") {
         // The gate sent this job. Once per head it may have changed its mind meanwhile; twice is a circle.
@@ -227,13 +230,18 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         }
         await markDone(kit, scope, sent);
       }
-      const nothing = `Nothing is open at commit ${short} that the fixer could work on.`;
+      const nothing =
+        fix === null
+          ? `This repository has no fixer, so nothing was run for commit ${short}. A person makes the change.`
+          : `Nothing is open at commit ${short} that the fixer could work on.`;
       return idle(nothing, {
         kind: "ignored",
         reason,
         summary: answered
           ? "every blocking finding of this head was declined on a trusted instruction"
-          : "no fixable finding is open at this head",
+          : fix === null
+            ? "this repository has no fixer, and no review finding is open"
+            : "no fixable finding is open at this head",
         // Only an open size finding ends the thread here: its reviewer already told a human.
         followUps: work.internalBlockingIds.length === 0 ? [onward] : [],
       });
@@ -302,7 +310,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       (thread) => thread.body === null || thread.withheldReplies > 0,
     ).length;
     if (withheld > 0) log.event("fix.text-withheld", { head: headSha, threads: withheld });
+    const { checkLog } = fix;
+    const checkOutput = await readCheckLogs({
+      ...{ host, repo: pr.repo, clock, log, checks: work.checks, settings: checkLog },
+      signal: ctx.signal,
+      maxBytes: Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars)),
+    });
     const prompt = renderFixPrompt({
+      checkOutput,
       pull,
       headSha,
       files,
@@ -412,7 +427,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode } = ended;
+    const { newHead, result, judged, mode, kept } = ended;
     const coverage = dispositionCoverage(answerable(scene), result);
     log.event("fix.claims", {
       head: newHead,
@@ -458,6 +473,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       // The round has a record of its own: another notice may already stand at this head.
       await markDone(kit, scope, { ...terminal, kind: FIX_SHADOWED_EFFECT });
       await markDone(kit, scope, terminal, { reason: SHADOWED });
+      if (kept === "too-large") {
+        const notice = stopNotice("fix-failed", at, {
+          reason: "shadow-commit-too-large",
+          what: "The fix of this shadow run is too large to keep.",
+          why: "In shadow mode a fix is stored in place of a push. This one exceeds the size limit, so nothing was stored and no later step can look at it.",
+        });
+        return stopWith(notice, "shadow mode: the fix is too large to store");
+      }
       return {
         kind: "done",
         reason: SHADOWED,
