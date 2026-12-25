@@ -4,9 +4,9 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { EXIT_FAILURE, EXIT_OK, runCli } from "../../src/cli/run.js";
 import { connectDb } from "../../src/core/db.js";
 import type { BudgetScope } from "../../src/core/types.js";
-import { FakeConfigFiles } from "../fakes/configFiles.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
+import { testContext } from "./support.js";
 
 const OPENED = new Date("2031-03-04T12:00:00Z");
 const REPO = "octo-org/widgets";
@@ -25,17 +25,12 @@ describe("hail breaker against Postgres", () => {
   });
 
   const hail = async (...argv: string[]): Promise<{ code: number; text: string }> => {
-    let text = "";
-    const write = (part: string): void => {
-      text += part;
-    };
-    const code = await runCli(["breaker", ...argv, "--schema", scratch.schema], {
-      ...{ stdout: write, stderr: write, files: new FakeConfigFiles({}), version: "0.0.0" },
+    const { context, out, err } = testContext({
       env: { HAIL_DATABASE_URL: testDatabaseUrl(), USER: "alice" },
       connectDb,
-      readMigrations: () => Promise.resolve([]),
     });
-    return { code, text };
+    const code = await runCli(["breaker", ...argv, "--schema", scratch.schema], context);
+    return { code, text: out() + err() };
   };
   const pause = (scope: BudgetScope, scopeId: string, until: Date | null = null) =>
     scratch.db.query(

@@ -13,7 +13,7 @@ import { assertIssue, minimal, widgets } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
 import { REVIEW_STAGE_CASES, STAGE_COMBINATIONS } from "./reviewStageCases.js";
 
-const REVIEWER = { type: "status-check", check: "second-opinion" };
+const REVIEWER = { type: "status-check", check: "second-opinion", source: "app:4242" };
 
 /** The minimal configuration with extra `defaults` sections, and optionally one configured reviewer. */
 const withDefaults = (sections: Raw, reviewer = false): Raw => {

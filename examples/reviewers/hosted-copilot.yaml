@@ -1,0 +1,22 @@
+# ILLUSTRATION ONLY. Copilot code review, as far as GitHub documents it.
+# Verify every value against the product before use. THIS FILE DOES NOT LOAD
+# until each "FILL IN" is replaced.
+#
+# Source, read 2026-12-25:
+#   https://docs.github.com/en/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review
+# Documented: "By default, Copilot leaves a "Comment" review", which Hail never
+# reads as a pass. It can approve only after approvals are turned on in its
+# settings. Without that this reviewer never approves.
+# Not documented there: its account, and what happens at a usage limit.
+kind: native-review
+id: hosted-copilot
+users:
+  # Let it review one pull request by hand, then read the id of the author:
+  # gh api repos/OWNER/REPO/pulls/NUMBER/reviews --jq '.[].user | {id, login, type}'
+  - { id: "FILL IN: the account id of the reviewer", bot: true }
+min_approvals: 1
+# Hail does not ask here: request the review under Reviewers, or set it up to
+# review every push.
+policy:
+  auto_reviews_on_push: true
+  silence_minutes: 30
