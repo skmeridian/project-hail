@@ -958,10 +958,13 @@
         {
           "item": "External review handler",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/externalReview.test.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` composes no reviewer: a repository with a configured chain ends in a failure notice. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+          "evidence": [
+            "test/pipeline/handlers/externalReview.test.ts",
+            "test/cli/compose/externalReviewers.test.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. `hail worker` builds the configured comment-pattern, native-review and status-check reviewers and runs the step in shadow mode only. No reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
           "covers": ["job:run.external-review"]
         },
         {
@@ -985,7 +988,7 @@
             "test/cli/compose/gateStep.test.ts",
             "test/e2e/workerReview.dbtest.ts"
           ],
-          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it. It reads stored scan results and waits for the `run.scan` job when there are none; the same test shows a clean head passing, and the merge step then says in shadow mode what it would merge. The merge step reads the operator's stop (`hail kill-switch`); that is tested over Postgres, not yet through a whole run. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub's branch protection requires are not read; only the configured ones count. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
+          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it. It reads stored scan results and waits for the `run.scan` job when there are none; the same test shows a clean head passing, and the merge step then says in shadow mode what it would merge. The merge step reads the operator's stop (`hail kill-switch`); that is tested over Postgres, not yet through a whole run. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub requires for the base branch (classic protection and rulesets) count together with the configured ones; that read is tested against stubs only. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
           "covers": ["job:run.merge"]
         },
         {
@@ -1239,9 +1242,10 @@
             "test/e2e/workerReview.dbtest.ts",
             "test/cli/compose/scans.test.ts",
             "test/cli/compose/headScans.test.ts",
-            "test/workspace/scanTrees.test.ts"
+            "test/workspace/scanTrees.test.ts",
+            "test/workspace/scanBase.test.ts"
           ],
-          "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. No head on a real code host was scanned."
+          "limits": "Tested on temporary git repositories with an invented audit tool; `npm audit` and `pnpm audit` were run through it once by hand on Linux. No head on a real code host was scanned. Keeping a clean result after the base moved is tested on such repositories, a force-pushed base included, not through a queue. A vulnerability that only the merge of the base and the pull request creates is not seen: scan the main branch in the repository's own CI after the merge."
         },
         {
           "item": "Scan job (`run.scan`: asked for by the merge gate, run on a worker with a workspace)",
@@ -1249,7 +1253,7 @@
           "wired": "yes",
           "date": "2026-12-25",
           "evidence": ["test/pipeline/handlers/scan.test.ts", "test/e2e/workerReview.dbtest.ts"],
-          "limits": "The end-to-end test runs it through a real queue in shadow mode: a scan that wakes the gate, and a worker without a workspace that leaves the scan queued and ends in one notice. The later tries, the retry command, a moved base and a worker that dies during a scan are tested in memory only.",
+          "limits": "The end-to-end test runs it through a real queue in shadow mode: a scan that wakes the gate, a worker without a workspace that leaves the scan queued and ends in one notice, and a scan job that uses up its attempts. The later tries, the retry command, a base that moves faster than the scans and a worker that dies during a scan are tested in memory only.",
           "covers": ["job:run.scan"]
         },
         {
@@ -1717,14 +1721,15 @@
         {
           "item": "External reviewers (comment-summoned, native review, status check, agent), chains, summon budget",
           "level": "unit",
-          "wired": "no",
+          "wired": "yes",
           "date": "2026-12-24",
           "evidence": [
             "test/reviewers/kinds.test.ts",
             "test/reviewers/chain.test.ts",
-            "test/reviewers/commentSummoned.test.ts"
+            "test/reviewers/commentSummoned.test.ts",
+            "test/cli/compose/externalReviewers.test.ts"
           ],
-          "limits": "Judged on invented activity. No real reviewer bot has been summoned and no real reply parsed."
+          "limits": "Judged on invented activity. The worker builds every kind but agent reviewers from the configuration. No real reviewer bot has been summoned and no real reply parsed."
         },
         {
           "item": "Authorization: roles, permission matrix, command rules, rate limits",
