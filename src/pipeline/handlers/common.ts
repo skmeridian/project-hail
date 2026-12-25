@@ -20,7 +20,7 @@ export interface Scope {
   readonly epoch: number;
   /** What the forge says about accounts, asked once per account in this job. Undefined: it cannot say. */
   readonly permissions: PermissionLookup | undefined;
-  /** Roles known in this job, by account id: only `accountRole()` uses it. */
+  /** Roles known in this job, by account id or by review and account id: only `accountRole()` uses it. */
   readonly roles: Map<string, AccountRole>;
 }
 

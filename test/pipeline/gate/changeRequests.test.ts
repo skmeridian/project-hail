@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { Actor, Review, ReviewDismissal } from "../../../src/forge/types.js";
 import {
   describeChangeRequests,
+  requestCounts,
   standingReviews,
 } from "../../../src/pipeline/gate/changeRequests.js";
 
@@ -77,8 +78,18 @@ test("reviews by bots and by Hail are not judged here", () => {
   );
 });
 
+test("whose request counts is decided by the role, and one that could not be read always counts", () => {
+  const stranger = { unread: false, trusted: false, noWriteAccess: true };
+  assert.ok(requestCounts(stranger), "every person's request blocks today");
+  const trustedOnly = (role: { readonly trusted: boolean }): boolean => role.trusted;
+  assert.ok(!requestCounts(stranger, trustedOnly));
+  assert.ok(requestCounts({ ...stranger, trusted: true }, trustedOnly));
+  assert.ok(requestCounts({ ...stranger, unread: true }, trustedOnly));
+});
+
 test("the notice names accounts and commands, and nothing a reviewer can choose", () => {
-  const request = { reviewId: "7", accountId: "42", trusted: true, noWriteAccess: false };
+  const role = { unread: false, trusted: true, noWriteAccess: false };
+  const request = { reviewId: "7", accountId: "42", submittedAt: "2026-01-01T12:00:00Z", ...role };
   const text = describeChangeRequests({
     clearTag: "bot:clear-review",
     standing: [
@@ -91,5 +102,6 @@ test("the notice names accounts and commands, and nothing a reviewer can choose"
   assert.match(text, /account with id 42 requested changes\. [^`]*`bot:clear-review 7`/u);
   assert.match(text, /not on the list of trusted accounts and cannot write to this repository/u);
   assert.match(text, /1 more stand\./u);
+  assert.match(text, /To clear all by 42 so far: `bot:clear-review account:42`/u);
   assert.doesNotMatch(text, /@x/u);
 });

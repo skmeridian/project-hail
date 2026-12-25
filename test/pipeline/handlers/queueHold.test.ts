@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { DEFAULT_FORGE_PERMISSION_ROLES } from "../../../src/authz/roles.js";
 import type { Job, JsonObject } from "../../../src/core/types.js";
 import { HostError, RateLimited } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
@@ -161,6 +162,31 @@ describe("a hold on a pull request in the merge queue", () => {
       s.h.clock.advance(120_000);
       await s.merge();
       assert.equal(await s.queue(), null);
+    });
+
+    it("the role of who dismissed a review is read once per entry, and again while it is unreadable", async () => {
+      const s = scene();
+      const { settings } = s.h;
+      assert.ok(settings !== null);
+      const sources = {
+        ...settings.authz.sources,
+        // Could give MONA more than the maintainers' list does, so it is asked.
+        forgePermission: { ...DEFAULT_FORGE_PERMISSION_ROLES, admin: "operator" as const },
+      };
+      s.h.settings = { ...settings, authz: { ...settings.authz, sources } };
+      const { id } = review(s, "changes_requested");
+      s.h.host.dismissReview(s.pr.ref, id, MONA);
+      const reads = async (): Promise<number> => {
+        const before = s.h.permissions.calls.length;
+        await s.merge();
+        return s.h.permissions.calls.length - before;
+      };
+      await s.merge();
+      s.h.permissions.failTransiently();
+      assert.deepEqual([await reads(), await reads()], [1, 1]);
+      s.h.permissions.failWith = null;
+      assert.deepEqual([await reads(), await reads(), await reads()], [1, 0, 0]);
+      assert.notEqual(await s.queue(), null);
     });
 
     it("is looked at as soon as the review arrives", async () => {
