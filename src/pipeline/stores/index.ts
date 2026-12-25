@@ -5,6 +5,7 @@
  */
 import { PgAgentRunStore } from "../../core/agentRunsPg.js";
 import type { Db } from "../../core/db.js";
+import type { WriteFence } from "../../core/ownershipFence.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import { PgVerdictLog } from "../../core/verdictsPg.js";
 import type { ForgeRegistry } from "../../forge/types.js";
@@ -58,15 +59,8 @@ export interface StateStores {
 }
 
 /** Builds every state store over one database. `forges` must be the guarded hosts the handlers get. */
-export function createStateStores(
-  db: Db,
-  forges: ForgeRegistry,
-  fence?: StateStoreOptions["fence"],
-): StateStores {
-  const options: StateStoreOptions = {
-    isShadow: shadowStateOf(forges),
-    ...(fence === undefined ? {} : { fence }),
-  };
+export function createStateStores(db: Db, forges: ForgeRegistry, fence: WriteFence): StateStores {
+  const options: StateStoreOptions = { isShadow: shadowStateOf(forges), fence };
   return {
     optIns: new PgOptInStore(db, options),
     limitGrants: new PgLimitGrantStore(db, options),

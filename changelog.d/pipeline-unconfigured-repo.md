@@ -1,0 +1,1 @@
+Added: A repository that sends events but is not in the configuration is reported: the log event `repo.unconfigured.warn` names it and `hail_unconfigured_repo_events_total` counts it. Before, it could look like a repository that another instance owns.

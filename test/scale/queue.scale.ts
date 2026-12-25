@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { CLAIM_SQL, claimNext, claimParams } from "../../src/core/claimSql.js";
 import { connectDb } from "../../src/core/db.js";
 import { createHandlerRegistry } from "../../src/core/handlers.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { PgRuntimeConfigStore } from "../../src/core/runtimeConfig.js";
 import { JOB_KINDS } from "../../src/core/types.js";
@@ -22,6 +23,8 @@ import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { systemClock } from "../workspace/support/harness.js";
+
+const fence = unfenced("a load test without an owner");
 
 const WORKERS = 6;
 const BUSY = "octo-org/busy";
@@ -98,7 +101,7 @@ describe("the queue at scale", () => {
         finished = resolve;
       });
 
-      const seed = new PgJobStore(testDb.db, { onExhausted: stopNotice });
+      const seed = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
       let total = 0;
       // The busy repository's backlog is the oldest work in the queue.
       for (const [slug, count] of [
@@ -192,13 +195,13 @@ describe("the queue at scale", () => {
       const workers = await Promise.all(
         pools.map((db, n) => {
           const registry = createHandlerRegistry();
-          const line = new PgMergeLineStore(db, { isShadow: () => false });
+          const line = new PgMergeLineStore(db, { isShadow: () => false, fence });
           for (const [kind, handler] of Object.entries(handlers(line))) {
             registry.register(kind as JobKind, handler);
           }
           return startWorker(
             {
-              store: new PgJobStore(db, { onExhausted: stopNotice }),
+              store: new PgJobStore(db, { fence, onExhausted: stopNotice }),
               registry,
               clock: systemClock,
               log: new MemoryLogger(),
