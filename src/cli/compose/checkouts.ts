@@ -142,6 +142,14 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const hostGit = options.hostGitFor(repo);
     /** The head the host pushed or would have pushed; claims are measured against nothing else. */
     let landed: string | null = null;
+    let base: Promise<string> | undefined;
+    const readBaseTip = async (): Promise<string> => {
+      const credentials = await host.identity.gitCredentials(repo);
+      const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
+      return hostGit.baseTip(workspace, request.pull.baseBranch, auth, signal);
+    };
+    /** The tip of the base branch, read once per checkout and only when something needs it. */
+    const baseTip = (): Promise<string> => (base ??= readBaseTip());
     return {
       ...directories(lease),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
@@ -152,11 +160,11 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         try {
           if (mode === "dry-run") {
             const { remoteUrl } = workspace;
-            outcome = await hostGit.checkPush(workspace, { host, remoteUrl, signal });
+            outcome = await hostGit.checkPush(workspace, { host, remoteUrl, baseTip, signal });
           } else {
             const credentials = await host.identity.pushCredentials(repo);
             const auth = { url: workspace.remoteUrl, credentials };
-            outcome = await hostGit.push(workspace, { host, auth, signal });
+            outcome = await hostGit.push(workspace, { host, auth, baseTip, signal });
           }
         } catch (error) {
           if (error instanceof PushOutcomeUnknownError) return { kind: "unknown" };
