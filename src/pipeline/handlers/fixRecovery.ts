@@ -23,6 +23,7 @@ import {
   renderFixSummary,
 } from "./fixAfter.js";
 import type { HandlerDeps } from "./deps.js";
+import { fixTrust, readableThreads } from "./fixThreads.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -44,6 +45,7 @@ const keptAnswer = z.object({
     ]),
   ),
   internalIds: z.array(text),
+  threadIds: z.array(text),
   unanswered: z.array(text),
 });
 
@@ -52,6 +54,8 @@ export interface KeptAnswer {
   readonly result: Pick<CheckedFixResult, "summary" | "threadReplies" | "dispositions">;
   /** The finding ids of the internal review, which no thread id may be mistaken for. */
   readonly internalIds: readonly string[];
+  /** The threads whose text the fixer could read. */
+  readonly threadIds: readonly string[];
   readonly unanswered: readonly string[];
 }
 
@@ -89,6 +93,7 @@ export function keepAnswer(
       }
     }),
     internalIds: [...kept.internalIds],
+    threadIds: [...kept.threadIds],
     unanswered: [...kept.unanswered],
   };
   return markDone(deps.kit, scope, { threadKey, kind: FIX_ANSWER_EFFECT, key: head, head }, detail);
@@ -145,6 +150,7 @@ export async function finishLostRoundAtStage(
  *   posted before the crash is not posted again.
  * - No claim counts as verified: the checkout the round measured is gone. The
  *   replies say so and no thread is resolved on a `fixed` claim.
+ * - Only a thread the fixer could read then, and may read now, is answered.
  * - A record that cannot be read is logged and skipped: it holds back
  *   replies, not the review of the head.
  */
@@ -169,14 +175,29 @@ export async function finishLostRound(
     ctx.log.event("fix.answer.unreadable", { head });
     return;
   }
-  const { summary, threadReplies, dispositions, internalIds, unanswered } = read.data;
+  const { summary, threadReplies, dispositions, internalIds, threadIds, unanswered } = read.data;
   const unmeasured = {
     observeClaim: () =>
       Promise.resolve({ shaOnBranch: null, testExists: null, run: { kind: "not-run" as const } }),
   };
   const judged = await judgeClaims(unmeasured, { dispositions }, await at.specLines(), fix);
+  const threads = await readableThreads(
+    (await scope.host.threads.list(scope.pr)).filter(({ id }) => threadIds.includes(id)),
+    deps.kit.self(scope.repo.forgeId).accountIds,
+    fixTrust(deps.kit, scope),
+  );
+  const readable = threads.filter(({ body }) => body !== null);
   const audience = { ctx, scope, threadKey, newHead: head };
-  await answerThreads(deps, audience, { threadReplies }, internalIds, judged, settings, fix);
+  await answerThreads(
+    deps,
+    audience,
+    { threadReplies },
+    internalIds,
+    judged,
+    settings,
+    fix,
+    readable,
+  );
   await postFixSummary(
     deps,
     audience,

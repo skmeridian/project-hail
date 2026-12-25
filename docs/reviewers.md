@@ -201,6 +201,8 @@ This is `review.external`.
 
 Left out, it is `required` if `external_review.reviewers` names anyone, and `off` otherwise. An open review thread can still hold a merge in `advisory`, because the merge gate looks at threads separately.
 
+If you switch the internal review off and use only an external one, run at least one worker with `git` (`--capabilities agent`). It measures each change against the [size limits](limits.md) before the reviewer is asked. Without such a worker nobody is asked.
+
 ### 5. Limit the cost
 
 Hosted reviews usually spend a separate allowance or credit, not the one your agents use, and Hail cannot see how much is left. So limit how often Hail asks:
@@ -237,6 +239,15 @@ Then decide who merges:
 - **No review is `required`:** let a person merge (`merge.mode: manual`). Hail refuses to load a file that would merge without any required review, unless you set `merge.allow_unreviewed`.
 
 [configuration.md](configuration.md#review) describes how the review stages combine.
+
+## Threads that an external reviewer opens
+
+The merge gate looks at every review thread, also when the review is `advisory`. A thread lets the merge through when both of these hold:
+
+1. **It is resolved.** Hail does not resolve threads that others opened. The reviewer does, or a person.
+2. **It has an answer.** An answer is a reply from a trusted account, or Hail's own reply to a fix it verified, to a decline on a maintainer's instruction, or to a deferral with an issue number. A thread that the code host marks as outdated needs no answer.
+
+So a thread that the external reviewer resolved by itself still needs a reply from a trusted account when the fix is `unproven`. Without [`checks.claim_tests`](configuration.md#checks) every fix is. With it, Hail runs the test the fix names and answers the thread itself when the claim is `verified`, which avoids that step. The fixer must have answered the thread while it was still open, and named a test for it.
 
 ## When the reviewer does not answer
 

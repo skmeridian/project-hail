@@ -20,14 +20,15 @@ const f = (
 function round(
   n: number,
   findings: readonly FindingFingerprint[],
-  claimed: readonly string[] = [],
+  attempted: readonly string[] = [],
   extra: Partial<ReviewRound> = {},
 ): ReviewRound {
   return {
     headSha: `h${n}`,
     source: "internal",
     findings,
-    claimedFixed: claimed.map((name) => f(name)),
+    attempted: attempted.map((name) => f(name)),
+    untestable: [],
     ...extra,
   };
 }
@@ -47,11 +48,11 @@ describe("detectNoProgress", () => {
     assert.deepEqual(detect(shrinking), { kind: "progress" });
   });
 
-  it("stops when a finding comes back three times after a claimed fix", () => {
+  it("stops when a finding comes back after three fix rounds", () => {
     const history = [
-      { ...round(1, [f("a", 10), f("b")]), claimedFixed: [f("a", 10), f("b")] },
-      { ...round(2, [f("a", 12)]), claimedFixed: [f("a", 12)] },
-      { ...round(3, [f("a", 13)]), claimedFixed: [f("a", 13)] },
+      { ...round(1, [f("a", 10), f("b")]), attempted: [f("a", 10), f("b")] },
+      { ...round(2, [f("a", 12)]), attempted: [f("a", 12)] },
+      { ...round(3, [f("a", 13)]), attempted: [f("a", 13)] },
       round(4, [f("a", 14)]),
     ];
     assert.deepEqual(detect(history.slice(0, 3)), { kind: "progress" });
@@ -64,12 +65,27 @@ describe("detectNoProgress", () => {
     });
   });
 
-  it("does not count a recurrence the fixer never claimed to fix, or a re-review of one head", () => {
+  it("does not count a recurrence no fix round was run for, or a re-review of one head", () => {
     assert.deepEqual(detect([round(1, [f("a")]), round(2, [f("a")]), round(3, [])]), {
       kind: "progress",
     });
     const sameHead = [round(1, [f("a")], ["a"]), round(1, [f("a")], ["a"]), round(1, [f("a")])];
     assert.deepEqual(detect(sameHead), { kind: "progress" });
+  });
+
+  it("has a reason of its own when claimed fixes could not be tested for want of checks", () => {
+    const untested = (n: number) => round(n, [f("a")], [], { untestable: [f("a")] });
+    const end = round(4, [f("a")]);
+    const reasonOf = (history: readonly ReviewRound[]) => {
+      const found = detect(history);
+      return found.kind === "progress" ? found.kind : found.reason;
+    };
+    assert.equal(reasonOf([untested(1), untested(2), untested(3)]), "progress");
+    assert.equal(reasonOf([untested(1), untested(2), untested(3), end]), "claims-untestable");
+    assert.equal(
+      reasonOf([round(1, [f("a")], ["a"]), untested(2), round(3, [f("a")], ["a"]), end]),
+      "claims-untestable",
+    );
   });
 
   it("stops when the finding count has not gone down over the configured rounds", () => {

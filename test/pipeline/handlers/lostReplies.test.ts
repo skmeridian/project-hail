@@ -4,13 +4,15 @@ import { test } from "node:test";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
+import type { Actor } from "../../../src/forge/types.js";
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { openStage } from "../../../src/pipeline/handlers/stageKit.js";
 import type { StageDeps } from "../../../src/pipeline/handlers/stageKit.js";
 import { createNativeReviewReviewer } from "../../../src/reviewers/nativeReview.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
-import { answer, fakeRunner, followUpKinds, THREAD, world } from "./support.js";
+import { MONA } from "./harness.js";
+import { answer, fakeRunner, followUpKinds, listReviewer, THREAD, world } from "./support.js";
 import type { World } from "./support.js";
 
 const COMMIT = "c".repeat(40);
@@ -36,9 +38,16 @@ const verdict = (kind: "pass" | "changes") =>
   }));
 
 /** A reviewed pull request with two open threads and a scripted fix that answers both. */
-async function reviewed(): Promise<{ w: World; threads: readonly [string, string] }> {
+async function reviewed(
+  first: Actor = MONA,
+  trusted?: string,
+): Promise<{ w: World; threads: readonly [string, string] }> {
   const w = world({ runners: [fakeRunner("alpha"), fakeRunner("beta")] });
-  const threads = [w.host.addThread(w.pr).id, w.host.addThread(w.pr).id] as const;
+  if (trusted !== undefined) listReviewer(w, trusted);
+  const threads = [
+    w.host.addThread(w.pr, { author: first }).id,
+    w.host.addThread(w.pr, { author: MONA }).id,
+  ] as const;
   w.agents.script(verdict("changes"));
   await review(w);
   w.agents.script(
@@ -59,8 +68,10 @@ async function reviewed(): Promise<{ w: World; threads: readonly [string, string
 }
 
 /** The same, with the worker killed right after the push arrived. */
-async function crashed(): Promise<Awaited<ReturnType<typeof reviewed>>> {
-  const made = await reviewed();
+async function crashed(
+  ...by: Parameters<typeof reviewed>
+): Promise<Awaited<ReturnType<typeof reviewed>>> {
+  const made = await reviewed(...by);
   const { w } = made;
   w.fixCheckouts.onPushed = (head) => {
     w.host.pushHead(w.pr, head);
@@ -97,6 +108,23 @@ for (const [name, job] of [
   });
 }
 
+const READER = { login: "second-reader", id: "5150" };
+
+test("a recovered reply goes only to a thread the fixer could read and may read now", async () => {
+  // Not shown to the fixer. That its author is trusted by now does not change what the fixer saw.
+  const unseen = await crashed(READER);
+  listReviewer(unseen.w, READER.id);
+  await fix(unseen.w);
+  assert.deepEqual(replies(unseen.w), [0, 1]);
+
+  // Shown to the fixer, but its author is no longer trusted.
+  const { w } = await crashed(READER, READER.id);
+  listReviewer(w, "somebody-else");
+  await fix(w);
+  assert.deepEqual(replies(w), [0, 1]);
+  assert.equal(summaries(w).length, 1, "the summary is posted all the same");
+});
+
 test("a reply that arrived before the crash is found by its marker and not repeated", async () => {
   const { w, threads } = await crashed();
   const [first] = threads;
@@ -111,11 +139,10 @@ test("a reply that arrived before the crash is found by its marker and not repea
   assert.deepEqual(replies(w), [1, 1]);
 });
 
-const READER = { login: "second-reader", id: "5150" };
-
 /** External review only: one thread of the reviewer, a fix that answers it, and a crash after the push. */
 async function crashedExternalOnly() {
   const w = world({ stages: { internal: "off", external: "required" } });
+  listReviewer(w, READER.id);
   const thread = w.host.addThread(w.pr, { author: READER });
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "second-reader", verdict: "changes" },

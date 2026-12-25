@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { createArtifactStore } from "../../src/core/artifacts.js";
+import type { PreservedWorkEntry } from "../../src/core/artifacts.js";
 import type { Db, Queryable, SqlParam } from "../../src/core/db.js";
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgHoldStore } from "../../src/core/holds.js";
@@ -28,6 +29,7 @@ import { PgWaitStore } from "../../src/core/waits.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
+  PgConflictTries,
   PgLimitGrantStore,
   PgOptInStore,
   PgStepLedger,
@@ -55,6 +57,7 @@ const TABLES = [
   "command_consent",
   "verdict",
   "step_budget",
+  "conflict_try",
   "scan_result",
   "usage_ledger",
 ] as const;
@@ -98,6 +101,7 @@ function stores(fence: WriteFence) {
     limitGrants: new PgLimitGrantStore(strict, state),
     commandConsent: new PgCommandConsentStore(strict, state),
     steps: new PgStepLedger(strict, state),
+    conflicts: new PgConflictTries(strict, state),
     threads: new PgThreadStore(strict, { fence }),
     waits: new PgWaitStore(strict, { fence }),
     effects: new PgEffectLedger(strict, { fence }),
@@ -123,6 +127,13 @@ interface Case {
   readonly write: (s: Stores) => Promise<unknown>;
 }
 
+const MERGED = { threadKey: KEY, headSha: HEAD, baseSha: "b1" } as const;
+const tried = (s: Stores): Promise<unknown> =>
+  s.conflicts.started({
+    ...MERGED,
+    files: [{ path: "a.ts" }],
+    conflictTry: { ordinal: 1, extension: null },
+  });
 const thread = (s: Stores): Promise<unknown> => s.threads.ensure(KEY, "octo-org/widgets", 1);
 const parked = (s: Stores): Promise<unknown> =>
   s.waits.wait(KEY, HEAD, "checks-pending", ["checks"], undefined, RESUME);
@@ -150,7 +161,7 @@ const claimed = (): Lease => {
 const NEXT: NewJob = { ...MERGE, kind: "run.fixer", dedupeKey: `${KEY}:fix` };
 const SCOPE = { threadKey: KEY, head: HEAD, step: "run.fixer" };
 const spent = (s: Stores): Promise<unknown> => s.budget.spend(SCOPE, "attempt");
-const saved = (s: Stores): Promise<unknown> =>
+const saved = (s: Stores): Promise<PreservedWorkEntry> =>
   s.artifacts.save({
     id: "w1",
     threadKey: KEY,
@@ -259,6 +270,15 @@ const CASES: Readonly<Record<string, Case>> = {
   "steps.spend": {
     write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
   },
+  "conflicts.started": { write: tried },
+  "conflicts.settled": {
+    seed: tried,
+    write: (s) => s.conflicts.settled({ ...MERGED, madeHead: "m1" }),
+  },
+  "conflicts.returned": {
+    seed: tried,
+    write: (s) => s.conflicts.returned({ ...MERGED, conflictTry: { ordinal: 1, extension: null } }),
+  },
   "artifacts.take": { seed: saved, write: (s) => s.artifacts.take("w1", "run-2", new Date()) },
 };
 
@@ -316,6 +336,8 @@ describe("ownership fence: every store write", () => {
   for (const [name, { seed, write }] of Object.entries(CASES)) {
     // Found by its id: the write is fenced for the key the work has now.
     if (name === "artifacts.take") continue;
+    // Kept for the pull request under its new key: "keeps the patch of the run that the rename interrupted".
+    if (name === "artifacts.save") continue;
     // These say whose key it is. They pass for the leased repository (it has its old name back).
     if (/^threads\.ensure \(/u.test(name)) continue;
     it(`${name}: refused under a key from before a rename, and nothing changed`, async () => {
@@ -525,6 +547,32 @@ describe("a job that runs while its repository is renamed", () => {
     assert.equal(sent, 1);
   });
 
+  it("keeps the patch of the run that the rename interrupted, for its own pull request", async () => {
+    const { s } = await running();
+    // As in a worker: the job's lease covers the key the job was claimed under and no other.
+    const held = await lease("hail-a");
+    const job = stores(ownershipWriteFence((key) => (key === KEY ? held : null)));
+    await rename();
+    assert.equal((await saved(job)).threadKey, RENAMED);
+    assert.equal((await s.artifacts.latestOpen(RENAMED))?.id, "w1");
+    assert.equal(await s.artifacts.latestOpen(KEY), null);
+    assert.equal(await s.artifacts.take("w1", "run-2", new Date()), true);
+  });
+
+  it("never gives that patch to the repository that took the name", async () => {
+    const { s } = await running();
+    // The thread has stepped aside: its new name has not been seen yet.
+    await stores(seeding).threads.ensure(KEY, "octo-org/widgets", 1, "202");
+    assert.equal((await saved(s)).threadKey, "id:101#1");
+    await rename();
+    assert.equal((await s.artifacts.latestOpen(RENAMED))?.id, "w1");
+    assert.equal(await s.artifacts.latestOpen(KEY), null);
+    const stranger = holding(await lease("hail-c", `${REPO}-other`));
+    await testDb.db.query("TRUNCATE preserved_work");
+    await assert.rejects(saved(stranger), ThreadRenamedError);
+    assert.equal(await s.artifacts.latestOpen(RENAMED), null);
+  });
+
   it("cannot write even when a job of the repository that took the name is running", async () => {
     const { s } = await running();
     await rename();
@@ -598,6 +646,7 @@ describe("a repository takes the name of a renamed one", () => {
     await spent(db());
     await db().commandConsent.markStale(KEY);
     await db().steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" });
+    await tried(db());
     await db().verdicts.record({
       ...{ threadKey: KEY, headSha: HEAD, source: "internal", verdict: "pass" },
       ...{ cycle: 1, detail: {} },
@@ -614,7 +663,7 @@ describe("a repository takes the name of a renamed one", () => {
     };
     await ledger(KEY, "octo-org/widgets");
     const all = await parkedUnder(KEY);
-    assert.equal(all.length, 9, all.join(", "));
+    assert.equal(all.length, 10, all.join(", "));
 
     const other = await see(KEY, "202");
     assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);
