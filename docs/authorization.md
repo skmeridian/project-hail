@@ -123,13 +123,15 @@ Hail learns since when a pull request is at a commit when it handles the push. W
 
 ### Two ways to approve
 
-|                 | Approving review on the code host                                                                                                                                                               | `bot:approve <commit>`                                             |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Which commit    | The code host binds the review to a commit                                                                                                                                                      | The person names the commit                                        |
-| Who             | Any person but the author; bots do not count                                                                                                                                                    | The role that `approve-merge` needs, `maintainer` by default       |
-| Where it counts | The rules `human-approvals` and `dependency-added-needs-approval`, and rules that ask for `human-approval` of a risky change; a person's review can also be the [external review](reviewers.md) | **Nowhere yet.** It is recorded and audited, and no check reads it |
+|                 | Approving review on the code host                                                         | `bot:approve <commit>`                                             |
+| --------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Which commit    | The code host binds the review to a commit                                                | The person names the commit                                        |
+| Whose counts    | As an [external review](reviewers.md): only the accounts the operator lists for it, by id | The role that `approve-merge` needs, `maintainer` by default       |
+| Where it counts | As the external review of a commit                                                        | **Nowhere yet.** It is recorded and audited, and no check reads it |
 
-So today only an approving review can meet a rule that asks for a human approval. The command is meant for code hosts whose approvals are not bound to a commit.
+Some settings ask for the approval of a person: `approval.human_approvals`, a risky change with `require-approval`, and the rules `human-approvals` and `dependency-added-needs-approval`. **`hail worker` does not count approvals for them yet**, neither reviews nor commands. While such a setting is on (a rule: in mode `required`), it blocks every merge with a notice that names the setting.
+
+The command is meant for code hosts whose approvals are not bound to a commit.
 
 ## Abuse limits
 
