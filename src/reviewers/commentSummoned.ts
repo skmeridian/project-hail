@@ -1,4 +1,5 @@
-import type { Sha } from "../forge/types.js";
+import type { Comment, Sha } from "../forge/types.js";
+import { formatMarker, parseMarkers } from "../util/markers.js";
 import {
   actorMatcher,
   assertPolicy,
@@ -10,6 +11,7 @@ import {
   timeOf,
   windowElapsed,
 } from "./shared.js";
+import type { ReviewerAccount } from "./shared.js";
 import type {
   ExternalReviewer,
   ExternalVerdict,
@@ -40,10 +42,13 @@ export interface DeclineRule {
 export interface CommentSummonedSpec {
   readonly kind: "comment-summoned";
   readonly id: string;
-  /** Accounts whose activity is this reviewer's. Compared without `[bot]` and case. */
-  readonly actors: readonly string[];
+  /** Accounts whose activity is this reviewer's, by stable account id and account kind. */
+  readonly actors: readonly ReviewerAccount[];
   readonly summon: {
-    /** Posted exactly as written, with nothing added. */
+    /**
+     * Posted as written, followed on its own line by one hidden marker that
+     * names the reviewer, the head commit and the attempt.
+     */
     readonly comment?: string;
     /** Accounts to request a review from. */
     readonly requestReview?: readonly string[];
@@ -93,8 +98,53 @@ const OTHER_COMMIT = "the reviewer answered for a different commit";
 const NO_COMMIT = "the reviewer's approval does not say which commit it covers";
 const UNRECOGNISED = "the reviewer's answer was not recognised";
 
+/** Marker kind of the hidden marker a summon comment carries. */
+export const SUMMON_MARKER_KIND = "summon";
+
+/**
+ * The hidden marker that identifies one summon: reviewer, head commit and
+ * attempt. It is what lets a summon be recognised on the forge afterwards.
+ */
+export function summonMarker(ns: string, reviewerId: string, head: Sha, attempt: number): string {
+  return formatMarker(ns, SUMMON_MARKER_KIND, {
+    reviewer: reviewerId,
+    head,
+    attempt: String(attempt),
+  });
+}
+
+/**
+ * True when one of `comments` carries the summon marker for exactly this
+ * reviewer, head and attempt. Pure. The caller passes only comments written
+ * by Hail's own identities.
+ */
+export function hasSummonMarker(
+  comments: readonly Comment[],
+  ns: string,
+  reviewerId: string,
+  head: Sha,
+  attempt: number,
+): boolean {
+  return comments.some((c) =>
+    parseMarkers(c.body, ns).some(
+      (m) =>
+        m.kind === SUMMON_MARKER_KIND &&
+        m.fields["reviewer"] === reviewerId &&
+        m.fields["head"] === head &&
+        m.fields["attempt"] === String(attempt),
+    ),
+  );
+}
+
 /**
  * Builds a reviewer from a {@link CommentSummonedSpec}.
+ *
+ * Summoning is idempotent per `(head, attempt)` on the forge itself: the
+ * summon comment carries a hidden marker, and before posting the reviewer
+ * reads Hail's own comments back and posts nothing when that marker is
+ * already there. A post whose outcome was never learned (a timeout after the
+ * forge accepted it) is therefore not repeated. If the read-back fails the
+ * error propagates and nothing is posted.
  *
  * The verdict rules, in order:
  * 1. an open, current thread by the reviewer is `changes`, whatever else was said;
@@ -277,8 +327,14 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     async summon(context) {
       if (!policy.autoReviewsOnPush) {
         if (requestReview.length > 0) await context.requestReview(requestReview);
-        if (comment !== undefined)
-          await context.postComment(comment, { as: policy.summonIdentity });
+        if (comment !== undefined) {
+          const ns = context.markerNamespace;
+          const posted = await context.listOwnComments();
+          if (!hasSummonMarker(posted, ns, id, context.head, context.attempt)) {
+            const marker = summonMarker(ns, id, context.head, context.attempt);
+            await context.postComment(`${comment}\n\n${marker}`, { as: policy.summonIdentity });
+          }
+        }
       }
       return { head: context.head, attempt: context.attempt, at: context.now.toISOString() };
     },

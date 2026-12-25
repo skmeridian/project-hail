@@ -38,7 +38,7 @@ export function checkReviewerChain(chain: ReviewerChain): string | null {
  * - Any `changes` at head blocks approval, in every mode.
  * - Only an `approved` verdict that names `head` counts; one for another
  *   commit is treated as no answer.
- * - A member is out of the running when it declined for good, or when it
+ * - A member is out of the running when it is `unavailable`, when it declined for good, or when it
  *   declined or fell silent and cannot be asked again. When too few members
  *   remain to meet the rule the chain is `stalled`, so the host posts one
  *   notice instead of waiting for ever.
@@ -70,6 +70,7 @@ export function evaluateChain(
     const verdict = member.verdict;
     if (verdict.kind === "changes" && verdict.at === head) findings.push(...verdict.findings);
     else if (verdict.kind === "approved" && verdict.at === head) approvedBy.push(id);
+    else if (verdict.kind === "unavailable") out.push(id);
     else if (verdict.kind === "declined" && !verdict.retryable) out.push(id);
     else if ((verdict.kind === "declined" || member.silent) && !member.canSummonAgain) out.push(id);
     else waitingOn.push(id);
