@@ -382,6 +382,10 @@ describe("hail gc against Postgres and real directories", () => {
         "UPDATE resource_host SET last_seen_at = now() + interval '105 minutes'",
         /gave a sign of life at/u,
       ],
+      "a sign of life older than half an hour, but not older than a leftover must be": [
+        "UPDATE resource_host SET last_seen_at = now() + interval '40 minutes'",
+        /silent for 90 minutes/u,
+      ],
     };
     for (const [what, [sql, why]] of Object.entries(alive)) {
       it(`does not give up a host with ${what}`, async () => {
