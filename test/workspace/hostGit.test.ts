@@ -818,4 +818,20 @@ describe("GitHost", () => {
       await second.release();
     }
   });
+
+  it("shows pending work commit by commit, so a removed line is still there", async () => {
+    const topic = await freshBranch({ "src/topic.txt": "topic\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      assert.equal(await rig.host.pendingDiff(ws), "");
+      await commitFiles(root.git, ws.path, { "src/topic.txt": "for a moment\n" }, "add");
+      await commitFiles(root.git, ws.path, { "src/topic.txt": "topic\n" }, "remove");
+      const diff = await rig.host.pendingDiff(ws);
+      assert.match(diff, /^\+for a moment$/mu);
+      assert.equal(diff.match(/^commit [0-9a-f]{40}$/gmu)?.length, 2);
+    } finally {
+      await lease.release();
+    }
+  });
 });
