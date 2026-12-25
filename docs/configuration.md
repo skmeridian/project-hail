@@ -50,7 +50,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 ## Checking a configuration
 
-`checkConfig` (in `src/config/check.ts`) is the logic behind `hail config check`. The command itself is not wired into the CLI yet. Given the YAML text it reports:
+`hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and 1 when it does not load or cannot be read; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
