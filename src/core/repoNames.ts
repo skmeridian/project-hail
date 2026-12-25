@@ -72,6 +72,19 @@ export async function seeRepoName(
   );
 }
 
+/** Whether a pull request of the repository with this immutable id was ever seen, under any name. */
+export async function isRepoIdKnown(
+  db: Queryable,
+  forge: string,
+  repoId: string,
+): Promise<boolean> {
+  const known = await db.query(`SELECT 1 FROM repo_name WHERE forge = $1 AND repo_id = $2`, [
+    forge,
+    repoId,
+  ]);
+  return known.rowCount > 0;
+}
+
 /** The key of a repository's poll cursor: its name, forge-qualified as in its thread keys. */
 function repoKey(forge: string, repo: string): string {
   return forge === "" ? repo : `${repo}@${forge}`;
