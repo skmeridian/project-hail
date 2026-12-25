@@ -123,6 +123,8 @@ export interface WorkerDeps {
   readonly headReader?: HeadReader;
   /** May end a job before its handler runs; see `JobRunnerDeps.preflight`. */
   readonly preflight?: JobRunnerDeps["preflight"];
+  /** The ownership fence the stores were built with; see `JobRunnerDeps.decisions`. */
+  readonly decisions?: JobRunnerDeps["decisions"];
   /** Worker ids alive on this host, for start-up reaping of jobs held by dead processes. */
   readonly liveWorkerIds?: () => Promise<readonly string[]>;
   /**
@@ -293,6 +295,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
             ...(deps.failureNotice === undefined ? {} : { failureNotice: deps.failureNotice }),
             ...(deps.replanJob === undefined ? {} : { replanJob: deps.replanJob }),
             ...(deps.preflight === undefined ? {} : { preflight: deps.preflight }),
+            ...(deps.decisions === undefined ? {} : { decisions: deps.decisions }),
           },
           claimed,
         ),

@@ -64,7 +64,7 @@ async function movedTables(): Promise<Set<string>> {
         fn({
           query: (text, params) => {
             const write =
-              /^\s*(?:UPDATE (\w+)(?: \w+)?\s+SET (?:thread_key|scope_id) = \$2|INSERT INTO (\w+) \(thread_key)/u.exec(
+              /^\s*(?:UPDATE (\w+)(?: \w+)?\s+SET (?:thread_key|scope_id) = \$2|INSERT INTO (\w+) \((?:thread_key|forge, repo_id, repo\b))/u.exec(
                 text,
               );
             const table = write?.[1] ?? write?.[2];

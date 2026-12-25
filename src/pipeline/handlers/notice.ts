@@ -12,6 +12,7 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
 import { postOnce } from "./post.js";
+import type { EarlierPost } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 
 /** What stopped, per notice kind. Host text; the reason and the detail say why. */
@@ -75,6 +76,7 @@ export async function noticeFor(
 ): Promise<Notice | null> {
   const kind = payload["notice"];
   const reason = text(payload, "reason");
+  const step = text(payload, "failedKind");
   if (!isNoticeKind(kind) || reason === null) return null;
   const why =
     kind === "job-failed" && text(payload, "detail") === null
@@ -86,6 +88,7 @@ export async function noticeFor(
       threadKey,
       head,
       reason,
+      ...(step === null ? {} : { step }),
       what: WHAT[kind],
       why,
       actions: actionsFor(kind, tagHint(scope.settings.tags.retry)),
@@ -93,6 +96,48 @@ export async function noticeFor(
   } catch {
     return null;
   }
+}
+
+/**
+ * The notice as versions before the step was part of the key posted it: one
+ * for every step that failed for this reason at this head.
+ *
+ * Invariant: it stands for `notice` when its text names the same failed step,
+ * or names none. A ledger row whose comment is gone (somebody deleted it)
+ * stands too: which step it was about can no longer be told, and a notice a
+ * person removed is not posted again.
+ */
+function withoutStep(notice: Notice, body: string, namespace: string | null): EarlierPost {
+  const heading = body.split("\n", 1)[0];
+  const old = { kind: notice.kind, reason: notice.reason, head: notice.head };
+  return {
+    effectKey: noticeKey(old),
+    stands: (own, confirmed) => {
+      const posted = own.filter((text) => {
+        if (namespace === null) return text.split(/\r?\n/u, 1)[0] === heading;
+        const fields = findMarker(text, namespace, "notice")?.fields;
+        return fields !== undefined && isAbout(fields, old);
+      });
+      if (posted.length === 0) return confirmed;
+      return posted.some((text) => {
+        const named = /The job ([a-z][a-z0-9.-]*) failed/u.exec(text)?.[1];
+        return named === undefined || named === notice.step;
+      });
+    },
+  };
+}
+
+/** Whether marker fields name exactly this notice. A marker with a step never names one without. */
+function isAbout(
+  fields: Readonly<Record<string, string>>,
+  notice: Pick<Notice, "kind" | "reason" | "head" | "step">,
+): boolean {
+  return (
+    fields["kind"] === notice.kind &&
+    fields["reason"] === notice.reason &&
+    fields["head"] === notice.head &&
+    fields["step"] === notice.step
+  );
 }
 
 function invalid(ctx: HandlerContext): Outcome {
@@ -108,8 +153,9 @@ function invalid(ctx: HandlerContext): Outcome {
  * Posts the one notice of a stop (`run.notice`).
  *
  * Invariants:
- * - Exactly one notice per `(kind, reason, head)`: the effect ledger holds
- *   the key, so a duplicated, retried or re-enqueued job posts nothing more.
+ * - Exactly one notice per `(kind, reason, head)`, and per failed step for a
+ *   failed job: the effect ledger holds the key, so a duplicated, retried or
+ *   re-enqueued job posts nothing more.
  * - A post whose outcome is unknown is settled by reading the comments back
  *   for the notice's marker in a comment written by the bot's own account
  *   id; where the forge keeps no hidden markers, for the exact text.
@@ -158,11 +204,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const isThisPost = (comment: Comment): boolean => {
     if (namespace === null) return normal(comment.body) === normal(body);
     const fields = findMarker(comment.body, namespace, "notice")?.fields;
-    return (
-      fields?.["kind"] === notice.kind &&
-      fields["reason"] === notice.reason &&
-      fields["head"] === notice.head
-    );
+    return fields !== undefined && isAbout(fields, notice);
   };
   const result = await postOnce(deps, ctx, scope, {
     threadKey,
@@ -171,6 +213,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
     head,
     body,
     isThisPost,
+    ...(notice.step === undefined ? {} : { earlier: withoutStep(notice, body, namespace) }),
   });
   if (result === "no-consent" || result === "not-owned") {
     return ignore(ctx, "notice.skipped", result, "nothing may be posted on this pull request now");
