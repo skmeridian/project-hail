@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import type { PreservedWork } from "../../../src/core/types.js";
+import type { AgentRunProgress, PreservedWork } from "../../../src/core/types.js";
 import { RESULT_FILE_ENV, RESULT_FILE_NAME } from "../../../src/runners/process/cliRun.js";
 import { createAgentExecutor } from "../../../src/runners/process/executor.js";
 import type {
@@ -316,15 +316,23 @@ describe("agent executor (CLI runners)", () => {
     assert.deepEqual(rows.calls.at(-1), {
       call: "finish",
       spawned: 1,
-      detail: { state: "exited", exitCode: 0, failure: null },
+      detail: { state: "exited", exitCode: 0, failure: null, ended: "exited" },
     });
 
     const cut = setup();
-    await cut.run((child) => child.end({ exitCode: null, idleKilled: true }));
-    assert.deepEqual(cut.rows.calls.at(-1)?.detail, {
-      state: "killed",
-      exitCode: null,
-      failure: "failed",
+    await cut.run(
+      (child) => {
+        child.printOut("TOOL Bash npm test");
+        cut.clock.advance(15_000);
+        child.end({ exitCode: null, idleKilled: true });
+      },
+      request({ idleTimeoutMs: 600_000 }),
+    );
+    const [, startedRow, busy, ended] = cut.rows.calls.map((entry) => entry.detail);
+    assert.deepEqual(startedRow, { state: "running", pid: 5000, idleLimitMs: 600_000 });
+    assert.equal((busy as AgentRunProgress).tool?.name, "Bash");
+    assert.deepEqual(ended, {
+      ...{ state: "killed", exitCode: null, failure: "failed", ended: "silent" },
     });
   });
 
