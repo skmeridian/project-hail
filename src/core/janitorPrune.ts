@@ -87,6 +87,11 @@ export function sweepable(plan: Planning, listing: RootListing): boolean {
     plan.warn("root-unreadable", `${listing.role} root ${listing.path} could not be listed`);
     return false;
   }
+  if (listing.foreign === true) {
+    const detail = `${listing.role} root ${listing.path} belongs to another Hail installation; nothing in it is touched`;
+    plan.warn("root-foreign", detail);
+    return false;
+  }
   if (!listing.managed) {
     // Nothing is left alone in a root that is empty or not made yet.
     if (listing.entries.length === 0) return false;

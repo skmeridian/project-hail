@@ -6,6 +6,8 @@ import { after, before, beforeEach, describe, it } from "node:test";
 
 import { EXIT_FAILURE, EXIT_OK, runCli } from "../../src/cli/run.js";
 import { connectDb } from "../../src/core/db.js";
+import { readInstallationId } from "../../src/core/installation.js";
+import { ensureManagedRoot } from "../../src/core/janitorScan.js";
 import { readMigrations } from "../../src/core/migrate.js";
 import { FakeClock } from "../fakes/clock.js";
 import { FakeConfigFiles } from "../fakes/configFiles.js";
@@ -115,6 +117,27 @@ describe("hail gc --dry-run against Postgres and real directories", () => {
       assert.deepEqual({ files: await tree(base), rows: await ledger() }, before);
       assert.equal((await scratch.db.query("SELECT 1 FROM resource_host")).rowCount, 0);
       assert.equal((await scratch.db.query("SELECT 1 FROM delivery")).rowCount, 2);
+    });
+  });
+
+  it("reports untracked leftovers only under this installation's own marker", async () => {
+    await withRoots(async () => {
+      const jobs = { role: "work" as const, path: path.join(work, "jobs") };
+      await ensureManagedRoot(jobs, await readInstallationId(scratch.db));
+      const stray = path.join(jobs.path, "never-registered");
+      await writeFile(path.join(stray, "file"), 1024);
+      await age(path.join(stray, "file"), 3 * HOUR);
+      await age(stray, 3 * HOUR);
+
+      const ours = await gc(roots());
+      assert.equal(ours.code, EXIT_OK, ours.out);
+      assert.match(ours.out, /would remove: untracked work entry \S*never-registered \(orphan/u);
+
+      await fs.writeFile(path.join(jobs.path, ".hail-root"), "installation: somebody-else\n");
+      const theirs = await gc(roots());
+      assert.equal(theirs.code, EXIT_FAILURE);
+      assert.match(theirs.out, /warning \(root-foreign\)/u);
+      assert.ok(!theirs.out.includes("never-registered"), theirs.out);
     });
   });
 

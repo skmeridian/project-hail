@@ -45,6 +45,7 @@ What it is not yet:
 - **No metrics export and no scheduled work.** Metrics are recorded in memory; `hail tick` and `hail serve` do not exist.
 - **Nothing is cleaned up automatically.** A worker removes what its own jobs made when they end. What a crashed worker leaves, and old database rows, stay: `hail gc --dry-run` shows them, and nothing removes them yet ([cleanup.md](cleanup.md)).
 - A worker started with `--capabilities agent` needs `workspace.root` and `workspace.host_root` and reads every configured agent at start. It refuses to start, naming the agent, when an adapter file cannot be read or a setting cannot be honoured. A relative `adapter` path is relative to the configuration file.
+- It makes its directories in those two and marks each as this installation's (`.hail-root`). It refuses to start when one belongs to another installation or is itself a link ([cleanup.md](cleanup.md)).
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 
 The manifests under `deploy/` still show the target command lines (`--loop`, `--once`, `--drain`); they are marked as not runnable yet.

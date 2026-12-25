@@ -293,7 +293,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);
     const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
     assert.deepEqual(held.rows, []);
-    assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+    assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
     assertNothingWritten(text);
   });
 

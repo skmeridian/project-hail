@@ -7,10 +7,11 @@ import type { DiskSpace, EntryType } from "../util/diskSpace.js";
 import type { HostRecord, ResourceKind, ResourceRecord } from "./resources.js";
 
 /**
- * A marker file with this name must exist directly inside a directory before
- * the janitor will delete untracked things from it. It is what makes a
- * mistyped root (a home directory, a source checkout) harmless: without the
- * marker, the janitor removes only what the ledger names.
+ * A marker file with this name must exist directly inside a directory, and
+ * name this installation, before the janitor will delete untracked things
+ * from it. It is what makes a mistyped root (a home directory, a source
+ * checkout) harmless: without the marker, the janitor removes only what the
+ * ledger names, and under another installation's marker nothing at all.
  */
 export const ROOT_MARKER = ".hail-root";
 
@@ -125,8 +126,10 @@ export interface RootListing {
   readonly path: string;
   /** False when the root could not be listed; nothing is swept from it. */
   readonly readable: boolean;
-  /** True when the root carries {@link ROOT_MARKER}. */
+  /** True when the root carries {@link ROOT_MARKER} with this installation's id. */
   readonly managed: boolean;
+  /** True when the marker names another installation. The root is then not looked into. */
+  readonly foreign?: boolean;
   /** Size of everything under the root, for the disk budget. */
   readonly totalBytes: number;
   /**
@@ -210,6 +213,7 @@ export interface JanitorWarning {
     | "owners-unreadable"
     | "root-unreadable"
     | "root-unmanaged"
+    | "root-foreign"
     | "tracked-by-other-host"
     | "expired-in-use"
     | "needed-by-live"

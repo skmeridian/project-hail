@@ -1,17 +1,19 @@
 import path from "node:path";
 
 import type { HailConfig } from "../../config/types.js";
-import type { SqlParam } from "../../core/db.js";
+import type { Db, SqlParam } from "../../core/db.js";
+import { readInstallationId } from "../../core/installation.js";
 import { formatJanitorReport, reportTitle, retentionLines } from "../../core/janitorReport.js";
 import { runJanitor } from "../../core/janitorRun.js";
 import type { JanitorReport } from "../../core/janitorRun.js";
-import { RootConfigError } from "../../core/janitorScan.js";
-import type { ManagedRoot } from "../../core/janitorScan.js";
+import { RootConfigError, ensureManagedRoot, rootState } from "../../core/janitorScan.js";
+import type { ManagedRoot, RootState } from "../../core/janitorScan.js";
 import { PgLeaseReader } from "../../core/leasesPg.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { retentionRules, runRetention } from "../../core/retention.js";
 import type { RetentionResult } from "../../core/retention.js";
+import type { Logger } from "../../core/types.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { WorkRootLayout } from "../../workspace/paths.js";
 import { composeStore } from "./base.js";
@@ -57,6 +59,44 @@ async function rootsOf(config: HailConfig): Promise<ManagedRoot[] | null> {
   }
 }
 
+const REFUSED_ROOT: Partial<Record<RootState, string>> = {
+  foreign:
+    "belongs to another Hail installation; give each installation its own workspace.root and " +
+    "workspace.host_root",
+  linked:
+    "is a link; make it a directory, or point workspace.root or workspace.host_root at the other disk",
+};
+
+/**
+ * Makes the directories Hail cleans and writes this installation's marker
+ * into each new or empty one. A worker does this before it creates anything
+ * in them.
+ *
+ * A directory that holds things and has no marker is used all the same, and
+ * said so in the log: only what the ledger names is ever removed from it.
+ *
+ * @throws {ComposeError} when a directory belongs to another installation or
+ *   is itself a link: the two would overwrite each other, or nothing could
+ *   ever be cleaned.
+ */
+export async function claimRoots(config: HailConfig, db: Db, log: Logger): Promise<void> {
+  const roots = await rootsOf(config);
+  if (roots === null) return;
+  const installation = await readInstallationId(db);
+  // Look at every directory before the first marker is written, so that a
+  // refusal leaves nothing behind in what belongs to somebody else.
+  for (const root of roots) {
+    const refused = REFUSED_ROOT[await rootState(root.path, installation)];
+    if (refused !== undefined) throw new ComposeError(`the directory ${root.path} ${refused}`);
+  }
+  for (const root of roots) {
+    const state = await ensureManagedRoot(root, installation).catch((error: unknown) => {
+      throw error instanceof RootConfigError ? new ComposeError(error.message) : error;
+    });
+    if (state !== "ours") log.event("cleanup.root-unmanaged", { path: root.path });
+  }
+}
+
 /**
  * `hail gc --dry-run`: what a cleaning pass on this host would remove, and why.
  *
@@ -87,7 +127,7 @@ export async function previewCleanup(
         ? null
         : await runJanitor(
             {
-              ...{ host, roots, log, now },
+              ...{ host, roots, log, now, installation: await readInstallationId(db) },
               store: new PgResourceStore(rows, now),
               leases: new PgLeaseReader(rows),
               runs: { markLost: () => Promise.reject(new Error("a dry run ends no agent run")) },
@@ -109,7 +149,11 @@ export async function previewCleanup(
 }
 
 /** Warnings that mean a part was not looked at, so the report is not the whole truth. */
-const UNSEEN: ReadonlySet<string> = new Set(["owners-unreadable", "root-unreadable"]);
+const UNSEEN: ReadonlySet<string> = new Set([
+  "owners-unreadable",
+  "root-unreadable",
+  "root-foreign",
+]);
 
 /** True when everything could be read (and, in a real pass, removed). */
 export function isComplete({ janitor, retention }: CleanupReport): boolean {

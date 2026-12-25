@@ -31,6 +31,7 @@ import { registerHandlers } from "../../pipeline/handlers/registry.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { composeBase, requireServed } from "./base.js";
+import { claimRoots } from "./cleanup.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
@@ -189,10 +190,15 @@ export async function composeWorker(
     log,
   );
   const state = createStateStores(db, forges, fence);
-  const agentStep = await composeSteps({
-    ...{ config, runtime, forges, db, log, protect, state, fence },
-    ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
-  }).catch(async (error: unknown) => {
+  const composeWork = async (): Promise<HandlerDeps["agentStep"]> => {
+    const steps = await composeSteps({
+      ...{ config, runtime, forges, db, log, protect, state, fence },
+      ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
+    });
+    if (options.capabilities.has("workspace")) await claimRoots(config, db, log);
+    return steps;
+  };
+  const agentStep = await composeWork().catch(async (error: unknown) => {
     await db.close().catch(() => undefined);
     throw error;
   });

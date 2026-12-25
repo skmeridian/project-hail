@@ -52,45 +52,70 @@ export function assertUsableRoots(roots: readonly ManagedRoot[]): void {
   }
 }
 
+/** The line of the marker file that names the installation. */
+const MARKER_LINE = /^installation: (\S{1,200})\r?$/mu;
+
 /**
- * Creates a managed root and its marker file.
+ * Whose a managed root is.
+ * - `ours`: its marker names this installation. Only here are untracked things deleted.
+ * - `foreign`: its marker names another installation. Nothing in it is touched.
+ * - `unmarked`: no marker, or one that names nobody.
+ * - `linked`: the root is itself a symbolic link or a junction, or could not
+ *   be examined. Removal resolves the root first, so a linked root would
+ *   confine a delete to wherever the link points. A link above the root is
+ *   the operator's own layout.
+ */
+export type RootState = "ours" | "foreign" | "unmarked" | "linked";
+
+/** Reads whose a root is. A root that does not exist is `unmarked`. */
+export async function rootState(root: string, installation: string): Promise<RootState> {
+  try {
+    if ((await nodeFs.lstat(root)).isSymbolicLink()) return "linked";
+  } catch (error) {
+    return errorCode(error) === "ENOENT" ? "unmarked" : "linked";
+  }
+  try {
+    const marker = path.join(root, ROOT_MARKER);
+    const stat = await nodeFs.lstat(marker);
+    if (!stat.isFile() || stat.size > 4096) return "unmarked";
+    const named = MARKER_LINE.exec(await nodeFs.readFile(marker, "utf8"))?.[1];
+    if (named === undefined) return "unmarked";
+    return named === installation ? "ours" : "foreign";
+  } catch {
+    return "unmarked";
+  }
+}
+
+/**
+ * Creates a managed root and its marker file, and says whose the root is.
  *
  * The marker is what authorises the janitor to delete untracked entries, so
- * it is written only into a directory that is new, empty, or already marked.
- * Pointing a root at a directory that already holds other things is refused:
- * that is how a mistyped path would otherwise lose someone's files.
+ * it is written only into a directory that is new or empty. A directory that
+ * already holds other things is left as it is and stays `unmarked`: that is
+ * how a mistyped path would otherwise lose someone's files.
  *
- * @throws {RootConfigError} when the directory exists, is not empty and has no marker.
+ * @throws {RootConfigError} for a relative or shallow path.
  */
-export async function ensureManagedRoot(root: ManagedRoot): Promise<void> {
+export async function ensureManagedRoot(
+  root: ManagedRoot,
+  installation: string,
+): Promise<RootState> {
   assertUsableRoots([root]);
+  const before = await rootState(root.path, installation);
+  if (before !== "unmarked") return before;
   await nodeFs.mkdir(root.path, { recursive: true });
-  const names = await nodeFs.readdir(root.path);
-  if (names.includes(ROOT_MARKER)) return;
-  if (names.length > 0) {
-    throw new RootConfigError(
-      `${root.role} root ${root.path} is not empty and has no ${ROOT_MARKER} marker; ` +
-        "refusing to adopt a directory that holds other files",
-    );
-  }
+  if ((await nodeFs.readdir(root.path)).length > 0) return "unmarked";
   await nodeFs
     .writeFile(
       path.join(root.path, ROOT_MARKER),
-      "This directory is managed by Hail. Anything in it that Hail does not track is deleted.\n",
+      "This directory is managed by Hail. Anything in it that Hail does not track is deleted.\n" +
+        `installation: ${installation}\n`,
       { flag: "wx" },
     )
     .catch((error: unknown) => {
       if (errorCode(error) !== "EEXIST") throw error; // another process marked it first
     });
-}
-
-async function isMarked(root: string): Promise<boolean> {
-  try {
-    const stat = await nodeFs.lstat(path.join(root, ROOT_MARKER));
-    return stat.isFile();
-  } catch {
-    return false;
-  }
+  return rootState(root.path, installation);
 }
 
 async function measured(target: string): Promise<RootEntry | null> {
@@ -178,42 +203,30 @@ async function listFiles(directory: string, entries: RootEntry[]): Promise<numbe
 }
 
 /**
- * True when a root is itself a symbolic link or a junction. Every check of
- * the removal resolves the root first, so a linked root would confine a
- * delete to wherever the link points. Such a root is neither listed nor
- * deleted from. A link above the root is the operator's own layout.
- */
-export async function isLinkedRoot(root: string): Promise<boolean> {
-  try {
-    return (await nodeFs.lstat(root)).isSymbolicLink();
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") return false;
-    return true; // cannot tell: not a directory to delete from
-  }
-}
-
-/**
  * Scans one managed root. A root that does not exist yet is an empty,
  * readable, unmarked root; a root that cannot be listed, or that is a link,
- * is `readable: false` and the janitor will not sweep it.
+ * is `readable: false` and the janitor will not sweep it. The root of another
+ * installation is not looked into.
  *
  * @param trackedLocators locators of the live path resources of every host.
  */
 export async function scanRoot(
   root: ManagedRoot,
   trackedLocators: readonly string[],
+  state: RootState,
 ): Promise<RootListing> {
   const entries: RootEntry[] = [];
   const base = { role: root.role, path: root.path };
-  if (await isLinkedRoot(root.path)) {
-    return { ...base, readable: false, managed: false, totalBytes: 0, entries: [] };
+  if (state === "linked" || state === "foreign") {
+    const foreign = state === "foreign";
+    return { ...base, readable: foreign, managed: false, foreign, totalBytes: 0, entries: [] };
   }
   try {
     const totalBytes =
       root.role === "transcripts" || root.role === "logs"
         ? await listFiles(root.path, entries)
         : await listCandidates(root.path, trackedLocators, entries);
-    return { ...base, readable: true, managed: await isMarked(root.path), totalBytes, entries };
+    return { ...base, readable: true, managed: state === "ours", totalBytes, entries };
   } catch (error) {
     if (errorCode(error) === "ENOENT") {
       return { ...base, readable: true, managed: false, totalBytes: 0, entries: [] };

@@ -14,8 +14,8 @@ import type { DiskSpace } from "../util/diskSpace.js";
 import { measureTree, readDiskSpace } from "../util/diskSpace.js";
 import { isInside, isInsideOrEqual, removeTree } from "../util/fsRemove.js";
 import { evaluateDisk, planJanitor } from "./janitor.js";
-import type { ManagedRoot } from "./janitorScan.js";
-import { assertUsableRoots, isLinkedRoot, measureResources, scanRoot } from "./janitorScan.js";
+import type { ManagedRoot, RootState } from "./janitorScan.js";
+import { assertUsableRoots, measureResources, rootState, scanRoot } from "./janitorScan.js";
 import type {
   DiskVerdict,
   JanitorAction,
@@ -69,6 +69,8 @@ export interface JanitorDeps {
   readonly runs: LostRunMarker;
   /** This machine's identity in the ledger. */
   readonly host: string;
+  /** This installation's id, as the marker files name it. */
+  readonly installation: string;
   /** The directories the bot owns. They must not contain one another. */
   readonly roots: readonly ManagedRoot[];
   readonly policy: JanitorPolicy;
@@ -284,8 +286,12 @@ export async function runJanitor(
   const dryRun = options.dryRun === true;
   const readDisk = deps.readDisk ?? readDiskSpace;
   const diskPath = (deps.roots.find((root) => root.role === "work") ?? deps.roots[0])?.path;
-  const removable: string[] = [];
-  for (const root of deps.roots) if (!(await isLinkedRoot(root.path))) removable.push(root.path);
+  const states = new Map<ManagedRoot, RootState>();
+  for (const root of deps.roots) states.set(root, await rootState(root.path, deps.installation));
+  // Nothing at all is deleted through a link or from another installation, not even what a row names.
+  const removable = [...states]
+    .filter(([, state]) => state === "ours" || state === "unmarked")
+    .map(([root]) => root.path);
   // Path kinds always use the confined remover; it cannot be overridden.
   const removers = { ...deps.removers, ...pathRemovers(removable, deps.host) };
 
@@ -298,7 +304,7 @@ export async function runJanitor(
   const hosts = await deps.store.listHosts();
   const tracked = pathLocators(resources);
   const listings = [];
-  for (const root of deps.roots) listings.push(await scanRoot(root, tracked));
+  for (const [root, state] of states) listings.push(await scanRoot(root, tracked, state));
   const measured = await measureResources(resources, deps.host, listings);
   const disk = diskPath === undefined ? null : await readDisk(diskPath);
 

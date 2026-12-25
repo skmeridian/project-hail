@@ -12,6 +12,7 @@ import { MemoryResourceStore } from "../fakes/resourceStore.js";
 import type { TempRoot } from "../util/fsRemove.support.js";
 
 export const HOST = "worker-a";
+export const INSTALLATION = "installation-a";
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
@@ -80,9 +81,9 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
   const work = path.join(base, "work");
   const cache = path.join(base, "cache");
   const transcripts = path.join(base, "transcripts");
-  await ensureManagedRoot({ role: "work", path: work });
-  await ensureManagedRoot({ role: "cache", path: cache });
-  await ensureManagedRoot({ role: "transcripts", path: transcripts });
+  await ensureManagedRoot({ role: "work", path: work }, INSTALLATION);
+  await ensureManagedRoot({ role: "cache", path: cache }, INSTALLATION);
+  await ensureManagedRoot({ role: "transcripts", path: transcripts }, INSTALLATION);
   let skew = 0;
   const now = (): Date => new Date(Date.now() + skew);
   const store = new MemoryResourceStore(now);
@@ -106,6 +107,7 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
       leases,
       runs,
       host: HOST,
+      installation: INSTALLATION,
       roots: [
         { role: "work", path: work },
         { role: "cache", path: cache },

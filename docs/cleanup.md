@@ -2,7 +2,7 @@
 
 Project Hail creates things outside its database while it works: checkouts, temporary directories, transcripts, child processes, branches. A bot that forgets them fills the disk. Hail's rule is that nothing is created without a record, and that one component, the janitor, can always remove everything.
 
-**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. `hail gc --dry-run` runs them as a report. **Nothing removes anything yet:** `hail gc` without `--dry-run`, the `hail tick` task and the cleaning at worker start are not in the tree. Hail also does not write the `.hail-root` marker yet, so the report lists only what the ledger names and says `root-unmanaged` for a directory that holds anything else.
+**Status.** The ledger, the tracked-creation helpers, the janitor (decision and executor) and database retention are implemented in `src/core` and tested. `hail gc --dry-run` runs them as a report. **Nothing removes anything yet:** `hail gc` without `--dry-run`, the `hail tick` task and the cleaning at worker start are not in the tree.
 
 ## The three rules
 
@@ -72,7 +72,8 @@ Processes and containers are always stopped before any file is removed, whatever
 - **It does not trust a directory to stay what it was.** A live process can replace a directory with a link while the walk is inside it. Every directory is opened without following a link where the platform can, compared with the directory that was examined, and after it is listed its resolved path is verified again to be unchanged and inside the root. A listing that fails the check is discarded and the whole removal stops with an `ESWAPPED` failure. On Linux entries are then addressed through the opened directory itself, so a later swap cannot redirect a delete. On Windows and macOS Node offers no such addressing: the path is re-verified before every entry, which leaves a window of one system call. That window is closed by the order above, not by the walk.
 - **It never deletes another machine's path.** The path remover itself refuses a row registered on a different host, whoever calls it. An entry on this disk that another host's row names is kept as well, live or not, because workers on several hosts may share one volume and this host cannot tell. When it is older than the orphan grace period the report says so (`tracked-by-other-host`).
 - **It never works through a linked root.** When one of the directories it cleans is itself a symbolic link or a junction, nothing in it is listed or deleted, and the report says `root-unreadable`. (A link above it, such as a configured root on another disk, is resolved once at start.)
-- **It never sweeps a directory it was not given.** Untracked entries are only removed from a directory that carries the marker file `.hail-root`, which Hail writes only into a directory that was empty or new. A mistyped root that points at a directory holding other files is refused at start-up and is never swept.
+- **It never sweeps a directory it was not given.** Untracked entries are only removed from a directory whose marker file `.hail-root` names this installation. A worker that takes agent jobs writes that file at start, into each of its directories that is new or empty. A directory that already holds something gets no marker: the worker uses it and logs `cleanup.root-unmanaged`, only what the ledger names is removed from it, and the report says `root-unmanaged`. To have it cleaned fully, stop the workers, empty the directory and start them again.
+- **It never touches another installation's directory.** An installation is one database (`installation`, migration `101`). A worker refuses to start on a directory whose marker names another one, and the janitor neither lists nor deletes anything there, not even what its own ledger names (`root-foreign`). A restored copy of a database has the id of the original: give a copy directories of its own.
 - **It never acts on stale facts.** The ledger is read before the leases. A release is skipped if the row changed since the plan was made. An untracked path is re-checked against the ledger and for new writes immediately before it is deleted.
 - **It never hides a failure.** A removal that fails stays in the ledger as `releasing` with its error and attempt count, is logged as `gc.failed`, and is retried.
 
@@ -106,12 +107,12 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 - **Where it looks.** Only in the directories Hail makes itself: `jobs`, `threads` and `deps` in `workspace.root`, and `jobs`, `threads`, `runs` and `cache` in `workspace.host_root`. Anything else you keep directly in a root is never listed. Run it on the host whose disk it is about, with that host's name and configuration. On a host where neither root is configured it looks only at the database.
 - **What it needs.** `HAIL_DATABASE_URL` and the configuration file. It calls no code host and reads none of its credentials.
 - **Output.** The report goes to standard output, structured log lines to standard error.
-- **Exit code.** 0 when everything could be read, whatever was found. 1 when it could not start, or when a table, the leases or a directory could not be read; the report then says which (`FAILED`, `owners-unreadable`, `root-unreadable`). 2 for a wrong option.
+- **Exit code.** 0 when everything could be read, whatever was found. 1 when it could not start, or when a table, the leases or a directory could not be read; the report then says which (`FAILED`, `owners-unreadable`, `root-unreadable`, `root-foreign`). 2 for a wrong option.
 - **What it leaves out.** Only a real pass may end the run of a host that has gone, so what such a run owns is not in the report yet.
 
 ## Log events
 
-`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.done`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
+`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.done`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
 
 ## Adding a new kind of resource
 
