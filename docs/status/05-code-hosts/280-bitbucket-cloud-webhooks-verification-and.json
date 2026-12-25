@@ -1,0 +1,8 @@
+{
+  "item": "Bitbucket Cloud: webhooks (verification and event mapping)",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/bitbucket.md", "test/forge/bitbucket/webhook.test.ts"],
+  "limits": "The event payloads page could not be read on the day of the check, so the shape of the webhook's `comment` and `actor` objects is assumed to match the API's."
+}

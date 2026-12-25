@@ -1,0 +1,19 @@
+{
+  "item": "Metric registry, catalogue and label guard",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/observability/registry.test.ts",
+    "test/observability/catalogue.test.ts",
+    "test/observability/labelGuard.test.ts",
+    "test/cli/compose/root.test.ts"
+  ],
+  "limits": "The worker counts in memory; nothing is sent anywhere.",
+  "covers": [
+    "observability:registry.ts",
+    "observability:catalogue.ts",
+    "observability:labelGuard.ts",
+    "observability:types.ts"
+  ]
+}

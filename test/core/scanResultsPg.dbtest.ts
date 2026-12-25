@@ -76,6 +76,28 @@ describe("PgScanResultStore", () => {
     for (const bad of [0, -1, Number.NaN]) assert.equal(await store.find(SUBJECT, bad), null);
   });
 
+  it("moves only a clean result to another base, and never makes it younger", async () => {
+    const moved = { ...SUBJECT, base: "c".repeat(40) };
+    await store.save(KEY, SUBJECT, CLEAN, 20 * HOUR);
+    const at = await store.scannedAt(SUBJECT);
+    assert.equal(await store.cleanAtOtherBase(SUBJECT), null, "this base, not another");
+    for (const other of [{ head: "d".repeat(40) }, { configHash: "config-2" }, { pr: 8 }]) {
+      assert.equal(await store.cleanAtOtherBase({ ...moved, ...other }), null);
+      assert.equal(await store.moveToBase(KEY, { ...moved, ...other }, SUBJECT.base), false);
+    }
+    assert.equal(await store.cleanAtOtherBase(moved, 19 * HOUR), null, "too old");
+    assert.equal(await store.cleanAtOtherBase(moved, 21 * HOUR), SUBJECT.base);
+    assert.equal(await store.moveToBase(KEY, moved, "e".repeat(40)), false, "not the base it had");
+    for (const time of ["first", "repeated"]) {
+      assert.equal(await store.moveToBase(KEY, moved, SUBJECT.base), true, time);
+    }
+    assert.equal(await store.scannedAt(moved), at);
+    assert.equal(await store.find(SUBJECT), null);
+    await store.save(KEY, SUBJECT, BLOCKED, 0);
+    assert.equal(await store.cleanAtOtherBase(moved), null, "a blocked result stays");
+    assert.equal(await store.moveToBase(KEY, moved, SUBJECT.base), false);
+  });
+
   it("keeps one row per pull request and kind, that of the scan that started last", async () => {
     await Promise.all(Array.from({ length: 8 }, () => store.save(KEY, SUBJECT, CLEAN, 0)));
     assert.equal(await rows(), 1);

@@ -1,0 +1,13 @@
+{
+  "item": "Result protocol and verdict acceptance",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/pipeline/protocol/parse.test.ts",
+    "test/pipeline/protocol/extract.test.ts",
+    "test/pipeline/verdict/verdict.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Parsed from invented agent output, never from a real agent's."
+}

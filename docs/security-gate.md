@@ -160,9 +160,16 @@ When a tool's output does not fit its mapping, the scan fails closed; it does no
 5. The checkout, the directories and every process are gone before the answer is given. All of them are in the resource ledger.
 6. The result is stored and the gate is woken.
 
-A scan that does not complete is tried again after 5 and after 15 minutes. If the third try fails too, the gate stops with one notice (`secrets-clean-failed` or `vulns-within-policy-failed`). If there is no result when the gate's wait ends (one hour), the gate stops with one notice (`secrets-clean-pending-expired` or `vulns-within-policy-pending-expired`), which says that no worker with a workspace has completed the scan and how to start one. A scan that finishes later still wakes the gate. A trusted retry or a new commit scans again.
+A scan that does not complete is tried again after 5 and after 15 minutes. If the third try fails too, the gate stops with one notice (`secrets-clean-failed` or `vulns-within-policy-failed`). If there is no result when the gate's wait ends (one hour), the gate stops with one notice (`secrets-clean-pending-expired` or `vulns-within-policy-pending-expired`), which says that no worker with a workspace has completed the scan and how to start one. A scan that finishes later still wakes the gate. A scan job that fails outright, or whose workers die until its attempts are used up, posts nothing itself: it wakes the gate, which stops with the same `…-failed` notice. If the gate has already told that no result came, it adds no second notice. A trusted retry or a new commit scans again.
 
-**A moved base branch always scans again.** So does a vulnerability result older than `max_age`. Hail does not try to tell whether the new base could change the outcome.
+**When the base branch moves,** the gate waits for a new `run.scan`, because it has no checkout and cannot ask git itself. That job checks the head out and keeps a clean result, with its age, only when git shows all of this:
+
+- the base only moved forward, and the head and the base have the same merge bases as before, so the commits to scan are the same;
+- for the vulnerability check also: no `package.json` and no scanner setting (the files listed below) differs between the old and the new base.
+
+Everything else is a real scan: a result that blocks, changed scanner rules, a base that was force-pushed, anything git cannot answer, and a vulnerability result older than `max_age`.
+
+**The wait has one clock per head.** It covers both scans and starts when the gate first misses a result. A base that moves does not restart it, and failed tries are counted over all scan jobs of the head. It ends when both scans have a result. When it runs out, or a scan has failed for good, the gate refuses with one notice for that head. The notice names the missing scan and the retry command, which starts both the scans and the clock again. Until then a base that moves starts no new scan. A scan that was already on its way may still finish, and its result then counts.
 
 What an audit command gets:
 
@@ -181,7 +188,8 @@ What an audit command gets:
 - Secrets in commit messages, branch names and the pull request text are not looked for.
 - Only a worker started with `--capabilities agent`, which has `workspace.root` and `workspace.host_root`, can scan. A deployment that scans needs at least one, even if no agent is used.
 - Hail does not know which workers are running. The notice at the end of the wait says that none has completed the scan, which is also what happens when every one of them was busy for the whole hour.
-- Where the base branch moves more often than a scan takes, the gate keeps waiting for the scan of the newest base, and each of these waits begins anew.
+- Where the base branch moves faster than even the short job that confirms a result, the gate never sees a result for the newest base. The wait then ends in its one notice. The remedy is a merge queue on the code host, which takes the pull requests one after the other.
+- **A vulnerability that only the combination creates.** The check compares the head with the commit it was branched from. It does not see a vulnerability that exists only once the pull request and newer commits of the base are merged, for example in a merged lockfile. Scan the main branch in the repository's own CI after each merge.
 
 ## Risky-change rules
 

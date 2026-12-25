@@ -4,7 +4,7 @@ import type { WorkLog } from "../../core/workLog.js";
 import type { ConflictFile, LoopQuestion, LoopVerdict } from "../handlers/deps.js";
 import type { OptInStore, StagePolicy } from "../handlers/deps.js";
 import { liveKeyOf } from "../handlers/effect.js";
-import { FIX_CLAIMS_EFFECT } from "../handlers/fix.js";
+import { FIX_CLAIMS_EFFECT, fixClaimsKeys } from "../handlers/fixClaims.js";
 import { FIX_PUSH_EFFECT } from "../handlers/fixPush.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
@@ -76,7 +76,7 @@ function grantedLimit(
  */
 async function fixedHeads(
   effects: StoreGovernorDeps["effects"],
-  { threadKey, headSha }: LoopQuestion,
+  { threadKey, headSha }: Pick<LoopQuestion, "threadKey" | "headSha">,
   grants: readonly StoredLimitGrant[],
   rounds: { readonly review: ByHead; readonly external: ByHead },
 ): Promise<FixedHead[]> {
@@ -97,20 +97,26 @@ async function fixedHeads(
   return found;
 }
 
-/**
- * Per head the fixer ran at, what the host judged of its answers. The fix
- * handler keeps one row per head, that of the first round it finished there.
- */
+/** Per head the fixer ran at, what the host judged of its answers in every round there, together. */
 async function answersByHead(
   effects: StoreGovernorDeps["effects"],
   threadKey: string,
-  heads: readonly string[],
+  rounds: ByHead,
 ): Promise<Record<string, FixAnswers>> {
   const byHead: Record<string, FixAnswers> = {};
-  for (const head of heads) {
-    const effect = { threadKey, kind: FIX_CLAIMS_EFFECT, key: head, head };
-    const row = await effects.get(threadKey, effect.kind, await liveKeyOf({ effects }, effect));
-    byHead[head] = fixAnswers(row?.detail ?? null);
+  for (const [head, count] of Object.entries(rounds)) {
+    const answers: FixAnswers[] = [];
+    for (const key of fixClaimsKeys(head, count)) {
+      const effect = { threadKey, kind: FIX_CLAIMS_EFFECT, key, head };
+      const row = await effects.get(threadKey, effect.kind, await liveKeyOf({ effects }, effect));
+      answers.push(fixAnswers(row?.detail ?? null));
+    }
+    byHead[head] = {
+      attempted: answers.flatMap(({ attempted }) => attempted),
+      untested: answers.flatMap(({ untested }) => untested),
+      unproven: answers.flatMap(({ unproven }) => unproven),
+      unknown: answers.reduce((sum, { unknown }) => sum + unknown, 0),
+    };
   }
   return byHead;
 }
@@ -210,6 +216,7 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
+    const spentAt = question.unpushedSha ?? headSha;
     const files = conflictFilesOf(question);
     const { limits, blockingSeverities, stages, checksConfigured } = deps.limitsFor(threadKey);
     const [log, reviews, fixes, externals, tries, clean, unanswered, optIn, work, grants, size] =
@@ -228,21 +235,21 @@ export function storeGovernor(
       ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
-      review: roundCount(reviews, headSha),
-      fix: roundCount(fixes, headSha),
-      external: roundCount(externals, headSha),
+      review: roundCount(reviews, spentAt),
+      fix: roundCount(fixes, spentAt),
+      external: roundCount(externals, spentAt),
       // An update makes a new head, so there is no count at one commit.
       update: {
         atHead: 0,
         forPr: tries.length + reviewedUpdates(clean, [reviews, externals]),
       },
     };
-    const answers = await answersByHead(deps.effects, threadKey, Object.keys(fixes));
+    const answers = await answersByHead(deps.effects, threadKey, fixes);
     const unknown = Object.values(answers).reduce((sum, answer) => sum + answer.unknown, 0);
     if (unknown > 0) {
       deps.log.event("limit.unknown-judgement", { threadKey, head: headSha, count: unknown });
     }
-    const fixed = await fixedHeads(deps.effects, question, grants, {
+    const fixed = await fixedHeads(deps.effects, { threadKey, headSha: spentAt }, grants, {
       review: reviews,
       external: externals,
     });
@@ -261,7 +268,7 @@ export function storeGovernor(
         review: stages.internal === "off" ? null : rounds.review.forPr,
         external: stages.external === "required" ? rounds.external.forPr : null,
       },
-      unanswered: roundCount(unanswered, headSha),
+      unanswered: roundCount(unanswered, spentAt),
       conflict: counts === null ? null : { files: counts, extensions },
       fixedHeads: fixed,
       history: reviewHistory(log, answers, blockingSeverities, checksConfigured),
