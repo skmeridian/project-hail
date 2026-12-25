@@ -40,6 +40,7 @@ async function capture(
       },
       env: options.env ?? {},
       files: new FakeConfigFiles(options.files ?? {}),
+      createFile: () => assert.fail("no file is written in this test"),
       connectDb: options.connectDb ?? (() => assert.fail("no database in this test")),
       readMigrations: () => Promise.resolve(options.migrations ?? []),
       fetch: () => assert.fail("no network in this test"),
