@@ -220,7 +220,6 @@ async function act(
   if (!quiet && decision.kind !== "retry" && !limited) await deps.waits.clear(threadKey);
   if (decision.kind === "merge") {
     ctx.log.event("gate.passed", { head: decision.head });
-    deps.metrics.inc("hail_gate_results_total", { result: "pass" });
     return {
       kind: "done",
       reason: "gate-pass",
@@ -230,7 +229,7 @@ async function act(
   }
   const { blocker } = decision;
   ctx.log.event("gate.blocked", { head, reason: blocker.reason, stop: decision.kind });
-  deps.metrics.inc("hail_gate_blocks_total", { stop: decision.kind });
+  deps.metrics.inc("hail_gate_blocks_total", { reason: blocker.reason });
   const done = (summary: string, followUps: readonly NewJob[] = []): StageOutcome => ({
     kind: "done",
     reason: blocker.reason,
