@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createHandlerRegistry } from "../../src/core/handlers.js";
 import { splitOutcome } from "../../src/core/followUps.js";
-import { runJob } from "../../src/core/jobRunner.js";
+import { replanJobWith, runJob } from "../../src/core/jobRunner.js";
 import type { JobRunnerDeps } from "../../src/core/jobRunner.js";
 import {
   LeaseLostError,
@@ -157,13 +157,54 @@ describe("runJob outcome mapping", () => {
     const custom = newJob("run.notice", 1, { custom: true }, ":custom");
     assert.equal(await runJob(r.deps({ failureNotice: () => custom }), await r.claim()), "failed");
     assert.deepEqual((await notices(r))[0]?.payload, { custom: true });
+  });
+
+  it("stores a generic notice in the failure's own write when the notice builder throws", async () => {
+    const r = rig(() => Promise.reject(new Error("boom")));
+    class BuilderBug extends Error {
+      override name = "BuilderBug";
+    }
     const broken = () => {
-      throw new Error("builder bug");
+      throw new BuilderBug(`secret text ${CREDENTIAL_URL}`);
     };
+    const writes: string[] = [];
+    const store = Object.assign(Object.create(r.store) as MemoryJobStore, {
+      fail: (...args: Parameters<MemoryJobStore["fail"]>) => {
+        writes.push(`fail+${(args[1].followUps ?? []).map((j) => j.kind).join(",")}`);
+        return r.store.fail(...args);
+      },
+    });
     const claimed = await r.claim();
-    assert.equal(await runJob(r.deps({ failureNotice: broken }), claimed), "failed");
+    assert.equal(await runJob(r.deps({ store, failureNotice: broken }), claimed), "failed");
     assert.equal((await row(r, claimed.job.id)).state, "failed");
+    assert.deepEqual(writes, ["fail+run.notice"]);
+    const queued = await notices(r);
+    assert.equal(queued.length, 1, "a stop never ends with zero notices");
+    // What stopped, why (a class, never message text), and what a person can do.
+    assert.deepEqual(queued[0]?.payload, {
+      notice: "job-failed",
+      failedJobId: claimed.job.id,
+      failedKind: "comment",
+      reason: "internal-error",
+      errorClass: "BuilderBug",
+      humanAction: "retry",
+    });
+    assert.ok(!JSON.stringify(queued[0]).includes("secret text"));
     assert.ok(r.log.names().includes("job.notice.build-failed"));
+    const logged = r.log.events.find((entry) => entry.name === "job.failed");
+    assert.equal(logged?.fields["notice_queued"], true);
+  });
+
+  it("names only a plain identifier as the error class, and never loops on a notice job", async () => {
+    const r = rig(() => Promise.reject(new Error("boom")));
+    const odd = () => {
+      throw Object.assign(new Error("x"), { name: "<!-- hail: x --> @alice" });
+    };
+    await runJob(r.deps({ failureNotice: odd }), await r.claim());
+    assert.equal((await notices(r))[0]?.payload["errorClass"], "Error");
+    const n = rig(() => Promise.reject(new Error("cannot post")), "run.notice");
+    await runJob(n.deps({ failureNotice: odd }), await n.claim());
+    assert.deepEqual(await notices(n), []);
   });
 
   it("treats a return value that is not an outcome as a failure, never as success", async () => {
@@ -246,6 +287,64 @@ describe("runJob outcome mapping", () => {
     assert.deepEqual(await notices(r), []);
     assert.deepEqual(r.hookCalls, []);
     assert.ok(r.log.names().includes("job.replan"));
+  });
+
+  it("re-plans with the fresh head and without the facts bound to the old one", async () => {
+    const stale = Object.assign(new Error("the head moved"), { retryClass: "replan" as const });
+    const r = rig(() => Promise.reject(stale), "run.merge");
+    const payload = { headSha: "aaa111", verdictId: "v-1", mode: "direct" };
+    const replanJob = replanJobWith({ "run.merge": ["verdictId"] });
+    const headReader = { headOf: () => Promise.resolve("bbb222") };
+    const claimed = await r.claim("run.merge", payload);
+    assert.equal(await runJob(r.deps({ replanJob, headReader }), claimed), "superseded");
+    const queued = await r.store.list({ states: ["queued"] });
+    assert.deepEqual(queued[0]?.payload, { headSha: "bbb222", mode: "direct" });
+
+    // The default builder declares no bound fields but still never copies the old head.
+    const d = rig(() => Promise.reject(stale), "run.merge");
+    const again = await d.claim("run.merge", payload);
+    assert.equal(await runJob(d.deps({ headReader }), again), "superseded");
+    const second = await d.store.list({ states: ["queued"] });
+    assert.deepEqual(second[0]?.payload, { headSha: "bbb222", verdictId: "v-1", mode: "direct" });
+  });
+
+  it("re-plans naming no head when the fresh head cannot be read", async () => {
+    const stale = Object.assign(new Error("the head moved"), { retryClass: "replan" as const });
+    const payload = { headSha: "aaa111", verdictId: "v-1", mode: "direct" };
+    const replanJob = replanJobWith({ "run.merge": ["verdictId"] });
+    const readers = [
+      undefined,
+      { headOf: () => Promise.resolve(null) },
+      { headOf: () => Promise.reject(new Error("db down")) },
+    ];
+    const logged: string[] = [];
+    for (const headReader of readers) {
+      const r = rig(() => Promise.reject(stale), "run.merge");
+      const claimed = await r.claim("run.merge", payload);
+      const deps = r.deps({ replanJob, ...(headReader === undefined ? {} : { headReader }) });
+      assert.equal(await runJob(deps, claimed), "superseded");
+      const queued = await r.store.list({ states: ["queued"] });
+      assert.deepEqual(queued[0]?.payload, { mode: "direct" });
+      logged.push(...r.log.names());
+    }
+    assert.ok(logged.includes("job.replan.head-unreadable"));
+  });
+
+  it("fails the job with one notice when the re-plan builder throws", async () => {
+    const stale = Object.assign(new Error("the head moved"), { retryClass: "replan" as const });
+    const r = rig(() => Promise.reject(stale));
+    const replanJob = () => {
+      throw new Error("builder bug");
+    };
+    const claimed = await r.claim();
+    assert.equal(await runJob(r.deps({ replanJob }), claimed), "failed");
+    const job = await row(r, claimed.job.id);
+    assert.equal(job.state, "failed");
+    assert.equal(job.outcome?.reason, "replan-build-failed");
+    const queued = await notices(r);
+    assert.equal(queued.length, 1, "a thread never stalls without a notice");
+    assert.equal(queued[0]?.payload["reason"], "replan-build-failed");
+    assert.ok(r.log.names().includes("job.replan.build-failed"));
   });
 
   it("queues no re-plan when the stale job's write lost the lease", async () => {
