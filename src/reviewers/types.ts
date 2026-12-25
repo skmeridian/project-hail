@@ -43,10 +43,35 @@ export interface AgentReviewRecord {
   /** ISO-8601 time the result was recorded. */
   readonly at: string;
   readonly id: string;
+  /** The runner (configured runner id) that performed this review. */
+  readonly runner: string;
+  /**
+   * The runner that wrote the newest agent-made change under review (the last
+   * fixer run on this pull request). Null: the host knows that no agent wrote
+   * to this pull request. The host never guesses: when it cannot tell, it
+   * records `unavailable` instead of a result.
+   */
+  readonly authorRunner: string | null;
   readonly result:
     | { readonly kind: "approved" }
     | { readonly kind: "changes"; readonly findings: readonly FindingRef[] }
-    | { readonly kind: "declined"; readonly reason: string; readonly retryable: boolean };
+    | { readonly kind: "declined"; readonly reason: string; readonly retryable: boolean }
+    /** The host could not run the review as configured (for example: no independent runner). Never a pass. */
+    | { readonly kind: "unavailable"; readonly reason: string };
+}
+
+/** Whether an agent reviewer may be the same runner that wrote the change it reviews. */
+export type IndependencePolicy = "allow" | "different-runner";
+
+/**
+ * How an agent reviewer's independence was established, kept with the verdict
+ * so a later reader can see which runner reviewed whose work under which rule.
+ */
+export interface IndependenceRecord {
+  readonly policy: IndependencePolicy;
+  readonly reviewerRunner: string;
+  /** Null: no agent wrote to the pull request. */
+  readonly authorRunner: string | null;
 }
 
 /** A pointer to something a reviewer raised, for the fixer to answer. */
@@ -67,6 +92,8 @@ export interface FindingRef {
  *   approval came after the head was pushed; only when explicitly configured).
  * - `changes`: findings at `at`.
  * - `declined`: the reviewer answered but no review happened. Not a verdict.
+ * - `unavailable`: the review cannot be had as configured (an agent reviewer
+ *   with no independent runner). Never a pass, and asking again does not help.
  * - `pending`: acknowledged and still working.
  * - `none`: nothing since the summon.
  *
@@ -78,9 +105,22 @@ export type ExternalVerdict =
       readonly at: Sha;
       readonly evidenceId: string;
       readonly binding: "commit" | "time";
+      /** Set by `agent` reviewers: the independence rule and both runners. */
+      readonly independence?: IndependenceRecord;
     }
-  | { readonly kind: "changes"; readonly at: Sha; readonly findings: readonly FindingRef[] }
+  | {
+      readonly kind: "changes";
+      readonly at: Sha;
+      readonly findings: readonly FindingRef[];
+      /** Set by `agent` reviewers: the independence rule and both runners. */
+      readonly independence?: IndependenceRecord;
+    }
   | { readonly kind: "declined"; readonly reason: string; readonly retryable: boolean }
+  | {
+      readonly kind: "unavailable";
+      readonly reason: string;
+      readonly independence?: IndependenceRecord;
+    }
   | { readonly kind: "pending" }
   | { readonly kind: "none" };
 
@@ -103,8 +143,18 @@ export interface SummonContext {
   readonly head: Sha;
   readonly attempt: number;
   readonly now: Date;
+  /** Namespace of the hidden markers this installation writes (default `hail`). */
+  readonly markerNamespace: string;
   /** Posts a conversation comment. */
   postComment(body: string, options?: { as?: ForgeIdentity }): Promise<void>;
+  /**
+   * The pull request's conversation comments written by Hail's own identities
+   * (bot and operator, recognised by stable account id), read from the forge
+   * now. A reviewer reads its summon marker back from these before posting, so
+   * a post whose outcome was never learned is not repeated. Comments by anyone
+   * else are left out by the host: a marker copied by another account proves nothing.
+   */
+  listOwnComments(): Promise<readonly Comment[]>;
   /** Requests review from accounts. Rejects with `HostError("unsupported")` where the forge cannot. */
   requestReview(logins: readonly string[]): Promise<void>;
 }
@@ -134,7 +184,7 @@ export interface ReviewerPolicy {
 export interface ExternalReviewer {
   readonly id: string;
   readonly policy: ReviewerPolicy;
-  /** True when activity by this account belongs to this reviewer. Compared case-insensitively. */
+  /** True when activity by this account belongs to this reviewer. Decided by stable account id and account kind, never by login. */
   isMine(actor: Actor): boolean;
   /** Asks for a review of `context.head`. Idempotent per `(head, attempt)`. */
   summon(context: SummonContext): Promise<SummonReceipt>;

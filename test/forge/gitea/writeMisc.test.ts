@@ -39,7 +39,9 @@ describe("gitea code host", () => {
     assert.equal(codeHost.labels !== undefined, codeHost.capabilities.labels);
     assert.equal(codeHost.branchSync !== undefined, codeHost.capabilities.branchSync);
     assert.equal(codeHost.mergeQueue !== undefined, codeHost.capabilities.mergeQueue);
-    assert.equal(codeHost.editHistory !== undefined, codeHost.capabilities.editHistory);
+    // Present for label provenance only: the capability (who edited a body) stays false.
+    assert.equal(codeHost.capabilities.editHistory, false);
+    assert.equal(typeof codeHost.editHistory?.labelAppliedBy, "function");
     assert.equal(
       typeof codeHost.threads.setResolved === "function",
       codeHost.capabilities.threadResolve,

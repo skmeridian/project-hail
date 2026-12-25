@@ -1,3 +1,4 @@
+import { currentChecks } from "../forge/types.js";
 import type { CheckConclusion } from "../forge/types.js";
 import { assertPolicy, ReviewerSpecError, timeOf, windowElapsed } from "./shared.js";
 import type { ExternalReviewer, ReviewerPolicy } from "./types.js";
@@ -9,10 +10,13 @@ export interface StatusCheckSpec {
   /** Exact check name. */
   readonly check: string;
   /**
-   * The system that must have produced the check. Set it where anyone who can
-   * post a status could otherwise post one with the right name.
+   * The producer that must have reported the check: the stable producer
+   * identity the forge adapter reports as `CheckRun.sourceId` (an app or
+   * integration id), never a display name. Required, because a check name is
+   * free text: a workflow added in the pull request itself, or anyone allowed
+   * to post a status, can report under the same name.
    */
-  readonly source?: string;
+  readonly source: string;
   /** Conclusions that count as approval. Default `["success"]`; `skipped` and `neutral` pass only when listed. */
   readonly accept?: readonly CheckConclusion[];
   readonly policy: ReviewerPolicy;
@@ -27,17 +31,25 @@ const NEVER_ACCEPTABLE: readonly CheckConclusion[] = [
 ];
 
 /**
- * Builds a reviewer from a check. The snapshot's checks are those at the
- * head, so a successful check is an approval bound to that commit. A check
- * that never reported is `none` (never a pass); a running one is `pending`;
- * a failed one is `changes`; a cancelled or timed-out one is a retryable
- * decline. With several results under one name, every one must be accepted.
- * It is never summoned: it runs by itself or not at all.
+ * Builds a reviewer from a check.
+ *
+ * Only results that state they are for the head, carry the configured name
+ * and come from the configured producer are considered; a result that names
+ * no producer, or another one, is not this reviewer's. Among those, the
+ * newest run decides alone (highest attempt, then latest creation): a passing
+ * re-run replaces an earlier failure, and a failing re-run replaces an
+ * earlier pass. A check that never reported is `none` (never a pass); a
+ * running one is `pending`; a failed one is `changes`; a cancelled or
+ * timed-out one is a retryable decline. It is never summoned: it runs by
+ * itself or not at all.
  */
 export function createStatusCheckReviewer(spec: StatusCheckSpec): ExternalReviewer {
   const { id, policy, check, source } = spec;
   assertPolicy(id, policy);
   if (check.trim() === "") throw new ReviewerSpecError(id, "needs a check name");
+  if (typeof source !== "string" || source.trim() === "") {
+    throw new ReviewerSpecError(id, "needs the source (producer id) that reports the check");
+  }
   const accept = new Set<CheckConclusion>(spec.accept ?? ["success"]);
   const refused = NEVER_ACCEPTABLE.find((c) => accept.has(c));
   if (accept.size === 0 || refused !== undefined) {
@@ -49,25 +61,23 @@ export function createStatusCheckReviewer(spec: StatusCheckSpec): ExternalReview
 
   const verdictAt: ExternalReviewer["verdictAt"] = (activity, head) => {
     if (activity.head !== head) return { kind: "none" };
-    const runs = activity.checks.filter(
-      (c) => c.name === check && (source === undefined || c.source === source),
+    // `currentChecks` keeps, per (producer, name), the newest result that names this head.
+    const latest = currentChecks(activity.checks, head).find(
+      (c) => c.name === check && c.sourceId === source,
     );
-    if (runs.length === 0) return { kind: "none" };
-    if (runs.some((c) => c.status !== "completed")) return { kind: "pending" };
+    if (latest === undefined) return { kind: "none" };
+    if (latest.status !== "completed") return { kind: "pending" };
 
-    const conclusions = runs.map((c) => c.conclusion ?? "unknown");
-    const failed = conclusions.find((c) => c === "failure" || c === "action_required");
-    if (failed !== undefined) {
-      const body = `Check "${check}" concluded ${failed} at this commit.`;
+    const conclusion = latest.conclusion ?? "unknown";
+    if (conclusion === "failure" || conclusion === "action_required") {
+      const body = `Check "${check}" concluded ${conclusion} at this commit.`;
       return { kind: "changes", at: head, findings: [{ source: "check", id: check, body }] };
     }
-    const interrupted = conclusions.find((c) => c === "cancelled" || c === "timed_out");
-    if (interrupted !== undefined) {
-      return { kind: "declined", reason: `check "${check}" was ${interrupted}`, retryable: true };
+    if (conclusion === "cancelled" || conclusion === "timed_out") {
+      return { kind: "declined", reason: `check "${check}" was ${conclusion}`, retryable: true };
     }
-    const other = conclusions.find((c) => !accept.has(c));
-    if (other !== undefined) {
-      const reason = `check "${check}" concluded ${other}, which is not configured as passing`;
+    if (!accept.has(conclusion)) {
+      const reason = `check "${check}" concluded ${conclusion}, which is not configured as passing`;
       return { kind: "declined", reason, retryable: false };
     }
     return { kind: "approved", at: head, evidenceId: `check:${check}`, binding: "commit" };

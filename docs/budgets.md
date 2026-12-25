@@ -34,15 +34,15 @@ budget:
       soft_ratio: 0.8 # optional; warn at this fraction of the limit
 ```
 
-| Setting      | Values                                                           | Meaning                                                                                                      |
-| ------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `id`         | any name without whitespace or `:`                               | Identifies the rule. Renaming it re-arms its notices.                                                        |
-| `scope`      | `run`, `thread`, `repo`, `runner`, `global`                      | What the limit applies to: one agent run, one pull request, one repository, one runner, or everything.       |
-| `window`     | `per_run`, `per_pr`, `per_day`, `per_month`, `rolling` + `hours` | The period counted. Calendar windows (`per_day`, `per_month`) use UTC so every host agrees.                  |
-| `unit`       | `tokens`, `cost_usd`, `agent_runs`, `rounds`, `wall_clock`       | What is counted. `wall_clock` is in seconds. `cost_usd` counts only cost a runner actually reported.         |
-| `limit`      | a number greater than zero                                       | The hard limit.                                                                                              |
-| `scope_id`   | optional thread key, repository slug or runner id                | Restricts the rule to that one thread, repository or runner. Without it the rule applies to each separately. |
-| `soft_ratio` | greater than 0, at most 1; default `0.8`                         | The fraction of the limit at which one warning is raised.                                                    |
+| Setting      | Values                                                           | Meaning                                                                                                                           |
+| ------------ | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | any name without whitespace or `:`                               | Identifies the rule. Renaming it re-arms its notices.                                                                             |
+| `scope`      | `run`, `thread`, `repo`, `runner`, `global`                      | What the limit applies to: one agent run, one pull request, one repository, one runner, or everything.                            |
+| `window`     | `per_run`, `per_pr`, `per_day`, `per_month`, `rolling` + `hours` | The period counted. Calendar windows (`per_day`, `per_month`) use UTC so every host agrees.                                       |
+| `unit`       | `tokens`, `cost_usd`, `agent_runs`, `rounds`, `wall_clock`       | What is counted. `wall_clock` is in seconds. `cost_usd` counts reported cost, plus the held estimate of a run that reported none. |
+| `limit`      | a number greater than zero                                       | The hard limit.                                                                                                                   |
+| `scope_id`   | optional thread key, repository slug or runner id                | Restricts the rule to that one thread, repository or runner. Without it the rule applies to each separately.                      |
+| `soft_ratio` | greater than 0, at most 1; default `0.8`                         | The fraction of the limit at which one warning is raised.                                                                         |
 
 Combinations that make no sense are refused when the rules are loaded, not discovered later: scope `run` goes with window `per_run` and nothing else; `per_pr` needs scope `thread`; `rounds` needs scope `thread`; a rolling window needs `hours` greater than zero.
 
@@ -73,13 +73,13 @@ Accounting is conservative and visible.
 - **Reserve, then settle.** A ledger row with the estimate is written before the run starts and replaced with the real numbers when it ends. Until then the estimate counts as spend, so a crashed run still counts and two concurrent runs cannot both squeeze under a limit.
 - **Cost is held too.** When the estimate carries a cost, the reservation holds that cost as well as the tokens, so concurrent runs cannot together overrun a `cost_usd` limit that each of them fits under alone. Settling replaces the held cost with the reported one.
 - **Idempotent.** A run is recorded once however many times its job is delivered; settling twice changes nothing.
-- **Reservations expire, spend does not.** Every reservation carries an expiry time. If a run has not settled by then, a periodic tick marks the row `expired` and its estimate stays counted as estimated spend: nobody knows what such a run consumed, so nothing is refunded on a guess. A settle that arrives late still replaces the estimate with the real figures. A run that never started releases its reservation at once.
+- **Reservations expire, spend does not.** Every reservation carries an expiry time. If a run has not settled by then, a periodic tick marks the row `expired` and its estimate stays counted as estimated spend: nobody knows what such a run consumed, so nothing is refunded on a guess. A settle that arrives late still replaces the estimate with the real figures. A run that never started releases its reservation at once; if that release arrives only after the reservation was marked `expired`, it still clears the held estimate, because the one thing known about that run is that it spent nothing. A settled run is never dropped.
 - **A lost settle is reported.** `BudgetLedger.settle` returns false, and logs `budget.settle.failed`, when it finds no reservation to settle: real usage that could not be recorded is a fault, not a no-op.
 - **Atomic.** The budget check and the reservation happen in one transaction (`BudgetLedger.reserve`), so two workers starting at the same moment cannot both pass a limit that has room for only one of them.
 - **Estimated versus reported.** When a runner reports token counts, they are used as they are. When it does not, Hail estimates from the size of the prompt and of the output (three characters per token, deliberately high) and marks the row `estimated`. Totals that include an estimate say so.
 - **Rounds come from verdicts.** A round is counted from recorded review verdicts; a run that failed or hung is not a round. When the verdict count is not supplied, the ledger's own count of rounds is used, which can only be higher.
 - **Per head and step.** Each ledger row carries the head commit and the role, so spend can be reported and limited per thread, head and step. Retry limits are counted the same way; see [token-economy.md](token-economy.md).
-- **Cost is never invented.** If a runner reports no cost, the cost is unknown, not zero dollars made up from a price list.
+- **Cost is never invented, and silence is not zero.** No price list is used to make up a cost. When a runner reports no cost, the run settles at the cost its reservation held, and the row stays marked `estimated`; it is never recorded as zero dollars, because then a runner without prices could spend past every `cost_usd` limit. A run whose estimate has no price either holds, and settles at, the unpriced ceiling (`budgets.unpriced_reservation_usd`). A cost a runner did report, including zero, is used as it is.
 
 ## The exhaustion policy
 
@@ -101,6 +101,8 @@ If no step applies, the answer is `stop`. Hail never loops and never continues s
 - `manual`: until an operator resumes it.
 
 **A failover pauses the runner it leaves.** Assignment decides from breakers alone, so a failover that left the exhausted runner unpaused would send the next run straight back to it. When the thing that ran out is a runner (a provider report, or a `runner` budget), the decision carries a breaker for that runner: until the stated reset time when one is known, otherwise until a periodic probe succeeds. An operator can resume it earlier. A failover configured for some other scope pauses no runner.
+
+**A signed-out or outdated runner stays out until an operator resumes it.** After a failover caused by `auth` or `outdated` the breaker on the runner left behind is manual: it has no end time and no probe, because only a person can sign in again or update the tool. The decision carries exactly one operator notice for it, saying which runner needs attention and where the work went. A failover caused by `usage-exhausted` is different: it ends by itself, so its breaker keeps probing and it is logged, not announced.
 
 **Review is paused, not downgraded.** The reviewer role has a model floor: a weaker reviewer silently lowers the bar. A `downgrade` step never applies to a review role, and a failover runner must be at or above the floor, so when nothing suitable is left the review waits.
 
@@ -157,7 +159,7 @@ Opening a breaker that is already open changes nothing, which is what makes the 
 
 - **Warning** (soft threshold): one per rule, scope and window.
 - **Stop or pause**: one per scope and window, even when several rules of that scope ran out. A provider outage has no window of its own, so it notifies at most once per runner per UTC day.
-- **A pause only a human can end is always announced.** Its notice key is unique per opening, so an earlier notice can never suppress it, and the same holds for a breaker an operator opens by hand. A pause nobody was told about looks like a hang.
+- **A pause only a human can end is always announced.** Its notice key is unique per opening, so an earlier notice can never suppress it, and the same holds for a breaker an operator opens by hand and for the manual breaker a failover leaves on a signed-out or outdated runner. A pause nobody was told about looks like a hang.
 - A thread-scoped or run-scoped event posts on the pull request. Wider scopes notify the operator (log event, and the outbound webhook when enabled), not every affected pull request.
 
 Each notice states three things: **what ran out**, **what was preserved**, and **how to resume**.

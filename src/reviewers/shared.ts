@@ -21,28 +21,78 @@ export const MAX_PATTERN_LENGTH = 500;
 export const MAX_SCANNED_CHARS = 65_536;
 
 /**
- * Normalises an account name for comparison: trimmed, lower-cased, and
- * without a trailing `[bot]`, because one forge can spell the same account
- * differently in different API responses.
+ * One account a reviewer answers through, as written in configuration.
+ *
+ * `id` is the forge's stable account id and the only thing compared. A login
+ * can be renamed, or registered again by somebody else, and several forges
+ * spell an app's login like a person's with a suffix; none of that can make
+ * one account pass for another here. `login` is for people reading the file.
+ * `bot` says what kind of account the id belongs to and is compared too.
  */
-export function normaliseLogin(login: string): string {
-  return login
-    .trim()
-    .toLowerCase()
-    .replace(/\[bot\]$/u, "");
+export interface ReviewerAccount {
+  /** The forge's stable account id. */
+  readonly id: string;
+  /** Display only. Never compared, never resolved to an id. */
+  readonly login?: string;
+  /** True: an app, bot or service account. False: a person. */
+  readonly bot: boolean;
+}
+
+// Digits, or a UUID with or without braces: the forms forges use for account ids. A login never fits.
+const ACCOUNT_ID = /^(?:[0-9]{1,20}|\{?[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?)$/u;
+
+/** True when `value` has the form of a stable account id (digits or a UUID). A login is not an id. */
+export function isAccountId(value: string): boolean {
+  return ACCOUNT_ID.test(value);
 }
 
 /**
- * Builds the membership test for a reviewer's accounts. An empty or blank
- * list is refused: a reviewer that matched nobody could never answer, and one
- * that matched a blank login could be impersonated by a malformed actor.
+ * Builds the membership test for a reviewer's accounts.
+ *
+ * Invariant: an actor is the reviewer's only when the forge reports the same
+ * stable account id AND the same kind of account. An actor without an id
+ * matches nobody. A bot entry matches only an actor the forge marks as a bot,
+ * so a person can never answer as a bot reviewer; a person entry never
+ * matches an actor the forge marks as a bot. Logins are not consulted.
+ *
+ * An empty list, or an entry whose id is not an account id, is refused: a
+ * reviewer that matched nobody could never answer.
  */
-export function actorMatcher(reviewerId: string, logins: readonly string[]): (a: Actor) => boolean {
-  const known = new Set(logins.map(normaliseLogin));
-  if (known.size === 0 || known.has("")) {
-    throw new ReviewerSpecError(reviewerId, "needs at least one non-empty account name");
+export function actorMatcher(
+  reviewerId: string,
+  accounts: readonly ReviewerAccount[],
+): (a: Actor) => boolean {
+  if (accounts.length === 0) {
+    throw new ReviewerSpecError(reviewerId, "needs at least one account");
   }
-  return (actor) => known.has(normaliseLogin(actor.login));
+  const botById = new Map<string, boolean>();
+  for (const account of accounts) {
+    if (!isAccountId(account.id)) {
+      throw new ReviewerSpecError(
+        reviewerId,
+        "an account needs its stable id (digits or a UUID), not a login",
+      );
+    }
+    const seen = botById.get(account.id);
+    if (seen !== undefined && seen !== account.bot) {
+      throw new ReviewerSpecError(
+        reviewerId,
+        "one account id is listed both as a bot and as a person",
+      );
+    }
+    botById.set(account.id, account.bot);
+  }
+  return (actor) => {
+    if (actor.id === undefined) return false;
+    const bot = botById.get(actor.id);
+    if (bot === undefined) return false;
+    return bot ? actor.isBot === true : actor.isBot !== true;
+  };
+}
+
+/** The distinct account ids in a list. */
+export function accountIds(accounts: readonly ReviewerAccount[]): Set<string> {
+  return new Set(accounts.map((a) => a.id));
 }
 
 const HEX = /^[0-9a-f]+$/u;

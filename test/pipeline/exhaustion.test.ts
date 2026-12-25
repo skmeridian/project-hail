@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { breakerResume } from "../../src/core/breakers.js";
 import type { BudgetStatus, ExhaustionEvent } from "../../src/core/types.js";
 import { ZERO_USAGE } from "../../src/core/usage.js";
 import type { BudgetLine, BudgetRule } from "../../src/pipeline/budget.js";
@@ -250,6 +251,57 @@ describe("decideExhaustion: provider defaults", () => {
     assert.notEqual(stale.breaker?.nextProbeAt, null);
   });
 
+  for (const reason of ["auth", "outdated"] as const) {
+    it(`${reason}: a failover leaves the runner paused until an operator resumes it, and says so once`, () => {
+      const decision = decideExhaustion(
+        // A stated reset time changes nothing: time does not sign anybody in.
+        provider(reason, at("2026-03-15T18:00:00Z")),
+        state({ roleFailover: ["local"], probeAttempts: 2 }),
+        cfg({}),
+      );
+      assert.deepEqual(decision, {
+        action: { kind: "failover", toRunner: "local" },
+        breaker: {
+          scope: "runner",
+          scopeId: "hosted",
+          reason,
+          until: null,
+          nextProbeAt: null,
+          detail: { code: `provider-${reason}`, probeAttempts: 2, failover: true },
+        },
+        notify: {
+          audience: "operator",
+          event: "assignment.failover",
+          key: "exhausted:runner:hosted:2026-03-15:manual:2026-03-15T13:45:00.000Z",
+          webhook: true,
+        },
+        preserveWork: false,
+      });
+      assert.equal(decision.breaker === null ? null : breakerResume(decision.breaker), "manual");
+      const notice = describeExhaustion(provider(reason), decision, {
+        workPreserved: false,
+        reviewTag: "bot:review",
+      });
+      assert.match(
+        notice.what,
+        /Runner "hosted" reported .+\. Work continues on runner "local"\./u,
+      );
+      assert.equal(notice.actions.length, 1);
+      assert.match(notice.actions[0] ?? "", /operator must restore runner "hosted"/u);
+    });
+  }
+
+  it("keeps the probing breaker and the log-only failover when usage ran out", () => {
+    const decision = decideExhaustion(
+      provider("usage-exhausted"),
+      state({ roleFailover: ["local"] }),
+      cfg({}),
+    );
+    assert.equal(decision.action.kind, "failover");
+    assert.equal(decision.breaker === null ? null : breakerResume(decision.breaker), "probe");
+    assert.deepEqual(decision.notify, { ...LOG, event: "assignment.failover" });
+  });
+
   it("pauses the runner whose own budget ran out when it fails over", () => {
     const event = budget({ id: "runner-day", scope: "runner", window: { kind: "per_day" } });
     const decision = decideExhaustion(event, state({ roleFailover: ["local"] }));
@@ -334,6 +386,7 @@ describe("decideExhaustion: provider defaults", () => {
     it(`${reason}: fails over when possible, else pauses until an operator resumes`, () => {
       const over = decideExhaustion(provider(reason), state({ roleFailover: ["local"] }));
       assert.equal(over.action.kind, "failover");
+      assert.equal(over.breaker?.nextProbeAt, null, "nothing a probe could repair");
       const decision = decideExhaustion(provider(reason), state());
       assert.deepEqual(decision.action, {
         kind: "pause",

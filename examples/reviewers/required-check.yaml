@@ -6,9 +6,11 @@
 kind: status-check
 id: required-check
 check: "static-analysis"
-# Bind to the system that produces the check, so a status with the same name
-# from another source is ignored.
-source: "analysis-service"
+# Required. The stable id of the producer that reports the check (the app or
+# integration id the code host adapter reports), not a display name: a check
+# with the same name from any other producer, such as a workflow added in the
+# pull request itself, is ignored.
+source: "app:4242"
 # Only success passes. Add "skipped" or "neutral" here only if you mean it.
 accept: [success]
 policy:

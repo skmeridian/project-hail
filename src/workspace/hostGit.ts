@@ -1,0 +1,432 @@
+import { randomBytes } from "node:crypto";
+import { rename, rm } from "node:fs/promises";
+import path from "node:path";
+
+import type { Logger } from "../core/types.js";
+import type { AgentHead } from "./agentRepo.js";
+import { assertSealed, readAgentHead, sealGitDir, writeAgentRepo } from "./agentRepo.js";
+import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
+import { GitError, splitOutput } from "./git.js";
+import { readPushFacts } from "./inspect.js";
+import type { PushPolicy, PushViolation } from "./policy.js";
+import { evaluatePushPolicy } from "./policy.js";
+import { assertFullSha, assertSafeBranchName } from "./refs.js";
+import type {
+  HostGit,
+  LockfileRegeneration,
+  MergeOptions,
+  MergeOutcome,
+  MergePrediction,
+  PushOutcome,
+  PushRequest,
+  Workspace,
+} from "./types.js";
+import { PushOutcomeUnknownError } from "./types.js";
+
+const BASE_REF = "refs/hail/base";
+const REMOTE_REF = "refs/hail/remote";
+
+/** What the host git operations need. */
+export interface GitHostOptions {
+  readonly git: GitRunner;
+  readonly log: Logger;
+  /** Recorded on merge commits the host creates. */
+  readonly identity: CommitIdentity;
+  /** Lockfiles that are regenerated instead of merged as text. */
+  readonly lockfiles: readonly LockfileRegeneration[];
+  readonly pushPolicy: PushPolicy;
+}
+
+const lower = (text: string): string => text.toLowerCase();
+
+/** The host's own git operations on a workspace: merge, predict, inspect, push. */
+export class GitHost implements HostGit {
+  private readonly options: GitHostOptions;
+
+  constructor(options: GitHostOptions) {
+    this.options = options;
+  }
+
+  async adopt(workspace: Workspace, signal?: AbortSignal): Promise<string | null> {
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    return (await this.adoptAgentHead(workspace, signal)).sha;
+  }
+
+  /**
+   * Reads the agent repository's head as data and, when it is a commit the
+   * host does not have yet, copies the new objects into the host's git
+   * directory. The agent's object store is only ever read as an object
+   * source: git is never run inside the agent's repository, and the copied
+   * pack is re-indexed with strict checks before the host relies on it.
+   */
+  private async adoptAgentHead(workspace: Workspace, signal?: AbortSignal): Promise<AgentHead> {
+    const { git } = this.options;
+    const local = at(workspace, signal);
+    const agent = await readAgentHead(workspace.path);
+    const hostHead = await git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
+    if (agent.sha === null || agent.sha === hostHead) return agent;
+    const unreadable: AgentHead = { branch: agent.branch, sha: null };
+    const answers = { ...local, okExitCodes: [0, 1, 128] };
+    const known = await git.run(["cat-file", "-e", `${agent.sha}^{commit}`], answers);
+    if (known.exitCode !== 0) {
+      const base = path.join(workspace.hostDir, "tmp", `import-${randomBytes(6).toString("hex")}`);
+      let packName = "";
+      try {
+        const packed = await git.run(["pack-objects", "--revs", "--quiet", base], {
+          ...answers,
+          env: { GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(workspace.path, ".git", "objects") },
+          stdin: `${agent.sha}\n^${hostHead}\n`,
+        });
+        const name = packed.stdout.trim();
+        if (packed.exitCode !== 0 || !/^[0-9a-f]{40,64}$/u.test(name)) return unreadable;
+        packName = name;
+        const pack = `${base}-${packName}.pack`;
+        await rm(`${base}-${packName}.idx`, { force: true });
+        // Re-index from the raw pack: every object's id is recomputed and checked.
+        const indexed = await git.run(["index-pack", "--strict", pack], answers);
+        if (indexed.exitCode !== 0) return unreadable;
+        const target = path.join(workspace.gitDir, "objects", "pack", `pack-${packName}`);
+        await rename(pack, `${target}.pack`);
+        await rename(`${base}-${packName}.idx`, `${target}.idx`);
+      } finally {
+        if (packName !== "") {
+          await rm(`${base}-${packName}.pack`, { force: true }).catch(() => undefined);
+          await rm(`${base}-${packName}.idx`, { force: true }).catch(() => undefined);
+        }
+      }
+      // Everything the new commits need must now be present without the agent's store.
+      const connected = await git.run(
+        ["rev-list", "--objects", "--quiet", agent.sha, "--not", hostHead],
+        answers,
+      );
+      if (connected.exitCode !== 0) return unreadable;
+    }
+    if (agent.branch === workspace.branch) {
+      // Move the host's branch and index to the agent's commit; the working tree already has it.
+      await git.run(["reset", "--quiet", agent.sha], local);
+    }
+    return agent;
+  }
+
+  /** Checks the seal and adopts the agent's commits; the first step of every operation. */
+  private async sync(workspace: Workspace, signal?: AbortSignal): Promise<void> {
+    await this.adopt(workspace, signal);
+  }
+
+  /**
+   * After the host itself moved the branch (a merge), points the agent's
+   * throwaway repository at the new head so the agent sees a clean tree.
+   */
+  private async publishToAgent(workspace: Workspace, signal?: AbortSignal): Promise<string> {
+    const head = await this.options.git.text(
+      ["rev-parse", "--verify", "HEAD^{commit}"],
+      at(workspace, signal),
+    );
+    await rm(path.join(workspace.path, ".git"), { recursive: true, force: true });
+    await writeAgentRepo(workspace.path, workspace.gitDir, workspace.branch, head);
+    return head;
+  }
+
+  async head(workspace: Workspace, signal?: AbortSignal): Promise<string> {
+    await this.sync(workspace, signal);
+    return this.options.git.text(["rev-parse", "--verify", "HEAD^{commit}"], at(workspace, signal));
+  }
+
+  async unpushedCommits(workspace: Workspace, signal?: AbortSignal): Promise<string[]> {
+    await this.sync(workspace, signal);
+    const listed = await this.options.git.run(
+      ["rev-list", "--first-parent", `${workspace.headSha}..HEAD`],
+      at(workspace, signal),
+    );
+    return splitOutput(listed.stdout, "line");
+  }
+
+  async remoteHead(
+    workspace: Workspace,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const listed = await this.options.git.run(
+      ["ls-remote", "--", auth.url, `refs/heads/${workspace.branch}`],
+      { ...at(workspace, signal), auth, transfer: true },
+    );
+    const line = splitOutput(listed.stdout, "line")[0];
+    return line === undefined ? null : (line.split(/\s+/u)[0] ?? null);
+  }
+
+  async fetchBranch(
+    workspace: Workspace,
+    branch: string,
+    auth: GitAuth,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    assertSafeBranchName(branch, "the branch");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const local = at(workspace, signal);
+    await this.options.git.run(
+      ["fetch", "--no-tags", "--force", "--", auth.url, `+refs/heads/${branch}:${BASE_REF}`],
+      { ...local, auth, transfer: true },
+    );
+    return this.options.git.text(["rev-parse", "--verify", `${BASE_REF}^{commit}`], local);
+  }
+
+  async predictMerge(
+    workspace: Workspace,
+    ours: string,
+    theirs: string,
+    signal?: AbortSignal,
+  ): Promise<MergePrediction> {
+    assertFullSha(ours, "ours");
+    assertFullSha(theirs, "theirs");
+    await this.sync(workspace, signal);
+    const result = await this.options.git.run(
+      ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs],
+      { ...at(workspace, signal), okExitCodes: [0, 1] },
+    );
+    const [tree = "", ...conflicted] = splitOutput(result.stdout, "nul");
+    return result.exitCode === 0
+      ? { clean: true, tree }
+      : { clean: false, conflictedPaths: [...new Set(conflicted)] };
+  }
+
+  async mergeBase(
+    workspace: Workspace,
+    baseBranch: string,
+    auth: GitAuth,
+    options: MergeOptions = {},
+  ): Promise<MergeOutcome> {
+    assertSafeBranchName(baseBranch, "the base branch");
+    return this.fetchAndMerge(workspace, `refs/heads/${baseBranch}`, BASE_REF, auth, options);
+  }
+
+  async mergeRemoteHead(
+    workspace: Workspace,
+    auth: GitAuth,
+    options: MergeOptions = {},
+  ): Promise<MergeOutcome> {
+    return this.fetchAndMerge(
+      workspace,
+      `refs/heads/${workspace.branch}`,
+      REMOTE_REF,
+      auth,
+      options,
+    );
+  }
+
+  private async fetchAndMerge(
+    workspace: Workspace,
+    source: string,
+    into: string,
+    auth: GitAuth,
+    options: MergeOptions,
+  ): Promise<MergeOutcome> {
+    const { git } = this.options;
+    const local = at(workspace, options.signal);
+    await this.sync(workspace, options.signal);
+    await git.run(["fetch", "--no-tags", "--force", "--", auth.url, `+${source}:${into}`], {
+      ...local,
+      auth,
+      transfer: true,
+    });
+    const theirs = await git.text(["rev-parse", "--verify", `${into}^{commit}`], local);
+    return this.mergeCommit(workspace, theirs, options);
+  }
+
+  /**
+   * Merges a commit into the checked-out branch. Merge, never rebase: the
+   * existing commits are kept as they are. On a conflict the working tree
+   * is restored unless only regenerable lockfiles conflict.
+   */
+  private async mergeCommit(
+    workspace: Workspace,
+    theirs: string,
+    options: MergeOptions,
+  ): Promise<MergeOutcome> {
+    const { git, identity, log } = this.options;
+    const local = at(workspace, options.signal);
+    if (await git.test(["merge-base", "--is-ancestor", theirs, "HEAD"], local)) {
+      return { kind: "up-to-date", theirs };
+    }
+    const forkPoint = await git.text(["merge-base", "HEAD", theirs], local);
+    const names = async (to: string): Promise<string[]> =>
+      splitOutput(
+        (await git.run(["diff", "--name-only", "--no-renames", "-z", forkPoint, to], local)).stdout,
+        "nul",
+      );
+    const incoming = new Set(await names(theirs));
+    const bothSides = (await names("HEAD")).filter((file) => incoming.has(file));
+
+    const merged = await git.run(["merge", "--no-ff", "--no-commit", theirs], {
+      ...local,
+      identity,
+      okExitCodes: [0, 1],
+    });
+    const abort = async (): Promise<void> => {
+      await git.run(["merge", "--abort"], local).catch(() => undefined);
+    };
+    const conflicted = splitOutput(
+      (await git.run(["diff", "--name-only", "--diff-filter=U", "-z"], local)).stdout,
+      "nul",
+    );
+    if (merged.exitCode !== 0 && conflicted.length === 0) {
+      await abort();
+      throw new GitError("merge", {
+        exitCode: 1,
+        stderr: merged.stderr,
+        timedOut: false,
+        transient: false,
+      });
+    }
+
+    const rules = this.options.lockfiles;
+    const ruleFor = (file: string): LockfileRegeneration | undefined =>
+      rules.find((rule) => lower(file.slice(file.lastIndexOf("/") + 1)) === lower(rule.lockfile));
+    const realConflicts = conflicted.filter((file) => ruleFor(file) === undefined);
+    // A lockfile both sides changed is rebuilt even when its text merged cleanly.
+    const toRegenerate = [...new Set([...conflicted, ...bothSides])].filter(
+      (file) => ruleFor(file) !== undefined,
+    );
+    if (realConflicts.length > 0 || (toRegenerate.length > 0 && options.regenerate === undefined)) {
+      if (conflicted.length > 0) {
+        await abort();
+        return {
+          kind: "conflict",
+          theirs,
+          conflictedPaths: conflicted,
+          lockfilesOnly: realConflicts.length === 0,
+        };
+      }
+      // Clean text merge and nobody to regenerate: keep the merge as git made it.
+      toRegenerate.length = 0;
+    }
+    for (const file of toRegenerate) {
+      const rule = ruleFor(file);
+      if (rule === undefined || options.regenerate === undefined) continue;
+      if (conflicted.includes(file)) {
+        // A conflicted file holds conflict markers. Start the rebuild from
+        // the incoming side's version instead (in a merge, `--theirs` is
+        // the commit being merged in). A file that merged cleanly is left
+        // as git merged it. When the incoming side deleted the file there
+        // is no such version: that is a real conflict, not a regeneration.
+        const taken = await git.run(["checkout", "--theirs", "--", file], {
+          ...local,
+          okExitCodes: [0, 1],
+        });
+        if (taken.exitCode !== 0) {
+          await abort();
+          return { kind: "conflict", theirs, conflictedPaths: conflicted, lockfilesOnly: false };
+        }
+      }
+      const ok = await options.regenerate({ workspace, lockfile: file, command: rule.command });
+      if (!ok) {
+        await abort();
+        log.event("workspace.lockfile.regenerate-failed", { thread: workspace.threadKey });
+        return { kind: "conflict", theirs, conflictedPaths: conflicted, lockfilesOnly: true };
+      }
+      await git.run(["add", "--", file], local);
+    }
+    await git.run(["commit", "--no-edit", "--no-verify", "--quiet"], { ...local, identity });
+    const head = await this.publishToAgent(workspace, options.signal);
+    return { kind: "merged", theirs, head, regenerated: toRegenerate };
+  }
+
+  async push(workspace: Workspace, request: PushRequest): Promise<PushOutcome> {
+    const { git, log, pushPolicy } = this.options;
+    const local = at(workspace, request.signal);
+    const expected = request.expectedRemoteHead ?? workspace.headSha;
+    assertFullSha(expected, "the expected remote head");
+    const refuse = (violations: PushViolation[]): PushOutcome => {
+      log.event("workspace.push.refused", {
+        thread: workspace.threadKey,
+        rules: [...new Set(violations.map((violation) => violation.rule))],
+      });
+      return { kind: "refused", violations };
+    };
+    // Before any git call: a host git directory that changed is not used at all.
+    if ((await sealGitDir(workspace.gitDir)) !== workspace.gitDirSeal) {
+      return refuse([
+        {
+          rule: "git-dir-changed",
+          action: "refuse",
+          detail: "the host git directory changed during the run",
+        },
+      ]);
+    }
+    const agent = await this.adoptAgentHead(workspace, request.signal);
+    if (agent.sha === null) {
+      return refuse([
+        {
+          rule: "unreadable-head",
+          action: "refuse",
+          detail: "the commit the agent left could not be read and verified",
+        },
+      ]);
+    }
+    const facts = await readPushFacts(git, {
+      ...local,
+      expectedBranch: workspace.branch,
+      branch: agent.branch,
+      startHead: workspace.headSha,
+      remoteHead: expected,
+      newHead: agent.sha,
+    });
+    if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
+    const violations = evaluatePushPolicy(facts, pushPolicy);
+    if (violations.length > 0) return refuse(violations);
+    // Every object about to leave the host is read and its id recomputed.
+    const verified = await git.run(
+      ["rev-list", "--objects", "--verify-objects", "--quiet", facts.newHead, "--not", expected],
+      { ...local, okExitCodes: [0, 1, 128] },
+    );
+    if (verified.exitCode !== 0) {
+      return refuse([
+        {
+          rule: "unreadable-head",
+          action: "refuse",
+          detail: "an object to be pushed is missing or does not match its id",
+        },
+      ]);
+    }
+
+    // Check, then act: the remote must still be where the run believes it is.
+    const before = await this.remoteHead(workspace, request.auth, request.signal);
+    if (before !== expected) return { kind: "head-moved", remoteHead: before };
+    const target = `refs/heads/${workspace.branch}`;
+    try {
+      // A plain push: no force flag of any kind, so the remote can only move forward.
+      await git.run(
+        ["push", "--no-verify", "--atomic", "--", request.auth.url, `${facts.newHead}:${target}`],
+        {
+          ...local,
+          auth: request.auth,
+          transfer: true,
+        },
+      );
+    } catch (error) {
+      // A push that failed or was aborted after it was sent has an unknown
+      // outcome. Read the remote, without the aborted signal; never guess.
+      let after: string | null;
+      try {
+        after = await this.remoteHead(workspace, request.auth);
+      } catch {
+        throw new PushOutcomeUnknownError(facts.newHead, { cause: error });
+      }
+      if (after === expected) throw error;
+      if (after !== facts.newHead) return { kind: "head-moved", remoteHead: after };
+    }
+    const confirmed = await this.remoteHead(workspace, request.auth);
+    if (confirmed !== facts.newHead) return { kind: "head-moved", remoteHead: confirmed };
+    log.event("workspace.pushed", { thread: workspace.threadKey, head: facts.newHead });
+    return { kind: "pushed", head: facts.newHead, files: facts.files.length };
+  }
+}
+
+/** Options that make a git call use the host's git directory and never discover one. */
+function at(
+  workspace: Workspace,
+  signal?: AbortSignal,
+): { cwd: string; gitDir: string; workTree: string; signal?: AbortSignal } {
+  const base = { cwd: workspace.hostDir, gitDir: workspace.gitDir, workTree: workspace.path };
+  return signal === undefined ? base : { ...base, signal };
+}

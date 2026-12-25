@@ -5,7 +5,11 @@
 # Two of the listed people must approve the head commit.
 kind: native-review
 id: human-approval
-users: [alice, bob, carol]
+# Stable account ids decide whose approval counts; logins are notes for readers.
+users:
+  - { id: "1001", login: alice }
+  - { id: "1002", login: bob }
+  - { id: "1003", login: carol }
 min_approvals: 2
 # Ask these accounts for a review once per head. Leave out to just wait.
 request_review: [alice, bob]

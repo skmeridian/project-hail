@@ -90,6 +90,40 @@ describe("failover after exhaustion, through assignment", () => {
     assert.deepEqual(after, { kind: "run", runnerId: "hosted" });
   });
 
+  for (const reason of ["auth", "outdated"] as const) {
+    it(`keeps a runner that reported ${reason} out until an operator resumes it`, async () => {
+      const store = new FakeBreakerStore(() => NOW);
+      const event: ExhaustionEvent = { kind: "provider", runner: "hosted", reason };
+      const decision = decideExhaustion(event, stateFor("hosted"));
+      assert.equal(decision.action.kind, "failover");
+      assert.ok(decision.breaker);
+      // The opener is the one caller that notifies; a duplicate event opens nothing.
+      assert.equal(await store.openIfAbsent(decision.breaker, NOW), true);
+      assert.equal(decision.notify.audience, "operator");
+      assert.equal(await store.openIfAbsent(decision.breaker, NOW), false);
+
+      // No clock and no probe ends it: a month on, there is still no probe
+      // to claim and the role still runs on the failover runner.
+      const later = new Date(NOW.getTime() + 30 * 24 * 60 * 60_000);
+      const lease = new Date(later.getTime() + 60_000);
+      assert.equal(await store.claimProbe("runner", "hosted", later, lease), null);
+      const during = await assignFromStore(store, SUBJECT, later, INPUT);
+      assert.deepEqual(during, { kind: "run", runnerId: "local", failoverFrom: "hosted" });
+
+      assert.equal(await store.close("runner", "hosted", "alice"), true);
+      const resumed = await assignFromStore(store, SUBJECT, later, INPUT);
+      assert.deepEqual(resumed, { kind: "run", runnerId: "hosted" });
+    });
+  }
+
+  it("lets a probe end the pause after usage ran out", async () => {
+    const store = new FakeBreakerStore(() => NOW);
+    await carryOut(store, { kind: "provider", runner: "hosted", reason: "usage-exhausted" });
+    const due = new Date(NOW.getTime() + 15 * 60_000);
+    const lease = new Date(due.getTime() + 60_000);
+    assert.notEqual(await store.claimProbe("runner", "hosted", due, lease), null);
+  });
+
   it("returns to the first choice when an operator resumes the runner", async () => {
     const store = new FakeBreakerStore(() => NOW);
     await carryOut(store, { kind: "provider", runner: "hosted", reason: "auth" });

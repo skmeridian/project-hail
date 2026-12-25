@@ -1,5 +1,5 @@
 // Writes schema/hail.config.schema.json from the zod schema in src/config.
-// Run after any schema change:  node --import tsx scripts/write-config-schema.mjs
+// Run after any schema change:  pnpm schema:write
 // A unit test fails when the committed file and the code disagree.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
