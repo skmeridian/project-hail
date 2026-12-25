@@ -11,6 +11,7 @@ import { composeWorker } from "../compose/root.js";
 import { ComposeError } from "../compose/runtime.js";
 import type { HostRuntime } from "../compose/runtime.js";
 import { describeFailure } from "./migrate.js";
+import { metricsPortOf } from "./ports.js";
 
 const MODES = ["loop", "once", "drain"] as const;
 
@@ -95,6 +96,12 @@ export const workerCommand: Command = {
       help: "short (default): jobs that need no workspace. agent: also workspace and agent jobs",
     },
     {
+      name: "metrics-port",
+      kind: "value",
+      placeholder: "<number>",
+      help: "The port of the metrics endpoint, for a second process on one host. Omitted: the configured one",
+    },
+    {
       name: "config",
       kind: "value",
       placeholder: "<file>",
@@ -113,6 +120,8 @@ export const workerCommand: Command = {
       context.stderr("hail: worker needs --mode loop, once or drain\n");
       return EXIT_FAILURE;
     }
+    const metricsPort = metricsPortOf(context, args.flags["metrics-port"]);
+    if (metricsPort === null) return EXIT_FAILURE;
     const configPath = args.flags["config"];
     const schema = args.flags["schema"];
     try {
@@ -128,6 +137,7 @@ export const workerCommand: Command = {
         warn: context.stderr,
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
+        ...metricsPort,
       });
       if (!capabilities.includes("agent")) {
         for (const advice of agentWorkerAdvice(Object.values(config.repos).map(stagesOf))) {

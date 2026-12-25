@@ -2,7 +2,7 @@
 
 How Project Hail (HAIL: Human AI Loop) reports what it is doing. Hail does not depend on any monitoring product: it writes structured logs to standard output, keeps a small set of metrics in process, and offers exporters for open formats. Grafana and Prometheus appear in this repository only as examples.
 
-**Status: pre-alpha.** The log sinks, the metrics registry, the catalogue below, the tracer and every exporter on this page exist and are unit-tested against in-memory fakes. None has been run against a real collector, agent or scraper yet. Nothing in Hail records metrics or starts spans yet, because the modules that do the work are still being built; no command serves the scrape endpoint, and the configuration keys that choose an exporter do not exist. Treat this page as the contract those modules will be written against.
+**Status: pre-alpha.** The log sinks, the metrics registry, the catalogue below, the tracer and every exporter on this page exist and are unit-tested against in-memory fakes. Two have met the real thing: on 2026-12-25 Prometheus 3.17.0 scraped `hail serve`, and an OpenTelemetry Collector 0.167.0 received the metrics of `hail tick`, each on one Linux host with a nearly empty queue. OTLP logs, OTLP traces and StatsD have never reached a real receiver. `hail worker`, `hail serve` and `hail tick` export metrics as [`observability.metrics`](configuration.md#observability) says. Only some of the metrics below are recorded yet: those read from the database, `hail_repositories`, gate blocks, merges, notices, `hail_unconfigured_repo_events_total` and `hail_metrics_rejected_total`. Nothing starts a span or writes to the optional log sinks. For those, treat this page as the contract the modules will be written against.
 
 ## Principles
 
@@ -109,24 +109,25 @@ The repository slug is deliberately not a label. Break results down by repositor
 
 The output follows the [exposition format specification](https://prometheus.io/docs/instrumenting/exposition_formats/) (checked on 2026-12-24): one `HELP` and one `TYPE` line per metric before its samples, escaped help text and label values, cumulative histogram buckets ending in `le="+Inf"`, and no timestamps.
 
-The endpoint has no authentication of its own, and its output contains metric names, label values and numbers only. Expose it on an internal interface or behind your platform's access control.
+The endpoint has no authentication of its own, and its output contains metric names, label values and numbers only. `hail serve` and a loop worker serve it on `observability.metrics.host` (default `127.0.0.1`) and `port`, on a listener of its own ([`metricsServer.ts`](../src/observability/metricsServer.ts)), never on the port that takes webhooks. Open it further only behind your platform's access control. A scrape reads the database at most every 5 seconds and waits at most 3 seconds for it; otherwise it shows the last values.
 
-A scrape endpoint needs a process that stays up, so it suits the long-running roles (ingest server, loop worker). Run-once workers and serverless functions use a push exporter.
+A scrape endpoint needs a process that stays up, so it suits the long-running roles (ingest server, loop worker). Run-once workers, `hail tick` and serverless functions use a push exporter.
 
 ### OTLP over HTTP (JSON)
 
-The push exporter for any OpenTelemetry-compatible receiver. On each flush it posts the whole cumulative state to `/v1/metrics` as JSON; the worker flushes after each job and before it exits, so it works for run-once workers and serverless functions with no timer.
+The push exporter for any OpenTelemetry-compatible receiver. On each flush it posts the whole cumulative state to `/v1/metrics` as JSON. A long-running process pushes at its start, at every `interval` and before it exits; a run-once process pushes once before it exits, within 5 seconds. No job waits for a push.
 
 - Counters are sent as monotonic cumulative sums, gauges as gauges, histograms as explicit-bucket histograms. Metric names are the catalogue names unchanged.
 - Values are cumulative per process. Give every reporting process its own `service.instance.id` resource attribute, or a backend will see one series reset again and again.
 - The exporter follows the client rules of the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/) (version 1.12.0, checked on 2026-12-24): `POST` with `Content-Type: application/json`; a 200 is success, and a partial success is reported, not retried; 408, 429, 502, 503 and 504 are retried, honouring `Retry-After` up to a cap; anything else is final. The default is two tries per flush.
-- Request headers (for example an authorization header) come from configuration and are never logged, and neither is the URL.
+- Request headers (for example an authorization header) come from configuration and are never logged, and neither is the URL. A redirect is not followed, because it would carry the headers to another host.
 - A failed push is logged as `otlp.export.failed` at the first failure and `otlp.export.recovered` when a push succeeds again, not at every try.
+- Resource attributes: `service.name` (`hail`), `service.instance.id`, `hail.command` (`worker`, `serve`, `tick` or `poll`), `hail.write_mode` and, when it is configured, `hail.instance_id`.
 - Not implemented: gzip request bodies, the binary protobuf encoding, delta temporality and exponential histograms.
 
 ### StatsD and DogStatsD
 
-A push-per-event exporter over UDP. Each accepted sample becomes a line; lines are packed into datagrams of at most 1432 bytes by default and sent when a datagram is full and on flush. `prefix` replaces the leading `hail` of each name.
+A push-per-event exporter over UDP. Each accepted sample becomes a line; lines are packed into datagrams of at most 1432 bytes by default and sent when a datagram is full, every 15 seconds and before the process ends. `prefix` replaces the leading `hail` of each name.
 
 | Metric type | DogStatsD                           | Plain StatsD                          |
 | ----------- | ----------------------------------- | ------------------------------------- |
@@ -178,7 +179,7 @@ A section that cannot be read is shown as unavailable, never as empty, and its g
 
 Because every process reports the same value for these gauges, aggregate them with `max`, not `sum`.
 
-The database schema does not exist in the repository yet. The queries assume table names `job`, `wait`, `breaker` and `resource` with columns named after the store contracts, and were checked for validity against Postgres 17 using temporary tables of that shape. They must be re-checked when the migrations land.
+The queries read the tables `job`, `wait`, `breaker` and `resource`, and an integration test runs them against the migrated schema.
 
 ## Traces
 
@@ -191,7 +192,7 @@ Tracing is optional and off by default. When it is on, each job is one trace: th
 
 ## Dashboards, alerts and other backends
 
-[`deploy/observability/`](../deploy/observability/README.md) holds an example Grafana dashboard, example Prometheus alert rules, a scrape job and an OpenTelemetry Collector configuration. They are examples: a test keeps them consistent with the metric catalogue, but none has been loaded into a real Grafana, Prometheus or collector.
+[`deploy/observability/`](../deploy/observability/README.md) holds an example Grafana dashboard, example Prometheus alert rules, a scrape job and an OpenTelemetry Collector configuration. They are examples: a test keeps them consistent with the metric catalogue. Prometheus 3.17.0 accepts the rules and the scrape job, and the OpenTelemetry Collector 0.167.0 accepts its configuration; no alert has been seen firing, and the dashboard has not been imported into a real Grafana.
 
 Hail speaks three open formats, and that is the whole integration surface. Which one to use:
 
@@ -205,4 +206,4 @@ Hail speaks three open formats, and that is the whole integration surface. Which
 
 For logs, the simplest path on every platform is to let the platform collect standard output, which container runtimes, systemd and serverless platforms all do.
 
-None of these combinations has been verified end to end yet. If you try one, the result is worth a discussion post.
+Apart from the two runs named at the top, none of these combinations has been verified end to end yet. If you try one, the result is worth a discussion post.
