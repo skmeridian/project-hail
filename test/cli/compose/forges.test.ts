@@ -107,6 +107,7 @@ describe("composed forges: signing in as an app", () => {
     );
     const clock = new FakeClock();
     const seen: string[] = [];
+    const asked: unknown[] = [];
     const answers: Readonly<Record<string, object>> = {
       "/repos/octo-org/widgets/installation": { id: 77 },
       "/app/installations/77/access_tokens": {
@@ -120,6 +121,7 @@ describe("composed forges: signing in as an app", () => {
       const [scheme, credential = ""] = (init.headers["authorization"] ?? "").split(" ");
       const minted = credential === "invented-installation-value";
       seen.push(`${pathname} ${String(scheme)} ${minted ? "installation" : "signed"}`);
+      if (pathname.endsWith("/access_tokens")) asked.push(JSON.parse(String(init.body)));
       const body = answers[pathname];
       return Promise.resolve({
         status: body === undefined ? 404 : 200,
@@ -146,5 +148,12 @@ describe("composed forges: signing in as an app", () => {
       seen.some((line) => /access_tokens \S+ signed$/u.test(line)),
       seen.join("; "),
     );
+    // Shadow mode hands it out, because it was minted for reading one repository only.
+    const repo = { forgeId: "main", slug: "octo-org/widgets" };
+    const cloning = await forges.get("main").identity.gitCredentials(repo);
+    assert.equal(cloning?.access, "read");
+    assert.equal(cloning.password, "invented-installation-value");
+    const permissions = { metadata: "read", contents: "read" };
+    assert.deepEqual(asked.at(-1), { repositories: ["widgets"], permissions });
   });
 });

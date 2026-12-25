@@ -6,6 +6,7 @@
  * result, because a test can print whatever a summary line looks like.
  */
 
+import { ownValue } from "../../util/ownValue.js";
 /** Report formats the host reads. Every common runner can write one of them to a file. */
 export type ReportFormat = "junit" | "jest-json";
 
@@ -22,7 +23,7 @@ const ENTITIES: Readonly<Record<string, string>> = {
 
 function decode(text: string): string {
   return text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+));/giu, (whole, hex, dec, name) => {
-    if (typeof name === "string") return ENTITIES[name] ?? whole;
+    if (typeof name === "string") return ownValue(ENTITIES, name) ?? whole;
     const code = typeof hex === "string" ? parseInt(hex, 16) : Number(dec);
     return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
   });

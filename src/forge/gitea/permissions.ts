@@ -4,6 +4,7 @@ import { API_PREFIX, assertOwnRepo, repoPath, splitSlug } from "./context.js";
 import type { GiteaContext } from "./context.js";
 import { listAll } from "./paginate.js";
 import { asWire, int, optInt, optStr, str, unexpected } from "./wire.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /** The forge-neutral permission levels, as the authorization module spells them. */
 export type GiteaPermission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
@@ -70,7 +71,7 @@ export function createPermissionLookup(context: GiteaContext): GiteaPermissionLo
       });
       const answer = asWire(response.json, "permission");
       assertSameAccount(answer["user"], account);
-      const permission = PERMISSIONS[str(answer, "permission", "permission")];
+      const permission = ownValue(PERMISSIONS, str(answer, "permission", "permission"));
       if (permission === undefined) throw unexpected("unknown permission level");
       return permission;
     },
