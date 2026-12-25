@@ -1,9 +1,10 @@
 import type { QueueRemovalReason } from "../../forge/types.js";
 import { findFailingLine } from "../checks/failingLine.js";
 import type { FailingLine } from "../checks/failingLine.js";
+import { failedOutsideCode } from "../checks/noise.js";
+import type { RerunCandidate } from "../merge/rerun.js";
 
 import { readCheckOutputs } from "./checkLogs.js";
-import type { FailingCheck } from "./fixPorts.js";
 import type { MergeRun } from "./mergeRun.js";
 
 /** A check that failed on the commit the queue tested, with what its output says. All text is untrusted. */
@@ -21,12 +22,28 @@ export interface EvictionFacts {
   readonly failed: readonly FailedInQueue[] | null;
 }
 
+/** A failed check of the queue's commit: what the notice says of it, and what a re-run is decided on. */
+export interface QueueFailure extends FailedInQueue, RerunCandidate {}
+
+/** {@link EvictionFacts} with what a re-run is decided on. */
+export interface Eviction extends EvictionFacts {
+  readonly failed: readonly QueueFailure[] | null;
+  /** Whether a check at the queue's commit has not finished. */
+  readonly running: boolean;
+  /** The commit the queue had tested, where it is known. */
+  readonly batchSha?: string;
+}
+
+/** Checks whose output is read. One beyond that is taken for a failure of the code. */
+const MAX_CHECKS_READ = 10;
+/** Output kept of each of them, in bytes. */
+const OUTPUT_BYTES = 8 * 1024;
 /** Checks a notice names. The rest is only counted. */
 export const MAX_CHECKS_NAMED = 3;
 const MAX_NAME_CHARS = 60;
 const MAX_LINE_CHARS = 110;
 /** Room for what the checks printed. A notice field is cut at 1000 characters, and the ways out come last in it. */
-const MAX_DETAIL_CHARS = 420;
+const MAX_DETAIL_CHARS = 300;
 
 /** Untrusted text as one code span: it can neither end the span nor run on. */
 function code(text: string, maxChars: number): string {
@@ -81,27 +98,22 @@ export function evictionText({ reason, failed }: EvictionFacts): string {
   );
 }
 
-/** The failed test or error in the output of a check, without the header lines Hail's readers add. */
-function lineOf(output: string | null): FailingLine | null {
-  if (output === null) return null;
-  return findFailingLine(output.replace(/^=== job .*$/gmu, ""));
+/** What a check printed, without the header lines Hail's readers add. */
+function withoutHeaders(output: string | null): string | null {
+  return output?.replace(/^=== job .*$/gmu, "") ?? null;
 }
 
 async function readFailed(
   run: MergeRun,
   batchSha: string,
-): Promise<readonly FailedInQueue[] | null> {
+): Promise<{ failed: readonly QueueFailure[]; running: boolean } | null> {
   const { deps, ctx, scope } = run;
   const { facts } = deps;
   if (facts.queueChecks === undefined) return null;
   const { baseBranch } = await scope.host.prs.get(scope.pr);
-  const failing: readonly FailingCheck[] = await facts.queueChecks(
-    scope.repo,
-    batchSha,
-    baseBranch,
-  );
+  const { failed, running } = await facts.queueChecks(scope.repo, batchSha, baseBranch);
   const settings = facts.checkLog?.(scope.repo);
-  const described = failing.slice(0, MAX_CHECKS_NAMED);
+  const read = failed.slice(0, MAX_CHECKS_READ);
   const outputs =
     settings === undefined
       ? []
@@ -111,11 +123,22 @@ async function readFailed(
           clock: deps.clock,
           log: ctx.log,
           signal: ctx.signal,
-          checks: described,
+          checks: read,
           settings,
-          maxBytes: settings.maxBytes,
+          maxBytes: OUTPUT_BYTES * read.length,
         });
-  return failing.map(({ name }, index) => ({ name, line: lineOf(outputs[index] ?? null) }));
+  return {
+    running,
+    failed: failed.map((check, index) => {
+      const output = withoutHeaders(outputs[index] ?? null);
+      return {
+        name: check.name,
+        line: output === null ? null : findFailingLine(output),
+        outsideCode: index < MAX_CHECKS_READ && failedOutsideCode(check, output),
+        ...(check.pipelineId === undefined ? {} : { pipelineId: check.pipelineId }),
+      };
+    }),
+  };
 }
 
 /**
@@ -129,24 +152,25 @@ async function readFailed(
  *   the answer then says that it is not known. Only the end of the job itself
  *   is passed on.
  */
-export async function readEviction(run: MergeRun, enqueuedAt: string): Promise<EvictionFacts> {
+export async function readEviction(run: MergeRun, enqueuedAt: string): Promise<Eviction> {
   const { ctx, scope, head } = run;
-  let reason: QueueRemovalReason = "unknown";
-  let failed: readonly FailedInQueue[] | null = null;
+  let found: Eviction = { reason: "unknown", failed: null, running: false };
   try {
     const removal = (await scope.host.mergeQueue?.lastRemoval?.(scope.pr)) ?? null;
     if (removal !== null && Date.parse(removal.at) >= Date.parse(enqueuedAt)) {
       // The pull request is open, so "merged" is not about how things stand now.
-      reason = removal.reason === "merged" ? "unknown" : removal.reason;
-      const tested = reason !== "conflict" && reason !== "manual";
-      if (tested && removal.batchSha !== undefined) {
-        failed = await readFailed(run, removal.batchSha);
+      const reason = removal.reason === "merged" ? "unknown" : removal.reason;
+      const { batchSha } = removal;
+      found = { ...found, reason, ...(batchSha === undefined ? {} : { batchSha }) };
+      if (reason !== "conflict" && reason !== "manual" && batchSha !== undefined) {
+        found = { ...found, ...(await readFailed(run, batchSha)) };
       }
     }
   } catch {
     ctx.signal.throwIfAborted();
   }
+  const { reason, failed, running } = found;
   const checks = failed === null ? "unread" : String(failed.length);
-  ctx.log.event("merge.queue-removal", { head, reason, failed: checks });
-  return { reason, failed };
+  ctx.log.event("merge.queue-removal", { head, reason, failed: checks, running });
+  return found;
 }

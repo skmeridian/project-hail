@@ -18,6 +18,7 @@ import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, later, replan } from "./mergeRun.js";
 import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
+import { resumeEviction } from "./queueRerun.js";
 import { postOnce } from "./post.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { stepJob } from "./stages.js";
@@ -91,6 +92,10 @@ export function mergeHandler(deps: GateDeps): Handler {
         if (state === "merged") return finishMerged(run, "merge-already-done");
         if (state === "requested" && row?.detail?.["mode"] === "queue") {
           return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
+        }
+        const evicted = state === "evicted" ? row?.detail : undefined;
+        if (evicted?.["waitingSince"] !== undefined || evicted?.["why"] !== undefined) {
+          return resumeEviction(run, evicted, () => settle(run, "queue", { kind: "unknown" }));
         }
         return ended("merge-already-done", "this head was already handled");
       }

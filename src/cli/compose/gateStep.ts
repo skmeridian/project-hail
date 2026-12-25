@@ -23,11 +23,12 @@ import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
+import { parseDuration } from "../../util/duration.js";
 import { toTrustPolicy } from "./access.js";
 import { toCheckLogSettings } from "./agentSettings.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { failingQueueChecks, requiredChecksOf } from "./requiredChecks.js";
+import { queueChecksAt, requiredChecksOf } from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -207,7 +208,11 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
     queueChecks: (repo, commit, baseBranch) =>
-      failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+      queueChecksAt(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
+    queueRerun: (repo) => {
+      const { rerun, wait_timeout } = listed(repo).checks;
+      return { maxRounds: rerun.infrastructure, waitMs: parseDuration(wait_timeout) };
+    },
     checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),
     killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
