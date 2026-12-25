@@ -82,7 +82,7 @@ function looks(
 }
 const look = (): Promise<number> => looks()();
 const notices = () => store().list({ kinds: ["run.notice"] });
-JSON.stringify((await notices())[0]?.payload["detail"]);
+const detail = async (): Promise<string> => JSON.stringify((await notices())[0]?.payload["detail"]);
 
 it("says after half an hour that no worker is running, once, and leaves the step queued", async () => {
   await queue("run.internal-review");
