@@ -55,7 +55,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
 - **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
-- **Stages**: for each repository, which reviews run, whether the fixer runs and who merges. See [stages.md](stages.md).
+- **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
@@ -68,6 +68,8 @@ stages:
     internal review: required: it runs, and a merge needs its pass
     external review: off: never runs
     fixer: on
+    secret scan: on: a merge needs a clean scan of every commit
+    vulnerability scan: off: no source is configured, so nothing is scanned
     merge: a person merges; Hail says when the pull request is ready
 
 installation:
@@ -778,6 +780,7 @@ Everything here is done by Hail itself with fixed rules; no model is involved. T
 | `vulnerabilities.block_severity`    | `high`                         | A vulnerability the pull request introduces blocks at or above this: `low`, `moderate`, `high`, `critical`. |
 | `vulnerabilities.block_preexisting` | `false`                        | Also block on vulnerabilities that were already on the base branch. By default they are only reported.      |
 | `vulnerabilities.required`          | `true`                         | A scanner error or timeout blocks the merge.                                                                |
+| `vulnerabilities.max_age`           | `24h`                          | How long a scan result counts. After that the same commit is scanned again, because advisories change.      |
 | `risky_changes`                     | `[]`                           | Classes of change that need a human or raise a finding; see below.                                          |
 
 Allowances come from this file only. A pull request cannot allow-list itself.
