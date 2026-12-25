@@ -216,10 +216,56 @@ describe("decideExhaustion: provider defaults", () => {
     );
     assert.deepEqual(decision, {
       action: { kind: "failover", toRunner: "local" },
-      breaker: null,
+      // The runner being left is paused until a probe finds it usable again.
+      breaker: {
+        scope: "runner",
+        scopeId: "hosted",
+        reason: "usage-exhausted",
+        until: null,
+        nextProbeAt: at("2026-03-15T14:00:00Z"),
+        detail: { code: "provider-usage-exhausted", probeAttempts: 0, failover: true },
+      },
       notify: { ...LOG, event: "assignment.failover" },
       preserveWork: false,
     });
+  });
+
+  it("pauses the runner it fails over from until the stated reset, when one is known", () => {
+    const reset = at("2026-03-15T18:00:00Z");
+    const decision = decideExhaustion(
+      provider("usage-exhausted", reset),
+      state({ roleFailover: ["local"] }),
+    );
+    assert.equal(decision.action.kind, "failover");
+    assert.deepEqual(
+      [decision.breaker?.scopeId, decision.breaker?.until, decision.breaker?.nextProbeAt],
+      ["hosted", reset, null],
+    );
+    // A reset time already behind us is no reason to trust the runner: probe.
+    const stale = decideExhaustion(
+      provider("usage-exhausted", at("2026-03-15T13:00:00Z")),
+      state({ roleFailover: ["local"] }),
+    );
+    assert.equal(stale.breaker?.until, null);
+    assert.notEqual(stale.breaker?.nextProbeAt, null);
+  });
+
+  it("pauses the runner whose own budget ran out when it fails over", () => {
+    const event = budget({ id: "runner-day", scope: "runner", window: { kind: "per_day" } });
+    const decision = decideExhaustion(event, state({ roleFailover: ["local"] }));
+    assert.equal(decision.action.kind, "failover");
+    assert.deepEqual(
+      [decision.breaker?.scope, decision.breaker?.scopeId, decision.breaker?.reason],
+      ["runner", "hosted", "budget"],
+    );
+    assert.equal(decision.breaker?.until?.toISOString(), "2026-03-16T00:00:00.000Z");
+  });
+
+  it("pauses no runner when a failover answers something other than a runner running out", () => {
+    const config = cfg({ "budget.thread": [{ do: "failover" }] });
+    const decision = decideExhaustion(budget(), state({ roleFailover: ["local"] }), config);
+    assert.equal(decision.action.kind, "failover");
+    assert.equal(decision.breaker, null);
   });
 
   const unusable: [string, Partial<RunnerAvailability>][] = [

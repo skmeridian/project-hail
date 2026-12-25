@@ -25,6 +25,7 @@ export const mergeable: MergePrecondition = {
           retryAt: new Date(since + limit),
         });
       }
+      // A park that tells a person now; it is not a silent wait.
       return refusal(ctx, "mergeable", "mergeability-stuck", "park", {
         say: {
           what: "The pull request is waiting and has not been merged.",

@@ -1,0 +1,14 @@
+# Example scrape configuration for Project Hail. Merge the job into your own
+# prometheus.yml. Host names and the port are placeholders: no Hail command
+# serves /metrics yet, and the port is not decided.
+scrape_configs:
+  - job_name: hail
+    metrics_path: /metrics
+    scrape_interval: 30s
+    static_configs:
+      - targets:
+          - hail-ingest.internal.example:9464
+          - hail-worker-1.internal.example:9464
+
+rule_files:
+  - alerts.yml

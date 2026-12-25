@@ -80,6 +80,13 @@ export type ForgeIdentity = "bot" | "operator";
 /** An account on the forge. */
 export interface Actor {
   readonly login: string;
+  /**
+   * The forge's stable account id. Unlike the login it survives a rename and
+   * is never reused, so a decision that must outlive a rename (who applied
+   * the consent label, "is this the bot's own account") compares this.
+   * Undefined: the adapter did not read one.
+   */
+  readonly id?: string;
   /** True when the forge marks the account as a bot, app or service account. Undefined: the forge does not say. */
   readonly isBot?: boolean;
 }

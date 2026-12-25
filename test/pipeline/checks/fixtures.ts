@@ -30,8 +30,17 @@ export function ok<T>(value: T): Readable<T> {
 
 export const UNREADABLE: Readable<never> = { ok: false, why: "unreadable" };
 
+/** The invented producer every fixture result comes from unless a test says otherwise. */
+export const CI = "ci-app";
+
+/** A completed result for {@link HEAD}, produced by {@link CI}. */
 export function done(name: string, conclusion: NonNullable<RawCheck["conclusion"]>): RawCheck {
-  return { name, status: "completed", conclusion };
+  return { name, status: "completed", conclusion, headSha: HEAD, sourceId: CI };
+}
+
+/** Requirements bound to {@link CI}. */
+export function requiredFrom(...names: string[]): { name: string; sourceId: string }[] {
+  return names.map((name) => ({ name, sourceId: CI }));
 }
 
 export function check(name: string, state: NormalisedCheck["state"]): NormalisedCheck {

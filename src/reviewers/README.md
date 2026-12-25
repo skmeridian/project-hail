@@ -12,13 +12,18 @@
 - No vendor product is named or preset here. Every phrase a reviewer is recognised by is configuration; illustrative definitions live in [`examples/reviewers/`](../../examples/reviewers/README.md).
 - Reasons that reach a notice are written by the host. A reviewer's own text is untrusted and appears only as a finding body, which is quoted as data wherever it enters a prompt.
 
-| File                 | What it provides                                                                   |
-| -------------------- | ---------------------------------------------------------------------------------- |
-| `types.ts`           | The contracts: `ExternalReviewer`, `PrActivity`, `ExternalVerdict`, chain types    |
-| `shared.ts`          | Account matching, commit-prefix comparison, pattern compilation, time helpers      |
-| `commentSummoned.ts` | A reviewer described by data: asked by comment or review request, read by patterns |
-| `chain.ts`           | `evaluateChain`: combines members' verdicts (`all`, `any`, `quorum`)               |
-| `summonBudget.ts`    | `decideSummon`: whether to ask (again), within the per-head budget                 |
+| File                 | What it provides                                                                         |
+| -------------------- | ---------------------------------------------------------------------------------------- |
+| `types.ts`           | The contracts: `ExternalReviewer`, `PrActivity`, `ExternalVerdict`, chain types          |
+| `shared.ts`          | Account matching, commit-prefix comparison, pattern compilation, time helpers            |
+| `commentSummoned.ts` | A reviewer described by data: asked by comment or review request, read by patterns       |
+| `nativeReview.ts`    | Approval by listed accounts or teams through the code host's own reviews                 |
+| `statusCheck.ts`     | A named check at the head commit acting as a reviewer                                    |
+| `agent.ts`           | Placeholder for a second local agent as a reviewer (interface only; nothing launches it) |
+| `chain.ts`           | `evaluateChain`: combines members' verdicts (`all`, `any`, `quorum`)                     |
+| `summonBudget.ts`    | `decideSummon`: whether to ask (again), within the per-head budget                       |
+| `registry.ts`        | `createReviewerRegistry`, and `chainProblems` for start-up validation                    |
+| `parse.ts`           | `parseReviewerSpec`, `parseReviewerChain` (strict, snake_case input) and `buildReviewer` |
 
 See [docs/reviewers.md](../../docs/reviewers.md) for the behaviour in full.
 

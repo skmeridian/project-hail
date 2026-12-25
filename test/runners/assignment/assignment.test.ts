@@ -209,6 +209,44 @@ describe("assign", () => {
     });
   });
 
+  it("never uses a runner that reads repository configuration on an untrusted pull request", () => {
+    const requiresTrustedRepoConfig = { alpha: true, beta: false };
+    const staffed = role({ runners: ["alpha"], failover: ["beta"] });
+    // Trusted content: the configured first choice runs.
+    assert.deepEqual(decide(staffed, { requiresTrustedRepoConfig, repoConfigTrusted: true }), {
+      kind: "run",
+      runnerId: "alpha",
+    });
+    // A fork or an author off the allowlist: the next runner stands in.
+    assert.deepEqual(decide(staffed, { requiresTrustedRepoConfig, repoConfigTrusted: false }), {
+      kind: "run",
+      runnerId: "beta",
+      failoverFrom: "alpha",
+    });
+    // Not knowing is not trusting.
+    assert.deepEqual(decide(staffed, { requiresTrustedRepoConfig }), {
+      kind: "run",
+      runnerId: "beta",
+      failoverFrom: "alpha",
+    });
+    // Never as a failover either.
+    const asFailover = role({ runners: ["beta"], failover: ["alpha"] });
+    const paused = decide(asFailover, { requiresTrustedRepoConfig, breakers: [breaker("beta")] });
+    assert.equal(paused.kind, "paused");
+    // Nothing else can serve the role: stop loudly, with the reason.
+    const only = decide(role({ runners: ["alpha"] }), { requiresTrustedRepoConfig });
+    assert.equal(only.kind, "halt");
+    assert.match(
+      only.kind === "halt" ? only.reason : "",
+      /"alpha" would read configuration from the repository checkout.*not trusted/u,
+    );
+    // A runner without the flag is unaffected by an untrusted pull request.
+    assert.deepEqual(decide(role(), { repoConfigTrusted: false }), {
+      kind: "run",
+      runnerId: "alpha",
+    });
+  });
+
   it("never chooses the excluded runner", () => {
     const next = decide(role(), { exclude: "alpha" });
     assert.deepEqual(next, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });

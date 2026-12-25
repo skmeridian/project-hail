@@ -1,4 +1,8 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
+import { atLineStart } from "./anchor.js";
+
+/** An error that begins with an HTTP status, such as "Request failed with status code 401"; group 1 is the status. */
+const STATUS = atLineStart("(?:[a-z ]{0,24} )?status(?: code)?[: ]{1,2}(\\d{3})\\b");
 
 /**
  * opencode (`opencode run`), an agent CLI that works with many model
@@ -72,6 +76,8 @@ export const opencode: AdapterSpecInput = {
           costUsd: "part.cost",
         },
       },
+      // Assumed: the step that ends the run reports the reason `stop`; a step that ends in tool calls does not.
+      { when: { type: "step_finish", "part.reason": "stop" }, emit: "final" },
       { when: { type: "step_start" }, emit: "ignore" },
       {
         when: { type: "error" },
@@ -83,25 +89,38 @@ export const opencode: AdapterSpecInput = {
   },
   failures: [
     {
-      pattern: "status(?: code)?[^0-9\\n]{0,8}(\\d{3})",
-      by_capture: {
-        "401": "auth",
-        "403": "auth",
-        "402": "usage-exhausted",
-        "429": "capacity",
-        "503": "capacity",
-        "529": "capacity",
-      },
+      pattern: STATUS,
+      self_exited_only: true,
+      by_capture: { "401": "auth", "403": "auth", "402": "usage-exhausted" },
     },
+    { pattern: STATUS, by_capture: { "429": "capacity", "503": "capacity", "529": "capacity" } },
     {
       class: "usage-exhausted",
-      pattern: "insufficient (?:credits?|quota|balance)|quota exceeded|usage limit",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "insufficient (?:credits?|quota|balance)",
+        "quota exceeded",
+        "usage limit (?:reached|exceeded)",
+      ),
     },
-    { class: "auth", pattern: "unauthorized|invalid (?:api )?key|authentication (?:failed|error)" },
+    {
+      class: "auth",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "unauthorized",
+        "invalid (?:api )?key",
+        "authentication (?:failed|error)",
+      ),
+    },
     {
       class: "capacity",
-      pattern:
-        "rate limit|overloaded|connection refused|ECONNREFUSED|model [^\\n]{0,60}not (?:found|loaded)",
+      pattern: atLineStart(
+        "rate limit (?:reached|exceeded)",
+        "(?:the )?(?:model|server|service) is overloaded",
+        "connection refused",
+        "connect ECONNREFUSED",
+        "model [^\\n]{0,60}not (?:found|loaded)",
+      ),
     },
   ],
 };

@@ -1,4 +1,5 @@
 import type { AdapterSpecInput } from "../spec/schema.js";
+import { atLineStart } from "./anchor.js";
 
 /**
  * Gemini CLI (`gemini`), headless mode with a streaming JSON output.
@@ -65,16 +66,31 @@ export const gemini: AdapterSpecInput = {
   failures: [
     {
       class: "usage-exhausted",
-      pattern: "daily (?:quota|limit)|exceeded your current quota|quota exceeded[^\\n]*per ?day",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "you(?:'ve| have) exhausted your daily (?:quota|limit)",
+        "daily (?:quota|limit) (?:exceeded|reached)",
+        "you exceeded your current quota",
+        "quota exceeded[^\\n]*per ?day",
+      ),
     },
     {
       class: "auth",
-      pattern:
-        "UNAUTHENTICATED|PERMISSION_DENIED|API key not valid|please (?:log ?in|authenticate)",
+      self_exited_only: true,
+      pattern: atLineStart(
+        "(?:status: )?(?:UNAUTHENTICATED|PERMISSION_DENIED)",
+        "request had invalid (?:authentication )?credentials",
+        "api key not valid",
+        "please (?:log ?in|authenticate)",
+      ),
     },
     {
       class: "capacity",
-      pattern: "RESOURCE_EXHAUSTED|rate limit|UNAVAILABLE|overloaded",
+      pattern: atLineStart(
+        "(?:status: )?(?:RESOURCE_EXHAUSTED|UNAVAILABLE)",
+        "rate limit (?:reached|exceeded)",
+        "(?:the )?(?:model|service|server) is overloaded",
+      ),
     },
   ],
 };

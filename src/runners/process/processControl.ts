@@ -1,0 +1,153 @@
+import { readFile, readdir } from "node:fs/promises";
+
+import type { ProcessControl, ProcessIdentity } from "../../core/processRemover.js";
+import { RUN_MARKER_ENV, isRunMarker } from "./marker.js";
+import { nodeExec } from "./tree.js";
+import type { Exec, TreeKiller } from "./tree.js";
+import { launcherMarkerToken } from "./windowsJob.js";
+
+/** The file reads process inspection needs on Linux. Injected so the parsing is testable anywhere. */
+export interface ProcFs {
+  /** The file's text, or null when it cannot be read (gone, or not ours). */
+  readText(file: string): Promise<string | null>;
+  /** Entry names of a directory; empty when it cannot be read. */
+  list(dir: string): Promise<string[]>;
+}
+
+const realProcFs: ProcFs = {
+  readText: async (file) => {
+    try {
+      return await readFile(file, "utf8");
+    } catch {
+      return null;
+    }
+  },
+  list: async (dir) => {
+    try {
+      return await readdir(dir);
+    } catch {
+      return [];
+    }
+  },
+};
+
+/** Options of {@link createProcessControl}. */
+export interface ProcessControlOptions {
+  readonly killer: TreeKiller;
+  readonly platform?: NodeJS.Platform;
+  readonly exec?: Exec;
+  readonly procFs?: ProcFs;
+}
+
+/**
+ * Reads a process's start time from Linux `/proc/<pid>/stat` text, in clock
+ * ticks since boot, or null for a zombie or unparseable text. The command
+ * name sits in parentheses and may itself contain spaces and parentheses, so
+ * fields are counted from the LAST closing parenthesis.
+ */
+export function startTicksOfStat(stat: string): string | null {
+  const fields = stat
+    .slice(stat.lastIndexOf(")") + 1)
+    .trim()
+    .split(/\s+/u);
+  const state = fields[0];
+  const ticks = fields[19];
+  if (state === undefined || state === "Z" || ticks === undefined || !/^\d+$/u.test(ticks)) {
+    return null;
+  }
+  return ticks;
+}
+
+/** True when a Linux `environ` text (NUL-separated) carries exactly this run marker. */
+export function environHasMarker(environ: string, marker: string): boolean {
+  return environ.split("\0").includes(`${RUN_MARKER_ENV}=${marker}`);
+}
+
+const POWERSHELL = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"];
+/** Lists `pid commandline` for every launcher; uses .NET only, so no PowerShell module is loaded. */
+const WINDOWS_LAUNCHERS_SCRIPT =
+  "[void][System.Reflection.Assembly]::LoadWithPartialName('System.Management'); " +
+  "$q = [System.Management.ManagementObjectSearcher]::new(" +
+  "\"SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'powershell.exe'\"); " +
+  "foreach ($p in $q.Get()) { [Console]::Out.WriteLine([string]$p['ProcessId'] + ' ' + [string]$p['CommandLine']) }";
+
+/**
+ * The process operations the janitor's remover needs, for this host's
+ * operating system.
+ *
+ * Invariants:
+ * - A generation is the operating system's own start time of the process,
+ *   read the same way every time, so the value recorded at spawn and the
+ *   value read later are equal exactly when it is the same process. A reused
+ *   pid has another generation and is never killed.
+ * - `findByMarker` returns only processes that provably carry the marker:
+ *   in their environment (Linux, macOS) or, on Windows, in the command line
+ *   of the job launcher, whose death takes the whole job with it.
+ * - A marker that is not a well-formed run marker finds nothing; pids come
+ *   from the system, never from text.
+ */
+export function createProcessControl(options: ProcessControlOptions): ProcessControl {
+  const platform = options.platform ?? process.platform;
+  const exec = options.exec ?? nodeExec;
+  const procFs = options.procFs ?? realProcFs;
+
+  const inspect = async (pid: number): Promise<ProcessIdentity | null> => {
+    if (!Number.isInteger(pid) || pid <= 1) return null;
+    if (platform === "linux") {
+      const stat = await procFs.readText(`/proc/${String(pid)}/stat`);
+      const ticks = stat === null ? null : startTicksOfStat(stat);
+      return ticks === null ? null : { pid, generation: `ticks:${ticks}` };
+    }
+    if (platform === "win32") {
+      const script = `[System.Diagnostics.Process]::GetProcessById(${String(pid)}).StartTime.ToFileTimeUtc()`;
+      const result = await exec("powershell.exe", [...POWERSHELL, script], 30_000);
+      const value = result.stdout.trim();
+      return result.code === 0 && /^\d+$/u.test(value)
+        ? { pid, generation: `filetime:${value}` }
+        : null;
+    }
+    const result = await exec("ps", ["-o", "lstart=", "-p", String(pid)], 15_000);
+    const value = result.stdout.trim().replace(/\s+/gu, " ");
+    return result.code === 0 && value !== "" ? { pid, generation: `lstart:${value}` } : null;
+  };
+
+  const candidates = async (marker: string): Promise<number[]> => {
+    if (platform === "linux") {
+      const pids = (await procFs.list("/proc")).filter((name) => /^\d+$/u.test(name)).map(Number);
+      const carrying = await Promise.all(
+        pids.map(async (pid) => {
+          const environ = await procFs.readText(`/proc/${String(pid)}/environ`);
+          return environ !== null && environHasMarker(environ, marker) ? pid : null;
+        }),
+      );
+      return carrying.filter((pid): pid is number => pid !== null);
+    }
+    const lines =
+      platform === "win32"
+        ? await exec("powershell.exe", [...POWERSHELL, WINDOWS_LAUNCHERS_SCRIPT], 60_000)
+        : await exec("ps", ["-A", "-E", "-ww", "-o", "pid=,command="], 30_000);
+    if (lines.code !== 0) return [];
+    const needle =
+      platform === "win32" ? launcherMarkerToken(marker) : `${RUN_MARKER_ENV}=${marker}`;
+    const found: number[] = [];
+    for (const line of lines.stdout.split(/\r?\n/u)) {
+      const match = /^\s*(\d+)\s+(.*)$/u.exec(line);
+      if (match?.[2]?.includes(needle) === true) found.push(Number(match[1]));
+    }
+    return found;
+  };
+
+  return {
+    inspect,
+    findByMarker: async (marker) => {
+      if (!isRunMarker(marker)) return [];
+      const identities = await Promise.all(
+        (await candidates(marker)).filter((pid) => pid !== process.pid).map(inspect),
+      );
+      return identities.filter((identity): identity is ProcessIdentity => identity !== null);
+    },
+    killTree: async (pid) => {
+      await options.killer.killTree(pid);
+    },
+  };
+}

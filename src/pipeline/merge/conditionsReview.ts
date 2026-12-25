@@ -3,7 +3,7 @@
  * and verified for the expected head.
  */
 import type { MergePrecondition } from "./refusal.js";
-import { need, NOT_MERGED, refusal } from "./refusal.js";
+import { need, NOT_MERGED, parkUntil, refusal } from "./refusal.js";
 
 /** Consent and author trust. Fails closed and silently: without consent nothing is done or said. */
 export const consent: MergePrecondition = {
@@ -14,6 +14,25 @@ export const consent: MergePrecondition = {
     if (!read.ok) return refusal(ctx, "consent", "consent-unreadable", "skip");
     if (!read.value.authorTrusted) return refusal(ctx, "consent", "author-not-trusted", "skip");
     if (!read.value.granted) return refusal(ctx, "consent", "no-consent", "skip");
+    return null;
+  },
+};
+
+/**
+ * A pull request that is already merged or closed needs no decision. Checked
+ * before consent so the answer for a finished pull request is "already
+ * merged", not "no consent" (the opt-in is often removed at merge). It only
+ * ever ends quietly, so nothing is done or said without consent; a pull
+ * request that cannot be read is left to the conditions that follow.
+ */
+export const settled: MergePrecondition = {
+  id: "settled",
+  check(ctx) {
+    const read = ctx.facts.pr;
+    if (!read.ok) return null;
+    if (read.value.state === "merged")
+      return refusal(ctx, "pull-request", "already-merged", "skip");
+    if (read.value.state === "closed") return refusal(ctx, "pull-request", "closed", "skip");
     return null;
   },
 };
@@ -106,40 +125,70 @@ export const review: MergePrecondition = {
     }),
 };
 
-/** The external reviewer chain, when configured, approved exactly the expected head. */
+/**
+ * The external reviewer chain, when configured, approved exactly the expected
+ * head. Whether one is configured comes from the configuration, never from
+ * the facts: with a chain configured, "no answer on record" routes to the
+ * external review instead of passing.
+ */
 export const external: MergePrecondition = {
   id: "external-review",
-  check: (ctx) =>
-    need(ctx, "external-review", "the external reviewers' answer", ctx.facts.external, (answer) => {
-      if (answer === null) return null;
-      switch (answer.kind) {
-        case "waiting":
-          return refusal(ctx, "external-review", "external-waiting", "park");
-        case "stalled":
-          return refusal(ctx, "external-review", "external-stalled", "refuse", {
-            say: {
-              what: NOT_MERGED,
-              why: "The external review can no longer complete without action.",
-              actions: ["Ask the external reviewer again, or change the reviewer configuration."],
-            },
+  check(ctx) {
+    if (!ctx.config.externalReviewRequired) return null;
+    return need(
+      ctx,
+      "external-review",
+      "the external reviewers' answer",
+      ctx.facts.external,
+      (answer) => {
+        if (answer === null) {
+          return refusal(ctx, "external-review", "external-missing", "route", {
+            routeTo: "run.external-review",
           });
-        case "approved":
-        case "changes":
-          if (answer.at !== ctx.facts.expectedHead) {
-            return refusal(ctx, "external-review", "external-stale", "route", {
-              routeTo: "run.external-review",
+        }
+        switch (answer.kind) {
+          case "waiting":
+            return parkUntil(
+              ctx,
+              "external-review",
+              "external-waiting",
+              ctx.config.externalWaitMs,
+              {
+                what: "The pull request is waiting and has not been merged.",
+                why: "The external reviewers have not answered for this commit within the configured wait.",
+                actions: [
+                  "Ask the external reviewer again, or check that it is installed and running.",
+                  "Ask for a retry once it has answered.",
+                ],
+              },
+            );
+          case "stalled":
+            return refusal(ctx, "external-review", "external-stalled", "refuse", {
+              say: {
+                what: NOT_MERGED,
+                why: "The external review can no longer complete without action.",
+                actions: ["Ask the external reviewer again, or change the reviewer configuration."],
+              },
             });
-          }
-          if (answer.kind === "approved") return null;
-          return refusal(ctx, "external-review", "external-changes", "refuse", {
-            say: {
-              what: NOT_MERGED,
-              why: "An external reviewer asked for changes on this commit.",
-              actions: ["Address the external findings and push."],
-            },
-          });
-      }
-    }),
+          case "approved":
+          case "changes":
+            if (answer.at !== ctx.facts.expectedHead) {
+              return refusal(ctx, "external-review", "external-stale", "route", {
+                routeTo: "run.external-review",
+              });
+            }
+            if (answer.kind === "approved") return null;
+            return refusal(ctx, "external-review", "external-changes", "refuse", {
+              say: {
+                what: NOT_MERGED,
+                why: "An external reviewer asked for changes on this commit.",
+                actions: ["Address the external findings and push."],
+              },
+            });
+        }
+      },
+    );
+  },
 };
 
 /** No review thread is unresolved. */
@@ -174,9 +223,35 @@ export const checks: MergePrecondition = {
       case "green":
         return null;
       case "pending":
-        return refusal(ctx, "checks", "checks-pending", "park");
+        return parkUntil(ctx, "checks", "checks-pending", ctx.config.checksWaitMs, {
+          what: "The pull request is waiting and has not been merged.",
+          why: "Required checks on this commit did not finish within the configured wait.",
+          actions: [
+            "Look at the checks that are still running or queued; re-run or cancel a stuck one.",
+            "Hail continues by itself when the checks report.",
+          ],
+        });
       case "missing":
-        return refusal(ctx, "checks", "checks-missing", "park");
+        if (verdict.reason === "required-unbound") {
+          // Waiting cannot fix this: it is a configuration problem.
+          return refusal(ctx, "checks", "required-unbound", "refuse", {
+            say: {
+              what: NOT_MERGED,
+              why: "A required check does not name the system that must produce it, so no result can be accepted for it.",
+              actions: [
+                "Ask the operator to bind each required check to its producer in the checks configuration.",
+              ],
+            },
+          });
+        }
+        return parkUntil(ctx, "checks", "checks-missing", ctx.config.checksWaitMs, {
+          what: "The pull request is waiting and has not been merged.",
+          why: "A required check never reported for this commit within the configured wait.",
+          actions: [
+            "Check that the required checks are triggered for this branch, or correct the list of required checks.",
+            "Hail continues by itself when the checks report.",
+          ],
+        });
       case "red":
         return refusal(ctx, "checks", "checks-red", "refuse", {
           say: {
@@ -188,6 +263,8 @@ export const checks: MergePrecondition = {
           },
         });
       case "unreadable":
+        // A rate limit or a transient failure passes by itself: retry, say nothing.
+        if (verdict.transient === true) return refusal(ctx, "checks", "checks-transient", "retry");
         return refusal(ctx, "checks", "checks-unreadable", "refuse", {
           say: {
             what: NOT_MERGED,
