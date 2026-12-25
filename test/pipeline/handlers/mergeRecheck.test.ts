@@ -181,6 +181,12 @@ describe("merge executor: the last look at the pull request", () => {
     }
   });
 
+  it("scans nothing itself", async () => {
+    const s = await passing();
+    await s.merge();
+    assert.deepEqual(s.h.scanJobs, []);
+  });
+
   it("shadow mode takes the same last look", async () => {
     const s = await passing();
     s.h.mode = "shadow";
