@@ -1,0 +1,325 @@
+import type { ShadowOutcome } from "./shadowDecisions.js";
+import { explainReason, safeCode } from "./statusReasons.js";
+import type { WhoActs } from "./statusReasons.js";
+
+/** What the database holds about one pull request, read in one snapshot. Codes, commits and times only. */
+export interface StatusFacts {
+  readonly threadKey: string;
+  readonly repo: string;
+  readonly number: number;
+  /** The newest head Hail has seen; null when it recorded none. */
+  readonly head: string | null;
+  readonly closedAt: Date | null;
+  /** The mode Hail works in for it. Null: it is not opted in. */
+  readonly shadow: boolean | null;
+  readonly optedInAt: Date | null;
+  /** The claimed job, or else the queued one that is due first. */
+  readonly job: {
+    readonly kind: string;
+    readonly claimed: boolean;
+    readonly since: Date;
+    readonly dueAt: Date;
+    /** The worker's last sign of life. */
+    readonly lastSign: Date | null;
+    readonly waitReason: string | null;
+  } | null;
+  /** The agent that the claimed job runs. `lastOutputAt` is null before its first output. */
+  readonly agent: { readonly startedAt: Date; readonly lastOutputAt: Date | null } | null;
+  readonly wait: {
+    readonly reason: string;
+    readonly since: Date;
+    readonly until: Date | null;
+  } | null;
+  /** The stop that was announced at this head, in this mode. */
+  readonly stop: { readonly reason: string; readonly at: Date } | null;
+  /** The newest look at the merge conditions, in live mode. */
+  readonly gate: {
+    readonly head: string | null;
+    readonly at: Date;
+    readonly reasons: readonly string[];
+  } | null;
+  /** What shadow mode would have done at this head. */
+  readonly decision: {
+    readonly outcome: ShadowOutcome;
+    readonly because: readonly string[];
+    readonly onlyIf: readonly string[];
+    readonly at: Date;
+  } | null;
+  readonly lastJob: {
+    readonly reason: string | null;
+    readonly at: Date;
+  } | null;
+  readonly holds: { readonly count: number; readonly since: Date } | null;
+  /** The newest verdict of each source, at whatever commit it is about. */
+  readonly reviews: readonly {
+    readonly source: string;
+    readonly verdict: string;
+    readonly head: string;
+    readonly at: Date;
+  }[];
+  /** What Hail did for certain: `merge` and `fix-push` effects that are confirmed, never in shadow mode. */
+  readonly done: readonly {
+    readonly what: "merged" | "fix-pushed";
+    readonly head: string;
+    readonly at: Date;
+  }[];
+  /** How the pull request stood when the repository was last polled; null without polling. */
+  readonly polled: { readonly at: Date; readonly state: string | null } | null;
+}
+
+/** In the order in which a person should look at them. */
+export const STATUS_STATES = [
+  "needs-you",
+  "stuck",
+  "held",
+  "paused",
+  "ready",
+  "working",
+  "queued",
+  "waiting",
+  "unknown",
+  "not-opted-in",
+  "merged",
+  "closed",
+] as const;
+
+export type StatusState = (typeof STATUS_STATES)[number];
+
+/** How a pull request stands. Every text in it is a fixed sentence of Hail. */
+export interface Status {
+  readonly state: StatusState;
+  readonly who: WhoActs;
+  readonly cause: string;
+  /** The stored code behind `cause`, or null where the state itself is the cause. */
+  readonly code: string | null;
+  /** `assumption`: it looks like this, and the stored facts do not prove it. */
+  readonly certainty: "fact" | "assumption";
+  readonly since: Date | null;
+  /** What Hail does next by itself, and when it is due. */
+  readonly next: { readonly step: string; readonly at: Date | null } | null;
+  /** What a person can write or run to move it. Never run by Hail. */
+  readonly command: string | null;
+  /** The conditions that stand against the merge, and the commit they were read at. */
+  readonly gate: {
+    readonly head: string | null;
+    readonly forThisHead: boolean;
+    readonly at: Date;
+    readonly reasons: readonly { readonly code: string | null; readonly sentence: string }[];
+  } | null;
+  /** What Hail does not know and says so. */
+  readonly unknown: readonly string[];
+}
+
+/** A worker that gave no sign of life for longer looks dead: eight missed beats. */
+export const SILENT_WORKER_MS = 120_000;
+/** The default `idle_timeout` of an agent. The setting itself is not in the database. */
+export const SILENT_AGENT_MS = 600_000;
+/** A step or a wait that is due this long and not taken up is worth a word. */
+export const OVERDUE_MS = 300_000;
+
+const STEPS: Readonly<Record<string, string>> = {
+  "run.internal-review": "the review",
+  "run.external-review": "the external review",
+  "run.fixer": "a fix",
+  "run.merge": "the check of the merge conditions",
+  "run.resolve-conflict": "resolving a conflict",
+  "run.update-branch": "the update of the branch",
+  "run.measure": "measuring the change",
+  "run.scan": "the security scan",
+  "run.notice": "a notice",
+  "run.cleanup-workspace": "cleaning up",
+};
+
+/** A step in words. Everything else that is queued is an event of the code host. */
+export const stepName = (kind: string): string => STEPS[kind] ?? "reading an event";
+
+const RETRY = "comment on the pull request: bot:retry";
+
+/** What a person can write for a stop, with the default command words. */
+function commandFor(code: string): string {
+  if (/^limit-|^no-progress-|^size-limit$/u.test(code)) {
+    return "comment on the pull request: bot:extend";
+  }
+  if (code === "hold") return "comment on the pull request: bot:unhold";
+  if (code === "kill-switch") return "the operator runs: hail kill-switch off";
+  if (/^agent-paused$|^runners-paused|^budget|^provider-/u.test(code)) {
+    return "the operator runs: hail breaker list";
+  }
+  return RETRY;
+}
+
+type Answer = Omit<Status, "gate" | "unknown" | "certainty" | "code" | "next" | "command"> &
+  Partial<Pick<Status, "certainty" | "code" | "next" | "command">>;
+
+/** A stored code as the cause. A person who has to act is named, also where the code alone names nobody. */
+function because(state: StatusState, code: string, since: Date, person: boolean): Answer {
+  const { who, sentence } = explainReason(code);
+  const acts = person && who === "nobody" ? "maintainer" : who;
+  const command = person ? commandFor(code) : null;
+  return { state, who: acts, cause: sentence, code: safeCode(code), since, command };
+}
+
+const nobody = (state: StatusState, cause: string, since: Date | null): Answer => ({
+  ...{ state, who: "nobody", cause, since },
+});
+
+/** A job that a worker holds: at work, or silent for so long that it looks lost. */
+function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: number): Answer {
+  const step = stepName(job.kind);
+  const sign = job.lastSign ?? job.since;
+  if (now - sign.getTime() > SILENT_WORKER_MS) {
+    return {
+      ...{ state: "stuck", who: "operator", since: sign, certainty: "assumption" },
+      cause: `The worker that does ${step} gives no sign of life. Another one takes over, if one runs.`,
+    };
+  }
+  const { agent } = facts;
+  const output = agent?.lastOutputAt ?? agent?.startedAt;
+  if (output !== undefined && now - output.getTime() > SILENT_AGENT_MS) {
+    return {
+      ...{ state: "stuck", who: "operator", since: output, certainty: "assumption" },
+      cause: `The AI agent that does ${step} has been silent for long. It may hang, or think.`,
+    };
+  }
+  return nobody("working", `Hail is at work: ${step}.`, job.since);
+}
+
+function queued(job: NonNullable<StatusFacts["job"]>, now: number): Answer {
+  const next = { step: stepName(job.kind), at: job.dueAt };
+  if (job.waitReason?.startsWith("runners-paused") === true) {
+    const paused = because("paused", "runners-paused", job.since, false);
+    return { ...paused, next, command: commandFor("runners-paused") };
+  }
+  const due = job.dueAt.getTime();
+  if (now - due > OVERDUE_MS) {
+    return {
+      ...{ state: "queued", who: "operator", since: job.dueAt, certainty: "assumption", next },
+      cause: `No worker has taken up ${next.step}. All are busy, or none is running.`,
+    };
+  }
+  if (due > now && job.waitReason !== null) {
+    return { ...because("queued", job.waitReason, job.since, false), next };
+  }
+  return { ...nobody("queued", `Next is ${next.step}.`, job.since), next };
+}
+
+function decided(facts: StatusFacts): Answer | null {
+  const { decision, gate, head } = facts;
+  if (decision !== null) {
+    const { at, onlyIf } = decision;
+    const [first] = [...decision.because, ...onlyIf];
+    const byHand = onlyIf.length > 0 && onlyIf.every((code) => code === "manual");
+    if (decision.outcome === "would-merge") {
+      return nobody("ready", "Every condition holds. Hail would have merged it.", at);
+    }
+    if (first === undefined) return null;
+    if (byHand && decision.because.length === 0) return because("ready", first, at, false);
+    const waits = decision.outcome === "would-merge-if";
+    return because(waits ? "waiting" : "needs-you", first, at, !waits);
+  }
+  const [reason] = gate !== null && gate.head === head ? gate.reasons : [];
+  if (gate === null || (reason !== "manual" && reason !== "merge-marked-ready")) return null;
+  return { ...because("ready", reason, gate.at, false), command: "merge it on the code host" };
+}
+
+function answer(facts: StatusFacts, now: number): Answer {
+  const { job, wait, stop, holds, lastJob } = facts;
+  const merged = facts.done.find(({ what }) => what === "merged");
+  if (merged !== undefined) return nobody("merged", "Hail merged it.", merged.at);
+  if (facts.polled?.state === "merged") {
+    return nobody(
+      "merged",
+      "It was merged, and not by Hail. The code host said so at the last look.",
+      facts.closedAt,
+    );
+  }
+  if (facts.closedAt !== null) {
+    return nobody(
+      "closed",
+      "It is closed. Hail does not know whether it was merged.",
+      facts.closedAt,
+    );
+  }
+  if (facts.shadow === null) {
+    return {
+      ...because("not-opted-in", "not-opted-in", facts.optedInAt ?? new Date(now), false),
+      since: null,
+    };
+  }
+  if (job?.claimed === true) return claimed(facts, job, now);
+  if (holds !== null) return because("held", "hold", holds.since, true);
+  if (stop !== null) return because("needs-you", stop.reason, stop.at, true);
+  if (job !== null) return queued(job, now);
+  const over = wait?.until != null && now - wait.until.getTime() > OVERDUE_MS;
+  if (wait !== null && !over) {
+    const next = { step: "looking again", at: wait.until };
+    return { ...because("waiting", wait.reason, wait.since, false), next };
+  }
+  if (wait !== null) {
+    return {
+      ...{
+        state: "stuck",
+        who: "operator",
+        since: wait.until,
+        code: safeCode(wait.reason),
+        command: RETRY,
+      },
+      cause: `A wait is over and nobody took it up. It waited for this: ${explainReason(wait.reason).sentence}`,
+    };
+  }
+  const settled = decided(facts);
+  if (settled !== null) return settled;
+  return {
+    ...{ state: "stuck", who: "maintainer", since: lastJob?.at ?? facts.optedInAt, command: RETRY },
+    code: safeCode(lastJob?.reason ?? ""),
+    cause: `Nothing is planned for it, so nobody will go on with it.${
+      lastJob?.reason == null
+        ? ""
+        : ` The last step said: ${explainReason(lastJob.reason).sentence}`
+    }`,
+  };
+}
+
+/**
+ * How one pull request stands: who must act, why and since when. Pure, and
+ * the same for shadow and live mode.
+ *
+ * Invariants:
+ * - Merged and pushed come only from a confirmed effect or from the code
+ *   host's own word, never from a job that ended.
+ * - What stands against the merge is given with its commit, and
+ *   `forThisHead` is false when that is not the current one.
+ * - What only looks so is an `assumption`; what is not known is in `unknown`.
+ * - It holds no text of a pull request, a person or a code host.
+ */
+export function statusOf(facts: StatusFacts, now: Date): Status {
+  const { head, decision, gate, polled } = facts;
+  const found = answer(facts, now.getTime());
+  const over = ["merged", "closed", "not-opted-in"].includes(found.state);
+  const reasons = (codes: readonly string[]) =>
+    [...new Set(codes)].map((code) => ({
+      code: safeCode(code),
+      sentence: explainReason(code).sentence,
+    }));
+  const conditions =
+    decision !== null
+      ? { head, at: decision.at, codes: [...decision.because, ...decision.onlyIf] }
+      : gate !== null && { head: gate.head, at: gate.at, codes: gate.reasons };
+  return {
+    ...{ code: null, certainty: "fact", next: null, command: null },
+    ...found,
+    gate: conditions
+      ? {
+          ...{ head: conditions.head, at: conditions.at, reasons: reasons(conditions.codes) },
+          forThisHead: head !== null && conditions.head === head,
+        }
+      : null,
+    unknown: over
+      ? []
+      : [
+          ...(head === null ? ["the current commit"] : []),
+          `whether a newer commit came after ${polled === null ? "the last event from the code host" : "the last look at the repository"}`,
+          ...(conditions ? [] : ["the merge conditions: they were not looked at yet"]),
+        ],
+  };
+}
