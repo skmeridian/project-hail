@@ -371,7 +371,7 @@ export async function composeWorker(
         });
         const endDueWork = workerDueWork({
           ...{ config, clock, log, db, forges, mode: options.mode },
-          ...{ capabilities: options.capabilities, host: runtime.hostname },
+          ...{ capabilities: options.capabilities, host: runtime.hostname, pid: runtime.pid },
         });
         const summary = await worker.done.finally(() => endDueWork(stops > 0));
         return { ...summary, failed };

@@ -2,7 +2,7 @@ import type { HailConfig } from "../../config/types.js";
 import { PgTickSchedule, runDueTasks, startDueWork } from "../../core/tickSchedule.js";
 import type { Clock, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import type { ProcessBase } from "./base.js";
-import { cleanHostTask } from "./cleanup.js";
+import { cleanHostTask, endOrphansTask } from "./cleanup.js";
 import { dueTasksOf, scheduleOf } from "./scheduled.js";
 
 /** The longest a run-once or drain worker spends on due work after its last job. */
@@ -16,14 +16,16 @@ export interface WorkerDueWorkInput extends Pick<ProcessBase, "db" | "forges"> {
   readonly mode: WorkerMode;
   readonly capabilities: ReadonlySet<JobNeed>;
   readonly host: string;
+  /** This worker's process id. */
+  readonly pid: number;
 }
 
 type Round = (signal: AbortSignal) => Promise<void>;
 
-/** The cleaning of this host's disk. In loop mode the first pass comes at the start, due or not, when `cleanup.on_worker_start` says so. */
+/** What only this host can do: end left-over agents, and clean its disk. In loop mode the first pass comes at the start, due or not, when `cleanup.on_worker_start` says so. */
 function hostRound(input: WorkerDueWorkInput): Round {
-  const { config, clock, log, db, host, capabilities, mode } = input;
-  const tasks = [cleanHostTask({ config, db, host })];
+  const { config, clock, log, db, host, pid, capabilities, mode } = input;
+  const tasks = [endOrphansTask({ config, db, host, pid }), cleanHostTask({ config, db, host })];
   const schedule = new PgTickSchedule(db, host);
   let evenIfNotDue = mode === "loop" && config.cleanup.on_worker_start;
   return async (signal) => {
@@ -36,7 +38,7 @@ function hostRound(input: WorkerDueWorkInput): Round {
 /**
  * The scheduled work a worker does by itself, so that no installation needs a
  * timer beside its workers: what the installation shares, and on a worker
- * with workspaces the cleaning of its own disk. The two do not wait for each
+ * with workspaces the left-over agents and the disk of its own host. The two do not wait for each
  * other. In loop mode they run beside the jobs.
  *
  * @returns a function to call once after the last job, before the database is
