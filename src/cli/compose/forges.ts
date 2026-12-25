@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { configFor, routeRepo } from "../../config/resolve.js";
-import type { ForgeConfig, HailConfig } from "../../config/types.js";
+import type { ForgeConfig, HailConfig, RepoConfig } from "../../config/types.js";
 import type { Clock, Logger } from "../../core/types.js";
 import {
   GitHubPatTokens,
@@ -27,6 +27,12 @@ export interface ForgeDeps {
   readonly log: Logger;
 }
 
+/** The settings of a repository, or undefined when it is not listed for the forge it lives on. */
+export function listedRepo(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
+  const found = configFor(config, repo.slug);
+  return found === undefined || found.forge !== repo.forgeId ? undefined : found;
+}
+
 /**
  * The write mode of a repository, read from configuration at the moment of
  * the write: `live` and `shadow` as routed, and `off` for a repository that
@@ -37,8 +43,7 @@ export interface ForgeDeps {
  */
 export function writeModeFor(config: HailConfig): (repo: RepoRef) => WriteMode {
   return (repo) => {
-    const listed = configFor(config, repo.slug);
-    if (listed === undefined || listed.forge !== repo.forgeId) return "off";
+    if (listedRepo(config, repo) === undefined) return "off";
     const route = routeRepo(config, repo.slug);
     return route === "drop" ? "off" : route;
   };

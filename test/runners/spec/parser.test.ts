@@ -61,6 +61,27 @@ describe("createParser (jsonl)", () => {
     assert.deepEqual(parser.onStdout(line(done)), [{ kind: "final" }]);
   });
 
+  it("adds up the parts of a count that are there, and reports nothing when none is", () => {
+    const summed = parseAdapterSpec({
+      command: "widget-agent",
+      args: [["{profile}"]],
+      prompt: { via: "stdin" },
+      profiles: { "read-only": { enforcement: "prompt-only" } },
+      auth: { "api-key": {} },
+      output: {
+        format: "jsonl",
+        events: [{ when: { type: "end" }, emit: "usage", fields: { inputTokens: "u.a + u.b|c" } }],
+        final: { from: ["event"] },
+      },
+    });
+    const usage = (event: object) =>
+      createParser(summed).onStdout(JSON.stringify({ type: "end", ...event }));
+    assert.deepEqual(usage({ u: { a: 4, b: 30 } }), [{ kind: "usage", inputTokens: 34 }]);
+    assert.deepEqual(usage({ u: { a: 4 }, c: 5 }), [{ kind: "usage", inputTokens: 9 }]);
+    assert.deepEqual(usage({ u: { a: 4, b: "30" } }), [{ kind: "usage", inputTokens: 4 }]);
+    assert.ok(usage({ u: {} }).every((event) => event.kind !== "usage"));
+  });
+
   it("keeps unknown and malformed lines as raw events and never throws", () => {
     const parser = createParser(spec);
     for (const text of [line({ type: "novel" }), "not json", "[1,2]", "42", '{"type":']) {
