@@ -33,6 +33,8 @@ Hail logs structured events, one JSON object per line, to standard output. Stand
 
 **A repository that sends events but is not in the configuration** is never acted on, and never silent: each event is logged as `repo.unconfigured.warn` with `forge` and `repo`, and counted in `hail_unconfigured_repo_events_total`. Alert on that counter: it means a missing or misspelt entry under `repos`, or a webhook set for more repositories than intended.
 
+**A notice that could not be posted** gets no notice of its own, so the pull request stopped and says nothing. It is logged as `notice.failed` with `thread_key`, `job_id`, `reason` (why the notice job failed), `notice` and `stopped_because` (what it would have said), and counted in `hail_notices_failed_total`. Alert on that counter, and tell the people on that pull request yourself.
+
 Two optional sinks from this module plug into the same logger:
 
 - **File with rotation** (`rotatingFileSink`). Appends the same JSON lines to a file and rotates by size, keeping a fixed number of old files, so the log cannot grow without bound. If a rotation fails (for example the file is held open by another program on Windows), lines keep going to the active file and rotation is tried again on the next write.
@@ -77,6 +79,7 @@ All metrics start with `hail_`. Counters end in `_total`. Durations are in secon
 | `hail_resource_bytes`                 | gauge     | `kind`                                 | Disk space used by this host's resources at the last janitor measurement, by resource kind.                     |
 | `hail_disk_free_bytes`                | gauge     | none                                   | Free bytes on the volume holding this host's work root.                                                         |
 | `hail_notices_total`                  | counter   | `kind`                                 | Notices posted to pull requests, by notice kind.                                                                |
+| `hail_notices_failed_total`           | counter   | `reason`                               | Notice jobs that failed, by reason. Not zero means a pull request stopped and nobody was told there.            |
 | `hail_metrics_rejected_total`         | counter   | `reason`                               | Samples or labels the metrics registry refused, by reason. Not zero means an instrumentation bug.               |
 
 ### Label values

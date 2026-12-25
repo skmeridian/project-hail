@@ -4,6 +4,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
 import { PgHoldStore } from "../../core/holds.js";
+import { PgResourceStore } from "../../core/resourcesPg.js";
 import { PgThreadStore } from "../../core/threads.js";
 import { PgWaitStore } from "../../core/waits.js";
 import { DecisionFence } from "../../core/decisionFence.js";
@@ -30,14 +31,17 @@ import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
+import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
+import { watchLostNotices } from "./lostNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
+import { composeScans } from "./scans.js";
 import { assertRootIsolation } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
@@ -174,11 +178,12 @@ export async function composeWorker(
     await exporter.flush().catch(() => undefined);
   };
 
+  const lostNotices = watchLostNotices({ log, metrics });
   const decisions = new DecisionFence();
   const fence = decisions.check;
   const jobs = new PgJobStore(db, {
     fence,
-    onExhausted: exhaustedNotice,
+    onExhausted: lostNotices.onExhausted(exhaustedNotice),
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
@@ -189,13 +194,27 @@ export async function composeWorker(
   );
   const state = createStateStores(db, forges, fence);
   const effects = new PgEffectLedger(db, { fence });
+  const closeAndThrow = async (error: unknown): Promise<never> => {
+    await db.close().catch(() => undefined);
+    throw error;
+  };
   const { agentStep, loopGovernor } = await composeSteps({
     ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
-  }).catch(async (error: unknown) => {
-    await db.close().catch(() => undefined);
-    throw error;
-  });
+  }).catch(closeAndThrow);
+  const { root: workRoot, host_root: hostRoot } = config.workspace;
+  const scans = await composeScans({
+    ...{ config, db, fence, forges, clock, log },
+    ...{ hostname: runtime.hostname, env: runtime.env, identity: commitIdentity(config) },
+    tracker: new PgResourceStore({
+      query: (text, values) => db.query(text, values as readonly SqlParam[]),
+    }),
+    leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+    // Only a worker that claims `run.scan` has a workspace; the others read what it stored.
+    ...(options.capabilities.has("workspace") && workRoot !== undefined && hostRoot !== undefined
+      ? { roots: { workRoot, hostRoot } }
+      : {}),
+  }).catch(closeAndThrow);
   const threadStore = new PgThreadStore(db, { fence });
   const runtimeConfig = new PgRuntimeConfigStore(db);
   const deps = composeHandlerDeps({
@@ -223,7 +242,7 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? loopGovernor,
     agentStep,
-    mergeStep: composeGateStep({ config, forges, db, clock, log, runtimeConfig }),
+    mergeStep: composeGateStep({ config, forges, db, clock, log, scans, runtimeConfig }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
@@ -302,9 +321,9 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            onJobError: () => {
+            onJobError: (...failure) => {
               failed += 1;
-              return Promise.resolve();
+              return lostNotices.onJobError(...failure);
             },
           },
           {
