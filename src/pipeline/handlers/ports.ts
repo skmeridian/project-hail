@@ -205,15 +205,23 @@ export interface AgentStepPorts {
   /** The account behind a runner's sign-in, or null for a runner that shares none (an API key). */
   accountOf(runnerId: string): AgentAccount | null;
   /**
-   * Applies the exhaustion policy to a provider-side exhaustion event. It
-   * must open the breaker the policy names before it resolves: assignment
-   * reads only breakers, so the handler's next assignment then moves to a
-   * failover runner or reports a pause.
+   * Applies the exhaustion policy when a provider or one of Hail's own
+   * budgets ran out. It must open the breaker the policy names before it
+   * resolves: assignment reads only breakers, so the handler's next
+   * assignment then moves to a failover runner or reports a pause.
+   *
+   * @returns true when a breaker is open and the handler assigns again; false
+   * when the policy says to stop this pull request. Never false for a provider.
    */
   onExhaustion(
     event: ExhaustionEvent,
-    subject: { readonly threadKey: string; readonly role: string },
-  ): Promise<void>;
+    subject: {
+      readonly threadKey: string;
+      readonly role: string;
+      /** The runner that ran out, or was about to run. */
+      readonly runner: string;
+    },
+  ): Promise<boolean>;
   readonly runs: Pick<AgentRunStore, "start" | "startWithin" | "finish">;
   readonly agents: AgentPort;
   readonly checkouts: CheckoutPort;

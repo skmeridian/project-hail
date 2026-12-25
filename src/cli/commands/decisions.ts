@@ -1,3 +1,5 @@
+import { createBreakerStore } from "../../core/breakerStore.js";
+import { looselyTyped } from "../../core/breakerClear.js";
 import { listShadowDecisions } from "../../core/shadowDecisionList.js";
 import type { Due, ShadowList, ShadowListEntry } from "../../core/shadowDecisionList.js";
 import type {
@@ -5,6 +7,8 @@ import type {
   ShadowReason,
   StoredShadowDecision,
 } from "../../core/shadowDecisions.js";
+import type { BreakerRecord } from "../../core/types.js";
+import { scopeKey } from "../../pipeline/budget.js";
 import type { ParsedArgs } from "../args.js";
 import type { Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
@@ -48,7 +52,9 @@ function named({ condition, reason, names }: ShadowReason): string {
 function dueText(due: Due): string {
   switch (due.kind) {
     case "job":
-      return `next is ${due.job}, due ${time(due.at)}`;
+      return due.paused === true
+        ? `next is ${due.job}, agents are paused, looks again ${time(due.at)}`
+        : `next is ${due.job}, due ${time(due.at)}`;
     case "wait":
       return `waits: ${due.reason}${due.until === null ? "" : `, until ${time(due.until)}`}`;
     case "ended":
@@ -140,6 +146,21 @@ export function countsOf(list: ShadowList): string {
   ].join(", ");
 }
 
+/** One line per pause that can hold up the listed pull requests, or nothing. Pure. */
+export function pausesOf(open: readonly BreakerRecord[], repo?: string): string {
+  return open
+    .filter(
+      ({ scope, scopeId }) =>
+        scope !== "repo" || repo === undefined || scopeId.toLowerCase() === repo.toLowerCase(),
+    )
+    .map(({ scope, scopeId, reason, until }) => {
+      const end = until === null ? "until a person clears it" : `until ${time(until)}`;
+      return plain(`paused: ${scopeKey(scope, scopeId)} (${reason}) ${end}; see hail breaker list`);
+    })
+    .map((line) => `${line}\n`)
+    .join("");
+}
+
 /** Says that the limit left lines out, or nothing. Pure. */
 export function leftOut({ total, entries }: ShadowList): string {
   const rest = total - entries.length;
@@ -222,13 +243,16 @@ export const decisionsCommand: Command = {
     }
     return withDb(context, args, "decisions", async (db) => {
       const list = await listShadowDecisions(db, filters);
+      const { clock } = context;
+      const breakers = createBreakerStore(looselyTyped(db), () => clock.now());
+      const pauses = pausesOf(await breakers.listOpen(clock.now()), filters.repo);
       if (args.flags["json"] === true) {
         context.stdout(`${JSON.stringify(list.entries.map(jsonOf), null, 2)}\n`);
-        context.stderr(leftOut(list));
+        context.stderr(`${leftOut(list)}${pauses}`);
         return EXIT_OK;
       }
       context.stdout(table(list.entries.map((entry) => columnsOf(entry).map(plain))));
-      context.stdout(`${leftOut(list)}${countsOf(list)}\n`);
+      context.stdout(`${leftOut(list)}${pauses}${countsOf(list)}\n`);
       return EXIT_OK;
     });
   },

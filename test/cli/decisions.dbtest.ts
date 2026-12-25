@@ -88,6 +88,27 @@ describe("hail decisions against Postgres", () => {
     assert.deepEqual(await numbers("--outcome", "would-merge"), [12]);
   });
 
+  it("shows a used-up budget once, and which pull requests wait for it", async () => {
+    await job(await thread(2), "queued");
+    await scratch.db.query("UPDATE job SET wait_reason = 'runners-paused'");
+    await scratch.db.query(
+      "INSERT INTO breaker (scope, scope_id, reason, opened_at, until) VALUES ('global', '', 'budget', '2031-03-04T09:00:00Z', '2031-03-05T00:00:00Z')",
+    );
+    try {
+      const { lines } = await hail();
+      assert.match(lines[0] ?? "", /next is run\.merge, agents are paused, looks again /u);
+      const pauses = lines.filter((line) => line.startsWith("paused: "));
+      assert.equal(pauses.length, 1);
+      assert.match(pauses[0] ?? "", /global \(budget\) until 2031-03-05 00:00 UTC/u);
+      const due = { kind: "job", job: "run.merge", at: "2031-03-04T13:00:00.000Z", paused: true };
+      const { out, text } = await hail("--json", "--missing");
+      assert.deepEqual((JSON.parse(out) as Record<string, unknown>[])[0]?.["due"], due);
+      assert.match(text.slice(out.length), /^paused: global /mu, "beside the JSON, not in it");
+    } finally {
+      await scratch.db.query("TRUNCATE breaker");
+    }
+  });
+
   it("--missing: what has no decision at its head, with the job, the wait, the end or nothing", async () => {
     await decide(await thread(1), NEW, "would-merge", "2031-03-04T10:00:00Z");
     await job(await thread(2), "queued");

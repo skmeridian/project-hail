@@ -197,7 +197,7 @@ export async function composeWorker(
     throw error;
   };
   const { agentStep, loopGovernor } = await composeSteps({
-    ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
+    ...{ config, runtime, forges, db, log, metrics, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(closeAndThrow);
   if (options.capabilities.has("workspace")) {

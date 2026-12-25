@@ -29,6 +29,12 @@ export interface ClassifiedError {
   readonly retryAt?: Date;
   /** For `paused`: a stable code for what the job waits for, when it is not a pause of its agents. */
   readonly waitReason?: string;
+  /**
+   * Only with `paused` and `retryAt`: what is paused is a budget the operator
+   * set, and it opens again at `retryAt`. The job may wait for all of that
+   * time, so it uses up nothing that bounds other waiting.
+   */
+  readonly untilReset?: boolean;
 }
 
 /**
@@ -42,6 +48,7 @@ export type Classification =
       readonly retryClass: Exclude<RetryClass, "rate-limited">;
       readonly retryAt?: Date;
       readonly waitReason?: string;
+      readonly untilReset?: true;
     };
 
 /** A failure that is expected to pass on its own: network trouble, a 5xx, a busy database. */
@@ -77,9 +84,15 @@ export class RateLimitedError extends Error implements ClassifiedError {
 export class RunnersPausedError extends Error implements ClassifiedError {
   readonly retryClass = "paused" as const;
   readonly retryAt?: Date;
-  constructor(message: string, retryAt?: Date, options?: ErrorOptions) {
+  readonly untilReset: boolean;
+  constructor(
+    message: string,
+    retryAt?: Date,
+    options?: ErrorOptions & Pick<ClassifiedError, "untilReset">,
+  ) {
     super(message, options);
     this.name = "RunnersPausedError";
+    this.untilReset = options?.untilReset === true;
     if (retryAt !== undefined) this.retryAt = retryAt;
   }
 }
@@ -164,7 +177,7 @@ const RETRY_CLASSES: readonly string[] = [
  */
 export function classifyError(err: unknown): Classification {
   if (typeof err !== "object" || err === null) return { retryClass: "fatal" };
-  const candidate = err as { retryClass?: unknown; retryAt?: unknown; waitReason?: unknown };
+  const candidate = err as Readonly<Partial<Record<keyof ClassifiedError, unknown>>>;
   const retryClass = candidate.retryClass;
   if (typeof retryClass !== "string" || !RETRY_CLASSES.includes(retryClass)) {
     return { retryClass: "fatal" };
@@ -178,6 +191,9 @@ export function classifyError(err: unknown): Classification {
   return {
     retryClass: known,
     ...(retryAt instanceof Date ? { retryAt } : {}),
+    ...(known === "paused" && retryAt instanceof Date && candidate.untilReset === true
+      ? { untilReset: true }
+      : {}),
     ...(typeof waitReason === "string" && /^[a-z][a-z-]*$/u.test(waitReason) ? { waitReason } : {}),
   };
 }
