@@ -8,6 +8,7 @@ import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { Db } from "../../../src/core/db.js";
+import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
 import type { ExternalReviewer, PrActivity } from "../../../src/reviewers/types.js";
 import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
 import { minimal } from "../../config/fixtures.js";
@@ -260,6 +261,46 @@ describe("composeExternalReviewers", () => {
     assert.equal(says(`No issues found.\n${named(HEAD)}\n${block}`), "approved");
     const after = `No issues found.\n${block}\n${named(HEAD)}`;
     assert.equal(says(after), "declined", "the end of a code block could itself be quoted");
+  });
+
+  it("a pattern never reaches the next line, which can be somebody else's words", () => {
+    const ID = "([0-9a-f]{7,40})";
+    // Past the configuration check, so that only the reading decides.
+    const says = (match: string, commit: string, body: string, state?: "review"): string => {
+      const reviewer = createCommentSummonedReviewer({
+        kind: "comment-summoned",
+        id: "second-opinion",
+        actors: [{ id: "9001", bot: true }],
+        summon: {},
+        declined: [],
+        approved: { in: ["comment", "review"], match, commit, commitFromReview: true },
+        changes: { unresolvedThreads: false, changesRequestedReviews: true, match: "^Found" },
+        policy: {
+          ...{ maxSummonsPerHead: 1, silenceMinutes: 30, summonIdentity: "bot" },
+          ...{ autoReviewsOnPush: true, allowTimeBoundApproval: true },
+        },
+      });
+      return state === undefined
+        ? verdict(reviewer, { comments: [comment(HELPER, body, 5)] })
+        : verdict(reviewer, { reviews: [review(HELPER, "commented", 5, { body, commit: HEAD })] });
+    };
+    const quoting = (sha: string, end = "\n"): string =>
+      ["No issues found.", "Reviewed the change.", `The author pointed at ${sha}`].join(end);
+    for (const pattern of [`^Re\\D*${ID}`, `^\\s*Reviewed[^]*?${ID}`, `^Reviewed[\\s\\S]*?${ID}`]) {
+      for (const end of ["\n", "\r\n"]) {
+        assert.equal(says("^No issues", pattern, quoting(HEAD, end)), "declined", pattern);
+      }
+      const found = `Found 1 issue.\n${quoting(OLD)}`;
+      assert.equal(says("^No issues", pattern, found), "changes", "findings stand");
+      assert.equal(says("^No issues", pattern, quoting(OLD), "review"), "declined", "in doubt no");
+    }
+    const named = `Reviewed commit ${HEAD}`;
+    for (const end of ["\n", "\r\n"]) {
+      const own = ["No issues found.", "", named].join(end);
+      assert.equal(says("^No issues", `^Reviewed[^]*?${ID}`, own), "approved", "a line of its own");
+    }
+    const across = `Result of the review:\nthe title says no issues\n${named}`;
+    assert.equal(says("^Result[^]*?no issues", `^Reviewed commit ${ID}`, across), "declined");
   });
 
   it("quoted approving words approve nothing, although the reviewer names the commit itself", () => {

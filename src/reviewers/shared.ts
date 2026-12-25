@@ -187,6 +187,16 @@ export function unquoted(text: string): string {
   return own.join("\n");
 }
 
+/**
+ * The lines of a text, split wherever a multi-line `^` would match. Pure.
+ *
+ * Invariant: a pattern that is matched against one of them cannot reach the
+ * next, whatever it says after its first words.
+ */
+export function linesOf(text: string): string[] {
+  return text.split(/\r\n|[\n\r\u2028\u2029]/u);
+}
+
 /** Milliseconds of an ISO time, or null when it does not parse. A time that cannot be read orders nothing. */
 export function timeOf(iso: string | null | undefined): number | null {
   if (iso === null || iso === undefined) return null;

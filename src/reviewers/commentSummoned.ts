@@ -10,6 +10,7 @@ import {
   isAfter,
   ReviewerSpecError,
   scannable,
+  linesOf,
   unquoted,
   timeOf,
   windowElapsed,
@@ -335,11 +336,21 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     return answers.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
   };
 
-  /** The commits the answer names in the reviewer's own wording, never in a quote: the head, others, both, or none. */
-  const statedCommit = (answer: Answer, head: Sha): "head" | "other" | "both" | "none" => {
+  /**
+   * The commits the answer names in the reviewer's own wording, never in a quote: the head, others,
+   * both, or none. The words and the commit stand on one line, because the next one can be somebody
+   * else's text. `unclear`: the pattern only matches across lines, which names nothing.
+   */
+  const statedCommit = (
+    answer: Answer,
+    head: Sha,
+  ): "head" | "other" | "both" | "unclear" | "none" => {
     if (commit === null) return "none";
-    const named = [...unquoted(answer.text).matchAll(commit)].flatMap((match) => match[1] ?? []);
-    if (named.length === 0) return "none";
+    const own = unquoted(answer.text);
+    const named = linesOf(own).flatMap((line) =>
+      [...line.matchAll(commit)].flatMap((match) => match[1] ?? []),
+    );
+    if (named.length === 0) return own.search(commit) >= 0 ? "unclear" : "none";
     const atHead = named.filter((sha) => commitMatchesHead(sha, head)).length;
     return atHead === named.length ? "head" : atHead === 0 ? "other" : "both";
   };
@@ -351,6 +362,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   const bindingOf = (answer: Answer, activity: PrActivity, head: Sha): Binding => {
     const stated = statedCommit(answer, head);
     // An answer that names two commits is not clear enough to approve one of them.
+    if (stated === "unclear") return { to: "nothing" };
     if (stated !== "none") {
       return stated === "head" ? { to: "head", how: "commit" } : { to: "other" };
     }
@@ -385,7 +397,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
   const isApproval = (answer: Answer): boolean =>
     approved !== null &&
     approvedIn.has(answer.source) &&
-    approved.test(unquoted(answer.text)) &&
+    linesOf(unquoted(answer.text)).some((line) => approved.test(line)) &&
     !statesFindings(answer) &&
     !declined.some(({ pattern }) => pattern.test(answer.text)) &&
     pending?.test(answer.text) !== true;
