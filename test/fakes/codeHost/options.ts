@@ -34,6 +34,7 @@ export interface FakeCodeHostOptions {
     readonly issues?: boolean;
     readonly graph?: boolean;
     readonly ci?: boolean;
+    readonly ciReruns?: boolean;
   };
 }
 

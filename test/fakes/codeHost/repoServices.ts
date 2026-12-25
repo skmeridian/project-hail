@@ -1,7 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { HostError, singleHeader } from "../../../src/forge/types.js";
-import type { Checks, CiPipelines, Comments, EditHistory } from "../../../src/forge/types.js";
+import type { Checks, CiPipelines, CiReruns } from "../../../src/forge/types.js";
+import type { Comments, EditHistory } from "../../../src/forge/types.js";
 import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
 import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
 import { copy, settled } from "./world.js";
@@ -66,7 +67,10 @@ export function fakeLabels(world: World): Labels {
       live.set([...live.get(), ...new Set(fresh)]);
       if (target.kind === "pr") {
         const at = world.now();
-        for (const label of fresh) world.pr(target).labelAddedAt.set(label, at);
+        for (const label of fresh) {
+          world.pr(target).labelAddedAt.set(label, at);
+          world.pr(target).labelAddedBy.set(label, world.config.bot);
+        }
       }
       return Promise.resolve();
     },
@@ -76,7 +80,10 @@ export function fakeLabels(world: World): Labels {
       if (!labels.some((label) => live.get().includes(label))) return Promise.resolve();
       live.set(live.get().filter((label) => !labels.includes(label)));
       if (target.kind === "pr") {
-        for (const label of labels) world.pr(target).labelAddedAt.delete(label);
+        for (const label of labels) {
+          world.pr(target).labelAddedAt.delete(label);
+          world.pr(target).labelAddedBy.delete(label);
+        }
       }
       return Promise.resolve();
     },
@@ -263,7 +270,7 @@ export function fakeRepoGraph(world: World): RepoGraph {
   });
 }
 
-/** CI runs and failure logs from seeded data. `rerun` puts the run back in progress. */
+/** CI runs and failure logs from seeded data. Read-only. */
 export function fakeCiPipelines(world: World): CiPipelines {
   return settled<CiPipelines>({
     list: (repo, filter) => {
@@ -284,8 +291,14 @@ export function fakeCiPipelines(world: World): CiPipelines {
         bytes.length <= maxBytes ? log : bytes.subarray(bytes.length - maxBytes).toString("utf8"),
       );
     },
+  });
+}
+
+/** The CI write capability: `rerun` puts the run back in the queue. */
+export function fakeCiReruns(world: World): CiReruns {
+  return settled<CiReruns>({
     rerun: (repo, runId, options) => {
-      world.enter("ci.rerun", repo, runId, options);
+      world.enter("ciReruns.rerun", repo, runId, options);
       const runs = world.repo(repo).pipelines;
       const index = runs.findIndex((run) => run.id === runId);
       const run = runs[index];
@@ -318,6 +331,21 @@ export function fakeEditHistory(world: World): EditHistory {
       world.enter("editHistory.labelAddedAt", target, label);
       if (target.kind === "issue") return Promise.resolve(null);
       return Promise.resolve(world.pr(target).labelAddedAt.get(label) ?? null);
+    },
+    labelAppliedBy: (target, label) => {
+      world.enter("editHistory.labelAppliedBy", target, label);
+      if (target.kind === "issue") return Promise.resolve(null);
+      const record = world.pr(target);
+      const actor = record.labelAddedBy.get(label);
+      const at = record.labelAddedAt.get(label);
+      if (actor === undefined || at === undefined || !record.pr.labels.includes(label)) {
+        return Promise.resolve(null);
+      }
+      // The fake's accounts have no forge id of their own; derive a stable one from the login.
+      return Promise.resolve({
+        actor: { ...copy(actor), id: actor.id ?? `id:${actor.login}` },
+        at,
+      });
     },
   });
 }

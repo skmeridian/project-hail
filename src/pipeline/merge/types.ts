@@ -1,6 +1,15 @@
 import type { JobKind } from "../../core/types.js";
-import type { ChecksVerdict } from "../checks/types.js";
-import type { Notice, Readable, StopKind } from "../types.js";
+import type { ChecksVerdict, TransientRead } from "../checks/types.js";
+import type { Notice, Readable as PlainReadable, StopKind } from "../types.js";
+
+/**
+ * A merge fact as read: a value, or why it could not be read. `transient`
+ * (a timeout, a dropped connection, a server error) is told apart from
+ * `unreadable` because the reaction differs: a transient failure is retried,
+ * a lasting one stops with a notice.
+ */
+type Readable<T> = PlainReadable<T> | TransientRead;
+export type { Readable as MergeRead };
 
 /**
  * How a pull request gets merged once every condition holds.
@@ -64,6 +73,21 @@ export interface MergeConfig {
   readonly mergeabilityWaitMs: number;
   /** How long a merge-queue entry may sit before a person is told. */
   readonly queueStuckAfterMs: number;
+  /**
+   * How long a head may be parked waiting for its checks before a person is
+   * told. Measured from when the head was first seen, so re-evaluating the
+   * same head never extends it.
+   */
+  readonly checksWaitMs: number;
+  /** The same bound for a parked wait on the external reviewers. */
+  readonly externalWaitMs: number;
+  /**
+   * Whether an external reviewer chain is configured for the repository.
+   * This comes from configuration and nowhere else: when true, the merge
+   * needs an external approval of the expected head, and "no answer on
+   * record" is not a pass.
+   */
+  readonly externalReviewRequired: boolean;
 }
 
 /** What the forge and the repository allow. */
@@ -124,7 +148,11 @@ export interface MergeFacts {
     readonly verdict: "pass" | "changes";
     readonly headSha: string;
   } | null>;
-  /** null when no external reviewer chain is configured. */
+  /**
+   * The external reviewer chain's answer; null when none is on record yet.
+   * Whether a chain is configured is NOT read from here: see
+   * `MergeConfig.externalReviewRequired`.
+   */
   readonly external: Readable<ExternalFacts | null>;
   readonly unresolvedThreads: Readable<number>;
   readonly checks: ChecksVerdict;
@@ -154,7 +182,9 @@ export interface MergeFacts {
  *
  * Invariants: `refuse` always carries a notice telling a person what to do;
  * `skip` never does (there is nothing to say, or no consent to say it);
- * `route` names the job that takes over.
+ * `route` names the job that takes over; a `park` is never silent for ever:
+ * it either carries a notice posted now, or an `expiresAt` together with the
+ * `onExpiry` notice posted when the awaited event has not come by then.
  */
 export interface MergeRefusal {
   readonly kind: "refusal";
@@ -167,6 +197,10 @@ export interface MergeRefusal {
   /** For `wait`: when to look again. */
   readonly retryAt?: Date;
   readonly notice: Notice | null;
+  /** For a `park` with no notice now: when the wait ends by itself. Stored as the wait's expiry. */
+  readonly expiresAt?: Date;
+  /** The notice posted at `expiresAt`. Present exactly when `expiresAt` is. */
+  readonly onExpiry?: Notice;
 }
 
 /** Whether the head branch is deleted after the merge, and the rule that decided. */

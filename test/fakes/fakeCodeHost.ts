@@ -1,6 +1,7 @@
 import { RateLimited } from "../../src/forge/types.js";
 import type { Actor, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
-import type { Checks, CiPipelines, CodeHost, Comment, Comments } from "../../src/forge/types.js";
+import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
+import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
 import type { MergeQueue, MergeQueueEntry, Mergeability } from "../../src/forge/types.js";
@@ -16,7 +17,12 @@ import type {
 import type { Reviews, Sha, Target, WebhookHeaders, WebhookSource } from "../../src/forge/types.js";
 import { fakeBranchSync, fakeMergeQueue, fakePullRequests } from "./codeHost/prServices.js";
 import { fakeReviewThreads, fakeReviews } from "./codeHost/prServices.js";
-import { FAKE_WEBHOOK_HEADER, fakeChecks, fakeCiPipelines } from "./codeHost/repoServices.js";
+import {
+  FAKE_WEBHOOK_HEADER,
+  fakeChecks,
+  fakeCiPipelines,
+  fakeCiReruns,
+} from "./codeHost/repoServices.js";
 import { fakeComments, fakeEditHistory, fakeIdentity } from "./codeHost/repoServices.js";
 import { fakeIssues, fakeLabels, fakeRepoGraph } from "./codeHost/repoServices.js";
 import { fakeRepoMeta, fakeWebhookSource } from "./codeHost/repoServices.js";
@@ -33,7 +39,7 @@ export type { FailureMatch, FakeCall, FakeOp } from "./codeHost/world.js";
 
 /** The optional members of `CodeHost`. */
 export type OptionalService =
-  "labels" | "issues" | "branchSync" | "graph" | "ci" | "mergeQueue" | "editHistory";
+  "labels" | "issues" | "branchSync" | "graph" | "ci" | "ciReruns" | "mergeQueue" | "editHistory";
 
 /**
  * A complete in-memory {@link CodeHost}. Tests seed state with the `add…` and
@@ -63,6 +69,7 @@ export class FakeCodeHost implements CodeHost {
   readonly branchSync?: BranchSync;
   readonly graph?: RepoGraph;
   readonly ci?: CiPipelines;
+  readonly ciReruns?: CiReruns;
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
   private readonly world: World;
@@ -100,6 +107,7 @@ export class FakeCodeHost implements CodeHost {
     if (options.services?.issues !== false) this.issues = fakeIssues(world);
     if (options.services?.graph !== false) this.graph = fakeRepoGraph(world);
     if (options.services?.ci !== false) this.ci = fakeCiPipelines(world);
+    if (options.services?.ciReruns !== false) this.ciReruns = fakeCiReruns(world);
   }
 
   // ---- seeding (not recorded as calls) ----
@@ -274,7 +282,11 @@ export class FakeCodeHost implements CodeHost {
     return head;
   }
 
-  /** Changes pull request fields as a human would on the forge. A body or title change records `editor` as the last editor. */
+  /**
+   * Changes pull request fields as a human would on the forge. A body or title
+   * change records `editor` as the last editor, and a label added here is
+   * recorded as applied by `editor` (the author when none is given).
+   */
   editPr(
     pr: PrRef,
     patch: Partial<
@@ -291,7 +303,15 @@ export class FakeCodeHost implements CodeHost {
     if (patch.title !== undefined) record.titleEditor = actor;
     const at = this.world.now();
     for (const label of patch.labels ?? []) {
-      if (!record.labelAddedAt.has(label)) record.labelAddedAt.set(label, at);
+      if (record.labelAddedAt.has(label)) continue;
+      record.labelAddedAt.set(label, at);
+      record.labelAddedBy.set(label, editor === undefined ? record.pr.author : asActor(editor));
+    }
+    for (const label of record.labelAddedBy.keys()) {
+      if (patch.labels !== undefined && !patch.labels.includes(label)) {
+        record.labelAddedAt.delete(label);
+        record.labelAddedBy.delete(label);
+      }
     }
     record.pr = { ...record.pr, ...copy(patch), updatedAt: at };
   }

@@ -1,0 +1,482 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { CheckRun } from "../../src/forge/types.js";
+import { createAgentReviewer } from "../../src/reviewers/agent.js";
+import {
+  createNativeReviewReviewer,
+  type NativeReviewSpec,
+} from "../../src/reviewers/nativeReview.js";
+import { ReviewerSpecError } from "../../src/reviewers/shared.js";
+import {
+  createStatusCheckReviewer,
+  type StatusCheckSpec,
+} from "../../src/reviewers/statusCheck.js";
+import type { AgentReviewRecord, ExternalVerdict, PrActivity } from "../../src/reviewers/types.js";
+import { FakeAgentReviewLauncher } from "../fakes/agentReviewLauncher.js";
+import {
+  activity,
+  at,
+  HEAD,
+  OLD,
+  policy,
+  receipt,
+  recordingContext,
+  review,
+  thread,
+} from "./helpers.js";
+
+type Kind = ExternalVerdict["kind"];
+
+describe("native-review reviewer", () => {
+  const spec = (overrides: Partial<NativeReviewSpec> = {}): NativeReviewSpec => ({
+    kind: "native-review",
+    id: "humans",
+    users: ["alice", "bob"],
+    policy: policy({ silenceMinutes: 0 }),
+    ...overrides,
+  });
+
+  const table: [string, Partial<NativeReviewSpec>, Partial<PrActivity>, Kind][] = [
+    ["no reviews", {}, {}, "none"],
+    [
+      "an approval of the head",
+      {},
+      { reviews: [review("alice", "approved", 5, { commit: HEAD })] },
+      "approved",
+    ],
+    [
+      "an approval of an older commit",
+      {},
+      { reviews: [review("alice", "approved", 5, { commit: OLD })] },
+      "none",
+    ],
+    [
+      "an approval by an unlisted account",
+      {},
+      { reviews: [review("mallory", "approved", 5, { commit: HEAD })] },
+      "none",
+    ],
+    [
+      "an approval with no recorded commit",
+      {},
+      { reviews: [review("alice", "approved", 5)], headPushedAt: at(0) },
+      "none",
+    ],
+    [
+      "time binding accepts an approval after the push",
+      { policy: policy({ allowTimeBoundApproval: true }) },
+      { reviews: [review("alice", "approved", 5)], headPushedAt: at(0) },
+      "approved",
+    ],
+    [
+      "time binding refuses an approval before the push",
+      { policy: policy({ allowTimeBoundApproval: true }) },
+      { reviews: [review("alice", "approved", 5)], headPushedAt: at(6) },
+      "none",
+    ],
+    [
+      "time binding does not rescue an approval recorded for an older commit",
+      { policy: policy({ allowTimeBoundApproval: true }) },
+      { reviews: [review("alice", "approved", 5, { commit: OLD })], headPushedAt: at(0) },
+      "none",
+    ],
+    [
+      "changes requested blocks",
+      {},
+      { reviews: [review("bob", "changes_requested", 5, { commit: OLD })] },
+      "changes",
+    ],
+    [
+      "changes requested by one blocks another's approval",
+      {},
+      {
+        reviews: [
+          review("alice", "approved", 5, { commit: HEAD }),
+          review("bob", "changes_requested", 6),
+        ],
+      },
+      "changes",
+    ],
+    [
+      "a later approval of the head replaces the same person's earlier objection",
+      {},
+      {
+        reviews: [
+          review("bob", "changes_requested", 5),
+          review("bob", "approved", 9, { commit: HEAD }),
+        ],
+      },
+      "approved",
+    ],
+    [
+      "a later objection replaces the same person's approval",
+      {},
+      {
+        reviews: [
+          review("bob", "approved", 5, { commit: HEAD }),
+          review("bob", "changes_requested", 9),
+        ],
+      },
+      "changes",
+    ],
+    [
+      "a dismissed review withdraws the position",
+      {},
+      { reviews: [review("bob", "changes_requested", 5), review("bob", "dismissed", 9)] },
+      "none",
+    ],
+    [
+      "a plain comment review leaves an approval standing",
+      {},
+      {
+        reviews: [
+          review("alice", "approved", 5, { commit: HEAD }),
+          review("alice", "commented", 9),
+        ],
+      },
+      "approved",
+    ],
+    [
+      "two approvals required, one given",
+      { minApprovals: 2 },
+      { reviews: [review("alice", "approved", 5, { commit: HEAD })] },
+      "none",
+    ],
+    [
+      "two approvals required, the same person twice is one",
+      { minApprovals: 2 },
+      {
+        reviews: [
+          review("alice", "approved", 5, { commit: HEAD }),
+          review("Alice", "approved", 6, { commit: HEAD }),
+        ],
+      },
+      "none",
+    ],
+    [
+      "two approvals required, two given",
+      { minApprovals: 2 },
+      {
+        reviews: [
+          review("alice", "approved", 5, { commit: HEAD }),
+          review("bob", "approved", 6, { commit: HEAD }),
+        ],
+      },
+      "approved",
+    ],
+    [
+      "an open thread by a listed account blocks",
+      {},
+      {
+        reviews: [review("alice", "approved", 5, { commit: HEAD })],
+        threads: [thread("bob", "why?")],
+      },
+      "changes",
+    ],
+    [
+      "open threads can be left to the gate",
+      { unresolvedThreads: false },
+      {
+        reviews: [review("alice", "approved", 5, { commit: HEAD })],
+        threads: [thread("bob", "why?")],
+      },
+      "approved",
+    ],
+    [
+      "activity for another head",
+      {},
+      { head: OLD, reviews: [review("alice", "approved", 5, { commit: HEAD })] },
+      "none",
+    ],
+  ];
+  for (const [name, overrides, parts, expected] of table) {
+    it(name, () => {
+      const verdict = createNativeReviewReviewer(spec(overrides)).verdictAt(
+        activity(parts),
+        HEAD,
+        null,
+      );
+      assert.equal(verdict.kind, expected, JSON.stringify(verdict));
+    });
+  }
+
+  it("an approval of the head given before the request still stands", () => {
+    const reviewer = createNativeReviewReviewer(spec());
+    const got = reviewer.verdictAt(
+      activity({ reviews: [review("alice", "approved", 5, { commit: HEAD })] }),
+      HEAD,
+      receipt(30),
+    );
+    assert.equal(got.kind === "approved" && got.binding, "commit");
+  });
+
+  it("records time binding on the verdict", () => {
+    const reviewer = createNativeReviewReviewer(
+      spec({ policy: policy({ allowTimeBoundApproval: true }) }),
+    );
+    const got = reviewer.verdictAt(
+      activity({ reviews: [review("alice", "approved", 5)], headPushedAt: at(0) }),
+      HEAD,
+      null,
+    );
+    assert.equal(got.kind === "approved" && got.binding, "time");
+  });
+
+  it("counts resolved team members and refuses an unresolved team", () => {
+    const teamSpec = spec({ users: [], teams: ["maintainers"] });
+    const reviewer = createNativeReviewReviewer(teamSpec, {
+      teamMembers: { maintainers: ["carol"] },
+    });
+    const got = reviewer.verdictAt(
+      activity({ reviews: [review("carol", "approved", 5, { commit: HEAD })] }),
+      HEAD,
+      null,
+    );
+    assert.equal(got.kind, "approved");
+    assert.throws(() => createNativeReviewReviewer(teamSpec), /was not resolved/u);
+    assert.throws(
+      () => createNativeReviewReviewer(teamSpec, { teamMembers: { maintainers: [] } }),
+      ReviewerSpecError,
+    );
+  });
+
+  it("refuses a requirement nobody could meet", () => {
+    assert.throws(() => createNativeReviewReviewer(spec({ minApprovals: 3 })), ReviewerSpecError);
+    assert.throws(
+      () => createNativeReviewReviewer(spec({ users: ["alice", "ALICE"], minApprovals: 2 })),
+      ReviewerSpecError,
+    );
+    assert.throws(() => createNativeReviewReviewer(spec({ minApprovals: 0 })), ReviewerSpecError);
+  });
+
+  it("requests reviews only when configured, and people are not silent by default", async () => {
+    const quiet = createNativeReviewReviewer(spec());
+    const first = recordingContext();
+    await quiet.summon(first.context);
+    assert.deepEqual(first.calls, []);
+    assert.equal(quiet.isSilent(activity(), receipt(0), new Date(at(100_000))), false);
+
+    const asking = createNativeReviewReviewer(
+      spec({ requestReview: ["alice"], policy: policy({ silenceMinutes: 60 }) }),
+    );
+    const second = recordingContext();
+    assert.deepEqual(await asking.summon(second.context), { head: HEAD, attempt: 1, at: at(0) });
+    assert.deepEqual(second.calls, [{ kind: "request", value: "alice" }]);
+    assert.equal(asking.isSilent(activity(), receipt(0), new Date(at(61))), true);
+    assert.equal(
+      asking.isSilent(
+        activity({ reviews: [review("alice", "approved", 5, { commit: HEAD })] }),
+        receipt(0),
+        new Date(at(61)),
+      ),
+      false,
+    );
+  });
+});
+
+describe("status-check reviewer", () => {
+  const spec = (overrides: Partial<StatusCheckSpec> = {}): StatusCheckSpec => ({
+    kind: "status-check",
+    id: "analysis",
+    check: "static-analysis",
+    policy: policy({ autoReviewsOnPush: true, silenceMinutes: 30 }),
+    ...overrides,
+  });
+  const run = (extra: Partial<CheckRun> = {}): CheckRun => ({
+    name: "static-analysis",
+    status: "completed",
+    conclusion: "success",
+    ...extra,
+  });
+
+  const table: [string, Partial<StatusCheckSpec>, CheckRun[], Kind, boolean?][] = [
+    ["a check that never reported", {}, [], "none"],
+    ["another check's success", {}, [run({ name: "build" })], "none"],
+    ["a name differing in case", {}, [run({ name: "Static-Analysis" })], "none"],
+    ["success", {}, [run()], "approved"],
+    ["queued", {}, [{ name: "static-analysis", status: "queued" }], "pending"],
+    ["in progress", {}, [{ name: "static-analysis", status: "in_progress" }], "pending"],
+    ["failure", {}, [run({ conclusion: "failure" })], "changes"],
+    ["action required", {}, [run({ conclusion: "action_required" })], "changes"],
+    ["cancelled", {}, [run({ conclusion: "cancelled" })], "declined", true],
+    ["timed out", {}, [run({ conclusion: "timed_out" })], "declined", true],
+    ["skipped is not a pass", {}, [run({ conclusion: "skipped" })], "declined", false],
+    ["neutral is not a pass", {}, [run({ conclusion: "neutral" })], "declined", false],
+    ["unknown is not a pass", {}, [run({ conclusion: "unknown" })], "declined", false],
+    [
+      "completed with no conclusion is not a pass",
+      {},
+      [{ name: "static-analysis", status: "completed" }],
+      "declined",
+      false,
+    ],
+    [
+      "skipped passes only when listed",
+      { accept: ["success", "skipped"] },
+      [run({ conclusion: "skipped" })],
+      "approved",
+    ],
+    [
+      "a matching source",
+      { source: "analysis-service" },
+      [run({ source: "analysis-service" })],
+      "approved",
+    ],
+    [
+      "the right name from another source",
+      { source: "analysis-service" },
+      [run({ source: "someone-else" })],
+      "none",
+    ],
+    ["the right name with no source", { source: "analysis-service" }, [run()], "none"],
+    ["one failure among several results", {}, [run(), run({ conclusion: "failure" })], "changes"],
+    [
+      "one unfinished among several results",
+      {},
+      [run(), { name: "static-analysis", status: "queued" }],
+      "pending",
+    ],
+  ];
+  for (const [name, overrides, checks, expected, retryable] of table) {
+    it(name, () => {
+      const verdict = createStatusCheckReviewer(spec(overrides)).verdictAt(
+        activity({ checks }),
+        HEAD,
+        null,
+      );
+      assert.equal(verdict.kind, expected, JSON.stringify(verdict));
+      if (verdict.kind === "declined") assert.equal(verdict.retryable, retryable);
+      if (verdict.kind === "approved") {
+        assert.deepEqual(verdict, {
+          kind: "approved",
+          at: HEAD,
+          evidenceId: "check:static-analysis",
+          binding: "commit",
+        });
+      }
+    });
+  }
+
+  it("ignores checks of a snapshot taken at another head", () => {
+    const reviewer = createStatusCheckReviewer(spec());
+    assert.equal(
+      reviewer.verdictAt(activity({ head: OLD, checks: [run()] }), HEAD, null).kind,
+      "none",
+    );
+  });
+
+  it("is never summoned and matches no account", async () => {
+    const reviewer = createStatusCheckReviewer(spec());
+    const { context, calls } = recordingContext();
+    await reviewer.summon(context);
+    assert.deepEqual(calls, []);
+    assert.equal(reviewer.isMine({ login: "static-analysis" }), false);
+  });
+
+  it("a check that never appears or never finishes becomes silence", () => {
+    const reviewer = createStatusCheckReviewer(spec());
+    const late = new Date(at(31));
+    assert.equal(reviewer.isSilent(activity(), receipt(0), late), true);
+    assert.equal(
+      reviewer.isSilent(
+        activity({ checks: [{ name: "static-analysis", status: "queued" }] }),
+        receipt(0),
+        late,
+      ),
+      true,
+    );
+    assert.equal(reviewer.isSilent(activity(), receipt(0), new Date(at(29))), false);
+    assert.equal(
+      reviewer.isSilent(activity({ checks: [run({ conclusion: "failure" })] }), receipt(0), late),
+      false,
+    );
+  });
+
+  it("refuses a failing conclusion as acceptable, and a blank name", () => {
+    assert.throws(
+      () => createStatusCheckReviewer(spec({ accept: ["success", "failure"] })),
+      ReviewerSpecError,
+    );
+    assert.throws(() => createStatusCheckReviewer(spec({ accept: [] })), ReviewerSpecError);
+    assert.throws(() => createStatusCheckReviewer(spec({ check: " " })), ReviewerSpecError);
+  });
+});
+
+describe("agent reviewer (placeholder)", () => {
+  const record = (
+    minute: number,
+    result: AgentReviewRecord["result"],
+    extra: Partial<AgentReviewRecord> = {},
+  ): AgentReviewRecord => ({
+    reviewerId: "second-opinion",
+    head: HEAD,
+    at: at(minute),
+    id: `run-${String(minute)}`,
+    result,
+    ...extra,
+  });
+  const build = (): {
+    reviewer: ReturnType<typeof createAgentReviewer>;
+    launcher: FakeAgentReviewLauncher;
+  } => {
+    const launcher = new FakeAgentReviewLauncher();
+    const reviewer = createAgentReviewer(
+      { kind: "agent", id: "second-opinion", policy: policy({ silenceMinutes: 60 }) },
+      launcher,
+    );
+    return { reviewer, launcher };
+  };
+  const finding = { source: "comment" as const, id: "f1", body: "missing null check" };
+
+  const table: [string, AgentReviewRecord[], Kind][] = [
+    ["no record is no verdict", [], "none"],
+    ["a recorded pass", [record(5, { kind: "approved" })], "approved"],
+    ["recorded findings", [record(5, { kind: "changes", findings: [finding] })], "changes"],
+    [
+      "a failed run is a decline, never a pass",
+      [record(5, { kind: "declined", reason: "no result", retryable: true })],
+      "declined",
+    ],
+    [
+      "the newest record wins",
+      [record(9, { kind: "changes", findings: [finding] }), record(5, { kind: "approved" })],
+      "changes",
+    ],
+    ["a record for another head", [record(5, { kind: "approved" }, { head: OLD })], "none"],
+    [
+      "a record for another reviewer",
+      [record(5, { kind: "approved" }, { reviewerId: "other" })],
+      "none",
+    ],
+  ];
+  for (const [name, agentReviews, expected] of table) {
+    it(name, () => {
+      const verdict = build().reviewer.verdictAt(activity({ agentReviews }), HEAD, null);
+      assert.equal(verdict.kind, expected, JSON.stringify(verdict));
+    });
+  }
+
+  it("considers only records after the summon, and reports silence", () => {
+    const { reviewer } = build();
+    const old = activity({ agentReviews: [record(5, { kind: "approved" })] });
+    assert.equal(reviewer.verdictAt(old, HEAD, receipt(10)).kind, "none");
+    assert.equal(reviewer.isSilent(old, receipt(10), new Date(at(71))), true);
+    assert.equal(reviewer.isSilent(old, receipt(10), new Date(at(60))), false);
+    assert.equal(reviewer.isSilent(old, receipt(0), new Date(at(71))), false);
+  });
+
+  it("summon launches one run per attempt", async () => {
+    const { reviewer, launcher } = build();
+    await reviewer.summon(recordingContext(1).context);
+    await reviewer.summon(recordingContext(1).context);
+    await reviewer.summon(recordingContext(2).context);
+    assert.deepEqual(
+      launcher.launched.map((r) => [r.reviewerId, r.head, r.attempt, r.pr.number]),
+      [
+        ["second-opinion", HEAD, 1, 7],
+        ["second-opinion", HEAD, 2, 7],
+      ],
+    );
+  });
+});

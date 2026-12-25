@@ -8,14 +8,19 @@ import type {
   RawCheck,
 } from "../../../src/pipeline/checks/index.js";
 import { checksVerdict, decideReaction } from "../../../src/pipeline/checks/index.js";
-import { CONFIG, done, HEAD, ok, OTHER_HEAD, UNREADABLE } from "./fixtures.js";
+import { CI, CONFIG, done, HEAD, ok, OTHER_HEAD, UNREADABLE } from "./fixtures.js";
 
 const NOW = new Date("2026-03-01T10:00:00Z");
 const LATER = new Date("2026-03-01T10:30:00Z");
 const config: ChecksConfig = { ...CONFIG, flaky: ["e2e"] };
 
 function verdictOf(runs: readonly RawCheck[], required: readonly string[]): ChecksVerdict {
-  return checksVerdict(ok(runs), ok({ entries: required.map((name) => ({ name })) }), HEAD, config);
+  return checksVerdict(
+    ok(runs),
+    ok({ entries: required.map((name) => ({ name, sourceId: CI })) }),
+    HEAD,
+    config,
+  );
 }
 
 interface Extra {
@@ -55,7 +60,9 @@ describe("decideReaction", () => {
   });
 
   it("waits for pending checks until the deadline, resuming on an event", () => {
-    const reaction = react(verdictOf([{ name: "build", status: "in_progress" }], ["build"]));
+    const reaction = react(
+      verdictOf([{ name: "build", status: "in_progress", headSha: HEAD, sourceId: CI }], ["build"]),
+    );
     assert.deepEqual(reaction, {
       kind: "wait",
       head: HEAD,
@@ -66,9 +73,12 @@ describe("decideReaction", () => {
   });
 
   it("blocks pending checks once the deadline has passed", () => {
-    const reaction = react(verdictOf([{ name: "build", status: "queued" }], ["build"]), {
-      late: true,
-    });
+    const reaction = react(
+      verdictOf([{ name: "build", status: "queued", headSha: HEAD, sourceId: CI }], ["build"]),
+      {
+        late: true,
+      },
+    );
     assert.equal(blockReason(reaction), "checks-timeout");
     assert.deepEqual(reaction.kind === "block" ? reaction.checks : [], ["build"]);
   });
@@ -76,8 +86,20 @@ describe("decideReaction", () => {
   it("blocks a check that has been queued past the stuck limit, before the deadline", () => {
     const old = new Date(NOW.getTime() - config.stuckAfterMs).toISOString();
     const fresh = new Date(NOW.getTime() - config.stuckAfterMs + 1).toISOString();
-    const stuck: RawCheck = { name: "build", status: "queued", createdAt: old };
-    const fine: RawCheck = { name: "lint", status: "in_progress", createdAt: fresh };
+    const stuck: RawCheck = {
+      name: "build",
+      status: "queued",
+      headSha: HEAD,
+      sourceId: CI,
+      createdAt: old,
+    };
+    const fine: RawCheck = {
+      name: "lint",
+      status: "in_progress",
+      headSha: HEAD,
+      sourceId: CI,
+      createdAt: fresh,
+    };
     const reaction = react(verdictOf([stuck, fine], ["build", "lint"]));
     assert.equal(blockReason(reaction), "checks-stuck");
     assert.deepEqual(reaction.kind === "block" ? reaction.checks : [], ["build"]);
@@ -85,7 +107,13 @@ describe("decideReaction", () => {
   });
 
   it("a check of unknown age is not called stuck; the deadline bounds it", () => {
-    const unknown: RawCheck = { name: "build", status: "queued", createdAt: "not a date" };
+    const unknown: RawCheck = {
+      name: "build",
+      status: "queued",
+      headSha: HEAD,
+      sourceId: CI,
+      createdAt: "not a date",
+    };
     assert.equal(react(verdictOf([unknown], ["build"])).kind, "wait");
     assert.equal(
       blockReason(react(verdictOf([unknown], ["build"]), { late: true })),
@@ -104,7 +132,12 @@ describe("decideReaction", () => {
   });
 
   it("polls an unreadable verdict, then blocks at the deadline; it never proceeds", () => {
-    const verdict = checksVerdict(UNREADABLE, ok({ entries: [{ name: "build" }] }), HEAD, config);
+    const verdict = checksVerdict(
+      UNREADABLE,
+      ok({ entries: [{ name: "build", sourceId: CI }] }),
+      HEAD,
+      config,
+    );
     const early = react(verdict);
     assert.equal(early.kind, "wait");
     assert.equal(early.kind === "wait" ? early.recheck : "", "poll");
@@ -114,7 +147,7 @@ describe("decideReaction", () => {
   it("refuses to act on a verdict for a different head than the deadline's", () => {
     const verdict = checksVerdict(
       ok([done("build", "success")]),
-      ok({ entries: [{ name: "build" }] }),
+      ok({ entries: [{ name: "build", sourceId: CI }] }),
       OTHER_HEAD,
       config,
     );

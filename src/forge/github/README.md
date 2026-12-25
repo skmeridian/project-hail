@@ -40,4 +40,4 @@ Everything else, including `ping`, parses to `null`. The native action is always
 
 An event whose sender is one of the configured `selfLogins` is still returned, flagged `selfAuthored`, so the bot's own writes are recorded but never start work by themselves.
 
-Status: the webhook source is implemented. The REST and GraphQL client is not implemented yet.
+Status: the webhook source and authentication (app JWT, installation tokens, personal access tokens; `auth.ts`) are implemented. The REST and GraphQL client is not implemented yet, so there is no GitHub `CodeHost`.

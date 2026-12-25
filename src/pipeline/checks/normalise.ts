@@ -25,22 +25,26 @@ export function severity(state: CheckState): number {
 /**
  * Normalises one raw result against the head it is being judged for.
  *
- * Invariants: a result for another commit is `stale` whatever it says; a
- * completed result with no usable conclusion is a `failure`, never a success;
- * the head comparison is exact (a verdict binds to one commit).
+ * Invariants: a result for another commit is `stale` whatever it says, and
+ * so is a result that names no commit at all; a completed result with no
+ * usable conclusion is a `failure`, never a success; the head comparison is
+ * exact (a verdict binds to one commit).
  */
 export function normaliseCheck(raw: RawCheck, headSha: string): NormalisedCheck {
   const since = raw.createdAt ?? raw.startedAt;
   const base = {
     name: raw.name,
     ...(raw.source === undefined ? {} : { source: raw.source }),
+    ...(raw.sourceId === undefined ? {} : { sourceId: raw.sourceId }),
     ...(raw.pipelineId === undefined ? {} : { pipelineId: raw.pipelineId }),
     ...(raw.runAttempt === undefined ? {} : { runAttempt: raw.runAttempt }),
     ...(raw.url === undefined ? {} : { url: raw.url }),
     ...(since === undefined ? {} : { since }),
     ...(raw.completedAt === undefined ? {} : { completedAt: raw.completedAt }),
   };
-  if (raw.headSha !== undefined && raw.headSha !== headSha) return { ...base, state: "stale" };
+  // No commit named: not current. The caller asking "for this head" is not evidence.
+  if (raw.headSha === undefined) return { ...base, state: "stale", detail: "no-commit" };
+  if (raw.headSha !== headSha) return { ...base, state: "stale" };
   if (raw.status === "queued") return { ...base, state: "pending" };
   if (raw.status === "in_progress") return { ...base, state: "running" };
   switch (raw.conclusion) {
@@ -96,25 +100,37 @@ function prefer(a: NormalisedCheck, b: NormalisedCheck): NormalisedCheck {
   return severity(b.state) > severity(a.state) ? b : a;
 }
 
-/** The identity a result is kept under: its name and the source that produced it. */
-export function checkIdentity(check: { readonly name: string; readonly source?: string }): string {
-  return JSON.stringify([check.name, check.source ?? null]);
+/**
+ * The identity a result is kept under: its name and the stable id of the
+ * producer. The display `source` is not part of it: it is chosen by whoever
+ * posts the result.
+ */
+export function checkIdentity(check: {
+  readonly name: string;
+  readonly sourceId?: string;
+}): string {
+  return JSON.stringify([check.name, check.sourceId ?? null]);
 }
 
 /**
- * Reduces results to one per identity (name and source), sorted by name.
+ * Reduces results to one per identity (name and producer id), sorted by name.
  *
- * Invariants: results from different sources never replace each other, so a
+ * Invariants: results from different producers never replace each other, so a
  * result posted under a required check's name by another system cannot hide
- * the real one. Within one identity a higher run attempt wins; otherwise an
+ * the real one, and results with no producer id are all kept, never
+ * collapsed into one. Within one identity a higher run attempt wins; otherwise an
  * unfinished result beats a finished one, the latest completed one wins, and
  * where no order can be proven the worse state wins. The resulting states do
  * not depend on input order.
  */
 export function latestPerCheck(checks: readonly NormalisedCheck[]): NormalisedCheck[] {
   const byIdentity = new Map<string, NormalisedCheck>();
+  let anonymous = 0;
   for (const check of checks) {
-    const key = checkIdentity(check);
+    // "No producer id" is not an identity: two such results may come from different
+    // systems, so they are never merged into one (and never hide each other).
+    const key =
+      check.sourceId === undefined ? `anonymous:${String((anonymous += 1))}` : checkIdentity(check);
     const seen = byIdentity.get(key);
     byIdentity.set(key, seen === undefined ? check : prefer(seen, check));
   }
@@ -132,14 +148,14 @@ export function worstOf(checks: readonly NormalisedCheck[]): NormalisedCheck | u
   );
 }
 
-/** Stable order by name, then source (code-unit comparison, independent of locale). */
+/** Stable order by name, then producer id (code-unit comparison, independent of locale). */
 export function byNameOrder(
-  a: { readonly name: string; readonly source?: string },
-  b: { readonly name: string; readonly source?: string },
+  a: { readonly name: string; readonly sourceId?: string },
+  b: { readonly name: string; readonly sourceId?: string },
 ): number {
   if (a.name !== b.name) return a.name < b.name ? -1 : 1;
-  const as = a.source ?? "";
-  const bs = b.source ?? "";
+  const as = a.sourceId ?? "";
+  const bs = b.sourceId ?? "";
   return as < bs ? -1 : as > bs ? 1 : 0;
 }
 

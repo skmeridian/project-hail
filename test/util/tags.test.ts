@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defangTags, mentionsTag } from "../../src/util/tags.js";
+import { defangTags, mentionsTag, scanProse } from "../../src/util/tags.js";
 
 describe("mentionsTag", () => {
   it("matches a tag that opens a line", () => {
@@ -172,5 +172,47 @@ describe("defangTags", () => {
       for (const tag of tags)
         assert.equal(mentionsTag(safe, tag), false, `${tag} in ${JSON.stringify(safe)}`);
     }
+  });
+});
+
+describe("scanProse", () => {
+  it("names why each line is not prose", () => {
+    const text = [
+      "prose",
+      "> quoted",
+      "",
+      "    indented",
+      "",
+      "```",
+      "fenced",
+      "```",
+      "a `span",
+      "inside` done",
+      "<!-- open",
+      "hidden -->",
+    ].join("\r\n");
+    assert.deepEqual(
+      scanProse(text).map((line) => line.reason),
+      [
+        null,
+        "quote",
+        null,
+        "indent",
+        null,
+        "fence",
+        "fence",
+        "fence",
+        null,
+        "code-span",
+        null,
+        "comment",
+      ],
+    );
+    assert.equal(
+      scanProse(text)
+        .map((line) => line.text + line.eol)
+        .join(""),
+      text,
+    );
   });
 });
