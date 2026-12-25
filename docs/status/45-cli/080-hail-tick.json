@@ -1,0 +1,9 @@
+{
+  "item": "`hail tick`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/tick.dbtest.ts", "docs/deployment.md"],
+  "limits": "Polls where a forge has polling enabled, takes back jobs of dead workers, finds closings nobody saw and applies database retention. It cleans no disk and does not reconcile other lost webhooks. Tested against Postgres 17 with an in-memory network; no timer has ever run it.",
+  "covers": ["command:tick"]
+}
