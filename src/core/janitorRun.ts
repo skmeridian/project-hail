@@ -84,7 +84,7 @@ export interface JanitorDeps {
    * True when the worker that started the process of a row still runs. Such a
    * worker ends the process itself, also after its claim ran out, so the
    * process and the files without a live owner wait for a later run. Absent:
-   * no worker is looked for.
+   * no worker is looked for. Not asked about a row that has expired.
    */
   readonly starterLives?: (row: ResourceRecord) => Promise<boolean>;
   /**
