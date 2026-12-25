@@ -1,4 +1,5 @@
-import { DEFAULT_WAIT_EXPIRY_SECONDS, byExpiryThenAge, followUpJob } from "../../src/core/waits.js";
+import { DEFAULT_WAIT_EXPIRY_SECONDS, byExpiryThenAge } from "../../src/core/waits.js";
+import { expiryNoticeJob, followUpJob } from "../../src/core/waits.js";
 import type { WaitStoreOptions } from "../../src/core/waits.js";
 import type {
   Clock,
@@ -45,7 +46,11 @@ export class MemoryWaitStore implements WaitStore {
       reason,
       resumeOn: [...resumeOn],
       createdAt: existing?.createdAt ?? now,
-      expiresAt: expiresAt ?? new Date(now.getTime() + this.defaultExpiryMs),
+      // Parking again never pushes the deadline out: the earlier expiry stands.
+      expiresAt: earlier(
+        existing?.expiresAt ?? null,
+        expiresAt ?? new Date(now.getTime() + this.defaultExpiryMs),
+      ),
       onExpiry: options.onExpiry ?? "resume",
       ...(options.followUp !== undefined ? { followUp: options.followUp } : {}),
     };
@@ -56,7 +61,7 @@ export class MemoryWaitStore implements WaitStore {
   async resume(threadKey: string, trigger: WaitTrigger, head: string): Promise<WaitRecord[]> {
     const removed = await this.take(
       (wait) => wait.threadKey === threadKey && wait.resumeOn.includes(trigger),
-      (wait) => wait.head === head,
+      (wait) => (wait.head === head ? followUpJob(wait) : null),
     );
     return removed.filter((wait) => wait.head === head);
   }
@@ -72,7 +77,7 @@ export class MemoryWaitStore implements WaitStore {
       .slice(0, Math.max(0, Math.floor(limit)));
     return this.take(
       (wait) => due.includes(wait),
-      (wait) => wait.onExpiry !== "notice",
+      (wait) => (wait.onExpiry === "notice" ? expiryNoticeJob(wait) : followUpJob(wait)),
     );
   }
 
@@ -84,16 +89,20 @@ export class MemoryWaitStore implements WaitStore {
 
   private async take(
     matches: (wait: WaitRecord) => boolean,
-    handsOver: (wait: WaitRecord) => boolean,
+    jobFor: (wait: WaitRecord) => NewJob | null,
   ): Promise<WaitRecord[]> {
     const taken = this.waits.filter(matches).sort(byExpiryThenAge);
     this.waits = this.waits.filter((wait) => !taken.includes(wait));
     for (const wait of taken) {
-      const job = handsOver(wait) ? followUpJob(wait) : null;
+      const job = jobFor(wait);
       if (job !== null) await this.enqueue(job);
     }
     return taken;
   }
+}
+
+function earlier(existing: Date | null, next: Date): Date {
+  return existing !== null && existing < next ? existing : next;
 }
 
 function same(wait: WaitRecord, threadKey: string, head: string, reason: string): boolean {

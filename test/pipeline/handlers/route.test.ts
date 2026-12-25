@@ -239,8 +239,13 @@ describe("router", () => {
     });
     const stopped = await harness.run(harness.jobFor("pr.opened", pr.ref));
     assert.deepEqual(
-      stopped.queued.map((job) => [job.kind, job.payload["reason"], job.payload["headSha"]]),
-      [["run.notice", "max-rounds", pr.headSha]],
+      stopped.queued.map(({ kind, payload }) => [
+        kind,
+        payload["notice"],
+        payload["reason"],
+        payload["headSha"],
+      ]),
+      [["run.notice", "limit-reached", "max-rounds", pr.headSha]],
     );
 
     const parked = createHarness();
@@ -254,8 +259,13 @@ describe("router", () => {
     });
     const report = await parked.run(parked.jobFor("pr.opened", other.ref));
     assert.deepEqual(
-      report.queued.map((job) => [job.kind, job.payload["reason"], job.payload["headSha"]]),
-      [["run.notice", "no-progress", other.headSha]],
+      report.queued.map(({ kind, payload }) => [
+        kind,
+        payload["notice"],
+        payload["reason"],
+        payload["headSha"],
+      ]),
+      [["run.notice", "limit-parked", "no-progress", other.headSha]],
       "the park is announced when it happens, not only when the wait runs out",
     );
     const waits = await parked.waits.list(parked.threadKey(other.ref));
