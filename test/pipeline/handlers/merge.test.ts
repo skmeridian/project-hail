@@ -11,6 +11,7 @@ import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import type { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
 import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
+import { BOB } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
@@ -217,6 +218,55 @@ describe("run.merge handler: the merge executor", () => {
     off.h.world.killSwitch = true;
     assert.deepEqual(notices((await off.merge()).queued), ["kill-switch"]);
     for (const s of [red, off]) assert.equal(s.sent("prs.merge"), 0);
+  });
+
+  describe("after a gate pass, what changed before the merge job ran stops it", () => {
+    const reviewed = (s: Scene, verdict: "pass" | "changes"): Promise<unknown> =>
+      s.h.verdicts.record({
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        source: "internal",
+        verdict,
+        cycle: 1,
+        detail: {},
+      });
+    const changes: Readonly<Record<string, (s: Scene) => unknown>> = {
+      "the head": (s) => s.h.host.pushHead(s.pr.ref),
+      checks: (s) => (s.h.world.checks = "red"),
+      threads: (s) => s.h.host.addThread(s.pr.ref, { author: BOB, body: "please look" }),
+      "the internal review": (s) => reviewed(s, "changes"),
+      "a person's review": (s) =>
+        s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" }),
+    };
+    for (const [what, change] of Object.entries(changes)) {
+      it(what, async () => {
+        const s = scene();
+        s.h.stages = { internal: "required", external: "off" };
+        s.h.gateConfig = {
+          ...s.h.gateConfig,
+          internalReview: "required",
+          allowUnreviewed: false,
+        };
+        await reviewed(s, "pass");
+        const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
+        assert.equal(gate.job.outcome?.reason, "gate-pass");
+        await change(s);
+        const { job, queued } = await s.merge();
+        assert.equal(s.sent("prs.merge"), 0, job.outcome?.reason);
+        assert.equal(await s.row(), null);
+        assert.equal(merges(queued)[0]?.payload["execute"], undefined, "the gate decides again");
+      });
+    }
+  });
+
+  it("writes switched off before the job ran, or under the plan, send nothing", async () => {
+    const off = scene();
+    off.h.mode = "off";
+    assert.equal((await off.merge()).job.outcome?.reason, "writes-off");
+    const late = scene();
+    betweenPlanAndWrite(late, () => (late.h.mode = "off"));
+    await late.merge();
+    for (const s of [off, late]) assert.equal(s.sent("prs.merge"), 0);
   });
 
   it("waits for a freeze to end with one notice and a job at that time", async () => {
