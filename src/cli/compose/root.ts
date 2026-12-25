@@ -35,7 +35,7 @@ import { exhaustedNotice } from "./exhaustedNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
-import { repoIdentities } from "./repoIdentity.js";
+import { doubtingFence, repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { assertRootIsolation } from "./startChecks.js";
@@ -174,7 +174,7 @@ export async function composeWorker(
   };
 
   const decisions = new DecisionFence();
-  const fence = decisions.check;
+  const fence = doubtingFence(decisions.check, () => identities, forges.defaultForgeId);
   const jobs = new PgJobStore(db, {
     fence,
     onExhausted: exhaustedNotice,
@@ -185,6 +185,7 @@ export async function composeWorker(
     forges,
     served.map((slug) => ({ forgeId: config.repos[slug]?.forge ?? config.default_forge, slug })),
     log,
+    now,
   );
   const state = createStateStores(db, forges, fence);
   const threadStore = new PgThreadStore(db, { fence });

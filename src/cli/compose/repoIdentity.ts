@@ -1,7 +1,9 @@
 import { repoOwnershipId } from "../../core/ownership.js";
+import type { WriteFence } from "../../core/ownershipFence.js";
+import { ThreadRenamedError } from "../../core/threadNames.js";
 import type { Logger } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
-import { isHostError } from "../../forge/types.js";
+import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import { ComposeError } from "./runtime.js";
 
 /** The immutable ids of the served repositories, as the forge reported them to this process. */
@@ -17,10 +19,29 @@ export interface RepoIdentities {
    * adapter cannot read ids, or when not one repository could be identified.
    */
   start(): Promise<void>;
-  /** Reads every id not known yet. A failure is logged and leaves that one unknown. Never throws. */
+  /**
+   * Reads every id that is unknown, doubted or due to be read again. A
+   * failure is logged. Never throws.
+   */
   resolve(): Promise<void>;
+  /** Something did not agree with the id of this repository: the next {@link resolve} reads it again. */
+  doubt(repo: RepoRef): void;
   /** The lease keys known so far. */
   leaseKeys(): string[];
+}
+
+/** How long an id is used before the forge is asked again. */
+const REREAD_AFTER_MS = 10 * 60_000;
+
+/** How many reads in a row may fail before an id that nothing contradicts is no longer used. */
+const MAX_FAILED_READS = 3;
+
+/** An id as last read, and what has happened since. */
+interface KnownId {
+  readonly id: string;
+  readonly readAt: number;
+  readonly failedReads: number;
+  readonly doubted: boolean;
 }
 
 const nameOf = (repo: RepoRef): string => `${repo.forgeId}:${repo.slug.toLowerCase()}`;
@@ -36,43 +57,82 @@ const nameOf = (repo: RepoRef): string => `${repo.forgeId}:${repo.slug.toLowerCa
  * - An id comes from the forge, never from the slug. No id, no lease.
  * - A reference that carries an id of its own must agree with the table. When
  *   it does not (the slug was given to another repository), there is no key.
- * - An id, once read, stands for the life of the process.
+ * - An id is not taken on trust for the life of the process: a name can be
+ *   given to another repository while it runs. It is read again after
+ *   {@link REREAD_AFTER_MS}, and at the next {@link RepoIdentities.resolve}
+ *   once something contradicts it (a reference with another id, a write the
+ *   fence refused, see {@link doubtingFence}).
+ * - A doubted id that cannot be read again is forgotten, so nothing is done
+ *   for the repository until a read succeeds. One that nothing contradicts
+ *   survives fewer than {@link MAX_FAILED_READS} failed reads in a row: a
+ *   short outage must not throw away an agent run that is under way.
+ *
+ * The lease of an id that was replaced is not renewed any more and expires.
  */
 export function repoIdentities(
   forges: ForgeRegistry,
   served: readonly RepoRef[],
   log: Logger,
+  now: () => Date,
 ): RepoIdentities {
-  const ids = new Map<string, string>();
+  const ids = new Map<string, KnownId>();
   const keyFor = (repo: RepoRef, id: string): string | null =>
     repoOwnershipId(forges.get(repo.forgeId).instance, { id });
   const leaseKeys = (): string[] =>
     served.flatMap((repo) => {
-      const id = ids.get(nameOf(repo));
+      const id = ids.get(nameOf(repo))?.id;
       const key = id === undefined ? null : keyFor(repo, id);
       return key === null ? [] : [key];
     });
+  const isDue = (known: KnownId): boolean =>
+    known.doubted || known.failedReads > 0 || now().getTime() - known.readAt >= REREAD_AFTER_MS;
+  const doubt = (repo: RepoRef): void => {
+    const known = ids.get(nameOf(repo));
+    if (known !== undefined) ids.set(nameOf(repo), { ...known, doubted: true });
+  };
+  /** Notes a failed read of an id that was known, and forgets the id when it may no longer be used. */
+  const readFailed = (repo: RepoRef): void => {
+    const known = ids.get(nameOf(repo));
+    if (known === undefined) return;
+    const failedReads = known.failedReads + 1;
+    if (known.doubted || failedReads >= MAX_FAILED_READS) ids.delete(nameOf(repo));
+    else ids.set(nameOf(repo), { ...known, failedReads });
+  };
   const resolve = async (): Promise<void> => {
     for (const repo of served) {
-      if (ids.has(nameOf(repo))) continue;
+      const known = ids.get(nameOf(repo));
+      if (known !== undefined && !isDue(known)) continue;
       let error = "no-stable-id";
       try {
         const id = await forges.get(repo.forgeId).repo.stableId?.(repo);
         if (id !== undefined && id.trim() !== "") {
-          ids.set(nameOf(repo), id);
+          ids.set(nameOf(repo), {
+            id,
+            readAt: now().getTime(),
+            failedReads: 0,
+            doubted: false,
+          });
+          if (known !== undefined && known.id !== id) {
+            log.event("ownership.identity-changed", { repo: repo.slug, forge: repo.forgeId });
+          }
           continue;
         }
       } catch (cause) {
         // The kind only: a message could carry text from the forge.
         error = isHostError(cause) ? cause.kind : "error";
       }
+      readFailed(repo);
       log.event("ownership.identity-unknown", { repo: repo.slug, forge: repo.forgeId, error });
     }
   };
   return {
     leaseKeyOf(repo) {
-      const id = ids.get(nameOf(repo));
-      if (id === undefined || (repo.id !== undefined && repo.id !== id)) return null;
+      const id = ids.get(nameOf(repo))?.id;
+      if (id === undefined) return null;
+      if (repo.id !== undefined && repo.id !== id) {
+        doubt(repo);
+        return null;
+      }
       return keyFor(repo, id);
     },
     async start() {
@@ -97,6 +157,30 @@ export function repoIdentities(
       }
     },
     resolve,
+    doubt,
     leaseKeys,
+  };
+}
+
+/**
+ * The write fence of the worker, which also notes when it refuses a write
+ * because the thread belongs to another repository than the leased one: the
+ * id behind the lease may be out of date. The write stays refused.
+ */
+export function doubtingFence(
+  fence: WriteFence,
+  identities: () => Pick<RepoIdentities, "doubt">,
+  defaultForgeId: string,
+): WriteFence {
+  return async (tx, threadKey, takingFor) => {
+    try {
+      await fence(tx, threadKey, takingFor);
+    } catch (error) {
+      if (error instanceof ThreadRenamedError) {
+        const pr = prRefFromThreadKey(threadKey, defaultForgeId);
+        if (pr !== null) identities().doubt(pr.repo);
+      }
+      throw error;
+    }
   };
 }

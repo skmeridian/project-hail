@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
@@ -111,19 +112,20 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   const events = (): LogLine[] => lines.map((line) => JSON.parse(line) as LogLine);
   const compose = (
     schema = scratch.schema,
-    changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop">> = {},
+    changes: Partial<ComposeWorkerOptions & Pick<HostRuntime, "onStop" | "fetch">> = {},
+    settings = config,
   ): Promise<ComposedWorker> => {
-    const { onStop, ...options } = changes;
+    const { onStop, fetch = network.fetch, ...options } = changes;
     const { runtime } = testRuntime({
       env: { ...ENV, HAIL_DATABASE_URL: testDatabaseUrl() },
-      fetch: network.fetch,
+      fetch,
       clock: systemClock,
       connectDb,
       readMigrations: () => readMigrations(),
       logLine: (line) => lines.push(line),
       ...(onStop === undefined ? {} : { onStop }),
     });
-    return composeWorker(config, runtime, {
+    return composeWorker(settings, runtime, {
       mode: "once",
       capabilities: new Set(),
       schema,
@@ -389,6 +391,63 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         ["octo-org/widgets#10"],
       );
       assert.equal(spent.rows.length, 1);
+    },
+  );
+
+  it(
+    "serves another repository that was given the name, without a restart",
+    { timeout: 60_000 },
+    async () => {
+      await scratch.db.query("DELETE FROM job");
+      const NEW_ID = 22;
+      const repository = { id: REPO_ID, full_name: "octo-org/widgets", default_branch: "main" };
+      const taken = { ref: "main", sha: "b".repeat(40), repo: { ...repository, id: NEW_ID } };
+      const forge = memoryFetch({
+        [`GET ${REPO_URL}`]: repository,
+        [`GET ${REPO_URL}/pulls/20`]: pullJson({ number: 20, user: ALICE, base: taken }),
+        [`GET ${REPO_URL}/pulls/21`]: pullJson({ number: 21, user: ALICE, base: taken }),
+      });
+      let requestStop = (): void => assert.fail("the worker listens for no stop request");
+      const worker = await compose(
+        scratch.schema,
+        {
+          mode: "loop",
+          fetch: forge.fetch,
+          onStop: (listener) => {
+            requestStop = listener;
+            return () => undefined;
+          },
+        },
+        { ...config, routing: { ...config.routing, lease_ttl: "3s" } },
+      );
+      const running = worker.run();
+      const queue = async (number: number): Promise<string> => {
+        const threadKey = `octo-org/widgets#${String(number)}`;
+        const dedupeKey = `${threadKey}:pr.opened`;
+        const kind = "pr.opened";
+        return (await queueOf(worker).enqueue({ kind, threadKey, dedupeKey, payload: {} })).jobId;
+      };
+      const until = async (sql: string, params: string[]): Promise<void> => {
+        while ((await scratch.db.query(sql, params)).rows.length === 0) await sleep(100);
+      };
+      try {
+        await until("SELECT 1 FROM repo_ownership WHERE repo_id LIKE $1", [`%#id:${REPO_ID}`]);
+        repository.id = NEW_ID;
+        // This job finds out: its write is refused, because the pull request is another repository's.
+        await queue(20);
+        await until("SELECT 1 FROM repo_ownership WHERE repo_id LIKE $1", [`%#id:${NEW_ID}`]);
+        const next = await queue(21);
+        await until("SELECT 1 FROM job WHERE id = $1::bigint AND state = 'done'", [next]);
+      } finally {
+        requestStop();
+        await running;
+      }
+      const threads = await scratch.db.query(
+        "SELECT thread_key, repo_id FROM thread WHERE pr IN (20, 21)",
+      );
+      assert.deepEqual(threads.rows, [
+        { thread_key: "octo-org/widgets#21", repo_id: String(NEW_ID) },
+      ]);
     },
   );
 

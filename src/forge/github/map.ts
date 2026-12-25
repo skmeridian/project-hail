@@ -74,7 +74,12 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
   const baseRepo = reqString(json, "base.repo.full_name", WHAT);
   const autoMerge = at(json, "auto_merge");
   const reviewers = at(json, "requested_reviewers");
-  const ref: PrRef = { repo, number };
+  // The id of the repository that has the name now: what the lease is checked against.
+  const repoId = optInt(json, "base.repo.id", WHAT);
+  const ref: PrRef = {
+    repo: repoId === undefined ? repo : { ...repo, id: String(repoId) },
+    number,
+  };
   return withoutUndefined<GitHubPullRequest>({
     ref,
     hostId: reqString(json, "node_id", WHAT),
