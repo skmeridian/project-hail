@@ -1,7 +1,7 @@
 /**
  * Reads what a change does to tests from the text of the files: whether it
- * only adds complete new tests, which scripts the test commands call, and
- * what a test imports. Pure, and for JavaScript and TypeScript only.
+ * only adds complete new tests, and which scripts the test commands call.
+ * Pure, and for JavaScript and TypeScript only.
  *
  * Invariant: anything not recognised with certainty counts as a change to
  * the tests that exist, so the mistake it can make is to ask a person.
@@ -207,12 +207,3 @@ export function filesOfTestScripts(manifestPath: string, manifest: string): Set<
 /** Drops a script extension and a trailing `/index`, so an import and the file it means compare equal. */
 export const moduleOf = (file: string): string =>
   file.replace(READABLE, "").replace(/\/index$/u, "");
-
-/** The modules a test file imports by a relative path, as repository paths without extension. */
-export function importsOf(file: string, text: string): Set<string> {
-  const found = text.matchAll(
-    /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["'](\.{1,2}\/[^"'\n]+)["']/gu,
-  );
-  const dir = path.posix.dirname(file);
-  return new Set([...found].map(([, target = ""]) => moduleOf(path.posix.join(dir, target))));
-}

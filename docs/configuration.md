@@ -639,7 +639,9 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
-- With `harness_paths` set, these are guarded as well: a file that a test script in `package.json` names, and a changed file that a changed test imports and no other code uses. An entry point that no other code names, such as a route file, looks the same: a fix to it together with a new test for it goes to a person.
+- With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import.
+- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or when reading takes longer than 20 seconds: "could not be determined".
+- A file that only the tests named after it import is their subject and no helper: `route.test.ts` beside `route.ts` or in a `__tests__` folder beside it, or `test/a/b.test.ts` for `src/a/b.ts`. For names that many folders have, such as `index`, `route` or `page`, the folder must match too. The test must exist at the start commit. As soon as another test imports the file, it is a shared helper, also when it has a test of its own, and a person decides. A file that exports only data is never cleared this way. An entry point that no code names and no test is named after goes to a person.
 - A pull request that is meant to change tests still works: its author changes them, or the fixer's refused change goes to a person with one notice. To let the fixer do it, set `allow`.
 - A new test runs code too, in the same process as the others. These rules make tampering visible; they are not a sandbox.
 
@@ -666,6 +668,7 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `external.max_rounds_per_pr`        | `{ max: 8, action: park }`                        | External review rounds over the life of the pull request.                                                                                    |
 | `external.max_unanswered_per_head`  | `{ max: 3, action: stop }`                        | Requests to external reviewers at one commit that ended without a verdict.                                                                   |
 | `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                       | The same over the life of the pull request.                                                                                                  |
+| `update.max_attempts_per_file`      | `{ max: 2, action: stop }`                        | Attempts of a model at one conflicting file since the last confirmed success on it.                                                          |
 | `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                        | Conflict resolutions by a model over the life of the pull request, plus base-branch updates that led to a new review.                        |
 | `max_elapsed`                       | `{ max: 12h, action: park }`                      | Time in which its jobs were running since the loop started.                                                                                  |
 | `no_progress.max_repeated_findings` | `3`                                               | Times a finding may come back after a fix round, whatever the fixer answered.                                                                |
@@ -731,24 +734,24 @@ rules:
 
 ### `checks`
 
-| Key                     | Default       | Meaning                                                                                                 |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
-| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below. |
-| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                             |
-| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                               |
-| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                  |
-| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                       |
-| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                    |
-| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.      |
-| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                            |
-| `failure_log_limit`     | `32KB`        | The most log text of a failing check handed to the fixer.                                               |
-| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                  |
-| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                      |
-| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                        |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                |
-| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                               |
+| Key                     | Default       | Meaning                                                                                                                                      |
+| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required`              | `[]`          | Checks required in addition to the forge's own. Each is a name or glob, or `{name, source}`; see below.                                      |
+| `ignore`                | `[]`          | Checks that never block, even when the forge requires them.                                                                                  |
+| `use_branch_protection` | `true`        | Read the forge's required checks, where they can be read.                                                                                    |
+| `allow_no_checks`       | `false`       | Treat a commit with no required check at all as green.                                                                                       |
+| `skipped_passes`        | `false`       | Count a required check that was skipped as green.                                                                                            |
+| `wait_timeout`          | `1h`          | How long to wait for pending checks before stopping with one notice.                                                                         |
+| `rerun.infrastructure`  | `2`           | Automatic re-runs of a check that failed for an infrastructure reason, was cancelled or timed out.                                           |
+| `rerun.flaky`           | `[]`          | Checks known to be flaky; each is re-run once before it counts as a failure.                                                                 |
+| `failure_log_limit`     | `32KB`        | The most log text of failing checks handed to the fixer in one round, after redaction. See [checks.md](checks.md#the-log-of-a-failed-check). |
+| `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows.                                                                       |
+| `publish.review`        | `hail/review` | The name of the check that shows the review state.                                                                                           |
+| `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state.                                                                                             |
+| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                     |
+| `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                    |
 
-A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the account or app that must have reported the check; without it, anything able to post a status under that name could satisfy the requirement.
+A required check that never reported is missing, and missing is not green. Checks count only for the current commit. In `{name, source}`, `source` is the stable id of the account or app that must have reported the check: `app:<id>`, `app:<id>:workflow:<path>` or `user:<id>` on GitHub (see [forges/github.md](forges/github.md)). Anything able to post a status can use any name, so a requirement written as a name alone is never satisfied, and the merge stops with a notice that asks you to bind it.
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`).
 
