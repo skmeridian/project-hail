@@ -50,6 +50,7 @@ import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./pos
 import { RECONCILE_EFFECT } from "./reconcile.js";
 import type { HandlerFactory } from "./registry.js";
 import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
+import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "./queueForeign.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 import { lookAfterComment } from "./wake.js";
@@ -171,6 +172,8 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
       await deps.effects.clearHead(threadKey, kind, head);
     }
   }
+  await deps.effects.clearHead(threadKey, FOREIGN_ENTRY, head);
+  await deps.effects.clearHead(threadKey, FOREIGN_GONE_CLOCK, head);
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);

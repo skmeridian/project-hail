@@ -48,7 +48,7 @@ These rules make the roles separable:
 
 `hail tick [--config <file>] [--schema <name>]` runs the scheduled work once and exits. **An installation with a running worker does not need it:** every worker does the work that is due by itself. A worker in loop mode asks the database every minute; one in once or drain mode asks after its last job and spends at most about a minute on it. The database hands each piece of work to one worker (`scheduled_task`), so more workers do not repeat it. A timer is useful where no worker runs for a long time. The work, in this order:
 
-1. **Polling** (`ingest.poll`), only when a forge has `polling.enabled`: the same pass as `hail poll --once`. A worker does it every `polling.interval` (the shortest, when several forges are polled).
+1. **Polling** (`ingest.poll:<forge>`), for each forge that has `polling.enabled`: the same pass as `hail poll --once`. A worker polls each forge every `polling.interval` of that forge. A repository that another process is polling at that moment is left out (`poll.repo.busy`).
 2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. Every running worker does this on its own, more often.
 3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged. A worker does it every hour.
 4. **Lost work** (`reconcile.enqueue`), unless `reconcile.enabled` is off: one job per served repository, which looks for open, opted-in pull requests nobody works on and plans them again; see [`reconcile`](configuration.md#reconcile). The job is done by a worker, which queues it itself every hour.
@@ -142,7 +142,7 @@ What to know when running it:
 - **Limits.** A body may have 5 MiB, a request may take 30 seconds, and 128 connections may be open at once.
 - **`GET /health`** answers 200 while the process runs. **`GET /ready`** answers 200 only while the database answers and no stop was requested.
 - **A stop request** (an interrupt or terminate signal) ends it after the requests in flight, or after 10 seconds. It then exits with code 0.
-- **It refuses to start** without the database, with a schema that is not current, or when a webhook secret cannot be read. The message names the setting.
+- **It refuses to start** without the database, with a schema that is not current, or when a webhook secret is empty or cannot be read. The message names the setting.
 - **The log** holds the forge, the delivery id, the kind of event and the repository. It never holds a body, a header or a secret.
 
 ## Topology 1: one VM

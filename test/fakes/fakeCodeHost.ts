@@ -317,7 +317,14 @@ export class FakeCodeHost implements CodeHost {
     patch: Partial<
       Pick<
         PullRequest,
-        "title" | "body" | "state" | "draft" | "labels" | "baseBranch" | "requestedReviewers"
+        | "title"
+        | "body"
+        | "state"
+        | "draft"
+        | "labels"
+        | "baseBranch"
+        | "requestedReviewers"
+        | "autoMerge"
       >
     >,
     editor?: string | Actor,

@@ -22,7 +22,8 @@ import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./
 import { noticeOf, stopNotice, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
-import { entryIdentity, isFollowed } from "./queueEntry.js";
+import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
+import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
@@ -35,7 +36,7 @@ const EVENT = "merge.skipped";
 const MAX_READS = 3;
 
 /**
- * The facts of the gate. When they cannot be read while Hail follows its entry
+ * The facts of the gate. When they cannot be read while Hail follows an entry
  * in a merge queue, the job does not fail: a failing job runs out of attempts,
  * and nobody would look at the entry any more.
  */
@@ -47,8 +48,9 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
     if (error instanceof LeaseLostError) throw error;
     const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
     const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, merge));
-    if (row === null || !isFollowed(row)) throw error;
-    return entryUnknown(run, row);
+    if (row !== null && isFollowed(row)) return entryUnknown(run, row);
+    if (await followsForeign(run)) return entryUnknown(run, null);
+    throw error;
   }
 }
 
@@ -92,6 +94,7 @@ export function mergeHandler(deps: GateDeps): Handler {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");
     }
     // Before anything else: an entry already in the merge queue would merge after the stop.
+    await claimUnanswered(deps, scope, threadKey, head);
     const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
     if (stopped !== null) return stopped;
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
@@ -148,6 +151,8 @@ async function mergeHead(
       break;
   }
 
+  const left = await foreignEntryLeft(run, fresh);
+  if (left !== null) return left;
   const plan = await decide(run, fresh);
   if (plan.kind !== "plan") return plan;
   if (plan.mode === "dry-run") {
@@ -393,11 +398,12 @@ async function refused(
 ): Promise<StageOutcome> {
   const { reason, stop, notice, retryAt, predicate } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
-  if (stop === "skip") {
-    // Closed, or somebody else asked the code host to merge it: nothing is left to do at this head.
+  if (reason === "already-queued") return followForeign(run, reason);
+  // Still open and somebody else requested the auto-merge. The other skips (closed, no consent) can be undone.
+  if (reason === "already-armed") {
     await markFinished(run.deps, run.scope, run.threadKey, run.head);
-    return { kind: "ignored", reason, summary: "nothing to merge" };
   }
+  if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") {
     throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });
   }
