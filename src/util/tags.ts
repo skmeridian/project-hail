@@ -269,6 +269,17 @@ export function scanProse(text: string): readonly ScannedLine[] {
   return scanLines(text);
 }
 
+/** Line prefix of an instruction line in a pull request body, unless a caller sets another. */
+export const INSTRUCTION_PREFIX = "Spec:";
+
+/** True when some line of `body` that renders as prose starts with `prefix`, after any indentation. */
+export function hasInstructionLine(body: string, prefix: string = INSTRUCTION_PREFIX): boolean {
+  return (
+    body.includes(prefix) &&
+    scanProse(body).some((line) => !line.inert && line.text.trimStart().startsWith(prefix))
+  );
+}
+
 function lineStartsWithTag(line: string, tag: string): boolean {
   const trimmed = line.trimStart();
   if (!trimmed.startsWith(tag)) return false;
