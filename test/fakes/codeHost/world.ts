@@ -18,6 +18,7 @@ import type {
   RateBudget,
   RepoRef,
   Review,
+  ReviewDismissal,
   ReviewThread,
   Sha,
   Target,
@@ -28,7 +29,7 @@ export type FakeOp =
   | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
   | `labels.${"list" | "add" | "remove" | "ensure"}`
-  | `reviews.${"list" | "approve" | "approvals" | "requestReview"}`
+  | `reviews.${"list" | "dismissals" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
@@ -93,6 +94,7 @@ export interface PrRecord {
   /** A scripted policy refusal: merge throws `not_mergeable` with this reason. */
   mergeBlock: string | null;
   reviews: Review[];
+  dismissals: ReviewDismissal[];
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
   bodyEditor: Actor | null;
@@ -352,6 +354,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     mergeability: { conflicts: "none", behindBase: false, hostVerdict: "clean" },
     mergeBlock: null,
     reviews: [],
+    dismissals: [],
     threads: [],
     queue: null,
     bodyEditor: pr.author,

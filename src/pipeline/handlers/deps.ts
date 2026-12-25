@@ -136,6 +136,8 @@ export interface CommandTagSet {
   readonly extend: string;
   readonly hold: string;
   readonly unhold: string;
+  /** Clears one person's "Request changes" review: the tag, then the review id. */
+  readonly clearReview: string;
   readonly on: string;
   readonly off: string;
   readonly approve: string;
@@ -149,6 +151,7 @@ export const DEFAULT_COMMAND_TAG_SET: CommandTagSet = {
   extend: "bot:extend",
   hold: "bot:hold",
   unhold: "bot:unhold",
+  clearReview: "bot:clear-review",
   on: "bot:on",
   off: "bot:off",
   approve: "bot:approve",

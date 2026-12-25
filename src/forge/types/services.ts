@@ -20,6 +20,7 @@ import type {
   RateBudget,
   RepoRef,
   Review,
+  ReviewDismissal,
   ReviewThread,
   Sha,
   Target,
@@ -107,6 +108,11 @@ export interface Labels {
 /** Reviews and approvals. */
 export interface Reviews {
   list(pr: PrRef): Promise<Review[]>;
+  /**
+   * Every dismissal of a review, oldest first, or `truncated`. Optional: where
+   * it is absent nobody can tell who dismissed a review or what it had said.
+   */
+  dismissals?(pr: PrRef): Promise<ReviewDismissal[]>;
   /**
    * Approves as the bot, at one commit. `expectedHead` is mandatory, like the
    * merge guard: an approval is a verdict, a verdict binds to a commit, and an

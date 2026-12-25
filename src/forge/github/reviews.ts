@@ -1,9 +1,17 @@
 import { HostError } from "../types.js";
 import type { ApprovalRecord, ApprovalState, ApprovalSummary } from "../types.js";
-import type { ForgeIdentity, PrRef, Review, Sha } from "../types.js";
+import type { ForgeIdentity, PrRef, Review, ReviewDismissal, Sha } from "../types.js";
 import type { GitHubApi } from "./api.js";
 import { at, optSha, optString, reqString } from "./json.js";
-import { ACTOR_FIELDS, GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
+import {
+  ACTOR_FIELDS,
+  GHOST_LOGIN,
+  graphqlActor,
+  mapDismissal,
+  mapReview,
+  reviewState,
+} from "./map.js";
+import { issuePath } from "./labels.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullPath, pullVariables } from "./pulls.js";
 import type { GitHubPullRequestReads } from "./pulls.js";
@@ -13,6 +21,7 @@ const WHAT = "GitHub response";
 /** The review read operations. */
 export interface GitHubReviewReads {
   list(pr: PrRef): Promise<Review[]>;
+  dismissals(pr: PrRef): Promise<ReviewDismissal[]>;
   approvals(pr: PrRef): Promise<ApprovalSummary>;
 }
 
@@ -41,6 +50,8 @@ function approvalState(decision: unknown): ApprovalState {
  * Builds the review reads.
  *
  * - `list` returns every review, oldest first, or throws `truncated`.
+ * - `dismissals` reads the pull request's events: a review only says that it
+ *   was dismissed, not by whom, why, or what it had said.
  * - `approvals` returns GitHub's own verdict plus each reviewer's latest
  *   opinion together with the commit it was given on. An approval binds to
  *   that commit only; a record without a commit binds to nothing.
@@ -54,6 +65,15 @@ export function createReviewReads(api: GitHubApi): GitHubReviewReads {
         repo: pr.repo,
       });
       return raw.map(mapReview);
+    },
+
+    async dismissals(pr: PrRef): Promise<ReviewDismissal[]> {
+      const raw = await api.paginate({
+        method: "GET",
+        path: `${issuePath({ kind: "pr", ...pr })}/events`,
+        repo: pr.repo,
+      });
+      return raw.filter((event) => at(event, "event") === "review_dismissed").map(mapDismissal);
     },
 
     async approvals(pr: PrRef): Promise<ApprovalSummary> {

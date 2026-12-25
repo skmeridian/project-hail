@@ -199,6 +199,25 @@ export function mapReview(json: unknown): Review {
   });
 }
 
+/**
+ * Maps a `review_dismissed` event. A `dismissal_commit_id` means a new commit
+ * made the review stale; the actor is then whoever pushed, not a decision.
+ */
+export function mapDismissal(json: unknown): ReviewDismissal {
+  const state = optString(json, "dismissed_review.state", WHAT)?.toLowerCase();
+  const actor = at(json, "actor");
+  const id = at(json, "dismissed_review.review_id");
+  return {
+    // Documented as text, sent as a number.
+    reviewId:
+      typeof id === "string" ? id : String(reqInt(json, "dismissed_review.review_id", WHAT)),
+    by: isRecord(actor) ? restActor(actor) : null,
+    previous:
+      state === "approved" || state === "changes_requested" || state === "commented" ? state : null,
+    stale: optString(json, "dismissed_review.dismissal_commit_id", WHAT) !== undefined,
+  };
+}
+
 function checkStatus(value: string): CheckStatus {
   if (value === "completed") return "completed";
   if (value === "in_progress") return "in_progress";

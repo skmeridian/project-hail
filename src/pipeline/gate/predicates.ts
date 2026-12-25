@@ -6,6 +6,7 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
+import { describeChangeRequests } from "./changeRequests.js";
 import type { GateContext, ScanInput } from "./inputs.js";
 
 /**
@@ -151,19 +152,19 @@ export const hold: Predicate = {
 };
 
 /**
- * No human has requested changes. A person's request outranks every
- * automated approval. Bot accounts' reviews are judged by the review
- * predicates, not here.
+ * No person's request for changes stands. It outranks every automated
+ * approval, and it stands across new commits (`standingReviews`). Bot
+ * accounts' reviews are judged by the review predicates, not here.
  */
 export const noHumanChangesRequested: Predicate = {
   id: "human-review",
-  inputs: ["approval"],
-  check: (snapshot) =>
-    need(snapshot.approval).approvers.some(
-      (record) => record.state === "changes_requested" && record.approver.isBot !== true,
-    )
-      ? block("human-review", "changes-requested", "A human reviewer requested changes.", "refuse")
-      : "pass",
+  inputs: ["changeRequests"],
+  check: (snapshot) => {
+    const requests = need(snapshot.changeRequests);
+    return requests.standing.length === 0
+      ? "pass"
+      : block("human-review", "changes-requested", describeChangeRequests(requests), "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,

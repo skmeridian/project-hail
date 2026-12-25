@@ -121,11 +121,9 @@ describe("universalGate", () => {
     [
       "a human who requested changes",
       {
-        approval: readable({
-          state: "changes_requested",
-          approvers: [
-            { approver: { login: "bob" }, state: "changes_requested", at: "2026-01-01T00:00:00Z" },
-          ],
+        changeRequests: readable({
+          clearTag: "bot:clear-review",
+          standing: [{ reviewId: "7", accountId: "42", trusted: false, noWriteAccess: true }],
         }),
       },
       {},
@@ -282,14 +280,6 @@ describe("universalGate", () => {
       }),
       "merge",
     );
-  });
-
-  it("ignores a bot's change request here and a human's approval elsewhere", () => {
-    const approvers = [
-      { approver: { login: "lint-bot[bot]", isBot: true }, state: "changes_requested", at: "t" },
-      { approver: { login: "bob" }, state: "approved", at: "t" },
-    ] as const;
-    assert.equal(gate({ approval: readable({ state: "approved", approvers }) }), "merge");
   });
 
   it("refuses on red checks when configured not to route to the fixer", () => {
@@ -474,7 +464,7 @@ describe("unreadable inputs", () => {
     ["consent", "wait:unreadable"],
     ["pr", "wait:unreadable"],
     ["bodyTrust", "wait:unreadable"],
-    ["approval", "wait:unreadable"],
+    ["changeRequests", "wait:unreadable"],
     ["internalVerdict", "wait:unreadable"],
     ["externalVerdict", "wait:unreadable"],
     ["threads", "wait:unreadable"],

@@ -319,6 +319,19 @@ export function mentionsTag(body: string, tag: string): boolean {
   return scanLines(body).some((line) => !line.inert && lineStartsWithTag(line.text, tag));
 }
 
+/**
+ * The word after `tag` on every line that issues it, in order; the lines are
+ * those {@link mentionsTag} counts. A line with nothing after the tag adds
+ * none. Untrusted text: compare it, never act on it.
+ */
+export function tagArguments(body: string, tag: string): string[] {
+  if (!usableTag(tag)) return [];
+  return scanLines(body)
+    .filter((line) => !line.inert && lineStartsWithTag(line.text, tag))
+    .flatMap((line) => line.text.trimStart().slice(tag.length).trim().split(/\s+/u, 1))
+    .filter((word) => word !== "");
+}
+
 function defangOnce(text: string, tags: readonly string[]): string {
   return scanLines(text)
     .map((line) => {

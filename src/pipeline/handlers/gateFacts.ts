@@ -17,6 +17,7 @@ import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
 
+import { readChangeRequests } from "./changeRequests.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
@@ -246,6 +247,7 @@ export async function readGateFacts(
         consent,
         bodyTrust: none,
         approval: none,
+        changeRequests: none,
         mergeability: none,
         checks: none,
         threads: none,
@@ -273,9 +275,10 @@ export async function readGateFacts(
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const since = await headSince(deps, scope, threadKey, head);
-  const [approval, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
+  const [approval, standing, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
+      attempt(() => readChangeRequests(deps, scope, threadKey)),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(() => host.threads.list(ref)),
@@ -292,6 +295,8 @@ export async function readGateFacts(
       }),
       attempt(() => readActivity(deps, host, pull, threadKey)),
     ]);
+  const clearTag = scope.settings.tags.clearReview;
+  const changeRequests = standing.ok ? readable({ standing: standing.value, clearTag }) : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
@@ -348,6 +353,7 @@ export async function readGateFacts(
       consent,
       bodyTrust,
       approval,
+      changeRequests,
       mergeability,
       checks,
       threads,

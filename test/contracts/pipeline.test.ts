@@ -59,6 +59,7 @@ function snapshot(consentReadable: boolean): PrSnapshot {
       requiredEvidence: [],
     }),
     approval: readable({ state: "none", approvers: [] }),
+    changeRequests: readable({ standing: [], clearTag: "bot:clear-review" }),
     mergeability: readable({ conflicts: "none" }),
     checks: readable([]),
     threads: readable([]),

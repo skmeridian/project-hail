@@ -1,3 +1,4 @@
+import type { ChangeRequests } from "../gate/changeRequests.js";
 import type { BudgetStatus, VerdictRecord } from "../../core/types.js";
 import type {
   ApprovalSummary,
@@ -118,6 +119,8 @@ export interface PrSnapshot {
   readonly consent: Readable<ConsentState>;
   readonly bodyTrust: Readable<BodyTrust>;
   readonly approval: Readable<ApprovalSummary>;
+  /** The reviews by people that request changes and still stand. */
+  readonly changeRequests: Readable<ChangeRequests>;
   readonly mergeability: Readable<Mergeability>;
   /** Checks at the pull request's head. */
   readonly checks: Readable<readonly CheckRun[]>;

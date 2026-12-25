@@ -17,11 +17,12 @@ import type { HandlerContext, NewJob } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
-import { mentionsTag } from "../../util/tags.js";
+import { mentionsTag, tagArguments } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
+import { REVIEW_CLEARED_EFFECT, readChangeRequests } from "./changeRequests.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import {
   accountOf,
@@ -56,6 +57,7 @@ export const COMMAND_ORDER: readonly CommandName[] = [
   "off",
   "hold",
   "unhold",
+  "clearReview",
   "on",
   "approve",
   "extend",
@@ -69,6 +71,7 @@ export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
   off: "consent.off",
   hold: "hold",
   unhold: "unhold",
+  clearReview: "unhold",
   on: "consent.on",
   approve: "approve-merge",
   extend: "extend",
@@ -190,6 +193,43 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
 }
 
+/** The effect kind of the answer to a clear command that names no standing request: key = the comment's id. */
+export const NOTHING_CLEARED_EFFECT = "command.nothing-cleared";
+
+/**
+ * Clears the reviews the comment names, one id per command line, and looks at
+ * the merge again. Only a request that stands now can be cleared, and nothing
+ * else: no hold, and no later review by the same account.
+ */
+async function clearReviews(a: Act): Promise<NewJob[]> {
+  const { deps, scope, threadKey, pr, actor, comment } = a;
+  const tag = scope.settings.tags.clearReview;
+  const named = new Set(tagArguments(comment.body, tag));
+  const standing = await readChangeRequests(deps, scope, threadKey);
+  const found = standing.filter(({ reviewId }) => named.has(reviewId));
+  if (found.length === 0) {
+    const sentence = `The command ${tagHint(tag)} cleared nothing: it needs the id of a review that requests changes and still stands. The notice about the blocked merge shows it.`;
+    await refuse(a, NOTHING_CLEARED_EFFECT, comment.id, sentence);
+    return [];
+  }
+  for (const { reviewId, accountId } of found) {
+    await deps.audit.append({
+      actor: actor.login,
+      actorId: actor.id,
+      actorKind: "forge",
+      action: "review.clear",
+      outcome: "changed",
+      repo: scope.repo,
+      pr: scope.pr.number,
+      threadKey,
+      detail: { reviewId, reviewerId: accountId, commentId: comment.id, head: pr.headSha },
+    });
+    const row = { threadKey, kind: REVIEW_CLEARED_EFFECT, key: reviewId };
+    await markDone(deps, scope, row, { by: actor.id, commentId: comment.id });
+  }
+  return tryAgain(a);
+}
+
 /** Runs one authorised command. Returns the jobs that continue the thread. */
 async function act(name: CommandName, a: Act): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr, actor, comment } = a;
@@ -243,6 +283,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         await deps.holds.lift(threadKey, hold.id, by);
       }
       return tryAgain(a);
+    case "clearReview":
+      return clearReviews(a);
     case "approve": {
       const key = `${head}:${actor.id}`;
       const approval = { threadKey, kind: APPROVAL_EFFECT, key, head };
