@@ -12,6 +12,21 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-25: Any mix of stages per repository
+
+### Current state
+
+- Internal review, external review, fixer and merge are switched separately per repository with the settings that existed already. [`docs/stages.md`](../stages.md) has every combination, and `hail config check` prints the stages.
+- `test/pipeline/handlers/stageLoop.test.ts` runs every mix through the real handlers and checks that each ends once.
+
+### Next steps
+
+- Composition must supply `FixSettings.failingChecks` from the same source as the gate's checks.
+- Repeat the table with the merge executor once it is on `main`.
+- Silent ends that remain: an internal review of an empty diff, and `bot:fix` when nothing is open.
+
+---
+
 ## 2026-12-24: Postgres stores for the handlers' state
 
 ### Current state
