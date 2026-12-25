@@ -13,7 +13,7 @@ import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
-import { unpushedReviewJob } from "../../../src/pipeline/handlers/reviewSubject.js";
+import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { THREAD, answer, fails, fakeRunner, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 

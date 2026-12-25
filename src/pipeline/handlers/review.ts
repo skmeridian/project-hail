@@ -45,7 +45,8 @@ import {
 import { stepJob } from "./stages.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
-import { leftBehind, openSubject, stillUnpushed, unpushedReviewJob } from "./reviewSubject.js";
+import { leftBehind, openSubject, stillUnpushed } from "./reviewSubject.js";
+import { afterShadowReview, endShadowLoop, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
 
 /** The step name under which unusable review results are counted per head. */
@@ -331,12 +332,12 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (decision.verdict === "unparseable") {
       log.event("review.unusable", { reason: decision.reason, head: headSha });
       if (advisory) {
-        const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
+        if (unpushed) return endShadowLoop(deps, scene, pull, headSha);
         return {
           kind: "done",
           reason: "review-advisory-unusable",
           summary: "the advisory review produced no usable result; the thread moves on",
-          followUps: unpushed ? [] : [onward],
+          followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, headSha)],
         };
       }
       const spent = await deps.steps.spend(retryKey);
@@ -356,16 +357,17 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       instructions,
     );
     const findings = [...decision.blocking, ...decision.minor];
+    const detail = {
+      ...verdictDetail(summary, findings, advisory),
+      ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
+    };
     await deps.verdicts.record({
       threadKey,
       headSha,
       source: unpushed ? UNPUSHED_SOURCE : INTERNAL_SOURCE,
       verdict: decision.verdict,
       cycle: internal.length + 1,
-      detail: {
-        ...verdictDetail(summary, findings, advisory),
-        ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
-      },
+      detail,
       runner: ran.ticket.runner.id,
       promptVersion: rendered.version,
       specLines: [...instructions.specLines],
@@ -381,11 +383,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       advisory,
     });
     if (unpushed) {
-      return {
-        kind: "done",
-        reason: `shadow-review-${decision.verdict}`,
-        summary: `shadow mode: the review of the stored fix says ${decision.verdict}; nothing was posted`,
-      };
+      return afterShadowReview(deps, scene, pull, { headSha, verdict: decision.verdict, detail });
     }
     return publish(deps, scene, headSha, decision.verdict, summary, findings);
   };

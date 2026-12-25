@@ -31,7 +31,7 @@ import type { PromptOverlay } from "../prompts.js";
 import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
-import type { FixCheckoutPort, FixSettings } from "./fixPorts.js";
+import type { FixCheckout, FixCheckoutPort, FixSettings } from "./fixPorts.js";
 
 /** The stage policy of a repository, with what happens to the findings of an advisory internal review. */
 export interface ReviewStagePolicy extends StagePolicy {
@@ -138,6 +138,12 @@ export interface UnpushedCheckoutPort {
    * commit is gone or damaged, and nothing was created that is left behind.
    */
   acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null>;
+  /**
+   * The same, for a further fix round. A commit made in it is checked and
+   * kept like the first one, against the head on the code host; nothing in
+   * this checkout can be sent.
+   */
+  acquireFix(request: UnpushedCheckoutRequest): Promise<(UnpushedCheckout & FixCheckout) | null>;
 }
 
 /** Names the stored commit beside the head of the pull request it was built on. */

@@ -9,7 +9,7 @@ import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { reviewAtHead, UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
-import { unpushedReviewJob } from "../../../src/pipeline/handlers/reviewSubject.js";
+import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { createStageHarness } from "./stageHarness.js";
 import { answer, followUpKinds, notices, THREAD, world } from "./support.js";
@@ -79,7 +79,7 @@ test("the stored commit is reviewed from its own checkout and diff, and nothing 
     { threadKey: THREAD, headSha: remote, step: "review", unpushedSha: COMMIT },
   ]);
 
-  assert.equal((await run(w)).reason, "already-reviewed");
+  assert.equal((await run(w)).reason, "shadow-review-changes", "it goes on from the record");
   assert.equal(w.agents.calls.length, 1, "a repeated job runs no model");
 });
 
@@ -134,7 +134,7 @@ test("the verdict counts for nothing when the same commit is later the head, in 
   for (const mode of ["shadow", "live"] as const) {
     const w = shadowWorld();
     w.agents.script(verdict("pass"), verdict("pass"));
-    assert.equal((await run(w)).reason, "shadow-review-pass");
+    assert.equal((await run(w)).reason, "shadow-loop-ended");
     w.host.pushHead(w.pr, COMMIT);
     w.harness.mode = mode;
     assert.equal(await reviewAtHead(w.verdicts, THREAD, COMMIT, mode === "shadow"), null);

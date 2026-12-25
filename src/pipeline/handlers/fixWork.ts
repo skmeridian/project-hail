@@ -184,6 +184,41 @@ export interface FixWorkInput {
   failingChecks(): Promise<readonly FailingCheck[]>;
 }
 
+type AdvisoryRule = Pick<FixWorkInput, "stages" | "fixSeverities" | "answeredBefore">;
+
+/** Whether an advisory finding of a severity is worth a round at this head. */
+function advisoryFilter(rule: AdvisoryRule): (severity: Severity) => boolean {
+  return (severity) =>
+    rule.stages.advisoryFindings === "fix" &&
+    !rule.answeredBefore &&
+    rule.fixSeverities.includes(severity);
+}
+
+/**
+ * What one internal review leaves to do: everything it left open, what the
+ * fixer is handed (never a size finding), and the ids that block. Pure.
+ */
+export function internalWork(
+  review: VerdictRecord | null,
+  rule: AdvisoryRule,
+): {
+  readonly open: readonly StoredFinding[];
+  readonly findings: StoredFinding[];
+  readonly blockingIds: readonly string[];
+} {
+  const open = review?.verdict === "changes" ? storedFindings(review) : [];
+  const required = rule.stages.internal === "required";
+  const wantsAdvisory = advisoryFilter(rule);
+  const own = open.filter(({ severity }) =>
+    required ? severity !== "MINOR" : wantsAdvisory(severity),
+  );
+  return {
+    open,
+    findings: own.filter((finding) => !isSizeFinding(finding)),
+    blockingIds: required ? own.map((finding) => finding.id) : [],
+  };
+}
+
 /**
  * Collects the open findings a fix round is for.
  *
@@ -203,20 +238,12 @@ export interface FixWorkInput {
 export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
   const { scope, pull, history, stages, shadow } = input;
   const head = pull.headSha;
-  const wantsAdvisory = (severity: Severity): boolean =>
-    stages.advisoryFindings === "fix" &&
-    !input.answeredBefore &&
-    input.fixSeverities.includes(severity);
+  const wantsAdvisory = advisoryFilter(input);
 
   const internal = stages.internal === "off" ? null : newestReviewAt(history, head, shadow);
-  const internalOpen = internal?.verdict === "changes" ? storedFindings(internal) : [];
-  const required = stages.internal === "required";
-  const own = internalOpen.filter(({ severity }) =>
-    required ? severity !== "MINOR" : wantsAdvisory(severity),
-  );
-  const findings = own.filter((finding) => !isSizeFinding(finding));
+  const own = internalWork(internal, input);
+  const { findings, blockingIds: internalBlockingIds } = own;
   const internalIds = findings.map((finding) => finding.id);
-  const internalBlockingIds = required ? own.map((finding) => finding.id) : [];
   const blockingIds = [...internalBlockingIds];
   let declined = 0;
   let unreadable = 0;
@@ -231,7 +258,7 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
       ? await scope.host.threads.list(scope.pr)
       : [];
     const live = await readLive(scope, pull, refs, threads);
-    const taken = new Set(internalOpen.map((finding) => finding.id));
+    const taken = new Set(own.open.map((finding) => finding.id));
     for (const ref of refs) {
       const now = live(ref);
       if (now.state === "gone") continue;
