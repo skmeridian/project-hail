@@ -1,18 +1,23 @@
 // Proves the snapshot SQL is valid Postgres and that the row mappers accept
 // what the driver really returns (bigint and numeric as strings).
 //
-// The repository has no migration yet, so this test creates TEMPORARY tables
-// in the shape the snapshot assumes (snake_case of the store contracts). They
-// live in the session's own temporary schema and vanish when it ends. When
-// the real schema lands, point this test at it instead.
+// The aggregation cases use TEMPORARY tables with only the columns the
+// snapshot reads. The last group runs the default queries against the
+// migrated schema, so the names here cannot drift from the migrations.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import pg from "pg";
 
+import type { SqlParam } from "../../src/core/db.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
+import { PgWaitStore } from "../../src/core/waits.js";
 import { formatStatus } from "../../src/observability/formatStatus.js";
 import { readSnapshot } from "../../src/observability/snapshot.js";
 import type { SnapshotQueryRunner } from "../../src/observability/snapshot.js";
+import { DEFAULT_SNAPSHOT_TABLES } from "../../src/observability/snapshotQueries.js";
+import { openTestDb } from "../core/support/testDb.js";
+import type { TestDb } from "../core/support/testDb.js";
 
 const NOW = new Date("2026-01-01T12:00:00.000Z");
 const TABLES = {
@@ -114,5 +119,42 @@ describe("snapshot queries against Postgres", () => {
     });
     assert.deepEqual(snapshot.unreadable, ["breakers"]);
     assert.equal(snapshot.resources?.length, 2);
+  });
+});
+
+describe("the default snapshot against the migrated schema", () => {
+  let testDb: TestDb;
+
+  before(async () => {
+    testDb = await openTestDb();
+  });
+  after(async () => {
+    await testDb.close();
+  });
+
+  it("names only tables that a migration creates", async () => {
+    for (const [section, table] of Object.entries(DEFAULT_SNAPSHOT_TABLES)) {
+      const found = await testDb.db.query(
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2",
+        [testDb.schema, table],
+      );
+      assert.equal(found.rowCount, 1, `${section}: no migration creates the table ${table}`);
+    }
+  });
+
+  it("reads every section, and sees a parked thread", async () => {
+    const waits = new PgWaitStore(testDb.db, { fence: unfenced("snapshot test without an owner") });
+    await waits.wait("octo-org/widgets#1", "aaa", "checks-pending", ["checks"], undefined, {
+      onExpiry: "notice",
+    });
+    const snapshot = await readSnapshot({
+      runner: {
+        query: async (text, values) =>
+          (await testDb.db.query(text, values as readonly SqlParam[])).rows,
+      },
+      now: () => new Date(),
+    });
+    assert.deepEqual(snapshot.unreadable, []);
+    assert.deepEqual(snapshot.parked, [{ reason: "checks-pending", threads: 1 }]);
   });
 });
