@@ -1,0 +1,356 @@
+// What an operator gets from `hail poll --once` and `hail worker`: the real
+// commands with their real defaults, against Postgres, a code host answering
+// over HTTP, real git behind it, and a script as the agent. The repository is
+// in shadow mode, so nothing may be written to the code host.
+import assert from "node:assert/strict";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { runtimeOf } from "../../src/cli/commands/worker.js";
+import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
+import { composeWorker } from "../../src/cli/compose/root.js";
+import { systemClock } from "../../src/cli/compose/runtime.js";
+import { runCli } from "../../src/cli/run.js";
+import { loadConfig } from "../../src/config/load.js";
+import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
+import { connectDb } from "../../src/core/db.js";
+import { PgJobStore } from "../../src/core/queue.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
+import { readMigrations } from "../../src/core/migrate.js";
+import { executeJob } from "../../src/pipeline/handlers/gate.js";
+import { testContext } from "../cli/support.js";
+import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
+import type { TestDb } from "../core/support/testDb.js";
+import { pullJson } from "../forge/github/restFixtures.js";
+import { makeOrigin, makeTempRoot } from "../workspace/support/harness.js";
+import type { TempRoot } from "../workspace/support/harness.js";
+import { startFakeGitHub } from "./support/fakeGitHub.js";
+import type { FakeGitHub } from "./support/fakeGitHub.js";
+
+const AGENT = fileURLToPath(new URL("../cli/compose/fixtures/fakeAgent.mjs", import.meta.url));
+const SLUG = "octo-org/widgets";
+const BRANCH = "feature/widget";
+const CREDENTIAL = "invented-bot-credential-value";
+const PAGE = { hasNextPage: false, endCursor: null };
+
+describe("hail worker with an agent, in shadow mode", () => {
+  let root: TempRoot;
+  let github: FakeGitHub;
+  let scratch: TestDb;
+  let head: string;
+  let record: string;
+  let configFile: string;
+
+  before(async () => {
+    root = await makeTempRoot();
+    scratch = await openTestDb();
+    const origin = await makeOrigin(root);
+    const base = await origin.branch(BRANCH, "main");
+    head = await origin.commit(BRANCH, { "src/widget.ts": "const widget = 1;\n" }, "add a widget");
+    const repo = { full_name: SLUG };
+    const pull = pullJson({
+      user: { login: "alice", id: 101, type: "User" },
+      head: { ref: BRANCH, sha: head, repo },
+      base: { ref: "main", sha: base, repo },
+      labels: [{ name: "hail" }],
+    });
+    const build = {
+      id: 1,
+      name: "build",
+      head_sha: head,
+      status: "completed",
+      conclusion: "success",
+      started_at: "2026-01-02T00:00:00Z",
+      completed_at: "2026-01-02T00:01:00Z",
+      app: { id: 4242, slug: "example-ci", name: "Example CI" },
+      check_suite: { id: 2 },
+    };
+    const file = { filename: "src/widget.ts", status: "added", additions: 1, deletions: 0 };
+    const patch = "@@ -0,0 +1 @@\n+const widget = 1;";
+    const diff = `diff --git a/src/widget.ts b/src/widget.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/widget.ts\n${patch}\n`;
+    github = await startFakeGitHub({
+      gitDir: origin.url,
+      rest: (requested, accept) =>
+        ({
+          [`/repos/${SLUG}`]: { id: 11, full_name: SLUG, default_branch: "main" },
+          [`/repos/${SLUG}/pulls`]: [pull],
+          [`/repos/${SLUG}/pulls/7`]: accept.includes("diff") ? diff : pull,
+          [`/repos/${SLUG}/pulls/7/files`]: [{ ...file, changes: 1, patch }],
+          [`/repos/${SLUG}/pulls/7/reviews`]: [],
+          [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
+          [`/repos/${SLUG}/commits/${head}/statuses`]: [],
+          [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
+        })[requested],
+      graphql: (query) => ({
+        repository: {
+          pullRequest: {
+            headRefOid: head,
+            isDraft: false,
+            mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN",
+            isInMergeQueue: false,
+            reviewDecision: null,
+            latestOpinionatedReviews: { pageInfo: PAGE, nodes: [] },
+            reviewThreads: { pageInfo: PAGE, nodes: [] },
+          },
+          issueOrPullRequest: {
+            __typename: "PullRequest",
+            comments: { pageInfo: PAGE, nodes: [] },
+            labels: { pageInfo: PAGE, nodes: [{ name: "hail" }] },
+            timelineItems: {
+              pageInfo: PAGE,
+              nodes: query.includes("LABELED_EVENT")
+                ? [
+                    {
+                      createdAt: "2026-01-02T00:00:00Z",
+                      actor: { __typename: "User", login: "alice", databaseId: 101 },
+                      label: { name: "hail" },
+                    },
+                  ]
+                : [],
+            },
+          },
+        },
+      }),
+    });
+    record = path.join(root.dir, "seen.jsonl");
+    await writeFile(
+      path.join(root.dir, "helper.json"),
+      JSON.stringify({
+        command: process.execPath,
+        prompt: { via: "stdin" },
+        args: [[AGENT, "review", record]],
+        profiles: { "read-only": { enforcement: "sandboxed" } },
+        auth: { api_key_env: ["EXAMPLE_AGENT_KEY"], "api-key": {} },
+        output: { format: "text", final: { from: ["stdout"] } },
+      }),
+    );
+    const workspace = { root: path.join(root.dir, "work"), host_root: path.join(root.dir, "host") };
+    await mkdir(workspace.root);
+    await mkdir(workspace.host_root);
+    configFile = path.join(root.dir, "hail.config.yaml");
+    // JSON is YAML.
+    await writeFile(
+      configFile,
+      JSON.stringify({
+        version: 1,
+        secrets: { bot: "env:HAIL_BOT_CREDENTIAL" },
+        routing: { instance_id: "hail-e2e" },
+        forges: {
+          main: {
+            kind: "github",
+            base_url: github.apiUrl,
+            auth: { type: "token", token: "${secret:bot}" },
+            bot_id: "4000",
+            webhook: { enabled: false },
+            polling: { enabled: true },
+          },
+        },
+        // The adapter is a path relative to this file, not to the working directory.
+        agents: { helper: { type: "cli", adapter: "helper.json", auth: { mode: "api-key" } } },
+        workspace: { ...workspace, accept_detection_only: true },
+        defaults: {
+          trust: { maintainers: [{ id: "101", login: "alice" }] },
+          roles: { review: { agents: ["helper"] } },
+          fix: { enabled: false },
+          checks: { required: [{ name: "build", source: "app:4242" }] },
+          consent: { mode: "label", label: "hail" },
+        },
+        repos: { [SLUG]: { mode: "shadow" } },
+      }),
+    );
+  });
+  beforeEach(async () => {
+    await scratch.db.query(
+      "TRUNCATE job, delivery, processed_event, poll_cursor, verdict, effect, thread_wait, thread CASCADE",
+    );
+    await writeFile(record, "");
+    github.seen.splice(0);
+  });
+  after(async () => {
+    await github.close();
+    await scratch.close();
+    await root.dispose();
+  });
+
+  /** What `main.ts` passes, except for the environment, the sinks and the stop signals. */
+  const contextOf = () =>
+    testContext({
+      env: {
+        ...process.env,
+        HAIL_BOT_CREDENTIAL: CREDENTIAL,
+        HAIL_DATABASE_URL: testDatabaseUrl(),
+      },
+      files: nodeConfigFiles,
+      connectDb,
+      readMigrations: () => readMigrations(),
+      fetch: (url, init) => fetch(url, init),
+      clock: systemClock,
+    });
+  const hail = async (...argv: string[]): Promise<{ code: number; text: string }> => {
+    const { context, out, err } = contextOf();
+    const code = await runCli(
+      [...argv, "--config", configFile, "--schema", scratch.schema],
+      context,
+    );
+    return { code, text: out() + err() };
+  };
+  const jobs = async (): Promise<unknown[]> =>
+    (
+      await scratch.db.query(
+        "SELECT kind, state, attempts::int, outcome->>'reason' AS reason FROM job ORDER BY id",
+      )
+    ).rows;
+  const eventsOf = (text: string): Record<string, unknown>[] =>
+    text
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const agentRuns = async (): Promise<Record<string, unknown>[]> =>
+    (await readFile(record, "utf8"))
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const assertNothingWritten = (text: string): void => {
+    assert.deepEqual(
+      github.seen.filter((request) => request.write),
+      [],
+    );
+    assert.deepEqual(github.unknown, []);
+    assert.ok(!text.includes(CREDENTIAL));
+  };
+
+  it("today a labelled pull request ends in one failure notice, and no agent runs", async () => {
+    // What a deployment does until the loop governor is composed. When that lands this test changes.
+    assert.equal((await hail("poll", "--once")).code, 0);
+    const { code, text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+    assert.deepEqual(await jobs(), [
+      { kind: "pr.opened", state: "failed", attempts: 1, reason: "handler-error" },
+      { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
+    ]);
+    assert.equal(code, 1, "a scheduler must see that the job failed");
+    assert.match(text, /no loop governor is composed/u);
+    const would = eventsOf(text).filter((line) => line["event"] === "effect.would");
+    assert.equal(would.length, 1, "exactly one notice, and only logged");
+    assert.deepEqual(await agentRuns(), []);
+    assertNothingWritten(text);
+  });
+
+  it("refuses to start when an agent cannot be run, naming the agent", async () => {
+    const good = await readFile(configFile, "utf8");
+    try {
+      await writeFile(configFile, good.replace("helper.json", "missing.json"));
+      const agent = await hail("worker", "--mode", "once", "--capabilities", "agent");
+      assert.equal(agent.code, 1);
+      assert.match(agent.text, /worker cannot start: .*helper.*could not be read/u);
+      const short = await hail("worker", "--mode", "once");
+      assert.equal(short.code, 0, "a worker without agent jobs reads no adapter file");
+    } finally {
+      await writeFile(configFile, good);
+    }
+  });
+
+  /** Drains the queue with the one replaced part besides the outside world, until the real governor is composed. */
+  const drainGoverned = async (): Promise<string> => {
+    const { context, out, err } = contextOf();
+    const { config } = await loadConfig({
+      env: context.env,
+      files: context.files,
+      path: configFile,
+    });
+    const worker = await composeWorker(config, runtimeOf(context), {
+      mode: "drain",
+      capabilities: new Set(["workspace", "agent"]),
+      schema: scratch.schema,
+      configDir: root.dir,
+      warn: () => undefined,
+      loopGovernor: () => Promise.resolve({ action: "continue" }),
+    });
+    await worker.run();
+    return out() + err();
+  };
+
+  it("with a governor that lets the round start, a review runs once and posts nothing", async () => {
+    assert.equal((await hail("poll", "--once")).code, 0);
+    const text = await drainGoverned();
+    // Each job ends once and the step it planned runs: the fence reaches the ending of a job.
+    const [opened, review] = await jobs();
+    assert.deepEqual(
+      [opened, review],
+      [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-changes" },
+      ],
+      text,
+    );
+    const runs = await agentRuns();
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0]?.["file"], "const widget = 1;\n", "the agent saw the real head");
+    assert.ok(!JSON.stringify(runs[0]).includes(CREDENTIAL));
+    const verdicts = await scratch.db.query("SELECT head_sha, verdict, shadow FROM verdict");
+    assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);
+    const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
+    assert.deepEqual(held.rows, []);
+    assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
+    assertNothingWritten(text);
+  });
+
+  it("a review that passes reaches the gate, whose wait for the scans ends in one notice", async () => {
+    const adapter = path.join(root.dir, "helper.json");
+    const reviewing = await readFile(adapter, "utf8");
+    try {
+      await writeFile(adapter, reviewing.replace('"review"', '"pass"'));
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const first = await drainGoverned();
+      const asked = [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-pass" },
+        { kind: "run.merge", state: "done", attempts: 1, reason: "secrets-clean-unreadable" },
+      ];
+      const again = { kind: "run.merge", state: "queued", attempts: 0, reason: null };
+      assert.deepEqual(await jobs(), [...asked, again], first);
+      assertNothingWritten(first);
+
+      // Nobody answers for the scans: move the start of the wait past any limit and look again.
+      await scratch.db.query(
+        `UPDATE effect SET detail = '{"since":"2026-01-01T00:00:00.000Z"}' WHERE kind = 'gate-wait'`,
+      );
+      await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+      const { text } = await hail("worker", "--mode", "drain");
+      assert.deepEqual(
+        await jobs(),
+        [
+          ...asked,
+          { ...again, state: "done", attempts: 1, reason: "secrets-clean-unreadable-expired" },
+          { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
+        ],
+        text,
+      );
+      const would = eventsOf(text).filter((line) => line["event"] === "effect.would");
+      assert.equal(would.length, 1, "exactly one notice, and only logged");
+      assert.match(JSON.stringify(would), /\(1 more: vulns-within-policy-unreadable\)/u);
+      assertNothingWritten(text);
+
+      // The job a passing gate queues is the merge executor's. It asks the gate again and is stopped by it.
+      const queue = new PgJobStore(scratch.db, {
+        fence: unfenced("no worker runs now"),
+        onExhausted: exhaustedNotice,
+      });
+      const { jobId } = await queue.enqueue(executeJob(`${SLUG}#7`, head));
+      const merge = await hail("worker", "--mode", "once");
+      const { rows } = await scratch.db.query("SELECT state FROM job WHERE id = $1", [jobId]);
+      assert.deepEqual(rows, [{ state: "done" }], merge.text);
+      const blocked = eventsOf(merge.text).filter((line) => line["event"] === "gate.blocked");
+      assert.deepEqual(
+        blocked.map((line) => [line["at"], line["reason"], line["head"]]),
+        [["merge", "secrets-clean-unreadable", head]],
+        "only the executor says `at: merge`",
+      );
+      assertNothingWritten(merge.text);
+    } finally {
+      await writeFile(adapter, reviewing);
+    }
+  });
+});
