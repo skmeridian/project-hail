@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { toTrustPolicy } from "../../../src/cli/compose/access.js";
 import { toAgentRepoSettings, toFixSettings } from "../../../src/cli/compose/agentSettings.js";
-import { commitIdentity, instructionsOf } from "../../../src/cli/compose/agentStep.js";
+import {
+  commitIdentity,
+  instructionsOf,
+  readInstructions,
+} from "../../../src/cli/compose/agentStep.js";
 import { breakerToOpen, failedReturns } from "../../../src/cli/compose/exhaustion.js";
 import { composeRunners } from "../../../src/cli/compose/runners.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
-import type { BreakerRecord } from "../../../src/core/types.js";
-import type { PullRequest, ReviewThread } from "../../../src/forge/types.js";
+import type { BreakerRecord, VerdictRecord } from "../../../src/core/types.js";
+import type { Actor, CodeHost, PullRequest, ReviewThread } from "../../../src/forge/types.js";
 import type { ProcessHost } from "../../../src/runners/types.js";
 import { minimal, widgets } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
@@ -126,6 +131,10 @@ describe("settings and instructions", () => {
     const settings = toAgentRepoSettings(config, repo, "template");
     assert.equal(settings?.review.assignment.profile, "read-only");
     assert.deepEqual(settings.fixSeverities, ["BLOCKER", "MAJOR"]);
+    assert.equal(settings.distinctFromFixer, "require");
+    const review = { ...repo.review, distinct_from_fixer: "prefer" } as const;
+    const prefer = toAgentRepoSettings(config, { ...repo, review }, "template");
+    assert.equal(prefer?.distinctFromFixer, "prefer");
     assert.equal(toAgentRepoSettings(config, { ...repo, roles: {} }, "template"), null);
   });
 
@@ -157,15 +166,65 @@ describe("settings and instructions", () => {
       author: trusted,
       body: "Spec: Keep the widget small",
     });
-    const lines = (editor: typeof trusted | null | undefined): number => {
+    const lines = (editor: typeof trusted | null | undefined): [number, string | undefined] => {
       const read: PullRequest = { ...pull };
       if (editor === undefined) delete (read as { bodyLastEditor?: unknown }).bodyLastEditor;
       else Object.assign(read, { bodyLastEditor: editor });
-      return instructionsOf(config, repo, read).specLines.length;
+      const { specLines, ignoredSpecLines } = instructionsOf(config, repo, read);
+      return [specLines.length, ignoredSpecLines?.reason];
     };
-    assert.equal(lines(trusted), 1);
-    assert.equal(lines({ id: "9999", login: "mallory", isBot: false }), 0);
-    assert.equal(lines(undefined), 0, "the forge does not say who edited it");
+    assert.deepEqual(lines(trusted), [1, undefined]);
+    const stranger = { id: "9999", login: "mallory", isBot: false };
+    assert.deepEqual(lines(stranger), [0, "last-editor-not-trusted"]);
+    assert.deepEqual(lines(undefined), [0, "last-editor-unknown"]);
+  });
+
+  describe("the last editor, asked for once", () => {
+    const config = parseConfig(minimal());
+    const repo = widgets(minimal());
+    const maintainer = repo.authz.roles.maintainer.users[0];
+    const [self] = toTrustPolicy(config, repo).selfAccounts;
+    const author: Actor = { id: maintainer?.id ?? "", login: "alice", isBot: false };
+    const read = async (
+      editor: Actor | null | undefined,
+      recorded: readonly (readonly string[] | undefined)[] = [],
+    ) => {
+      const pull: PullRequest = {
+        ...new FakeCodeHost().addPr({ author, body: "Spec: Written by the last editor" }),
+      };
+      delete (pull as { bodyLastEditor?: unknown }).bodyLastEditor;
+      let asked = 0;
+      const bodyEditor = () => ((asked += 1), Promise.resolve(editor));
+      const history = recorded.map((specLines) => ({ specLines })) as VerdictRecord[];
+      const instructions = await readInstructions(config, repo, pull, {
+        host: { editHistory: { bodyEditor } as unknown as NonNullable<CodeHost["editHistory"]> },
+        history: () => Promise.resolve(history),
+        defaultForgeId: "github",
+      });
+      assert.equal(asked, 1);
+      return instructions;
+    };
+    const hail: Actor = { id: self?.id ?? "", login: self?.login ?? "", isBot: true };
+
+    it("uses the text when its last editor is trusted", async () => {
+      assert.deepEqual(await read(null), { specLines: ["Written by the last editor"] });
+      assert.deepEqual(await read(author), { specLines: ["Written by the last editor"] });
+    });
+
+    it("keeps the recorded lines, and adds none, when Hail edited the body", async () => {
+      const kept = await read(hail, [["Old"], ["Keep it small"], undefined]);
+      assert.deepEqual(kept, { specLines: ["Keep it small"] });
+      for (const recorded of [[], [["Keep it small"], []]]) {
+        const ignoredSpecLines = { count: 1, reason: "edited-by-hail" };
+        assert.deepEqual(await read(hail, recorded), { specLines: [], ignoredSpecLines });
+      }
+    });
+
+    it("keeps nothing when another app edited the body", async () => {
+      const app: Actor = { id: "777", login: "helper[bot]", isBot: true };
+      const ignoredSpecLines = { count: 1, reason: "last-editor-not-trusted" };
+      assert.deepEqual(await read(app, [["Keep it small"]]), { specLines: [], ignoredSpecLines });
+    });
   });
 
   it("commits under an address that cannot exist", () => {

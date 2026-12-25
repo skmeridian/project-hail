@@ -819,6 +819,16 @@ async function answering(
   return w;
 }
 
+test("a fix says in the log that `Spec:` lines were not used", async () => {
+  const w = await answering(decline(SPEC));
+  w.agent.instructions = {
+    specLines: [],
+    ignoredSpecLines: { count: 1, reason: "last-editor-not-trusted" },
+  };
+  await run(w);
+  assert.ok(w.log.names().includes("instructions.ignored"));
+});
+
 test("accepted declines are that head's pass, and the head is not handed to a model again", async () => {
   const w = await answering(decline(SPEC));
   const head = w.head();
@@ -1042,12 +1052,16 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
   });
 });
 
-test("a mode that leaves live right before the push: nothing is recorded and the job is retried", async () => {
+test("a mode that leaves live right before the push: no push is recorded and the job is retried", async () => {
   const w = await ready();
   w.fixCheckouts.pushOutcome = { kind: "would-push", head: COMMIT, files: 1 };
   w.agents.script(fixed());
   await assert.rejects(run(w), TransientError);
-  assert.deepEqual(w.effects.all(), []);
+  // Only who wrote the commit that was about to leave, which no pull request has as its head.
+  assert.deepEqual(
+    w.effects.all().map((row) => row.kind),
+    ["fix-author"],
+  );
   assert.deepEqual(w.posted(), []);
 });
 
