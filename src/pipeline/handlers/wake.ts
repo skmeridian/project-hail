@@ -65,7 +65,11 @@ export const checksHandler: HandlerFactory = (deps) => {
       return skip("not-owned", "this installation may not act on the repository");
     }
     let told = 0;
-    for (const { threadKey } of await deps.threads.list({ repo: repo.slug, headSha, limit: 1_000 })) {
+    for (const { threadKey } of await deps.threads.list({
+      repo: repo.slug,
+      headSha,
+      limit: 1_000,
+    })) {
       // The same path can exist on two code hosts.
       const of = prRefFromThreadKey(threadKey, defaultForgeId);
       if (of?.repo.forgeId !== repo.forgeId || !(await inTheLoop(deps, threadKey))) continue;
@@ -122,6 +126,7 @@ export async function lookAfterComment(
   const due = [...new Map(looks.map((job) => [job.dedupeKey, job])).values()]
     .filter((job) => !isQueued(job))
     .map((job) => ({ ...job, availableAt }));
-  if (due.length > 0) ctx.log.event("comment.look", { kinds: due.map((job) => job.kind).join(",") });
+  if (due.length > 0)
+    ctx.log.event("comment.look", { kinds: due.map((job) => job.kind).join(",") });
   return due;
 }

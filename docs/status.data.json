@@ -878,8 +878,12 @@
           "level": "unit",
           "wired": "yes",
           "date": "2026-12-24",
-          "evidence": ["test/pipeline/handlers/route.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
-          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. Through `hail worker`, in shadow mode, one label event is tested. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
+          "evidence": [
+            "test/pipeline/handlers/route.test.ts",
+            "test/pipeline/handlers/wake.test.ts",
+            "test/e2e/shadowOnce.dbtest.ts"
+          ],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host, with a stand-in for the loop governor. Through `hail worker`, in shadow mode, one label event and one check event about a commit are tested. The hourly look of a parked gate needs the sweep of expired waits, which no command runs yet. The jobs it enqueues for the external review and the merge gate still have placeholder handlers.",
           "covers": [
             "job:review",
             "job:pr.opened",

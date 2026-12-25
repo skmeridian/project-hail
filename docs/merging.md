@@ -79,6 +79,8 @@ The gate is built with `gateForMerge(mergeConfig)`, so it knows whether this mer
 | `park`   | Wait for an event.                                                   | When a person can unblock it.                           |
 | `refuse` | A person must act.                                                   | Always.                                                 |
 
+**What wakes a parked gate.** An event it waits for: a check that reports, a review, a label, a command, a new commit, or a draft marked ready. Without any event it looks again every hour, because an event can get lost and polling reports no checks. An event is never evidence; the gate reads every fact again. A look asks the code host for 13 things, which is about 20 to 25 requests on GitHub, so 100 parked pull requests use about 2,500 requests an hour, half of GitHub's usual limit of 5,000. The interval is fixed. Looking again does not extend the limit of the stop. The hourly look is started by the sweep of expired waits.
+
 A notice is posted once per reason and head. Notices are built from fixed text, counts and codes; pull request text (for example the reason written in a hold marker) is never repeated in them.
 
 ### Wedges: when the code host stops answering

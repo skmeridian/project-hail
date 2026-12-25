@@ -12,7 +12,7 @@ import { editStateOf } from "../../authz/types.js";
 import type { Account, Action, Decision, DenyReason, EditState } from "../../authz/types.js";
 import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import { selfEventPreflight } from "../../core/selfEvents.js";
+import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfEvents.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
@@ -292,7 +292,14 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const self = selfEventPreflight(() => deps.self(scope.repo.forgeId), ["comment"])(ctx);
   if (self !== null) {
     ctx.log.event("command.ignored", { reason: self.reason });
-    return self;
+    // The event does not say whose comment it is, so it runs no command. The code host may
+    // know, and the comment may be the answer that the external review waits for.
+    if (self.reason !== AUTHOR_UNIDENTIFIED_REASON) return self;
+    const id = ctx.job.payload["commentId"];
+    const of = { kind: "pr" as const, ...scope.pr };
+    const read = typeof id === "string" ? await scope.host.comments.get(scope.repo, id, of) : null;
+    if (read === null) return self;
+    return { ...self, followUps: await lookAfterComment(deps, ctx, scope, read) };
   }
   const commentId = ctx.job.payload["commentId"];
   if (typeof commentId !== "string" || commentId === "") {

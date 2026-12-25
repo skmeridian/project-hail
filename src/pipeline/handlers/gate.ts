@@ -31,6 +31,8 @@ const WAIT_RETRY_MS = 5 * 60_000;
 /**
  * How soon a parked gate looks again by itself. Events wake it at once; this
  * look is for events that got lost and for polling, which reports no checks.
+ * An hour, because a look costs about 20 to 25 requests on GitHub: 100 parked
+ * pull requests then use half of its usual limit of 5,000 an hour.
  */
 export const PARK_LOOK_MS = 60 * 60_000;
 
