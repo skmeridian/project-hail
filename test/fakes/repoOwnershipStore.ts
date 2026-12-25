@@ -109,10 +109,10 @@ export class FakeRepoOwnershipStore implements RepoOwnershipStore {
 
   /** The row as this process reads it. */
   private seen(row: Row, at: Date): RepoOwnership {
-    const { shares: _shares, ...ownership } = row;
+    const { repoId, instanceId, epoch, claimedAt, expiresAt } = row;
     const share = this.live(row, at);
     return {
-      ...ownership,
+      ...{ repoId, instanceId, epoch, claimedAt, expiresAt },
       share: share === undefined ? null : { process: this.process, since: share.since },
     };
   }
