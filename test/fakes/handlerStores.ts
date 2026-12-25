@@ -302,13 +302,16 @@ export class MemoryThreadStore implements ThreadStore {
 export class MemoryOptInStore implements OptInStore {
   failReads = false;
   private readonly rows = new Map<string, { at: string }>();
+  /** Who opted each thread in, as first recorded; absent when no account was named. */
+  readonly openedBy = new Map<string, string>();
 
   get(threadKey: string): Promise<{ at: string } | null> {
     if (this.failReads) return Promise.reject(new Error("opt-in store unavailable"));
     return Promise.resolve(this.rows.get(threadKey) ?? null);
   }
 
-  open(threadKey: string, at: string): Promise<{ at: string }> {
+  open(threadKey: string, at: string, byId?: string): Promise<{ at: string }> {
+    if (!this.rows.has(threadKey) && byId !== undefined) this.openedBy.set(threadKey, byId);
     const row = this.rows.get(threadKey) ?? { at };
     this.rows.set(threadKey, row);
     return Promise.resolve(row);
@@ -316,6 +319,7 @@ export class MemoryOptInStore implements OptInStore {
 
   close(threadKey: string): Promise<void> {
     this.rows.delete(threadKey);
+    this.openedBy.delete(threadKey);
     return Promise.resolve();
   }
 }

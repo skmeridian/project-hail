@@ -35,16 +35,6 @@ How to read a row:
 - **Evidence** links to the tests or documents that back the level.
 - **Known limits** says what the evidence does not cover and, where it is not obvious, what would raise the level.
 
-Rows at each level:
-
-| Level                      | Rows |
-| -------------------------- | ---- |
-| Live-verified              | 2    |
-| Integration-tested         | 25   |
-| Unit-tested                | 53   |
-| Written from documentation | 44   |
-| Not built / not wired      | 29   |
-
 ## Code hosts
 
 One group of rows per adapter under `src/forge`. Only the read paths of the GitHub adapter have been run against a real instance, and no adapter is composed into a command. To raise any row here to Live-verified, run the adapter against a real instance and record in the adapter's page under `docs/forges/` which instance and version, the date, the calls made and whether any of them wrote.
