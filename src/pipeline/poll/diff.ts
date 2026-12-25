@@ -75,6 +75,22 @@ function reviewAction(seen: SeenPr | undefined, review: Review): string {
   return Object.hasOwn(seen?.reviewVersions ?? {}, review.id) ? "edited" : "submitted";
 }
 
+/** What the cursor keeps of one comment: enough to know it again, and small. */
+function commentDigest(id: string, time: string): string {
+  return createHash("sha256").update(`${id}\n${time}`).digest("base64url").slice(0, 10);
+}
+
+/**
+ * True when a complete read shows a comment no earlier read did, although
+ * its time lies before the mark: it became visible late. One from before
+ * polling began is not new.
+ */
+function appearedLate(seen: SeenPr | undefined, time: string, digestOfIt: string): boolean {
+  const from = ms(seen?.commentsFrom ?? null);
+  if (seen?.knownComments === undefined || Number.isNaN(from)) return false;
+  return ms(time) >= from && !seen.knownComments.includes(digestOfIt);
+}
+
 interface Timed {
   readonly id: string;
   readonly time: string;
@@ -162,18 +178,19 @@ export function needsActivity(cursor: RepoCursor | null, pr: PullRequest): boole
 }
 
 /**
- * True when the comments and reviews of an unchanged open pull request are to
- * be read again because the last read is `rereadMs` old. A forge that does
- * not move the update time for a comment or a review change is caught here.
+ * True when the last complete read of a known open pull request's activity
+ * is `rereadMs` old. A complete read ignores the comment mark. It finds what
+ * a forge reported without moving the update time, and what became visible
+ * with a time long before the newest comment.
  */
-export function rereadDue(
+export function completeReadDue(
   cursor: RepoCursor | null,
   pr: PullRequest,
   now: Date,
   rereadMs: number,
 ): boolean {
   const seen = cursor?.prs[String(pr.ref.number)];
-  if (seen === undefined || pr.state !== "open" || needsActivity(cursor, pr)) return false;
+  if (seen === undefined || pr.state !== "open") return false;
   // Compared with `<` so a missing or unreadable time is due.
   return !(now.getTime() - ms(seen.activityAt ?? null) < rereadMs);
 }
@@ -302,6 +319,8 @@ export function diffRepo(
     };
     let comments = seen?.comments ?? start;
     let reviews = seen?.reviews ?? start;
+    const commentsFrom = seen === undefined ? start.at : (seen.commentsFrom ?? null);
+    let knownComments = seen?.knownComments;
     let reviewVersions = seen?.reviewVersions;
     let threads = seen?.threads;
     // Read because it changed, or read again although it did not. Never on the first pass.
@@ -314,8 +333,11 @@ export function diffRepo(
         id: comment.id,
         time: comment.updatedAt ?? comment.createdAt,
       }));
-      for (const { comment, id, time } of timedComments) {
-        if (!isNew(comments, time, id)) continue;
+      const { complete } = activity.value;
+      const read = timedComments.map(({ id, time }) => commentDigest(id, time));
+      for (const [index, { comment, id, time }] of timedComments.entries()) {
+        const late = complete && appearedLate(seen, time, read[index] ?? "");
+        if (!late && !isNew(comments, time, id)) continue;
         const edited = comment.updatedAt !== undefined && comment.updatedAt !== comment.createdAt;
         emit({
           kind: "comment",
@@ -369,6 +391,7 @@ export function diffRepo(
       }
       threads = Object.fromEntries(activity.value.threads.map((t) => [t.id, threadVersion(t)]));
       comments = advance(comments, timedComments, now, margin);
+      knownComments = [...new Set(complete ? read : [...(knownComments ?? []), ...read])];
       reviews = advance(reviews, timedReviews, now, margin);
       reviewVersions = Object.fromEntries(timedReviews.map(({ id, version }) => [id, version]));
     }
@@ -379,10 +402,12 @@ export function diffRepo(
       textDigest,
       updatedAt: pr.updatedAt,
       comments,
+      ...(commentsFrom === null ? {} : { commentsFrom }),
+      ...(knownComments === undefined ? {} : { knownComments }),
       reviews,
       ...(reviewVersions === undefined ? {} : { reviewVersions }),
       ...(threads === undefined ? {} : { threads }),
-      ...(useActivity || seen === undefined
+      ...((useActivity && activity.value.complete) || seen === undefined
         ? { activityAt: observation.observedAt.toISOString() }
         : seen.activityAt === undefined
           ? {}

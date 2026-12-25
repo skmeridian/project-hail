@@ -19,11 +19,11 @@
 import type { ProbeSchedule } from "../core/breakers.js";
 import { DEFAULT_PROBE_SCHEDULE, nextProbeAt } from "../core/breakers.js";
 import type {
-  BreakerRecord,
   BudgetScope,
   BudgetStatus,
   ExhaustionAction,
   ExhaustionEvent,
+  NewBreaker,
   PauseUntil,
 } from "../core/types.js";
 import { scopeKey, windowBounds } from "./budget.js";
@@ -136,6 +136,8 @@ export interface RunnerAvailability {
 /** The facts the decision needs besides the event. */
 export interface ExhaustionState {
   readonly now: Date;
+  /** The pull request the work is for. A pause of its repository is opened through it. */
+  readonly threadKey: string;
   /** The runner that was running, or about to run, the role. */
   readonly runner: string;
   /** The role's configured failover list, in order. */
@@ -186,7 +188,7 @@ export interface ExhaustionDecision {
    * a probe succeeds. After `auth` or `outdated` it is manual: only an
    * operator resume ends it.
    */
-  readonly breaker: Omit<BreakerRecord, "openedAt"> | null;
+  readonly breaker: NewBreaker | null;
   readonly notify: Notify;
   /**
    * True when a run was cut short without a valid result: the host must
@@ -273,7 +275,7 @@ function pause(
   return {
     action: { kind: "pause", scope, ...(scopeId === "" ? {} : { scopeId }), until },
     breaker: {
-      scope,
+      ...(scope === "repo" ? { scope, threadKey: state.threadKey } : { scope }),
       scopeId,
       reason: event.kind === "budget" ? "budget" : event.reason,
       until: end,
