@@ -25,7 +25,7 @@ describe("planScanTree", () => {
     const head = [
       entry("deps.lock"),
       entry(".npmrc", "evil"),
-      entry("apps/web/.NPMRC", "evil"),
+      entry("packages/left/.NPMRC", "evil"),
       entry("osv-scanner.toml", "evil"),
       entry(".cargo/audit.toml", "evil"),
       entry(".gitignore", "evil"),
