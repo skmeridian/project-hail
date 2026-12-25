@@ -3,6 +3,14 @@ import { lstat, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 import type { Logger } from "../core/types.js";
+import {
+  assertWritable,
+  isIssuedPushCredential,
+  sendWhenLive,
+  WriteRefusedError,
+  writeModeOf,
+} from "../forge/writeGuard.js";
+import type { RepoRef } from "../forge/types.js";
 import type { AgentHead } from "./agentRepo.js";
 import {
   assertSealed,
@@ -23,6 +31,7 @@ import type {
   MergeOptions,
   MergeOutcome,
   MergePrediction,
+  PushAuth,
   PushOutcome,
   PushRequest,
   Workspace,
@@ -414,6 +423,11 @@ export class GitHost implements HostGit {
   async push(workspace: Workspace, request: PushRequest): Promise<PushOutcome> {
     const { git, log, pushPolicy } = this.options;
     const local = at(workspace, request.signal);
+    const { host } = request;
+    const { repo } = workspace;
+    // Refused before any work: writes are off, or the host is not the guarded one.
+    assertWritable(host, repo, PUSH_OP);
+    assertPlainRemote(request.auth.url, repo.slug);
     const expected = request.expectedRemoteHead ?? workspace.headSha;
     assertFullSha(expected, "the expected remote head");
     const refuse = (violations: PushViolation[]): PushOutcome => {
@@ -481,21 +495,46 @@ export class GitHost implements HostGit {
       ]);
     }
 
-    // Check, then act: the remote must still be where the run believes it is.
-    const before = await this.remoteHead(workspace, request.auth, request.signal);
-    if (before !== expected) return { kind: "head-moved", remoteHead: before };
+    // In shadow the remote is not contacted at all: the credential is a stand-in.
+    if (writeModeOf(host, repo) === "live") {
+      assertPushCredential(request.auth, repo);
+      // Check, then act: the remote must still be where the run believes it is.
+      const before = await this.remoteHead(workspace, request.auth, request.signal);
+      if (before !== expected) return { kind: "head-moved", remoteHead: before };
+    }
     const target = `refs/heads/${workspace.branch}`;
     try {
-      // A plain push: no force flag of any kind, so the remote can only move forward.
-      await git.run(
-        ["push", "--no-verify", "--atomic", "--", request.auth.url, `${facts.newHead}:${target}`],
+      // The mode is decided again here, immediately before the push is sent.
+      const sent = await sendWhenLive(
+        host,
+        repo,
         {
-          ...local,
-          auth: request.auth,
-          transfer: true,
+          op: PUSH_OP,
+          target: `${repo.slug}@${workspace.branch}`,
+          detail: { head: facts.newHead, expectedRemoteHead: expected, files: facts.files.length },
+        },
+        async () => {
+          assertPushCredential(request.auth, repo);
+          // A plain push: no force flag of any kind, so the remote can only move forward.
+          await git.run(
+            [
+              "push",
+              "--no-verify",
+              "--atomic",
+              "--",
+              request.auth.url,
+              `${facts.newHead}:${target}`,
+            ],
+            { ...local, auth: request.auth, transfer: true },
+          );
         },
       );
+      if (!sent.sent) {
+        return { kind: "shadowed", head: facts.newHead, files: facts.files.length };
+      }
     } catch (error) {
+      // A refusal was thrown before anything was sent: there is no outcome to look up.
+      if (error instanceof WriteRefusedError) throw error;
       // A push that failed or was aborted after it was sent has an unknown
       // outcome. Read the remote, without the aborted signal; never guess.
       let after: string | null;
@@ -511,6 +550,48 @@ export class GitHost implements HostGit {
     if (confirmed !== facts.newHead) return { kind: "head-moved", remoteHead: confirmed };
     log.event("workspace.pushed", { thread: workspace.threadKey, head: facts.newHead });
     return { kind: "pushed", head: facts.newHead, files: facts.files.length };
+  }
+}
+
+/** The name a push carries in `effect.would` and `effect.refused`. */
+export const PUSH_OP = "git.push";
+
+/**
+ * A push is sent only with the credential the write guard itself issued for
+ * this repository while it was live. No credential, a fetch credential, a
+ * copy of an issued one, a hand-made object and shadow mode's stand-in are
+ * all refused: whatever is not in the guard's own registry does not push.
+ */
+function assertPushCredential(auth: PushAuth, repo: RepoRef): void {
+  // Read as unknown: the type says a push credential, a caller's cast may say otherwise.
+  const credentials: unknown = auth.credentials;
+  if (credentials === undefined || credentials === null) {
+    throw new WriteRefusedError(PUSH_OP, repo.slug, "a push needs an issued push credential");
+  }
+  if (!isIssuedPushCredential(credentials, repo)) {
+    throw new WriteRefusedError(
+      PUSH_OP,
+      repo.slug,
+      "the credential was not issued for pushing to this repository by the write guard",
+    );
+  }
+}
+
+/**
+ * A remote that names its own credentials is refused in every mode: they
+ * would authenticate a push the guard never released a credential for. That
+ * covers userinfo in a URL of any scheme and the `user@host:path` form.
+ */
+function assertPlainRemote(remote: string, slug: string): void {
+  let carries = /^[^/\\@:]+@[^/\\:]+:/u.test(remote);
+  try {
+    const url = new URL(remote);
+    carries ||= url.username !== "" || url.password !== "";
+  } catch {
+    // Not a URL: a local path, or the scp-like form tested above.
+  }
+  if (carries) {
+    throw new WriteRefusedError(PUSH_OP, slug, "the remote URL carries credentials of its own");
   }
 }
 

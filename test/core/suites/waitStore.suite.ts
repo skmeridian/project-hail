@@ -16,6 +16,9 @@ export interface WaitHarness {
 const T1 = "octo-org/widgets#1";
 const T2 = "octo-org/widgets#2";
 
+/** The follow-up of a wait whose test is about something else. */
+const RESUME = { followUp: { kind: "run.merge", payload: {} } } as const;
+
 /** Registers the suite. `make` returns empty stores; `defaultExpirySeconds` is the store's default. */
 export function waitStoreSuite(
   name: string,
@@ -26,12 +29,12 @@ export function waitStoreSuite(
     it("parks a thread once per head and reason and refreshes on a repeat", async () => {
       const { waits, now } = await make();
       const until = new Date(now().getTime() + 600_000);
-      await waits.wait(T1, "aaa", "checks-pending", ["checks"], until);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks"], until, RESUME);
       await waits.wait(T1, "aaa", "checks-pending", ["checks", "push"], until, {
         onExpiry: "notice",
       });
-      await waits.wait(T1, "aaa", "human-ruling", ["ruling", "command"], until);
-      await waits.wait(T2, "ccc", "checks-pending", ["checks"], until);
+      await waits.wait(T1, "aaa", "human-ruling", ["ruling", "command"], until, RESUME);
+      await waits.wait(T2, "ccc", "checks-pending", ["checks"], until, RESUME);
       const listed = await waits.list(T1);
       assert.equal(listed.length, 2);
       const checks = listed.find((wait) => wait.reason === "checks-pending");
@@ -42,10 +45,24 @@ export function waitStoreSuite(
       assert.equal(checks.followUp, undefined);
     });
 
+    it("refuses a wait that would end in nothing, and stores none", async () => {
+      const { waits, now } = await make();
+      const until = new Date(now().getTime() + 600_000);
+      const refused = { name: "TypeError", message: /names no follow-up job/u };
+      await assert.rejects(waits.wait(T1, "aaa", "checks-pending", ["checks"], until), refused);
+      await assert.rejects(
+        waits.wait(T1, "aaa", "checks-pending", ["checks"], until, { onExpiry: "resume" }),
+        refused,
+      );
+      assert.deepEqual(await waits.list(T1), []);
+      await waits.wait(T1, "aaa", "human-ruling", ["ruling"], until, { onExpiry: "notice" });
+      assert.equal((await waits.list(T1)).length, 1);
+    });
+
     it("gives every wait an expiry even when the caller names none", async () => {
       const { waits, now } = await make();
       const before = now().getTime();
-      await waits.wait(T1, "aaa", "runner-paused", ["runner-resumed"]);
+      await waits.wait(T1, "aaa", "runner-paused", ["runner-resumed"], undefined, RESUME);
       const [wait] = await waits.list(T1);
       assert.ok(wait?.expiresAt, "a wait without an expiry could strand its thread");
       const offset = wait.expiresAt.getTime() - before;
@@ -112,7 +129,7 @@ export function waitStoreSuite(
       await waits.wait(T1, "bbb", "checks-pending", ["checks"], until, {
         followUp: { kind: "run.merge", payload: { headSha: "bbb" }, dedupeKey: `${T1}:merge:bbb` },
       });
-      await waits.wait(T1, "aaa", "human-ruling", ["ruling"], until);
+      await waits.wait(T1, "aaa", "human-ruling", ["ruling"], until, RESUME);
 
       const resumed = await waits.resume(T1, "checks", "bbb");
       assert.deepEqual(
@@ -155,10 +172,10 @@ export function waitStoreSuite(
     it("takes expired waits in bounded batches, oldest first", async () => {
       const { waits, now } = await make();
       const base = now().getTime();
-      await waits.wait(T1, "aaa", "second", ["checks"], new Date(base - 1_000));
-      await waits.wait(T1, "aaa", "first", ["checks"], new Date(base - 5_000));
-      await waits.wait(T1, "aaa", "third", ["checks"], new Date(base - 500));
-      await waits.wait(T1, "aaa", "later", ["checks"], new Date(base + 600_000));
+      await waits.wait(T1, "aaa", "second", ["checks"], new Date(base - 1_000), RESUME);
+      await waits.wait(T1, "aaa", "first", ["checks"], new Date(base - 5_000), RESUME);
+      await waits.wait(T1, "aaa", "third", ["checks"], new Date(base - 500), RESUME);
+      await waits.wait(T1, "aaa", "later", ["checks"], new Date(base + 600_000), RESUME);
       const at = new Date(base);
       assert.deepEqual(
         (await waits.takeExpired(at, 2)).map((wait) => wait.reason),
@@ -208,16 +225,16 @@ export function waitStoreSuite(
       const { waits, now } = await make();
       const soon = new Date(now().getTime() + 60_000);
       const later = new Date(now().getTime() + 3_600_000);
-      await waits.wait(T1, "aaa", "checks-pending", ["checks"], soon);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks"], soon, RESUME);
       // Re-parking on every event must not keep a wait alive for ever.
-      await waits.wait(T1, "aaa", "checks-pending", ["checks", "push"], later);
-      await waits.wait(T1, "aaa", "checks-pending", ["checks", "push"]);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks", "push"], later, RESUME);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks", "push"], undefined, RESUME);
       const [wait] = await waits.list(T1);
       assert.equal(wait?.expiresAt?.getTime(), soon.getTime());
       assert.deepEqual(wait.resumeOn, ["checks", "push"]);
       // An earlier expiry still applies.
       const sooner = new Date(now().getTime() + 30_000);
-      await waits.wait(T1, "aaa", "checks-pending", ["checks"], sooner);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks"], sooner, RESUME);
       assert.equal((await waits.list(T1))[0]?.expiresAt?.getTime(), sooner.getTime());
     });
 
@@ -227,8 +244,8 @@ export function waitStoreSuite(
       await waits.wait(T1, "aaa", "a", ["push"], until, {
         followUp: { kind: "run.merge", payload: {} },
       });
-      await waits.wait(T1, "bbb", "a", ["push"], until);
-      await waits.wait(T2, "ccc", "a", ["push"], until);
+      await waits.wait(T1, "bbb", "a", ["push"], until, RESUME);
+      await waits.wait(T2, "ccc", "a", ["push"], until, RESUME);
       assert.equal(await waits.clear(T1), 2);
       assert.equal(await waits.clear(T1), 0);
       assert.equal((await waits.list(T2)).length, 1);

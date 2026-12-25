@@ -1,3 +1,4 @@
+import { assertSummonContext } from "./summonContext.js";
 import type { Comment, Sha } from "../forge/types.js";
 import { formatMarker, parseMarkers } from "../util/markers.js";
 import {
@@ -422,6 +423,7 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     policy,
     isMine,
     async summon(context) {
+      assertSummonContext(context);
       if (!policy.autoReviewsOnPush) {
         if (requestReview.length > 0) await context.requestReview(requestReview);
         if (comment !== undefined && markerFree) {

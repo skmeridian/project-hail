@@ -12,6 +12,20 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-24: Postgres stores for the handlers' state
+
+### Current state
+
+- Opt-ins, limit grants, command consent, the verdict log and step budgets have Postgres stores and migrations (block `150`). `createStateStores` in `src/pipeline/stores` builds them for the composition root.
+- Rows are kept apart by write mode. Consequence for `command` consent: an opt-in given while a repository was in shadow mode does not carry over; after going live a new consent refresh is needed.
+
+### Next steps
+
+- Compose the stores into the worker and plug the ownership fence into `StateStoreOptions.fence`.
+- An agent-run store on Postgres is still missing. `PgLimitGrantStore.use` records what a grant was spent on; the loop governor does not call it yet.
+
+---
+
 ## 2026-12-24: Verification status page
 
 ### Current state
