@@ -10,7 +10,7 @@
  * Short work (routing, gates, merges) never consults breakers; only agent
  * work does.
  */
-import type { BreakerRecord, BreakerStore, BudgetScope } from "./types.js";
+import type { BreakerRecord, BreakerStore, BudgetScope, NewBreaker } from "./types.js";
 
 /**
  * How a breaker closes again, derived from its record:
@@ -130,8 +130,8 @@ export function nextProbeAt(
  * paused and the job is re-queued without spending an attempt.
  */
 export interface ProbingBreakerStore extends BreakerStore {
-  /** Opens a breaker unless the scope already has an unexpired one. Returns whether it opened. */
-  openIfAbsent(breaker: Omit<BreakerRecord, "openedAt">, now: Date): Promise<boolean>;
+  /** Opens a breaker unless the scope already has an unexpired one. Returns whether it opened. Throws as `open` does. */
+  openIfAbsent(breaker: NewBreaker, now: Date): Promise<boolean>;
   /** The breaker row of a scope, expired or not, or `null`. */
   get(scope: BudgetScope, scopeId: string): Promise<BreakerRecord | null>;
   /**

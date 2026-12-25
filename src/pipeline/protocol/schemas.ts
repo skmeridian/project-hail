@@ -113,7 +113,10 @@ export const reviewSchema = z
   });
 
 const disposition = z.discriminatedUnion("kind", [
-  z.object({ finding: answeredId, kind: z.literal("fixed"), sha: anySha, test: line.optional() }),
+  z.object({
+    ...{ finding: answeredId, kind: z.literal("fixed"), sha: anySha },
+    ...{ test: line.optional(), testName: line.optional() },
+  }),
   z.object({ finding: answeredId, kind: z.literal("declined"), reason: text, specRef: line }),
   z.object({ finding: answeredId, kind: z.literal("deferred"), note: text, tracking: line }),
 ]);

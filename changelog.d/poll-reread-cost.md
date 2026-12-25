@@ -1,0 +1,1 @@
+Fixed: The hourly re-read of polling ingest finds a comment however long after its time it appears, covers opted-in pull requests only, and the conditional-request cache now holds whole listing pages (a page of 100 pull requests was over its size limit and never kept).
