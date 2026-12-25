@@ -7,9 +7,8 @@
  * This file is pure: SQL text, parameters and row mappers. Running a query
  * is the caller's job (see `snapshot.ts`).
  *
- * NOTE: no migration exists in the repository yet. Table and column names
- * below follow the store contracts in `src/core/types` (snake_case of the
- * record fields) and must be checked against the real schema when it lands.
+ * `test/observability/snapshot.dbtest.ts` runs these queries against the
+ * migrated schema, so a renamed table or column fails there.
  */
 
 /** Names of the tables the snapshot reads. Each must be a plain lowercase SQL identifier. */
@@ -20,10 +19,10 @@ export interface SnapshotTables {
   readonly resource: string;
 }
 
-/** The assumed table names. */
+/** The tables the migrations create. */
 export const DEFAULT_SNAPSHOT_TABLES: SnapshotTables = {
   job: "job",
-  wait: "wait",
+  wait: "thread_wait",
   breaker: "breaker",
   resource: "resource",
 };

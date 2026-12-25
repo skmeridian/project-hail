@@ -1,3 +1,5 @@
+import { shareClaimLimits } from "./claimLimits.js";
+import type { SharedClaimLimits } from "./claimLimits.js";
 import { claimableKinds } from "./handlers.js";
 import { DEFAULT_HEARTBEAT_MS, runJob } from "./jobRunner.js";
 import type { FailureNoticeOf, JobRunnerDeps } from "./jobRunner.js";
@@ -5,7 +7,6 @@ import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
 import type { RetryPolicy } from "./retry.js";
 import type {
-  ClaimLimits,
   Clock,
   HandlerRegistry,
   JobErrorHook,
@@ -19,7 +20,7 @@ import type {
   WorkerMode,
 } from "./types.js";
 import { startClaimLoop } from "./workerLoop.js";
-import type { ClaimHold, ClaimLoopEnd, WorkerCaps } from "./workerLoop.js";
+import type { ClaimHold, ClaimLoopEnd, LongLoad, WorkerCaps } from "./workerLoop.js";
 
 /** Idle wait between claim attempts unless configured otherwise. */
 export const DEFAULT_POLL_MS = 2000;
@@ -103,8 +104,8 @@ export interface WorkerDeps {
   readonly onJobError?: JobErrorHook;
   /** When given, the caps are re-read from it before every claim. */
   readonly runtimeConfig?: Pick<RuntimeConfigStore, "get">;
-  /** Overload protection; see `createMemoryGate`. */
-  readonly holdClaims?: (inFlight: number) => ClaimHold;
+  /** Overload protection for agent jobs; see `createMemoryGate`. */
+  readonly holdLongClaims?: (load: LongLoad) => ClaimHold;
   /** Kinds to leave queued right now, decided outside core (for example while every runner is paused). */
   readonly excludeKinds?: () => readonly JobKind[] | Promise<readonly JobKind[]>;
   /**
@@ -112,8 +113,8 @@ export interface WorkerDeps {
    * Default: {@link readPriorityThreads} from `runtimeConfig`, when given.
    */
   readonly priorityThreads?: () => readonly string[] | Promise<readonly string[]>;
-  /** Limits counted over every worker that shares the store; see `ClaimLimits`. */
-  readonly claimLimits?: ClaimLimits;
+  /** Limits counted over every worker, and the same for every worker; see `shareClaimLimits`. */
+  readonly claimLimits?: SharedClaimLimits;
   /** Polled before every claim; true stops claiming. See `ClaimLoopDeps.drainRequested`. */
   readonly drainRequested?: () => boolean | Promise<boolean>;
   /** Counts retries per `(thread, head, step)`; see `RetryBudgetStore`. */
@@ -262,6 +263,10 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
       return [];
     }
   };
+  const claimLimits =
+    deps.claimLimits === undefined
+      ? null
+      : await shareClaimLimits(deps.claimLimits, options.workerId, log);
   const loop = startClaimLoop(
     {
       claim: async (excludeKinds) =>
@@ -270,7 +275,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
           includeKinds,
           excludeKinds,
           priorityThreads: await priorityThreads(),
-          ...(deps.claimLimits === undefined ? {} : { limits: deps.claimLimits }),
+          ...(claimLimits === null ? {} : { limits: await claimLimits() }),
         }),
       runJob: (claimed) =>
         runJob(
@@ -295,7 +300,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
         runtimeConfig === undefined ? fallbackCaps : readWorkerCaps(runtimeConfig, fallbackCaps),
       clock,
       log,
-      ...(deps.holdClaims === undefined ? {} : { holdClaims: deps.holdClaims }),
+      ...(deps.holdLongClaims === undefined ? {} : { holdLongClaims: deps.holdLongClaims }),
       ...(deps.excludeKinds === undefined ? {} : { excludeKinds: deps.excludeKinds }),
       ...(deps.drainRequested === undefined ? {} : { drainRequested: deps.drainRequested }),
     },

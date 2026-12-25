@@ -13,6 +13,8 @@ import {
   toRetryPolicy,
   toClaimLimits,
   toSecretDeclarations,
+  toMemoryGate,
+  toWorkerCaps,
 } from "../../../src/cli/compose/host.js";
 import {
   toBudgetRules,
@@ -263,6 +265,11 @@ describe("host mappers", () => {
       );
       assert.ok(thread.replace("#1", "") in limits.perRepo, slug);
     }
+  });
+
+  it("gives short jobs their own slots beside the agent slots, and maps the memory minimum", () => {
+    assert.deepEqual(toWorkerCaps(config), { total: 3 + 4, long: 3 });
+    assert.deepEqual(toMemoryGate(config), { minAvailableBytes: 2 * 1024 ** 3 });
   });
 
   it("maps declared secrets and policy plugins without any value", () => {

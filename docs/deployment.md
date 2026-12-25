@@ -53,7 +53,18 @@ Two notes on the agent worker:
 
 Repositories take turns. A free worker slot goes to the repository that was served longest ago, however many jobs another one has queued, and agent jobs and short jobs take separate turns. This holds across all workers, because the last turn is stored in Postgres. Within one repository jobs run first in, first out, at most one per pull request.
 
-An operator can put pull requests at the front of their own repository's queue with the runtime setting `queue.priority_threads`, a list of thread keys such as `octo-org/widgets#7`. It never takes another repository's turn. There is no command to set it yet.
+An operator can put pull requests at the front of their own repository's queue with the runtime setting `queue.priority_threads`, a list of thread keys such as `octo-org/widgets#7`. It never takes another repository's turn, and every other turn of its own repository still goes to the job that waited longest. There is no command to set it yet.
+
+### Memory
+
+On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
+
+- `jobs.concurrency` is the most agent jobs one worker runs at a time.
+- `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well.
+
+Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no agent always takes one, so a small host is slow but never stuck. Several workers on one host each keep that one, so on a small host run one agent worker.
+
+What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 2; file cache does not count as used). With version 1 control groups the figure comes from the Node.js runtime and counts file cache as used, so the worker is more careful than it needs to be. On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container; macOS is tested against sample output only. The gate and the setting exist; no released command runs them yet.
 
 ### Limits across workers
 
@@ -66,6 +77,8 @@ An operator can put pull requests at the front of their own repository's queue w
 | `queue.max_sync`, per repository    | `1`     | Bringing a branch up to date starts a CI run and nobody waits for it.                                                                                                 |
 
 A pull request counts only while an agent job of it is running, not while it is open and waiting. A job kept back by a limit stays in the queue in its place, spends no attempt, and causes no notice; short jobs are never limited. A worker that died still counts until its lease is reaped.
+
+Every worker claims under the same limits. A worker stores the ones from its configuration in the database when it starts, and all workers read them from there before each claim. If the files of two workers differ, the worker started last decides, and it logs `worker.limits.replaced.warn`. After a change of these settings one restarted worker is enough.
 
 There is no separate limit per runner account. `jobs.max_agent_jobs` bounds them all together, and a runner that reports a usage or capacity limit is paused by its breaker (see [budgets](budgets.md)).
 

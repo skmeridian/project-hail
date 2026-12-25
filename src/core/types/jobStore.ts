@@ -47,7 +47,8 @@ export interface ClaimOptions {
   /**
    * Threads to serve first within their repository; among equals the order is
    * first in, first out. Never across repositories: a priority thread does
-   * not take another repository's turn.
+   * not take another repository's turn. Every other turn of the repository is
+   * plain first in, first out, so its other threads are never starved.
    */
   readonly priorityThreads?: readonly string[];
   /** Omitted: no limit beyond one claimed job per thread. */

@@ -235,9 +235,16 @@ defaults:
     # for a repository with an external reviewer chain.
     internal: required
     external: required
-    max_rounds: 6
     # Documentation-only changes pass by rule; no model is called.
     skip_paths: ["docs/**", "*.md"]
+
+  # Size limits and loop bounds. Every limit has a default and a hard ceiling;
+  # see docs/limits.md. These tighten two of the defaults.
+  limits:
+    pr:
+      max_changed_lines: { max: 1000, action: stop }
+    fix:
+      max_rounds_per_pr: { max: 4 }
 
   external_review:
     reviewers: [second-opinion]

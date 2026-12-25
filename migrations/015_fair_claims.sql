@@ -27,8 +27,11 @@ CREATE INDEX IF NOT EXISTS job_queued_repo_kind ON job (repo_key, kind, id) WHER
 -- turn it is, so a renamed repository's old row is harmless.
 CREATE SEQUENCE IF NOT EXISTS claim_turn_seq;
 CREATE TABLE IF NOT EXISTS claim_turn (
-  repo_key text   NOT NULL,
-  lane     text   NOT NULL,
-  served   bigint NOT NULL,
+  repo_key text    NOT NULL,
+  lane     text    NOT NULL,
+  served   bigint  NOT NULL,
+  -- Whether that claim went to a priority thread. The next one is then first
+  -- in, first out, so a busy priority thread cannot starve its repository.
+  priority boolean NOT NULL DEFAULT false,
   PRIMARY KEY (repo_key, lane)
 );

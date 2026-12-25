@@ -71,6 +71,11 @@ export const jobs = z
     max_agent_jobs: positiveInt.default(8),
     /** Short jobs (routing, gate, merge, notices) one worker runs at a time. */
     short_concurrency: positiveInt.default(4),
+    /**
+     * Memory that must be free before a worker that already runs an agent
+     * starts another one. Short jobs are never held back by it.
+     */
+    min_free_memory: size.default("2GB"),
     /** A claimed job with no heartbeat for this long is reaped. */
     lease: duration.default("5m"),
     heartbeat: duration.default("30s"),
