@@ -1,0 +1,128 @@
+import { ConfigError, formatIssues } from "../../config/errors.js";
+import { loadConfig } from "../../config/load.js";
+import type { JobNeed } from "../../core/types.js";
+import type { CliContext, Command } from "../commands.js";
+import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
+import { composeWorker } from "../compose/root.js";
+import { ComposeError } from "../compose/runtime.js";
+import type { HostRuntime } from "../compose/runtime.js";
+import { describeFailure } from "./migrate.js";
+
+const MODES = ["loop", "once", "drain"] as const;
+
+/** What each `--capabilities` value lets the worker claim. `short` needs no file system and no agent. */
+const CAPABILITIES: Readonly<Record<string, readonly JobNeed[]>> = {
+  short: [],
+  agent: ["workspace", "agent"],
+};
+
+/** Ends that mean the worker did what it was asked. Anything else exits 1. */
+const CLEAN_ENDS: ReadonlySet<string> = new Set([
+  "stopped",
+  "drain-requested",
+  "once",
+  "idle",
+  "drained",
+  "deadline",
+]);
+
+/** The host runtime a command hands to the composition root: the context, with log lines on standard output. */
+export function runtimeOf(context: CliContext): HostRuntime {
+  return {
+    env: context.env,
+    files: context.files,
+    fetch: context.fetch,
+    clock: context.clock,
+    connectDb: context.connectDb,
+    hostname: context.hostname,
+    pid: context.pid,
+    logLine: (line) => {
+      context.stdout(`${line}\n`);
+    },
+    onStop: context.onStop,
+  };
+}
+
+/**
+ * `hail worker`: claims jobs from Postgres and runs them through the
+ * composed handlers. `--mode once` claims at most one job and exits, `drain`
+ * runs until nothing is runnable, `loop` runs until asked to stop.
+ *
+ * Exit codes: 0 when the worker ended as asked (including "nothing to do"),
+ * 1 when it could not be composed or ended on an error.
+ *
+ * Invariants: structured log lines go to standard output and warnings to
+ * standard error; a refusal names settings and never a value; an unexpected
+ * failure is reported by error class only.
+ */
+export const workerCommand: Command = {
+  path: ["worker"],
+  summary: "Claim jobs from the queue and run them (shadow mode only in this build)",
+  positionals: [],
+  flags: [
+    {
+      name: "mode",
+      kind: "value",
+      choices: MODES,
+      help: "loop, once (one job) or drain (until empty)",
+    },
+    {
+      name: "capabilities",
+      kind: "value",
+      choices: Object.keys(CAPABILITIES),
+      help: "short (default): jobs that need no workspace. agent: also workspace and agent jobs",
+    },
+    {
+      name: "config",
+      kind: "value",
+      placeholder: "<file>",
+      help: "The configuration file. Omitted: HAIL_CONFIG, HAIL_CONFIG_FILE, then hail.config.yaml",
+    },
+    {
+      name: "schema",
+      kind: "value",
+      placeholder: "<name>",
+      help: "Postgres schema. Omitted: the role's default",
+    },
+    {
+      name: "ephemeral-state",
+      kind: "boolean",
+      help: "DEVELOPER ONLY: keep thread and effect state in memory. Refused unless every repository is in shadow mode",
+    },
+  ],
+  run: async (context, args) => {
+    const mode = MODES.find((candidate) => candidate === args.flags["mode"]);
+    if (mode === undefined) {
+      context.stderr("hail: worker needs --mode loop, once or drain\n");
+      return EXIT_FAILURE;
+    }
+    const configPath = args.flags["config"];
+    const schema = args.flags["schema"];
+    try {
+      const { config } = await loadConfig({
+        env: context.env,
+        files: context.files,
+        ...(typeof configPath === "string" ? { path: configPath } : {}),
+      });
+      const capabilities = CAPABILITIES[String(args.flags["capabilities"] ?? "short")] ?? [];
+      const worker = await composeWorker(config, runtimeOf(context), {
+        mode,
+        capabilities: new Set(capabilities),
+        ephemeralState: args.flags["ephemeral-state"] === true,
+        warn: context.stderr,
+        ...(typeof schema === "string" ? { schema } : {}),
+      });
+      const summary = await worker.run();
+      return CLEAN_ENDS.has(summary.end) ? EXIT_OK : EXIT_FAILURE;
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        context.stderr(`hail: ${formatIssues(error.issues)}\n`);
+      } else if (error instanceof ComposeError) {
+        context.stderr(`hail: worker cannot start: ${error.message}\n`);
+      } else {
+        context.stderr(`hail: worker failed (${describeFailure(error)})\n`);
+      }
+      return EXIT_FAILURE;
+    }
+  },
+};
