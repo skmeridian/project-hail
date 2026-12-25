@@ -49,12 +49,19 @@ describe("hail worker with an agent, in shadow mode", () => {
     const origin = await makeOrigin(root);
     const base = await origin.branch(BRANCH, "main");
     head = await origin.commit(BRANCH, { "src/widget.ts": "const widget = 1;\n" }, "add a widget");
+    // GitHub keeps every pull request's head under a ref of its own; measuring reads that one.
+    await root.git.run(["push", "--quiet", "origin", `${head}:refs/pull/7/head`], {
+      cwd: origin.seed,
+    });
     const repo = { full_name: SLUG };
     const pull = pullJson({
       user: { login: "alice", id: 101, type: "User" },
       head: { ref: BRANCH, sha: head, repo },
       base: { ref: "main", sha: base, repo },
       labels: [{ name: "hail" }],
+      changed_files: 1,
+      additions: 1,
+      deletions: 0,
     });
     const build = {
       id: 1,
@@ -79,6 +86,7 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/pulls/7`]: accept.includes("diff") ? diff : pull,
           [`/repos/${SLUG}/pulls/7/files`]: [{ ...file, changes: 1, patch }],
           [`/repos/${SLUG}/pulls/7/reviews`]: [],
+          [`/repos/${SLUG}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: base } },
           [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
           [`/repos/${SLUG}/commits/${head}/statuses`]: [],
           [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
@@ -222,22 +230,6 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.ok(!text.includes(CREDENTIAL));
   };
 
-  it("today a labelled pull request ends in one failure notice, and no agent runs", async () => {
-    // What a deployment does until the loop governor is composed. When that lands this test changes.
-    assert.equal((await hail("poll", "--once")).code, 0);
-    const { code, text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
-    assert.deepEqual(await jobs(), [
-      { kind: "pr.opened", state: "failed", attempts: 1, reason: "handler-error" },
-      { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" },
-    ]);
-    assert.equal(code, 1, "a scheduler must see that the job failed");
-    assert.match(text, /no loop governor is composed/u);
-    const would = eventsOf(text).filter((line) => line["event"] === "effect.would");
-    assert.equal(would.length, 1, "exactly one notice, and only logged");
-    assert.deepEqual(await agentRuns(), []);
-    assertNothingWritten(text);
-  });
-
   it("refuses to start when an agent cannot be run, naming the agent", async () => {
     const good = await readFile(configFile, "utf8");
     try {
@@ -252,29 +244,9 @@ describe("hail worker with an agent, in shadow mode", () => {
     }
   });
 
-  /** Drains the queue with the one replaced part besides the outside world, until the real governor is composed. */
-  const drainGoverned = async (): Promise<string> => {
-    const { context, out, err } = contextOf();
-    const { config } = await loadConfig({
-      env: context.env,
-      files: context.files,
-      path: configFile,
-    });
-    const worker = await composeWorker(config, runtimeOf(context), {
-      mode: "drain",
-      capabilities: new Set(["workspace", "agent"]),
-      schema: scratch.schema,
-      configDir: root.dir,
-      warn: () => undefined,
-      loopGovernor: () => Promise.resolve({ action: "continue" }),
-    });
-    await worker.run();
-    return out() + err();
-  };
-
-  it("with a governor that lets the round start, a review runs once and posts nothing", async () => {
+  it("reviews a labelled pull request once and posts nothing", async () => {
     assert.equal((await hail("poll", "--once")).code, 0);
-    const text = await drainGoverned();
+    const text = (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
     // Each job ends once and the step it planned runs: the fence reaches the ending of a job.
     const [opened, review] = await jobs();
     assert.deepEqual(
@@ -292,7 +264,8 @@ describe("hail worker with an agent, in shadow mode", () => {
     const verdicts = await scratch.db.query("SELECT head_sha, verdict, shadow FROM verdict");
     assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);
     const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
-    assert.deepEqual(held.rows, []);
+    // Only the object cache outlives the job: measuring and the review shared it, and it has an expiry.
+    assert.deepEqual(held.rows, [{ kind: "cache" }]);
     assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), []);
     assertNothingWritten(text);
   });
@@ -303,7 +276,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     try {
       await writeFile(adapter, reviewing.replace('"review"', '"pass"'));
       assert.equal((await hail("poll", "--once")).code, 0);
-      const first = await drainGoverned();
+      const first = (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
       const asked = [
         { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
         { kind: "run.internal-review", state: "done", attempts: 1, reason: "review-pass" },

@@ -23,7 +23,7 @@ import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import { baseTipOf, ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
@@ -186,7 +186,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   const stage = firstStage(deps.stages(scope.repo));
-  return planStep(deps, ctx, threadKey, head, stage, act.allowed);
+  return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
 }
 
 /** Runs one authorised command. Returns the jobs that continue the thread. */
@@ -205,11 +205,13 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         return [];
       }
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
-      return planStep(deps, ctx, threadKey, head, stage, a.allowed);
+      return planStep(deps, ctx, threadKey, head, stage, a.allowed, () => baseTipOf(scope, pr));
     }
     case "fix": {
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
-      return planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed);
+      return planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed, () =>
+        baseTipOf(scope, pr),
+      );
     }
     case "retry":
       return tryAgain(a);

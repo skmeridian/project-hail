@@ -25,7 +25,7 @@ export interface StagePolicy {
 }
 
 /** A step the loop governor bounds, under the governor's own names (`src/pipeline/limits`). */
-export type LoopStep = "review" | "fix" | "external";
+export type LoopStep = "review" | "fix" | "external" | "update";
 
 /**
  * What the loop governor is asked: may this thread start one more round of
@@ -42,6 +42,22 @@ export interface LoopQuestion {
   readonly headSha: string;
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
+  /**
+   * The asker only plans the step, and the job that runs it asks again before
+   * a model is called. The router and the gate set it: they run on workers
+   * without git, so nothing is measured for them. A stored size is used, and
+   * without one the step is planned.
+   */
+  readonly planning?: true;
+  /**
+   * For `update`: the tip of the base branch that would be merged in, as the
+   * router or the gate read it from the code host. The base branch can move
+   * while the job waits, so the handler that runs the update asks again with
+   * the tip it fetched.
+   */
+  readonly baseSha?: string;
+  /** For `update`: whether a model would resolve a conflict. Omitted counts as yes. */
+  readonly conflict?: boolean;
 }
 
 /**
@@ -50,7 +66,14 @@ export interface LoopQuestion {
  * command. `reason` is a stable lowercase code and `detail` is host-written.
  */
 export type LoopVerdict =
-  | { readonly action: "continue" }
+  | {
+      readonly action: "continue";
+      /**
+       * Before a fix: how many lines it may change before a size limit would
+       * stop it. The fixer is told, and the host checks it before the push.
+       */
+      readonly lineAllowance?: number;
+    }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {
       readonly action: "park";

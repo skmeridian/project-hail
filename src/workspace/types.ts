@@ -88,6 +88,12 @@ export interface WorkspaceRequest {
    * the forge's pull request ref for a head that lives in a fork.
    */
   readonly headRef?: string | null;
+  /**
+   * When the janitor may remove an ephemeral workspace whatever its owner's
+   * state. Required in effect for an owner without a lease (`thread`,
+   * `host`): nothing else would ever end what a crash left behind.
+   */
+  readonly expiresAt?: Date;
   /** Aborted on shutdown, supersede or lease loss. */
   readonly signal?: AbortSignal;
 }

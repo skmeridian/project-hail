@@ -1,4 +1,4 @@
-import type { BoundAction, LimitId, LoopNotice } from "./loopTypes.js";
+import type { BoundAction, LimitId, LoopNotice, LoopStep } from "./loopTypes.js";
 import type { Progress } from "./progress.js";
 import type { SizeFinding } from "./sizeTypes.js";
 
@@ -11,8 +11,18 @@ export interface Halt {
   readonly max: number;
   /** True when the value is one the hard ceiling does not allow: no extension can cover it. */
   readonly atCeiling: boolean;
+  /** The round that was asked for, when a loop bound halted it. */
+  readonly step?: LoopStep;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
+  /** The limit is not passed, but nothing is left under it for a fix. */
+  readonly noRoom?: true;
+  /**
+   * Set when the change could not be measured file by file. `total`: the
+   * figure is the code host's own total. Otherwise there is no figure, for
+   * the reason named, and no later attempt would find one.
+   */
+  readonly unmeasured?: "total" | "file-list-truncated" | "sources-disagree";
 }
 
 /** Longest part of a file path quoted in a notice, so a path cannot push the advice out of the capped text. */
@@ -20,18 +30,57 @@ const MAX_PATH_CHARS = 200;
 
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
-  "repeated-finding": "the same finding came back after the fixer claimed to have fixed it",
+  "repeated-finding":
+    "the same finding came back after every fix round, whether the fixer fixed, declined, deferred or skipped it",
   "reviewer-flip-flop": "the reviewer keeps raising a different finding on the same lines",
+  "only-minor-findings":
+    "the reviewer keeps asking for changes without a finding severe enough to block",
   "findings-not-decreasing": "the number of findings has stopped going down",
 };
 
 function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly first: string[] } {
   const figures = `${halt.actual} against a limit of ${halt.max} (limits.${halt.limit})`;
+  if (halt.progress?.reason === "claims-untestable") {
+    return {
+      what: "The fixes cannot be tested, so no further round was started.",
+      why: `This repository has no check commands configured (checks.commands), so no claimed fix was ever confirmed, and the same finding came back ${halt.progress.times} times.`,
+      first: ["Configure checks.commands for this repository, with a command that runs its tests."],
+    };
+  }
   if (halt.progress !== undefined) {
     return {
       what: "The loop is not converging, so no further round was started.",
       why: `${NOT_CONVERGING[halt.progress.reason] ?? "no progress"} (${halt.progress.reason}).`,
       first: ["Read the open findings and resolve or dismiss them by hand."],
+    };
+  }
+  if (halt.unmeasured === "file-list-truncated" || halt.unmeasured === "sources-disagree") {
+    const truncated = halt.unmeasured === "file-list-truncated";
+    const cause = truncated
+      ? "The code host lists only part of the files this pull request changes"
+      : "The code host lists changed files that the branch itself does not show as changed";
+    return {
+      what: "The size of the change cannot be checked, so no round was started.",
+      why: `${cause}, and an unmeasured change is never taken for a small one.`,
+      first: [
+        truncated
+          ? "Split the change into smaller pull requests."
+          : "Merge the base branch into this branch and push, so that both sides agree again.",
+      ],
+    };
+  }
+  if (halt.unmeasured === "total") {
+    return {
+      what: "The change is too large to be measured file by file, so no round was started.",
+      why: `The code host's own total is ${halt.actual} against a hard ceiling of ${halt.max} (limits.${halt.limit}). Nothing is left out of that total, lockfiles and generated files included.`,
+      first: ["Split the change into smaller pull requests."],
+    };
+  }
+  if (halt.noRoom === true) {
+    return {
+      what: "A fix would take the change over a size limit, so none was started.",
+      why: `${figures}, which leaves no room for another line.`,
+      first: ["Fix the open findings by hand, or split the change into smaller pull requests."],
     };
   }
   if (halt.finding !== undefined) {
@@ -50,23 +99,70 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
   }
   if (halt.limit === "max_elapsed") {
     return {
-      what: "The loop has run longer than its time limit.",
+      what: "The loop has worked longer than its time limit.",
       why: Number.isFinite(halt.actual)
-        ? `${Math.floor(halt.actual / 60_000)} minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed).`
+        ? `${Math.floor(halt.actual / 60_000)} working minutes against a limit of ${Math.floor(halt.max / 60_000)} (limits.max_elapsed). Only time in which a job was running is counted.`
         : "The time the loop started could not be read, which counts as the limit reached (limits.max_elapsed).",
-      first: ["Check what it is waiting for: checks, a reviewer, or repeated rounds."],
+      first: ["Check why so much work was needed: repeated rounds, or runs that take very long."],
     };
   }
   const perHead = halt.limit.endsWith("per_head");
+  if (halt.limit.startsWith("external.max_unanswered_")) {
+    const where = perHead ? "at this commit" : "too often on this pull request";
+    return {
+      what: `The external reviewers were asked and gave no verdict ${where}, so nobody was asked again.`,
+      why: `${figures}. A refusal, silence and a reviewer that has used up its own allowance all count.`,
+      first: ["Check that the external reviewer works for this repository and has allowance left."],
+    };
+  }
+  if (halt.step === "update") {
+    return {
+      what: "The branch was updated from its base branch again and again, so nothing more was started.",
+      why: `${figures}. Conflict resolutions count, and updates that led to a new review.`,
+      first: [
+        "Check whether another open pull request keeps changing the same files, and merge one of them first.",
+        "Update the branch by hand when the base branch is quiet.",
+      ],
+    };
+  }
+  if (halt.step === "fix" && !halt.limit.startsWith("fix.")) {
+    return {
+      what: "No review round is left to check another fix, so no fix was started.",
+      why: `${figures}. New commits do not reset this count.`,
+      first: ["Finish the change by hand, or close this pull request and open a smaller one."],
+    };
+  }
   return {
     what: `The loop reached its round limit ${perHead ? "at this commit" : "for this pull request"}.`,
-    why: `${figures}.`,
+    why: perHead ? `${figures}.` : `${figures}. New commits do not reset this count.`,
     first: [
       perHead
         ? "Push a commit: a new head has its own count for this limit."
         : "Finish the change by hand, or close this pull request and open a smaller one.",
     ],
   };
+}
+
+/** What one extension buys, for the limits that a new commit does not reset; null for the others. */
+function buys({ limit, step }: Halt): string | null {
+  if (limit === "max_elapsed") return "the configured time once more";
+  if (limit === "no_progress") return "one more round";
+  if (limit === "external.max_unanswered_per_pr") return "one more request";
+  if (limit === "update.max_rounds_per_pr") return "one more update";
+  if (!limit.endsWith(".max_rounds_per_pr")) return null;
+  return step === "fix" ? "one more fix and its review" : "one more round";
+}
+
+/**
+ * How to go on below the hard ceiling. Where the count goes on with the pull
+ * request it says that a new commit does not help: people push one first and
+ * wonder why nothing happens.
+ */
+function resume(halt: Halt, extendCommand: string): string {
+  const bought = buys(halt);
+  return bought === null
+    ? `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`
+    : `To resume, a maintainer comments ${extendCommand}, which allows ${bought}. A new commit does not resume it.`;
 }
 
 /**
@@ -80,12 +176,18 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
  */
 export function noticeFor(halt: Halt, extendCommand: string): LoopNotice {
   const { what, why, first } = describe(halt);
+  if (halt.unmeasured !== undefined && halt.unmeasured !== "total") {
+    const actions = [...first, "No command can skip this check."];
+    return { reason: "size-unmeasurable", what, why, actions };
+  }
   const extend = halt.atCeiling
     ? "This limit is at its hard ceiling and cannot be extended."
-    : `A maintainer can comment ${extendCommand} to extend this limit once for this pull request.`;
+    : resume(halt, extendCommand);
   const reason =
     halt.progress === undefined
       ? `limit-${halt.limit.replace(/[._]/gu, "-")}`
-      : `no-progress-${halt.progress.reason}`;
+      : halt.progress.reason === "claims-untestable"
+        ? "checks-not-configured"
+        : `no-progress-${halt.progress.reason}`;
   return { reason, what, why, actions: [...first, extend] };
 }
