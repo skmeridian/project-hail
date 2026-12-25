@@ -126,6 +126,21 @@ describe("notice handler", () => {
     assert.deepEqual(harness.host.writes(), []);
   });
 
+  it("announces the same stop again at a new head: the job and the post are keyed by head", async () => {
+    const { harness, pr, threadKey, job } = setup();
+    await harness.run(job());
+    const head = harness.host.pushHead(pr.ref);
+    const next = noticeJob(threadKey, {
+      kind: "fix-failed",
+      reason: "max-rounds",
+      head,
+      detail: DETAIL,
+    });
+    assert.notEqual(next.dedupeKey, job().dedupeKey);
+    assert.equal((await harness.run(next)).job.outcome?.reason, "posted");
+    assert.equal(posts(harness, pr.ref).length, 2);
+  });
+
   it("turns a failed job into one notice whose text comes from the failed row, not the payload", async () => {
     const { harness, pr, threadKey } = setup({
       factories: {

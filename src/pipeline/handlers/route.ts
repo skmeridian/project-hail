@@ -17,10 +17,10 @@ import {
 } from "./common.js";
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
-import type { HandlerDeps, LoopState } from "./deps.js";
-import { readConsentOrRetry } from "./post.js";
+import type { HandlerDeps } from "./deps.js";
+import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { firstStage, stepJob } from "./stages.js";
+import { firstStage, loopStepOf, stepJob } from "./stages.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
 export const ROUTED_KINDS = [
@@ -56,12 +56,6 @@ const TRIGGERS: Readonly<Partial<Record<JobKind, WaitTrigger>>> = {
   "pr.edited": "consent",
 };
 
-const STEP_OF: Readonly<Partial<Record<JobKind, LoopState["step"]>>> = {
-  "run.internal-review": "internal-review",
-  "run.external-review": "external-review",
-  "run.fixer": "fix",
-};
-
 /** Ends everything that would carry a thread forward: the pull request closed or consent is gone. */
 export async function standDown(
   deps: HandlerDeps,
@@ -94,10 +88,16 @@ export async function optInTime(deps: HandlerDeps, scope: Scope): Promise<string
  * Plans one step of a thread at `head`, subject to the loop governor.
  * Returns the follow-up jobs; a `park` writes its wait here.
  *
- * Invariant: no review or fix round is enqueued without asking the governor,
- * so every loop is bounded by configuration. A stop yields exactly one notice
- * job; a park always carries an expiry. The gate is not a round and is never
- * held back.
+ * Invariants:
+ * - No review or fix round is enqueued without asking the governor, so every
+ *   loop is bounded by configuration. The gate is not a round and is never
+ *   held back.
+ * - A stop yields exactly one notice job. A park yields a wait with an
+ *   expiry AND exactly one notice job, at park time, so nobody learns of a
+ *   parked pull request only when the wait runs out. The wait's own expiry
+ *   notice has the same `(kind, reason, head)` and so is the same notice.
+ * - `allowed` is called immediately before the wait is written and throws
+ *   when the pull request may no longer be acted on.
  */
 export async function planStep(
   deps: HandlerDeps,
@@ -106,21 +106,24 @@ export async function planStep(
   head: string,
   cycle: number,
   kind: JobKind,
+  allowed: () => Promise<void>,
 ): Promise<NewJob[]> {
-  const step = STEP_OF[kind];
-  if (step !== undefined) {
+  const step = loopStepOf(kind);
+  if (step !== null) {
     const verdict = await deps.loopGovernor({ threadKey, head, step, cycle });
-    if (verdict.action === "stop") {
-      ctx.log.event("route.stopped", { reason: verdict.reason, head });
+    if (verdict.action !== "continue") {
       const { reason, detail } = verdict;
-      return [noticeJob(threadKey, { kind: "fix-failed", reason, head, detail })];
-    }
-    if (verdict.action === "park") {
-      ctx.log.event("route.parked", { reason: verdict.reason, head, until: verdict.until });
-      await deps.waits.wait(threadKey, head, verdict.reason, ["command", "push"], verdict.until, {
-        onExpiry: "notice",
-      });
-      return [];
+      const notice = noticeJob(threadKey, { kind: "fix-failed", reason, head, detail });
+      if (verdict.action === "park") {
+        await allowed();
+        await deps.waits.wait(threadKey, head, reason, ["command", "push"], verdict.until, {
+          onExpiry: "notice",
+        });
+        ctx.log.event("route.parked", { reason, head, until: verdict.until });
+      } else {
+        ctx.log.event("route.stopped", { reason, head });
+      }
+      return [notice];
     }
   }
   ctx.log.event("route.enqueued", { next: kind, head });
@@ -134,21 +137,35 @@ async function routeOpen(
   pr: PullRequest,
 ): Promise<OutcomeWithFollowUps> {
   const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
-  const head = pr.headSha;
 
-  // Consent is read fresh here, immediately before the only side effects this job has.
-  const consent = await readConsentOrRetry(deps, scope.pr);
-  if (!consent.granted) {
+  // Consent is re-read from the forge immediately before EACH state change below, not once: a
+  // label removed while this job runs stops it at the next step, with the thread stood down.
+  const allowed = (): Promise<void> => requireConsent(deps, scope.pr);
+  try {
+    return await routeConsented(deps, ctx, scope, pr, threadKey, allowed);
+  } catch (error) {
+    if (!(error instanceof ConsentWithdrawnError)) throw error;
     await standDown(deps, threadKey, "no-consent");
-    ctx.log.event("route.ignored", { reason: "no-consent", consent: consent.reason });
+    ctx.log.event("route.ignored", { reason: "no-consent", consent: error.consent.reason });
     return {
       kind: "ignored",
       summary: "the pull request is not opted in",
       reason: "no-consent",
-      blockers: [{ id: "consent", detail: consent.reason }],
+      blockers: [{ id: "consent", detail: error.consent.reason }],
     };
   }
+}
 
+async function routeConsented(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  scope: Scope,
+  pr: PullRequest,
+  threadKey: string,
+  allowed: () => Promise<void>,
+): Promise<OutcomeWithFollowUps> {
+  const head = pr.headSha;
+  await allowed();
   const thread = await deps.threads.ensure(
     threadKey,
     scope.repo.slug,
@@ -156,10 +173,17 @@ async function routeOpen(
     pr.ref.repo.id,
   );
   const fresh = (await deps.optIns.get(threadKey)) === null;
-  if (fresh) await deps.optIns.open(threadKey, await optInTime(deps, scope));
+  if (fresh) {
+    const since = await optInTime(deps, scope);
+    await allowed();
+    await deps.optIns.open(threadKey, since);
+  }
   const moved = thread.headSha !== head;
-  if (moved && !(await deps.threads.setHead(threadKey, head, thread.headSha))) {
-    throw new TransientError("the recorded head changed while routing");
+  if (moved) {
+    await allowed();
+    if (!(await deps.threads.setHead(threadKey, head, thread.headSha))) {
+      throw new TransientError("the recorded head changed while routing");
+    }
   }
 
   // A wait decided on another head is void. The store drops it (without its follow-up) when one
@@ -176,6 +200,7 @@ async function routeOpen(
   }
   let resumed = 0;
   for (const trigger of triggers) {
+    await allowed();
     resumed += (await deps.waits.resume(threadKey, trigger, head)).length;
   }
 
@@ -200,13 +225,15 @@ async function routeOpen(
   // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
   if (moved || fresh || before === "uncovered") {
     const stage = firstStage(deps.stages(scope.repo));
-    followUps = await planStep(deps, ctx, threadKey, head, thread.cycle, stage);
+    followUps = await planStep(deps, ctx, threadKey, head, thread.cycle, stage, allowed);
   }
   const state = await covered(followUps);
   if (state === "uncovered") {
     // Every opted-in open pull request is carried by a job, a wait with an expiry or a terminal notice.
     throw new Error("routing left an opted-in pull request with no job, wait or notice");
   }
+  // The follow-ups are stored with this job's ending: the last look before they exist.
+  await allowed();
   ctx.log.event("route.done", { head, state, moved, fresh, resumed });
   return {
     kind: "done",
@@ -228,7 +255,9 @@ async function routeOpen(
  *   An event of a kind the bot produces that names no author may be its own
  *   echo: it never acts as a trigger, and the thread's state is re-derived
  *   from the forge instead. The hints can only make Hail do less.
- * - Consent is re-read from the forge on every event and fails closed: an
+ * - Consent is re-read from the forge immediately before every state change
+ *   (thread row, opt-in record, head, each wait, the enqueue) and fails
+ *   closed: withdrawn consent stands the thread down at that point, and an
  *   unreadable answer enqueues nothing and the job is retried.
  * - The head is the one the forge reports now, never the payload's.
  * - After routing, an opted-in open pull request is in exactly one state:

@@ -26,7 +26,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
-import { postOnce } from "./post.js";
+import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInTime, planStep, standDown } from "./route.js";
 import { firstStage } from "./stages.js";
@@ -109,6 +109,8 @@ interface Act {
   readonly pr: PullRequest;
   readonly actor: Account;
   readonly comment: Comment;
+  /** Re-reads consent now; throws when the pull request may no longer be acted on. */
+  readonly allowed: () => Promise<void>;
 }
 
 /** Posts one host-written refusal, at most once per `(kind, key)` on the pull request. */
@@ -147,7 +149,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
   const thread = await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
   const stage = firstStage(deps.stages(scope.repo));
-  return planStep(deps, ctx, threadKey, head, thread.cycle, stage);
+  return planStep(deps, ctx, threadKey, head, thread.cycle, stage, act.allowed);
 }
 
 /** Runs one authorised command. Returns the jobs that continue the thread. */
@@ -166,11 +168,11 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         return [];
       }
       const thread = await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
-      return planStep(deps, ctx, threadKey, head, thread.cycle, stage);
+      return planStep(deps, ctx, threadKey, head, thread.cycle, stage, a.allowed);
     }
     case "fix": {
       const thread = await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);
-      return planStep(deps, ctx, threadKey, head, thread.cycle, "run.fixer");
+      return planStep(deps, ctx, threadKey, head, thread.cycle, "run.fixer", a.allowed);
     }
     case "retry":
       return tryAgain(a);
@@ -253,6 +255,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const { host, settings } = scope;
   const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
   const target = { kind: "pr" as const, ...scope.pr };
+  let withdrawn = false;
   if (settings.consent.mode === "command") {
     // Any comment change can give or withdraw command consent; the store is rebuilt from the forge.
     await refreshCommandConsent(
@@ -265,6 +268,13 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
       },
       scope.pr,
     );
+    // The consent module is the judge of `on` and `off` (who may give or withdraw consent).
+    // When consent does not stand after the refresh, the thread is stood down: doing less
+    // needs no further authorisation.
+    if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
+      await standDown(deps, threadKey, "consent-off");
+      withdrawn = true;
+    }
   }
   const comment = await host.comments.get(scope.repo, commentId, target);
   if (comment === null)
@@ -272,6 +282,10 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const named = COMMAND_ORDER.filter((name) => mentionsTag(comment.body, settings.tags[name]));
   if (named.length === 0) {
     return ignore(ctx, "command.ignored", "not-a-command", "the comment carries no command");
+  }
+  if (withdrawn && named.includes("off")) {
+    ctx.log.event("command.done", { ran: "off", named: named.join(","), follow_ups: 0 });
+    return { kind: "done", summary: "consent was withdrawn by command", reason: "consent-off" };
   }
   const pr = await readPr(scope);
   if (pr?.state !== "open") {
@@ -316,7 +330,8 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     }
   }
 
-  const a: Act = { deps, ctx, scope, threadKey, pr, actor, comment };
+  const allowed = (): Promise<void> => requireConsent(deps, scope.pr);
+  const a: Act = { deps, ctx, scope, threadKey, pr, actor, comment, allowed };
   const followUps: NewJob[] = [];
   const ran: CommandName[] = [];
   for (const name of named) {
@@ -390,7 +405,17 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
       }
       continue;
     }
-    followUps.push(...(await act(name, a)));
+    try {
+      // Consent is re-read immediately before the command changes anything. `on` and `off`
+      // are the commands that decide consent and read it themselves.
+      if (name !== "on" && name !== "off") await allowed();
+      followUps.push(...(await act(name, a)));
+    } catch (error) {
+      if (!(error instanceof ConsentWithdrawnError)) throw error;
+      // Withdrawn while this job ran: nothing more is done and nothing is enqueued.
+      await standDown(deps, threadKey, "no-consent");
+      return ignore(ctx, "command.ignored", "no-consent", "the pull request is not opted in");
+    }
     ran.push(name);
     if (name === "off") break;
   }

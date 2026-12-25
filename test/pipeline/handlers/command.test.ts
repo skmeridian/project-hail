@@ -260,6 +260,31 @@ describe("command handler", () => {
     assert.equal((await harness.deps.readConsent(pr.ref)).granted, false);
   });
 
+  it("does nothing more when consent is withdrawn while the command job runs", async () => {
+    const s = await setup();
+    const real = s.harness.deps.readConsent;
+    let reads = 0;
+    // The decision is read once to authorise; the label is gone by the read before acting.
+    const readConsent: typeof real = (pr) => {
+      reads += 1;
+      if (reads === 2) s.harness.host.editPr(pr, { labels: [] });
+      return real(pr);
+    };
+    Object.assign(s.harness.deps, { readConsent });
+    const report = await s.say(MONA, "bot:hold");
+    assert.equal(report.job.outcome?.reason, "no-consent");
+    assert.deepEqual(await s.harness.holds.active(s.threadKey), []);
+    assert.deepEqual(report.queued, []);
+  });
+
+  it("in shadow mode decides and audits but posts no refusal", async () => {
+    const s = await setup();
+    s.harness.mode = "shadow";
+    assert.equal((await s.say(BOB, "bot:fix")).job.outcome?.reason, "denied");
+    assert.deepEqual(botPosts(s), []);
+    assert.equal((await s.harness.audit.list()).length, 1);
+  });
+
   it("does nothing for a repository the ownership seam denies", async () => {
     const s = await setup();
     const denied = createHarness({

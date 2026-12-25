@@ -206,7 +206,7 @@ describe("router", () => {
     assert.equal(await stateOf(harness, pr.ref), "notice");
   });
 
-  it("asks the loop governor: stop becomes one notice job, park becomes a wait with an expiry", async () => {
+  it("asks the loop governor: stop is one notice job; park is a wait with an expiry and one notice now", async () => {
     const harness = createHarness();
     const pr = harness.addOptedInPr();
     harness.governor = () => ({
@@ -230,13 +230,62 @@ describe("router", () => {
       until,
     });
     const report = await parked.run(parked.jobFor("pr.opened", other.ref));
-    assert.deepEqual(report.queued, []);
+    assert.deepEqual(
+      report.queued.map((job) => [job.kind, job.payload["reason"], job.payload["headSha"]]),
+      [["run.notice", "no-progress", other.headSha]],
+      "the park is announced when it happens, not only when the wait runs out",
+    );
     const waits = await parked.waits.list(parked.threadKey(other.ref));
     assert.deepEqual(
       waits.map((wait) => [wait.reason, wait.expiresAt, wait.onExpiry]),
       [["no-progress", until, "notice"]],
     );
-    assert.equal(await stateOf(parked, other.ref), "wait");
+  });
+
+  it("asks the governor under its own step names", async () => {
+    const asked: string[] = [];
+    for (const stages of [
+      { internal: "required", external: "off" },
+      { internal: "off", external: "advisory" },
+      { internal: "off", external: "off" },
+    ] as const) {
+      const harness = createHarness({ stages });
+      const pr = harness.addOptedInPr();
+      harness.governor = (state) => {
+        asked.push(state.step);
+        return { action: "continue" };
+      };
+      await harness.run(harness.jobFor("pr.opened", pr.ref));
+    }
+    assert.deepEqual(asked, ["review", "external"], "the gate is not a round");
+  });
+
+  it("re-reads consent before each state change: withdrawn mid-job, it writes nothing more", async () => {
+    // Consent is granted for the first `granted` reads and withdrawn from then on.
+    for (const granted of [1, 2, 3, 4]) {
+      let reads = 0;
+      const harness = createHarness({
+        overrides: {
+          readConsent: () => {
+            reads += 1;
+            const still = reads <= granted;
+            return Promise.resolve({
+              mode: "label",
+              granted: still,
+              authorTrusted: true,
+              reason: still ? "granted" : "not-opted-in",
+            });
+          },
+        },
+      });
+      const pr = harness.host.addPr({ author: { login: "alice", id: "u-alice" } });
+      const threadKey = harness.threadKey(pr.ref);
+      const report = await harness.run(harness.jobFor("pr.opened", pr.ref));
+      assert.equal(report.job.outcome?.reason, "no-consent", `withdrawn after ${granted} read(s)`);
+      assert.deepEqual(report.queued, []);
+      assert.equal(await harness.optIns.get(threadKey), null);
+      assert.deepEqual(await harness.waits.list(threadKey), []);
+    }
   });
 
   it("stands down a closed pull request and queues the workspace cleanup", async () => {
