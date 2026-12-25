@@ -43,7 +43,7 @@ export function snapshot(overrides: Partial<PrSnapshot> = {}): PrSnapshot {
       requiredEvidence: [],
     }),
     approval: readable({ state: "none", approvers: [] }),
-    changeRequests: readable({ standing: [], clearTag: "bot:clear-review" }),
+    changeRequests: readable({ standing: [], clearTag: "bot:clear-review", fixTag: "bot:fix" }),
     mergeability: readable({ conflicts: "none" }),
     checks: readable([]),
     threads: readable([]),

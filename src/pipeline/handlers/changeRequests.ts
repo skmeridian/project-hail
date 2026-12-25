@@ -1,9 +1,9 @@
 /** Reads which people's "Request changes" reviews stand, for the gate and for the command that clears one. */
-import type { ReviewDismissal } from "../../forge/types.js";
+import type { Review, ReviewDismissal } from "../../forge/types.js";
 import { isPersonsReview, requestCounts, standingReviews } from "../gate/changeRequests.js";
 import type { ChangeRequest } from "../gate/changeRequests.js";
 import { accountRole } from "./accountRole.js";
-import type { KeptRoles } from "./accountRole.js";
+import type { AccountRole, KeptRoles } from "./accountRole.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone } from "./effect.js";
@@ -28,6 +28,38 @@ export async function readChangeRequests(
   threadKey: string,
   kept?: KeptRoles,
 ): Promise<ChangeRequest[]> {
+  const standing = await readStanding(deps, scope, threadKey, kept);
+  return standing
+    .filter(({ role }) => requestCounts(role))
+    .map(({ review: { id, author, submittedAt }, role }) => ({
+      ...{ reviewId: id, accountId: author.id ?? null, submittedAt },
+      ...role,
+    }));
+}
+
+/**
+ * The standing requests of trusted accounts, with their text, for the fixer.
+ *
+ * Invariant: the opposite of blocking. Only an account that is known to have
+ * the right to use the fix command counts; one whose role could not be read
+ * is a stranger here.
+ */
+export async function readTrustedRequests(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+): Promise<Review[]> {
+  const standing = await readStanding(deps, scope, threadKey);
+  return standing.filter(({ role }) => role.trusted).map(({ review }) => review);
+}
+
+/** Every request that stands, with what is known about the role of who made it. */
+async function readStanding(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  kept?: KeptRoles,
+): Promise<{ readonly review: Review; readonly role: AccountRole }[]> {
   const { host, pr } = scope;
   const selfIds = deps.self(scope.repo.forgeId).accountIds;
   const reviews = (await host.reviews.list(pr)).filter((review) =>
@@ -54,11 +86,10 @@ export async function readChangeRequests(
       cleared.add(id);
   }
   const standing = standingReviews({ reviews, dismissals, cleared, selfIds, authorised });
-  const out: ChangeRequest[] = [];
-  for (const { id: reviewId, author, submittedAt } of standing) {
-    const accountId = author.id ?? null;
-    const role = await accountRole(deps, scope, { actor: author, reviewId, kept });
-    if (requestCounts(role)) out.push({ reviewId, accountId, submittedAt, ...role });
+  const out: { review: Review; role: AccountRole }[] = [];
+  for (const review of standing) {
+    const { author: actor, id: reviewId } = review;
+    out.push({ review, role: await accountRole(deps, scope, { actor, reviewId, kept }) });
   }
   return out;
 }

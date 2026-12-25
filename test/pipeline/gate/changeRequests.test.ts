@@ -86,6 +86,7 @@ test("the notice names accounts and commands, and nothing a reviewer can choose"
   const request = { reviewId: "7", accountId: "42", submittedAt: "2026-01-01T12:00:00Z", ...role };
   const text = describeChangeRequests({
     clearTag: "bot:clear-review",
+    fixTag: "bot:fix",
     standing: [
       request,
       { ...request, reviewId: "8", accountId: "`@x`", trusted: false, noWriteAccess: true },
@@ -98,4 +99,10 @@ test("the notice names accounts and commands, and nothing a reviewer can choose"
   assert.match(text, /1 more stand\./u);
   assert.match(text, /To clear all by 42 so far: `bot:clear-review account:42`/u);
   assert.doesNotMatch(text, /@x/u);
+  assert.match(text, /`bot:fix` hands the requests of trusted accounts/u);
+  const strangers = {
+    ...{ clearTag: "bot:clear-review", fixTag: "bot:fix" },
+    standing: [{ ...request, trusted: false }],
+  };
+  assert.doesNotMatch(describeChangeRequests(strangers), /bot:fix/u);
 });

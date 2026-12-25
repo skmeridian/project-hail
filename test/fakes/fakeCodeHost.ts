@@ -289,6 +289,15 @@ export class FakeCodeHost implements CodeHost {
     return copy(thread);
   }
 
+  /** Adds a published reply to a review thread, by any account. */
+  addThreadReply(pr: PrRef, threadId: string, author: Actor, body: string): void {
+    const { threads } = this.world.pr(pr);
+    const index = threads.findIndex((thread) => thread.id === threadId);
+    const thread = threads[index];
+    if (thread === undefined) throw new Error(`no thread ${threadId}`);
+    threads[index] = { ...thread, replies: [...thread.replies, { author, body, published: true }] };
+  }
+
   /** Sets or replaces one check result at a commit (latest per name wins, as on a forge). */
   setCheck(repo: RepoRef, sha: Sha, run: CheckRun): void {
     const checks = this.world.repo(repo).checks;

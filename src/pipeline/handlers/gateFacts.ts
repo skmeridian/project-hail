@@ -324,8 +324,10 @@ export async function readGateFacts(
       }),
       attempt(() => readActivity(deps, host, pull, threadKey)),
     ]);
-  const clearTag = scope.settings.tags.clearReview;
-  const changeRequests = standing.ok ? readable({ standing: standing.value, clearTag }) : standing;
+  const { clearReview: clearTag, fix: fixTag } = scope.settings.tags;
+  const changeRequests = standing.ok
+    ? readable({ standing: standing.value, clearTag, fixTag })
+    : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");

@@ -111,4 +111,4 @@ Rounds, budgets, holds and the opt-in limit the fixer in the same way whether or
 ## Not finished yet
 
 - The merge step exists as library code. No command runs it yet.
-- A person's review and the text after `bot:fix` do not reach the fixer as work. When nothing is open, the command gets an answer that says so. The fixer is shown the open review threads, but only the comments of configured external reviewers and of accounts that may use `bot:fix`; see [authorization.md](authorization.md#whose-review-comments-the-fixer-reads). A person's request for changes blocks the merge with a notice.
+- The text after `bot:fix` does not reach the fixer. When nothing is open, the command gets an answer that says so. The fixer is shown the open review threads, but only the comments of configured external reviewers and of accounts that may use `bot:fix`; see [authorization.md](authorization.md#whose-review-comments-the-fixer-reads). A review by an account that may use `bot:fix` and that requests changes is work for the fixer; see [merging.md](merging.md#when-a-person-requests-changes).
