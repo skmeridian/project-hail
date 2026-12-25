@@ -234,6 +234,17 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.match(agent.text, /worker cannot start: .*helper.*could not be read/u);
       const short = await hail("worker", "--mode", "once");
       assert.equal(short.code, 0, "a worker without agent jobs reads no adapter file");
+      assert.match(short.text, /WARNING: this worker takes no agent jobs\..*--capabilities agent/u);
+      assert.doesNotMatch(short.text, /names the check/u);
+      const unbound = good.replace('{"name":"build","source":"app:4242"}', '"build"');
+      assert.notEqual(unbound, good);
+      await writeFile(configFile, unbound);
+      const warned = await hail("worker", "--mode", "once");
+      assert.equal(warned.code, 0, "a warning, not a refusal");
+      assert.match(
+        warned.text,
+        /WARNING: .*octo-org\/widgets.* names the check "build" without the app/u,
+      );
     } finally {
       await writeFile(configFile, good);
     }
@@ -255,6 +266,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     const runs = await agentRuns();
     assert.equal(runs.length, 1);
     assert.equal(runs[0]?.["file"], SOURCE, "the agent saw the real head");
+    assert.doesNotMatch(text, /takes no agent jobs/u);
     assert.ok(!JSON.stringify(runs[0]).includes(CREDENTIAL));
     const verdicts = await scratch.db.query("SELECT head_sha, verdict, shadow FROM verdict");
     assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);
@@ -461,9 +473,37 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.equal(would.length, 1, "exactly one notice, and only logged");
       assertNothingWritten(text);
 
+      // The scan uses up its attempts, first after that notice and then before any.
+      const useUp = async (): Promise<string> => {
+        await scratch.db.query("UPDATE job SET attempts = 6 WHERE kind = 'run.scan'");
+        return drainAgent();
+      };
+      const failed = { ...pending, reason: "secrets-clean-failed" };
+      const usedUp = {
+        kind: "run.scan",
+        state: "failed",
+        attempts: 6,
+        reason: "attempts-exhausted",
+      };
+      const notices = (output: string) =>
+        eventsOf(output).filter((line) => line["event"] === "effect.would").length;
+      const after = await useUp();
+      const told = (await jobs()).filter((job) => !JSON.stringify(job).includes("run.notice"));
+      assert.deepEqual(told.slice(-2), [usedUp, failed], after);
+      assert.equal(notices(after), 0, "it was told already");
+      await gateAgain();
+      await hail("worker", "--mode", "drain");
+      const before = await useUp();
+      const notice = { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" };
+      assert.deepEqual((await jobs()).slice(-3), [usedUp, failed, notice], before);
+      assert.equal(notices(before), 1);
+      assertNothingWritten(before);
+
       // A worker with a workspace that starts late still scans, and the gate goes on.
+      await gateAgain();
+      await hail("worker", "--mode", "drain");
       const late = await drainAgent();
-      assert.deepEqual(scansIn(late), ["clean", "not-scanned"]);
+      assert.deepEqual(scansIn(late).slice(0, 2), ["clean", "not-scanned"]);
     });
   });
 });

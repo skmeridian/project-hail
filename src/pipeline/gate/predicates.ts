@@ -141,10 +141,12 @@ export const openAndReady: Predicate = {
 export const hold: Predicate = {
   id: "hold",
   inputs: ["bodyTrust"],
-  check: (snapshot) =>
-    need(snapshot.bodyTrust).holds.length === 0
-      ? "pass"
-      : block("hold", "hold", "A merge hold is in force on this pull request.", "refuse"),
+  check: (snapshot) => {
+    const { holds, holdPlaces = [] } = need(snapshot.bodyTrust);
+    if (holds.length === 0) return "pass";
+    const message = ["A merge hold is in force on this pull request.", ...holdPlaces].join(" ");
+    return block("hold", "hold", message, "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,
@@ -515,6 +517,20 @@ export function awaitsScan(blocker: Blocker): boolean {
   );
 }
 
+/** Ends the reason of a stop because a scan failed for good. */
+const SCAN_FAILED = "-failed";
+
+/**
+ * For a stop because a scan failed for good: the reasons under which the gate
+ * may have ended its wait for the scans earlier. Empty for any other stop.
+ */
+export function scanFailure({ predicate, reason }: Blocker): readonly string[] {
+  const ids = [secretsClean.id, vulnsWithinPolicy.id];
+  return ids.includes(predicate) && reason === `${predicate}${SCAN_FAILED}`
+    ? ids.map((id) => `${id}${SCAN_PENDING}-expired`)
+    : [];
+}
+
 function scanPredicate(
   id: string,
   pick: (context: GateContext) => ScanInput,
@@ -538,7 +554,7 @@ function scanPredicate(
       }
       if (scan.outcome === "unreadable" && scan.tried === true) {
         const why = "A security scan of the current commit failed every time it was tried.";
-        return block(id, `${id}-failed`, why, "refuse");
+        return block(id, `${id}${SCAN_FAILED}`, why, "refuse");
       }
       if (scan.outcome === "unreadable") {
         // Not a verdict on the change: wait for the scan. The wait has an expiry and then tells a person.

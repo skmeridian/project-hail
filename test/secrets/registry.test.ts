@@ -52,4 +52,22 @@ describe("SecretValueRegistry", () => {
     assert.equal(registry.size, 0);
     assert.equal(registry.scrub("about a cab"), "about a cab");
   });
+
+  it("locates a value that white space splits, every time it occurs", () => {
+    const registry = new SecretValueRegistry();
+    const secret = inventedValue("split", 20);
+    registry.register(secret);
+    const split = `${secret.slice(0, 7)} \r\n\t${secret.slice(7)}`;
+    const text = `a ${split} b ${secret} c`;
+    const found = registry.spans(text).map(({ start, end }) => text.slice(start, end));
+    assert.deepEqual(found, [split, secret]);
+    assert.deepEqual(registry.spans(`a ${secret.slice(0, 7)}, ${secret.slice(7)}`), []);
+  });
+
+  it("locates a value that holds line breaks itself, in one line of a log", () => {
+    const registry = new SecretValueRegistry();
+    const [a, b] = [inventedValue("one", 12), inventedValue("two", 12)];
+    registry.register(`${a}\r\n${b}`);
+    assert.deepEqual(registry.spans(`x ${a}${b}`), [{ start: 2, end: 26 }]);
+  });
 });

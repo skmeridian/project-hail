@@ -9,7 +9,6 @@ import { PgThreadStore } from "../../core/threads.js";
 import { PgWaitStore } from "../../core/waits.js";
 import { DecisionFence } from "../../core/decisionFence.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
-import { defaultFailureNotice } from "../../core/jobEndings.js";
 import { createMemoryGate } from "../../core/memoryGate.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import { holdOwnership, repoIdOfLease } from "../../core/ownership.js";
@@ -33,7 +32,8 @@ import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
-import { exhaustedNotice } from "./exhaustedNotice.js";
+import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
+import { watchLostNotices } from "./lostNotice.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
@@ -161,7 +161,7 @@ export async function composeWorker(
   }
   await assertRootIsolation(config, options);
 
-  const { log, forges, db, protect } = await composeBase(config, runtime, options);
+  const { log, forges, db, protect, secrets } = await composeBase(config, runtime, options);
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -177,11 +177,12 @@ export async function composeWorker(
     await exporter.flush().catch(() => undefined);
   };
 
+  const lostNotices = watchLostNotices({ log, metrics });
   const decisions = new DecisionFence();
   const fence = decisions.check;
   const jobs = new PgJobStore(db, {
     fence,
-    onExhausted: exhaustedNotice,
+    onExhausted: lostNotices.onExhausted(exhaustedNotice),
     maxAttempts: config.jobs.max_attempts,
   });
   const ownership = createRepoOwnershipStore(db);
@@ -197,7 +198,7 @@ export async function composeWorker(
     throw error;
   };
   const { agentStep, loopGovernor } = await composeSteps({
-    ...{ config, runtime, forges, db, log, protect, state, effects, fence },
+    ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
   }).catch(closeAndThrow);
   const { root: workRoot, host_root: hostRoot } = config.workspace;
@@ -298,7 +299,7 @@ export async function composeWorker(
             registry,
             clock,
             log,
-            failureNotice: defaultFailureNotice,
+            failureNotice,
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
@@ -319,9 +320,9 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            onJobError: () => {
+            onJobError: (...failure) => {
               failed += 1;
-              return Promise.resolve();
+              return lostNotices.onJobError(...failure);
             },
           },
           {
