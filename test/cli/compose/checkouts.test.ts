@@ -92,7 +92,7 @@ describe("composeCheckouts", () => {
     await origin.branch(branch, "main");
     const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n` }, "work");
     const pull: PullRequest = host.addPr({
-      repo: "octo-org/widgets",
+      slug: "octo-org/widgets",
       headBranch: branch,
       headSha,
     });
