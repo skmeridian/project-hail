@@ -1,6 +1,6 @@
 import { claimableKinds } from "./handlers.js";
 import { DEFAULT_HEARTBEAT_MS, runJob } from "./jobRunner.js";
-import type { FailureNoticeOf, JobRunnerDeps } from "./jobRunner.js";
+import type { FailureNoticeOf, JobEndHook, JobRunnerDeps } from "./jobRunner.js";
 import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
 import type { RetryPolicy } from "./retry.js";
@@ -85,6 +85,8 @@ export interface WorkerDeps {
   readonly failureNotice?: FailureNoticeOf;
   /** Called once per durably failed job, for metrics and logs; the notice is a job, not this hook. */
   readonly onJobError?: JobErrorHook;
+  /** Called once for every run of a job, whatever came of it. For metrics only. */
+  readonly onJobEnd?: JobEndHook;
   /** When given, the caps are re-read from it before every claim. */
   readonly runtimeConfig?: Pick<RuntimeConfigStore, "get">;
   /** Overload protection for agent jobs; see `createMemoryGate`. */
@@ -321,6 +323,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
             heartbeatMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
             shutdown: shutdown.signal,
             ...(deps.onJobError === undefined ? {} : { onJobError: deps.onJobError }),
+            ...(deps.onJobEnd === undefined ? {} : { onJobEnd: deps.onJobEnd }),
             ...(options.retryPolicy === undefined ? {} : { retryPolicy: options.retryPolicy }),
             ...(deps.retryBudget === undefined ? {} : { retryBudget: deps.retryBudget }),
             ...(deps.headReader === undefined ? {} : { headReader: deps.headReader }),

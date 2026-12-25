@@ -47,8 +47,8 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Jobs finished",
-      "description": "Jobs finished per second, by outcome.",
+      "title": "Job runs ended",
+      "description": "Runs of jobs that ended per second, by outcome.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

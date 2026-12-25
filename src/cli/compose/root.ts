@@ -37,6 +37,7 @@ import { composeBase, requireServed } from "./base.js";
 import { claimRoots, diskGateOf } from "./cleanup.js";
 import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
+import { countJobs } from "./jobMetrics.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
@@ -175,11 +176,12 @@ export async function composeWorker(
   };
 
   const lostNotices = watchLostNotices({ log, metrics });
+  const jobCounters = countJobs(metrics);
   const decisions = new DecisionFence();
   const fence = decisions.check;
   const jobs = new PgJobStore(db, {
     fence,
-    onExhausted: lostNotices.onExhausted(exhaustedNotice),
+    onExhausted: jobCounters.onExhausted(lostNotices.onExhausted(exhaustedNotice)),
     ...toQueueLimits(config),
   });
   const ownership = createRepoOwnershipStore(db);
@@ -335,6 +337,7 @@ export async function composeWorker(
               defaultForgeId: forges.defaultForgeId,
               leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
             }),
+            onJobEnd: jobCounters.onJobEnd,
             onJobError: (...failure) => {
               failed += 1;
               return lostNotices.onJobError(...failure);

@@ -17,6 +17,7 @@ import type {
   HandlerContext,
   HandlerRegistry,
   JobErrorHook,
+  JobKind,
   JobStore,
   Logger,
   NewJob,
@@ -75,6 +76,8 @@ export interface JobRunnerDeps {
    * on this call, because a crash right after the failure skips it.
    */
   readonly onJobError?: JobErrorHook;
+  /** Called once for every run of a job, whatever came of it. For metrics only, like `onJobError`. */
+  readonly onJobEnd?: JobEndHook;
   readonly heartbeatMs?: number;
   readonly retryPolicy?: RetryPolicy;
   /**
@@ -124,6 +127,17 @@ export type JobRunResult =
   | "lease-lost"
   | "write-error";
 
+/** One run of a job, as {@link JobRunnerDeps.onJobEnd} hears of it. */
+export interface JobEnd {
+  readonly kind: JobKind;
+  readonly result: JobRunResult;
+  /** From the start of the run to its recorded end. */
+  readonly durationMs: number;
+}
+
+/** Hears of every run of a job. A throw is logged and changes nothing. */
+export type JobEndHook = (end: JobEnd) => void;
+
 type Settled =
   | { readonly returned: true; readonly outcome: Outcome; readonly followUps: readonly NewJob[] }
   | { readonly returned: false; readonly error: unknown };
@@ -149,11 +163,19 @@ type Settled =
  *   repository now runs it again and plans the thread from fresh facts.
  * - No state survives the call: everything the next job needs is in the store.
  */
-export function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
-  const { decisions } = deps;
-  return decisions === undefined
+export async function runJob(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
+  const { decisions, clock, onJobEnd } = deps;
+  const startedMs = clock.now().getTime();
+  const result = await (decisions === undefined
     ? runClaimed(deps, claimed)
-    : decisions.run(() => runClaimed(deps, claimed));
+    : decisions.run(() => runClaimed(deps, claimed)));
+  try {
+    const { kind } = claimed.job;
+    onJobEnd?.({ kind, result, durationMs: clock.now().getTime() - startedMs });
+  } catch (err) {
+    deps.log.event("job.end-hook.failed", { error: errorText(err) });
+  }
+  return result;
 }
 
 async function runClaimed(deps: JobRunnerDeps, claimed: ClaimedJob): Promise<JobRunResult> {
