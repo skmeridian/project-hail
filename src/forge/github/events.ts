@@ -215,7 +215,11 @@ function pullRequestReview(ctx: Context): NormalisedEvent | null {
     compact({
       reviewId,
       // State and time together: a dismissal keeps the submission time, and must still be a new version.
-      editVersion: reviewEditVersion(reviewState, optString(body, "review.submitted_at", WHAT)),
+      editVersion: reviewEditVersion(
+        reviewState,
+        optString(body, "review.submitted_at", WHAT),
+        optString(body, "review.body", WHAT) ?? "",
+      ),
       reviewState,
       ...accountOf(body, "review.user"),
       body: optString(body, "review.body", WHAT) ?? "",

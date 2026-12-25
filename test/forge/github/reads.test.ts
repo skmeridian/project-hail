@@ -23,6 +23,8 @@ function only(comments: readonly Comment[]): Comment {
 
 function setup(): { transport: StubTransport; api: GitHubApi } {
   const transport = new StubTransport();
+  // No workflow runs unless a test says otherwise.
+  transport.on("GET", /\/actions\/runs\?/u, { json: { total_count: 0, workflow_runs: [] } });
   return { transport, api: new GitHubApi({ transport, apiUrl: API }) };
 }
 

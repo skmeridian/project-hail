@@ -1,6 +1,11 @@
 import { EffectNotSentError, LeaseLostError, TransientError } from "../../core/types.js";
 import type { EffectProbe, EffectRecord, HandlerContext, JsonObject } from "../../core/types.js";
-import { isShadowed, onceWhenLive, writeModeOf } from "../../forge/writeGuard.js";
+import {
+  LIVE_KEY_SUFFIX,
+  onceWhenLive,
+  SHADOW_EFFECT_FLAG,
+  writeModeOf,
+} from "../../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../../forge/types.js";
 
 import { ownership } from "./common.js";
@@ -46,6 +51,8 @@ export type EffectResult<T> =
  *   forge id, a repeat answers `already`, and no stand-in value reaches the
  *   caller. A row recorded in shadow never stands for a real write: once the
  *   repository is live the effect runs for real (see {@link liveKeyOf}).
+ *   A mode that changes during the write never turns a real attempt into a
+ *   shadow row (`onceWhenLive` holds this rule).
  * - An effect whose earlier outcome is unknown is settled by `probe` (a read
  *   of the forge) and never repeated blind; without a probe it is not repeated.
  *
@@ -67,13 +74,10 @@ export async function effect<T>(
     return grant.allowed && grant.epoch === target.epoch;
   };
   if (!(await fenced())) return { status: "not-owned" };
-  const shadow = writeModeOf(target.host, target.repo) === "shadow";
-  const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
-  const named = { threadKey: key.threadKey, kind: key.kind, key: effectKey };
   let lost = false;
   const result = await onceWhenLive(
     { host: target.host, repo: target.repo, effects: deps.effects },
-    named,
+    key,
     async () => {
       // Asked again after the key was reserved, immediately before the request leaves.
       if (!(await fenced())) {
@@ -92,22 +96,15 @@ export async function effect<T>(
     throw error;
   });
   if (result === null) return { status: "not-owned" };
-  if (result.ran) {
-    if (!isShadowed(result.value)) return { status: "done", value: result.value };
-    await markDone(deps, target, key);
-    return { status: "shadowed" };
-  }
-  if ("shadowed" in result) {
-    await markDone(deps, target, key);
-    return { status: "shadowed" };
-  }
+  if (result.ran) return { status: "done", value: result.value };
+  if ("shadowed" in result) return { status: "shadowed" };
   if (result.leaseLost === true) throw new LeaseLostError();
   if (result.state === "confirmed") return { status: "already" };
   throw new TransientError(`effect ${key.kind} is ${result.state ?? "pending"}; settling later`);
 }
 
-/** The flag on an effect row that was recorded in shadow mode: no write was sent for it. */
-export const SHADOW_FLAG = "shadow";
+/** The flag on an effect row that was recorded in shadow mode: the write guard's, so there is one rule. */
+export const SHADOW_FLAG = SHADOW_EFFECT_FLAG;
 
 function isShadowRow(row: EffectRecord | null): boolean {
   return row?.detail?.[SHADOW_FLAG] === true;
@@ -122,7 +119,7 @@ function isShadowRow(row: EffectRecord | null): boolean {
  */
 export async function liveKeyOf(deps: HandlerDeps, key: EffectKey): Promise<string> {
   const row = await deps.effects.get(key.threadKey, key.kind, key.key);
-  return isShadowRow(row) ? `${key.key}:live` : key.key;
+  return isShadowRow(row) ? `${key.key}${LIVE_KEY_SUFFIX}` : key.key;
 }
 
 /**
@@ -131,7 +128,11 @@ export async function liveKeyOf(deps: HandlerDeps, key: EffectKey): Promise<stri
  *
  * Invariant: in shadow mode the row carries `{ shadow: true }` and none of
  * `detail` that names a forge object; live rows never carry the flag.
- * Idempotent.
+ * Idempotent. An `attempted` row belongs to a write whose outcome is unknown;
+ * it is never confirmed from here, because only a read of the forge
+ * ({@link effect} with a probe) can settle it.
+ *
+ * @throws {TransientError} when the key holds an attempt that is not settled.
  */
 export async function markDone(
   deps: HandlerDeps,
@@ -143,6 +144,9 @@ export async function markDone(
   const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
   const taken = await deps.effects.reserve(key.threadKey, key.kind, effectKey, key.head);
   if (!taken.reserved && taken.existing.state === "confirmed") return;
+  if (!taken.reserved && taken.existing.state === "attempted") {
+    throw new TransientError(`effect ${key.kind} is attempted; settling later`);
+  }
   const stored = shadow ? { ...detail, [SHADOW_FLAG]: true } : detail;
   await deps.effects.confirm(key.threadKey, key.kind, effectKey, stored);
 }
@@ -160,5 +164,5 @@ export async function isDone(
   if (row === null || row.state !== "confirmed") return false;
   if (!isShadowRow(row)) return true;
   if (writeModeOf(target.host, target.repo) === "shadow") return true;
-  return deps.effects.has(key.threadKey, key.kind, `${key.key}:live`);
+  return deps.effects.has(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
 }
