@@ -108,15 +108,15 @@ export interface NoticeRequest {
 /**
  * The `run.notice` job for one stop.
  *
- * Invariant: the dedupe key is `(thread, kind, reason)` so a stop that
- * recurs while its notice is queued yields one job; the effect ledger then
- * keys the post itself by `(kind, reason, head)`.
+ * Invariant: the dedupe key is `(thread, kind, reason, head)`, the same
+ * identity the effect ledger keys the post by: a stop that recurs at one
+ * head yields one job, and the same stop at a new head is a new notice.
  */
 export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
   return {
     kind: "run.notice",
     threadKey,
-    dedupeKey: `${threadKey}:run.notice:${request.kind}:${request.reason}`,
+    dedupeKey: `${threadKey}:run.notice:${request.kind}:${request.reason}:${request.head}`,
     payload: {
       notice: request.kind,
       reason: request.reason,

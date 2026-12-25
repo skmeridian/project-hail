@@ -22,12 +22,15 @@ export interface StagePolicy {
   readonly external: StageMode;
 }
 
+/** A step the loop governor bounds, under the governor's own names (`src/pipeline/limits`). */
+export type LoopStep = "review" | "fix" | "external";
+
 /** What the loop governor is asked about: one more round of one stage, on one thread, at one head. */
 export interface LoopState {
   readonly threadKey: string;
   readonly head: string;
   /** The step about to be enqueued. */
-  readonly step: "internal-review" | "fix" | "external-review";
+  readonly step: LoopStep;
   /** Rounds the thread has completed (`Thread.cycle`). */
   readonly cycle: number;
 }
