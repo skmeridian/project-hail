@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { createArtifactStore } from "../../src/core/artifacts.js";
+import type { PreservedWorkEntry } from "../../src/core/artifacts.js";
 import type { Db, Queryable, SqlParam } from "../../src/core/db.js";
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgHoldStore } from "../../src/core/holds.js";
@@ -160,7 +161,7 @@ const claimed = (): Lease => {
 const NEXT: NewJob = { ...MERGE, kind: "run.fixer", dedupeKey: `${KEY}:fix` };
 const SCOPE = { threadKey: KEY, head: HEAD, step: "run.fixer" };
 const spent = (s: Stores): Promise<unknown> => s.budget.spend(SCOPE, "attempt");
-const saved = (s: Stores): Promise<unknown> =>
+const saved = (s: Stores): Promise<PreservedWorkEntry> =>
   s.artifacts.save({
     id: "w1",
     threadKey: KEY,
@@ -335,6 +336,8 @@ describe("ownership fence: every store write", () => {
   for (const [name, { seed, write }] of Object.entries(CASES)) {
     // Found by its id: the write is fenced for the key the work has now.
     if (name === "artifacts.take") continue;
+    // Kept for the pull request under its new key: "keeps the patch of the run that the rename interrupted".
+    if (name === "artifacts.save") continue;
     // These say whose key it is. They pass for the leased repository (it has its old name back).
     if (/^threads\.ensure \(/u.test(name)) continue;
     it(`${name}: refused under a key from before a rename, and nothing changed`, async () => {
@@ -542,6 +545,32 @@ describe("a job that runs while its repository is renamed", () => {
     });
     assert.deepEqual(settled, { ran: false, state: "confirmed" });
     assert.equal(sent, 1);
+  });
+
+  it("keeps the patch of the run that the rename interrupted, for its own pull request", async () => {
+    const { s } = await running();
+    // As in a worker: the job's lease covers the key the job was claimed under and no other.
+    const held = await lease("hail-a");
+    const job = stores(ownershipWriteFence((key) => (key === KEY ? held : null)));
+    await rename();
+    assert.equal((await saved(job)).threadKey, RENAMED);
+    assert.equal((await s.artifacts.latestOpen(RENAMED))?.id, "w1");
+    assert.equal(await s.artifacts.latestOpen(KEY), null);
+    assert.equal(await s.artifacts.take("w1", "run-2", new Date()), true);
+  });
+
+  it("never gives that patch to the repository that took the name", async () => {
+    const { s } = await running();
+    // The thread has stepped aside: its new name has not been seen yet.
+    await stores(seeding).threads.ensure(KEY, "octo-org/widgets", 1, "202");
+    assert.equal((await saved(s)).threadKey, "id:101#1");
+    await rename();
+    assert.equal((await s.artifacts.latestOpen(RENAMED))?.id, "w1");
+    assert.equal(await s.artifacts.latestOpen(KEY), null);
+    const stranger = holding(await lease("hail-c", `${REPO}-other`));
+    await testDb.db.query("TRUNCATE preserved_work");
+    await assert.rejects(saved(stranger), ThreadRenamedError);
+    assert.equal(await s.artifacts.latestOpen(RENAMED), null);
   });
 
   it("cannot write even when a job of the repository that took the name is running", async () => {
