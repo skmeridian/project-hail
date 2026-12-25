@@ -240,6 +240,13 @@ export const METRIC_CATALOGUE = [
     labels: ["kind"],
   },
   {
+    name: "hail_notices_failed_total",
+    type: "counter",
+    unit: "count",
+    help: "Notice jobs that failed, by reason. Not zero means a pull request stopped and nobody was told there.",
+    labels: ["reason"],
+  },
+  {
     name: "hail_metrics_rejected_total",
     type: "counter",
     unit: "count",
