@@ -41,8 +41,12 @@ export interface Exec {
   run(spec: ExecSpec): Promise<ExecResult>;
 }
 
-/** Kills a process and everything it started. Best effort; never throws. */
-function killTree(pid: number): void {
+/**
+ * Kills a process and everything it started. Best effort; never throws.
+ * `endRoot` ends the one process by its handle, for when `taskkill /T` fails:
+ * it leaves the root running when it cannot end one member of the tree.
+ */
+function killTree(pid: number, endRoot: () => void): void {
   try {
     if (process.platform === "win32") {
       // taskkill walks the tree; a plain kill would leave git's helpers behind.
@@ -50,7 +54,10 @@ function killTree(pid: number): void {
         stdio: "ignore",
         windowsHide: true,
       });
-      killer.on("error", () => undefined);
+      killer.on("error", endRoot);
+      killer.on("exit", (code) => {
+        if (code !== 0) endRoot();
+      });
     } else {
       // The child leads its own process group (see `detached` below).
       process.kill(-pid, "SIGKILL");
@@ -100,7 +107,7 @@ export class NodeExec implements Exec {
       });
 
       const stop = (): void => {
-        if (child.pid !== undefined) killTree(child.pid);
+        if (child.pid !== undefined) killTree(child.pid, () => void child.kill("SIGKILL"));
       };
       const timer = setTimeout(() => {
         timedOut = true;
