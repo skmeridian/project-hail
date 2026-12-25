@@ -82,6 +82,25 @@ export interface WaitStoreOptions {
   readonly defaultExpirySeconds?: number;
   /** Per-kind payload merges, for a follow-up that lands on a queued twin. */
   readonly payloadMerge?: PayloadMergers;
+  /** Builds the notice job of an expired `notice` wait. Defaults to {@link expiryNoticeJob}. */
+  readonly expiryNotice?: (wait: WaitRecord) => NewJob;
+}
+
+/** The `notice` code carried by the job of a wait that ran out. */
+export const WAIT_EXPIRED_NOTICE = "wait-expired";
+
+/**
+ * The `run.notice` job for a wait that expired with `onExpiry: "notice"`.
+ * Its dedupe key names the wait's reason and head, so the same wait running
+ * out twice at one head yields one notice. The payload carries codes only.
+ */
+export function expiryNoticeJob(wait: WaitRecord): NewJob {
+  return {
+    kind: "run.notice",
+    threadKey: wait.threadKey,
+    dedupeKey: `${wait.threadKey}:run.notice:${WAIT_EXPIRED_NOTICE}:${wait.reason}:${wait.head}`,
+    payload: { notice: WAIT_EXPIRED_NOTICE, reason: wait.reason, headSha: wait.head },
+  };
 }
 
 /** Default lifetime of a wait whose caller named no expiry: one day. */
@@ -95,6 +114,7 @@ export const DEFAULT_WAIT_EXPIRY_SECONDS = 86_400;
 export class PgWaitStore implements WaitStore {
   private readonly defaultExpirySeconds: number;
   private readonly merges: PayloadMergers;
+  private readonly expiryNotice: (wait: WaitRecord) => NewJob;
 
   constructor(
     private readonly db: Db,
@@ -105,6 +125,7 @@ export class PgWaitStore implements WaitStore {
       options.defaultExpirySeconds ?? DEFAULT_WAIT_EXPIRY_SECONDS,
     );
     this.merges = options.payloadMerge ?? {};
+    this.expiryNotice = options.expiryNotice ?? expiryNoticeJob;
   }
 
   async wait(
@@ -121,7 +142,8 @@ export class PgWaitStore implements WaitStore {
          VALUES ($1, $2, $3, $4::text[],
                  COALESCE($5::timestamptz, now() + make_interval(secs => $6)), $7, $8::jsonb)
          ON CONFLICT (thread_key, head, reason) DO UPDATE
-           SET resume_on = EXCLUDED.resume_on, expires_at = EXCLUDED.expires_at,
+           SET resume_on = EXCLUDED.resume_on,
+               expires_at = LEAST(thread_wait.expires_at, EXCLUDED.expires_at),
                on_expiry = EXCLUDED.on_expiry, follow_up = EXCLUDED.follow_up`,
         [
           threadKey,
@@ -149,12 +171,16 @@ export class PgWaitStore implements WaitStore {
     const removed = await this.take(
       `DELETE FROM thread_wait WHERE thread_key = $1 AND $2 = ANY(resume_on) RETURNING ${COLUMNS}`,
       [threadKey, trigger],
-      (wait) => wait.head === head,
+      (wait) => (wait.head === head ? followUpJob(wait) : null),
     );
     return removed.filter((wait) => wait.head === head);
   }
 
-  /** A wait with `onExpiry: "notice"` is returned without a job: the caller posts the notice. */
+  /**
+   * A wait with `onExpiry: "notice"` hands over to its notice job, enqueued
+   * in the transaction that removes it: a thread whose wait ran out is never
+   * left with no wait, no job and no notice.
+   */
   takeExpired(now: Date, limit: number): Promise<WaitRecord[]> {
     return this.take(
       `DELETE FROM thread_wait w
@@ -169,7 +195,7 @@ export class PgWaitStore implements WaitStore {
        RETURNING w.thread_key, w.head, w.reason, w.resume_on, w.created_at, w.expires_at,
                  w.on_expiry, w.follow_up`,
       [now, Math.max(0, Math.floor(limit))],
-      (wait) => wait.onExpiry !== "notice",
+      (wait) => (wait.onExpiry === "notice" ? this.expiryNotice(wait) : followUpJob(wait)),
     );
   }
 
@@ -190,20 +216,17 @@ export class PgWaitStore implements WaitStore {
     return result.rowCount;
   }
 
-  /** Removes waits and, in the same transaction, enqueues the follow-ups of those that hand over. */
+  /** Removes waits and, in the same transaction, enqueues the job each one hands over to. */
   private take(
     sql: string,
     params: readonly (string | number | Date)[],
-    handsOver: (wait: WaitRecord) => boolean,
+    jobFor: (wait: WaitRecord) => NewJob | null,
   ): Promise<WaitRecord[]> {
     return this.db.retry("replay-safe", () =>
       this.db.transaction(async (tx: Queryable) => {
         const removed = await tx.query<WaitRow>(sql, params);
         const waits = removed.rows.map(toRecord).sort(byExpiryThenAge);
-        const jobs = waits
-          .filter(handsOver)
-          .map(followUpJob)
-          .filter((job): job is NewJob => job !== null);
+        const jobs = waits.map(jobFor).filter((job): job is NewJob => job !== null);
         await upsertJobs(tx, jobs, this.merges, randomUUID);
         return waits;
       }),
