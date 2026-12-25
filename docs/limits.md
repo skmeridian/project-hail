@@ -4,7 +4,11 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 
 > **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. They are **not yet wired** into a running worker. The `extend` command records a grant, and `storeGovernor` spends it.
 >
-> Two inputs have no source yet: nothing measures a real pull request yet, and an unmeasured change never lets a round start; and nothing stores what the fixer claimed to have fixed, so `no_progress.max_repeated_findings` cannot trip.
+> What the size limits have to go on:
+>
+> - **`pr.max_changed_lines`, `pr.max_files`, `file.max_lines`:** `measurePullRequest` measures them from the code host's file list and the host's own checkout. Tested with real `git` and a fake code host; no worker calls it yet.
+> - **`fix.max_changed_lines_per_round`, `fix.max_growth`:** the rules exist, but nothing measures a fixer's change or records the size at opt-in, so **neither limit can trip**.
+> - **`no_progress.max_repeated_findings`:** nothing reads what the fixer claimed to have fixed, so it cannot trip.
 
 ## Principles
 
@@ -12,17 +16,23 @@ Hail's loop of review and fix rounds always ends. This page lists every limit th
 - **Every limit has a default and a hard ceiling.** No value means "unbounded". Zero, and anything above the ceiling, is refused when the configuration loads.
 - **Past a hard ceiling the answer is always stop,** whatever limit and action are configured and whatever was granted. Not a warning, and not a wait for an extension that could never be granted. The one figure this does not apply to is a file that was already too long and that the pull request did not make longer: that is advice only.
 - **A size finding is never given to a fixer.** A fixer cannot make a pull request smaller, so a size limit stops, parks or warns; it never starts a fix round.
-- **One notice per stop.** It says what stopped, why, and what a person can do.
+- **One notice per stop.** It says what stopped, why, and what a person can do. It can also mention the people who should answer: see [`mentions`](configuration.md#mentions).
 
 ## Actions
 
-| Action | What happens                                                                                        | Allowed for      |
-| ------ | --------------------------------------------------------------------------------------------------- | ---------------- |
-| `stop` | The loop ends with one notice (`limit-reached`). A new commit or a command starts it again.         | every limit      |
-| `park` | One notice (`limit-parked`), then the pull request waits for a command, for at most `park_timeout`. | every limit      |
-| `warn` | The loop continues and says so once per commit.                                                     | size limits only |
+| Action | What happens                                                                                              | Allowed for      |
+| ------ | --------------------------------------------------------------------------------------------------------- | ---------------- |
+| `stop` | The loop ends with one notice (`limit-reached`). What can start it again depends on the limit; see below. | every limit      |
+| `park` | One notice (`limit-parked`), then the pull request waits for a command, for at most `park_timeout`.       | every limit      |
+| `warn` | The loop continues and says so once per commit.                                                           | size limits only |
 
 A loop bound cannot be set to `warn`: a bound that only warned would bound nothing.
+
+**A new commit does not get past every stop.** It gives the counts per commit a fresh start, and it can make the pull request smaller. The counts per pull request (`max_rounds_per_pr`) never go back: after such a stop only the `extend` command, or finishing the change by hand, goes further.
+
+## A fix and its review are one unit
+
+A fix that nobody checks is wasted, so before a fix starts, Hail also makes sure that a review round is left to check it: an internal review unless that stage is off, and an external review where that stage is required. If none is left, the loop stops before the fix, at `review.max_rounds_per_pr` or `external.max_rounds_per_pr`.
 
 ## Every limit
 
@@ -62,13 +72,39 @@ A file is left out of every size figure only when one of these holds. None of th
 
 What was left out is reported beside the counted figures.
 
+## When a change cannot be measured
+
+The code host may refuse to list every file of a very large pull request, or a checkout may fail. Such a change is **unmeasured**, and an unmeasured change is never taken for a small one:
+
+- When the code host's own totals are past a hard ceiling (20000 changed lines or 1000 files), the loop stops with one notice, whatever limits and actions are configured. Nothing is left out of these totals, lockfiles and generated files included, because there is no file list to judge them by.
+- When the code host lists only part of the files, the loop stops with one notice at once. Trying again would get the same list, so only a smaller change helps. The same holds when the code host lists changed files that the branch itself does not show as changed: then the notice asks for a merge of the base branch.
+- Otherwise (the code host or the checkout failed) no round starts. The job is retried, and if the change still cannot be measured it ends with one failure notice.
+
+A file that git takes for binary counts as one file with no lines, here as on the code hosts.
+
 ## Extending a limit for one pull request
 
 After a stop or park at a limit, a maintainer can raise that limit once for that pull request with the `extend` command (`commands.extend`, default `bot:extend`). It needs the `extend` permission, which is `maintainer` by default and cannot be set lower; see [authorization.md](authorization.md).
 
-- The command names no limit. It extends the limit that stopped the loop; when two limits are reached, it takes two commands.
-- For round limits it buys one more round. For size limits and `max_elapsed` it adds the configured limit once more: a pull request held at 1000 lines may then reach 2000.
-- For "not converging" it buys one more lap: it lasts until the next review is recorded.
+One command buys exactly this, and nothing more:
+
+| Stopped at                                             | One `extend` gives                                                                               | With the defaults                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| a round limit for the whole pull request, before a fix | one complete round: 1 fix, 1 internal review, and 1 external review where that stage is required | 8 fixes become 9, and 10 reviews become 11  |
+| `fix.max_rounds_per_head`, before a fix                | 1 more fix at this commit; no count of the whole pull request changes                            | 2 fixes at the commit become 3              |
+| `review.max_rounds_*`, before a review                 | 1 internal review, counted at the limit that stopped it                                          | 10 reviews become 11                        |
+| `external.max_rounds_*`, before an external review     | 1 external review, counted at the limit that stopped it                                          | 8 become 9                                  |
+| a size limit                                           | the configured value of that one limit, added once                                               | 1000 lines become 2000; 60 files become 120 |
+| `max_elapsed`                                          | the configured time, added once                                                                  | 2 days become 4                             |
+| "not converging"                                       | 1 more lap, until the next review is recorded                                                    | 1 fix and its review                        |
+
+The reviews of a complete round belong to the commit that the fix pushes. A review of any other commit, for example one somebody pushed on top of the fix, cannot use them. If such a commit needs another review, the loop stops again and needs another command.
+
+The other limits still hold for the review of an extended fix: a change that has become too large, a loop that has run too long or one that is not converging stops before that review. The fix then stays on the branch without a review, and the pull request cannot be merged by Hail.
+
+A command does **not** raise a limit to its ceiling, and it does not remove a limit. A second command is needed for a second step.
+
+- The command names no limit. It extends the limit that stopped the loop; when two unrelated limits are reached, it takes two commands.
 - It is given at one commit. It must be needed at that commit, within `park_timeout`, or it is void. Once used, it stays in force for what it bought; an extension of a per-commit limit applies to that commit only.
 - An extension that is not enough is not used up: it waits for a second one.
 - **No extension lifts a limit past its hard ceiling.** At the ceiling the notice says the limit cannot be extended.
