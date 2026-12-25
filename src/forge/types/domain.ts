@@ -178,6 +178,8 @@ export interface ApprovalRecord {
   readonly state: "approved" | "changes_requested";
   /** The commit the approval applied to, when the forge records it. Without it the approval binds to nothing. */
   readonly commit?: Sha;
+  /** Whether this account may give an approval that counts. Undefined: the forge does not say, and it does not count where Hail checks the rule itself. */
+  readonly canApprove?: boolean;
   readonly at: IsoTime;
 }
 
