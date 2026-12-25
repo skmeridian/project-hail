@@ -541,6 +541,7 @@
           "evidence": [
             "test/runners/adapters/registry.test.ts",
             "test/runners/assignment/assignment.test.ts",
+            "test/pipeline/handlers/rotation.test.ts",
             "test/runners/assignment/breakers.test.ts"
           ],
           "limits": "Nothing builds a registry from the configuration file yet."

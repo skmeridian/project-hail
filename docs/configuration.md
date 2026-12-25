@@ -516,13 +516,20 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 | Key                   | Default  | Meaning                                                                                                          |
 | --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
 | `agents`              | none     | Required. Agent ids in order of preference.                                                                      |
-| `rotate_every_rounds` | `0`      | Move to the next agent every N rounds. `0`: no rotation.                                                         |
+| `rotate_every_rounds` | `0`      | Move to the next agent every N rounds. `0`: no rotation. See "Rotation and independence" below.                  |
 | `pinned`              | none     | Always use this agent. It must be one of `agents`.                                                               |
 | `failover`            | `[]`     | Agents to try, in order, when the chosen one is paused or out of budget.                                         |
 | `min_enforcement`     | none     | The weakest way of holding an agent to its role that is acceptable: `sandboxed`, `tool-policy` or `prompt-only`. |
 | `model`               | agent's  | Overrides the agent's model for this role.                                                                       |
 | `effort`              | agent's  | Overrides the agent's effort for this role.                                                                      |
 | `allow_downgrade`     | see text | Whether `exhaustion` may downgrade this role. Omitted: no for `review` (it pauses instead), yes for the others.  |
+
+**Rotation and independence.** Two settings keep roles apart: `review.distinct_from_fixer` (nobody reviews its own change) and `fix.distinct_from_reviewer` (nobody answers findings it raised). Both can be combined with rotation, and independence wins:
+
+- An agent that may not take a round is replaced by the next one in the rotation, then by the `failover` list. It keeps its turn and takes the next round it is allowed in.
+- An agent that is paused is replaced only by the `failover` list, and that uses up its turn. Without a `failover` list the round waits.
+- With three or more agents in both roles, every agent keeps getting turns, whatever the order of the lists and however fast each role rotates.
+- With only two agents in both roles there is nothing left to rotate: one keeps reviewing and the other keeps fixing. A pinned or single agent in one role likewise never appears in the other.
 
 ### `review`
 
@@ -560,14 +567,15 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 
 The fixer commits in its workspace; Hail checks the commits and pushes them itself.
 
-| Key                 | Default | Meaning                                                                                                 |
-| ------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `enabled`           | `true`  | Run the fixer on findings.                                                                              |
-| `auto_retry`        | `1`     | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.              |
-| `verify_checks`     | `true`  | Run `checks.commands` before pushing, and refuse the push when they fail.                               |
-| `protected_paths`   | `[]`    | Globs a fixer commit may never touch. A commit that does is not pushed.                                 |
-| `test_paths`        | `[]`    | Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides.           |
-| `max_changed_lines` | none    | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. |
+| Key                      | Default  | Meaning                                                                                                                                                                                                                     |
+| ------------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                | `true`   | Run the fixer on findings.                                                                                                                                                                                                  |
+| `distinct_from_reviewer` | `prefer` | Whether an agent may answer findings it raised itself: `require` (never), `prefer` (only when no other agent can run now) or `off`. A `failover` agent counts as another agent, so list only agents you want to see fixing. |
+| `auto_retry`             | `1`      | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.                                                                                                                                  |
+| `verify_checks`          | `true`   | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                   |
+| `protected_paths`        | `[]`     | Globs a fixer commit may never touch. A commit that does is not pushed.                                                                                                                                                     |
+| `test_paths`             | `[]`     | Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides.                                                                                                                               |
+| `max_changed_lines`      | none     | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                     |
 
 ### `limits`
 

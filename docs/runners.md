@@ -324,17 +324,17 @@ A runner uses a bundled adapter by name, or carries a whole spec of its own. To 
 
 ## Assignment
 
-`assign` in `src/runners/assignment.ts` picks the runner for a role's next run. It is a pure function of the role's configuration, the pull request's round counter and the open breakers, so every worker decides the same way.
+`assign` in `src/runners/assignment.ts` picks the runner for a role's next run. It is a pure function of the role's configuration, whose turns the earlier rounds used and the open breakers, so every worker decides the same way.
 
-1. **First choice.** The pinned runner if there is one. Otherwise the role's ordered list, rotated every N rounds: rounds 1 to N use the first runner, the next N the second, and so on, wrapping.
+1. **First choice.** The pinned runner if there is one. Otherwise the role's ordered list, rotated every N rounds: the runner whose last turn is longest ago goes next and stays for N rounds. While nobody is excluded, that is plain round-robin. A runner that waited longer than round-robin would have made it wait goes first, even in the middle of another one's N rounds.
 2. **Enforcement.** A runner that does not offer the role's profile, or enforces it below the role's minimum, is never used, as first choice or as failover. The next runner in the list that satisfies the minimum takes its place.
-3. **Exclusion.** The caller can exclude runners, as first choice and as failover. The review step excludes every runner that worked on the change when Hail's own fixer pushed the head (`review.distinct_from_fixer`). When only excluded runners could serve the role, the outcome is `halt`.
+3. **Independence.** The caller passes bars (`barsFor` in `src/runners/independence.ts`), which hold for first choices and failover alike. The review step bars every runner that worked on the change when Hail's own fixer pushed the head (`review.distinct_from_fixer`); the fix step bars the runners whose findings it answers (`fix.distinct_from_reviewer`). When the first choice is barred, the other runners of the list are tried in rotation order and then the failover list; the barred runner keeps its turn. A `require` bar always holds, and when only barred runners could serve the role the outcome is `halt`. A `prefer` bar is given up when nobody else can run now, and the decision names the setting.
 4. **Repository trust.** A runner that reads configuration from the repository checkout in its configured auth mode (`requiresTrustedRepoConfig`; `trustedRepoConfigTable` builds the table) is never used unless the caller states that the pull request's content is trusted: not a fork, and an author on the allowlist. Leaving that out counts as untrusted. If no other runner can serve the role, the outcome is `halt`.
-5. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
+5. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order, and the paused runner's turn counts as used. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
 6. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.
 
 When another runner stands in, the role's model override is dropped, since a model id belongs to one runner, and the effort tier is kept. A `downgrade` chosen by the exhaustion policy is applied on top with `applyDowngrade`: same runner, cheaper settings.
 
 Breakers are read fresh from the store before every decision (`assignFromStore`). If they cannot be read, the answer is `paused`: running on a runner that may be exhausted is worse than waiting. A local runner never produces a usage breaker, and `capacity` failures never pause a runner; they are retried.
 
-Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.
+Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`, and `assignment.same-agent` when a `prefer` was given up. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.

@@ -9,6 +9,7 @@ import {
   assignmentLogEvent,
   preferenceOrder,
 } from "../../../src/runners/assignment.js";
+import { barsFor } from "../../../src/runners/independence.js";
 import type {
   AssignmentDecision,
   AssignmentInput,
@@ -50,11 +51,21 @@ const ALL: Record<string, Enforcement> = {
   local: "prompt-only",
 };
 
+/** Alpha wrote the change under review. */
+const AUTHOR = barsFor("review.distinct_from_fixer", "require", ["alpha"]);
+
 function decide(
   assignment: RoleAssignment,
   extra: Partial<Omit<AssignmentInput, "assignment">> = {},
 ): AssignmentDecision {
-  return assign({ assignment, round: 1, breakers: [], enforcement: ALL, ...extra });
+  return assign({ assignment, turns: [], breakers: [], enforcement: ALL, ...extra });
+}
+
+/** The turns of `rounds` rounds in which nobody was barred or paused. */
+function turnsOf(assignment: RoleAssignment, rounds: number): string[] {
+  const turns: string[] = [];
+  while (turns.length < rounds) turns.push(preferenceOrder(assignment, turns)[0] ?? "");
+  return turns;
 }
 
 describe("preferenceOrder", () => {
@@ -67,14 +78,6 @@ describe("preferenceOrder", () => {
     ["round 5 moves on again", { rotateEveryRounds: 2 }, 5, ["gamma", "alpha", "beta"]],
     ["round 7 wraps", { rotateEveryRounds: 2 }, 7, ["alpha", "beta", "gamma"]],
     ["every round", { rotateEveryRounds: 1 }, 2, ["beta", "gamma", "alpha"]],
-    ["round 0 counts as round 1", { rotateEveryRounds: 1 }, 0, ["alpha", "beta", "gamma"]],
-    [
-      "a negative round counts as round 1",
-      { rotateEveryRounds: 1 },
-      -4,
-      ["alpha", "beta", "gamma"],
-    ],
-    ["NaN counts as round 1", { rotateEveryRounds: 1 }, Number.NaN, ["alpha", "beta", "gamma"]],
     ["a fractional interval is off", { rotateEveryRounds: 1.5 }, 4, ["alpha", "beta", "gamma"]],
     ["pinned wins over rotation", { pinned: "gamma", rotateEveryRounds: 1 }, 2, ["gamma"]],
     [
@@ -87,7 +90,10 @@ describe("preferenceOrder", () => {
   ];
   for (const [name, overrides, round, expected] of cases) {
     it(name, () => {
-      assert.deepEqual(preferenceOrder(role(overrides), round), expected);
+      assert.deepEqual(
+        preferenceOrder(role(overrides), turnsOf(role(overrides), round - 1)),
+        expected,
+      );
     });
   }
 });
@@ -97,14 +103,15 @@ describe("assign", () => {
     assert.deepEqual(decide(role({ model: "example-model", effort: "high" })), {
       kind: "run",
       runnerId: "alpha",
+      turnOf: "alpha",
       model: "example-model",
       effort: "high",
     });
   });
 
   it("rotates by round", () => {
-    const decision = decide(role({ rotateEveryRounds: 3 }), { round: 4 });
-    assert.deepEqual(decision, { kind: "run", runnerId: "beta" });
+    const decision = decide(role({ rotateEveryRounds: 3 }), { turns: ["alpha", "alpha", "alpha"] });
+    assert.deepEqual(decision, { kind: "run", runnerId: "beta", turnOf: "beta" });
   });
 
   it("fails over when the first choice is paused, dropping the role's model", () => {
@@ -114,6 +121,7 @@ describe("assign", () => {
     assert.deepEqual(decision, {
       kind: "run",
       runnerId: "local",
+      turnOf: "alpha",
       effort: "low",
       failoverFrom: "alpha",
     });
@@ -123,7 +131,12 @@ describe("assign", () => {
     const decision = decide(role({ failover: ["alpha", "beta", "gamma"] }), {
       breakers: [breaker("alpha"), breaker("beta", { reason: "auth" })],
     });
-    assert.deepEqual(decision, { kind: "run", runnerId: "gamma", failoverFrom: "alpha" });
+    assert.deepEqual(decision, {
+      kind: "run",
+      runnerId: "gamma",
+      turnOf: "alpha",
+      failoverFrom: "alpha",
+    });
   });
 
   it("does not move to the next rotation member on a pause without a failover list", () => {
@@ -161,7 +174,12 @@ describe("assign", () => {
     const decision = decide(role({ pinned: "beta", failover: ["gamma"] }), {
       breakers: [breaker("beta")],
     });
-    assert.deepEqual(decision, { kind: "run", runnerId: "gamma", failoverFrom: "beta" });
+    assert.deepEqual(decision, {
+      kind: "run",
+      runnerId: "gamma",
+      turnOf: "beta",
+      failoverFrom: "beta",
+    });
   });
 
   for (const scope of ["global", "repo", "thread"] as const) {
@@ -179,7 +197,12 @@ describe("assign", () => {
 
   it("swaps to the next runner that satisfies the minimum enforcement", () => {
     const decision = decide(role({ minEnforcement: "sandboxed", model: "example-model" }));
-    assert.deepEqual(decision, { kind: "run", runnerId: "gamma", failoverFrom: "alpha" });
+    assert.deepEqual(decision, {
+      kind: "run",
+      runnerId: "gamma",
+      turnOf: "gamma",
+      failoverFrom: "alpha",
+    });
   });
 
   it("never fails over to a runner below the minimum, and halts when none satisfies it", () => {
@@ -202,7 +225,12 @@ describe("assign", () => {
   it("treats a runner that does not offer the profile as unusable", () => {
     const enforcement = { beta: "tool-policy" } as const;
     const decision = decide(role(), { enforcement });
-    assert.deepEqual(decision, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
+    assert.deepEqual(decision, {
+      kind: "run",
+      runnerId: "beta",
+      turnOf: "beta",
+      failoverFrom: "alpha",
+    });
     assert.deepEqual(decide(role(), { enforcement: {} }), {
       kind: "halt",
       reason: 'No configured runner offers the "read-only" profile for role "review".',
@@ -216,17 +244,20 @@ describe("assign", () => {
     assert.deepEqual(decide(staffed, { requiresTrustedRepoConfig, repoConfigTrusted: true }), {
       kind: "run",
       runnerId: "alpha",
+      turnOf: "alpha",
     });
     // A fork or an author off the allowlist: the next runner stands in.
     assert.deepEqual(decide(staffed, { requiresTrustedRepoConfig, repoConfigTrusted: false }), {
       kind: "run",
       runnerId: "beta",
+      turnOf: "beta",
       failoverFrom: "alpha",
     });
     // Not knowing is not trusting.
     assert.deepEqual(decide(staffed, { requiresTrustedRepoConfig }), {
       kind: "run",
       runnerId: "beta",
+      turnOf: "beta",
       failoverFrom: "alpha",
     });
     // Never as a failover either.
@@ -244,17 +275,28 @@ describe("assign", () => {
     assert.deepEqual(decide(role(), { repoConfigTrusted: false }), {
       kind: "run",
       runnerId: "alpha",
+      turnOf: "alpha",
     });
   });
 
-  it("never chooses the excluded runner", () => {
-    const next = decide(role(), { exclude: ["alpha"] });
-    assert.deepEqual(next, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
-    const viaFailover = decide(role({ pinned: "alpha", failover: ["alpha", "beta"] }), {
-      exclude: ["alpha"],
+  it("never chooses a runner under a require bar", () => {
+    const next = decide(role(), { bars: AUTHOR });
+    assert.deepEqual(next, {
+      kind: "run",
+      runnerId: "beta",
+      turnOf: "beta",
+      failoverFrom: "alpha",
     });
-    assert.deepEqual(viaFailover, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
-    const none = decide(role({ pinned: "alpha" }), { exclude: ["alpha"] });
+    const viaFailover = decide(role({ pinned: "alpha", failover: ["alpha", "beta"] }), {
+      bars: AUTHOR,
+    });
+    assert.deepEqual(viaFailover, {
+      kind: "run",
+      runnerId: "beta",
+      turnOf: "beta",
+      failoverFrom: "alpha",
+    });
+    const none = decide(role({ pinned: "alpha" }), { bars: AUTHOR });
     assert.equal(none.kind, "halt");
     assert.match(none.reason, /wrote the change under review \("alpha"\)/u);
     assert.match(none.reason, /distinct_from_fixer/u);
@@ -270,7 +312,7 @@ describe("assign", () => {
   it("is deterministic and does not modify its input", () => {
     const input: AssignmentInput = {
       assignment: role({ failover: ["gamma"], rotateEveryRounds: 2 }),
-      round: 3,
+      turns: ["alpha", "alpha"],
       breakers: [breaker("beta")],
       enforcement: ALL,
     };
@@ -280,10 +322,150 @@ describe("assign", () => {
   });
 });
 
+describe("rotation together with independence", () => {
+  const list = (...runners: string[]): Partial<RoleAssignment> => ({
+    runners,
+    rotateEveryRounds: 1,
+  });
+  const run = (
+    assignment: Partial<RoleAssignment>,
+    extra: Partial<Omit<AssignmentInput, "assignment">>,
+  ) => {
+    const decision = decide(role(assignment), extra);
+    assert.equal(decision.kind, "run", decision.kind === "run" ? "" : decision.reason);
+    return decision.kind === "run" ? decision : assert.fail();
+  };
+
+  it("a barred agent keeps its turn and goes as soon as it is allowed", () => {
+    const abc = list("alpha", "beta", "gamma");
+    const second = run(abc, { bars: AUTHOR });
+    assert.deepEqual([second.runnerId, second.turnOf], ["beta", "beta"]);
+    assert.equal(run(abc, { turns: ["beta"] }).runnerId, "alpha");
+    assert.equal(run(abc, { turns: ["beta", "alpha"] }).runnerId, "gamma");
+  });
+
+  it("an overdue agent does not wait for another one's turns in a row to end", () => {
+    const two = { ...list("alpha", "beta", "gamma"), rotateEveryRounds: 2 };
+    const turns = ["beta", "beta", "gamma", "gamma"];
+    assert.equal(run(two, { turns, bars: AUTHOR }).runnerId, "beta");
+    assert.equal(run(two, { turns: [...turns, "beta"] }).runnerId, "alpha");
+  });
+
+  it("a paused agent's turn is used up by its failover; without one the role waits", () => {
+    const ab = { ...list("alpha", "beta"), failover: ["local"] };
+    const stoodIn = run(ab, { breakers: [breaker("alpha")] });
+    assert.deepEqual([stoodIn.runnerId, stoodIn.turnOf], ["local", "alpha"]);
+    assert.equal(
+      run(ab, { turns: [stoodIn.turnOf], breakers: [breaker("alpha")] }).runnerId,
+      "beta",
+    );
+    assert.equal(
+      decide(role(list("alpha", "beta")), { breakers: [breaker("alpha")] }).kind,
+      "paused",
+    );
+  });
+
+  it("when the first choice is barred, a pause of the next one moves on in the list", () => {
+    const breakers = [breaker("beta")];
+    const third = run(list("alpha", "beta", "gamma"), { bars: AUTHOR, breakers });
+    assert.deepEqual([third.runnerId, third.turnOf], ["gamma", "gamma"]);
+    const waits = decide(role(list("alpha", "beta")), { bars: AUTHOR, breakers });
+    assert.equal(waits.kind, "paused", "require waits for the other agent");
+  });
+
+  it("prefer gives way when nobody else can run now, and says which setting did", () => {
+    const bars = barsFor("fix.distinct_from_reviewer", "prefer", ["alpha"]);
+    assert.equal(run(list("alpha", "beta"), { bars }).waived, undefined);
+    for (const [who, breakers] of [
+      [list("alpha", "beta"), [breaker("beta")]],
+      [{ pinned: "alpha" }, []],
+    ] as const) {
+      const same = run(who, { bars, breakers });
+      assert.deepEqual([same.runnerId, same.waived], ["alpha", "fix.distinct_from_reviewer"]);
+    }
+  });
+
+  it("gives up the last prefer bar first and never a require bar", () => {
+    const setting = "fix.distinct_from_reviewer";
+    const bars = [
+      ...barsFor(setting, "prefer", ["alpha"]),
+      ...barsFor(setting, "prefer", ["beta"]),
+      ...AUTHOR,
+    ];
+    assert.equal(run(list("alpha", "beta"), { bars }).runnerId, "beta");
+    assert.equal(decide(role(list("alpha")), { bars }).kind, "halt");
+    assert.deepEqual(barsFor(setting, "off", ["alpha"]), []);
+  });
+
+  it("an agent that can never take the role does not disturb the pace of the others", () => {
+    const some = { ...list("local", "alpha", "beta"), rotateEveryRounds: 2 };
+    const strict: Partial<RoleAssignment> = { ...some, minEnforcement: "tool-policy" };
+    const turns: string[] = [];
+    while (turns.length < 6) turns.push(run(strict, { turns }).turnOf);
+    assert.deepEqual(turns, ["alpha", "alpha", "beta", "beta", "alpha", "alpha"]);
+  });
+
+  /** Rounds of review and fix, each kept apart from the other, as the handlers ask. */
+  function play(review: RoleAssignment, fix: RoleAssignment, rounds: number) {
+    const reviewed: string[] = [];
+    const fixed: string[] = [];
+    while (fixed.length < rounds) {
+      const author = barsFor("review.distinct_from_fixer", "require", fixed.slice(-1));
+      reviewed.push(run(review, { turns: reviewed, bars: author }).runnerId);
+      const raised = barsFor("fix.distinct_from_reviewer", "prefer", reviewed.slice(-1));
+      fixed.push(run(fix, { turns: fixed, bars: raised }).runnerId);
+    }
+    return { reviewed, fixed };
+  }
+  const apart = ({ reviewed, fixed }: ReturnType<typeof play>): void => {
+    fixed.forEach((id, round) => {
+      assert.notEqual(id, reviewed[round], "nobody answers its own findings");
+      assert.notEqual(id, reviewed[round + 1], "nobody reviews its own change");
+    });
+  };
+
+  it("three agents: in every order and pace the roles stay apart and nobody waits for ever", () => {
+    const abc = ["alpha", "beta", "gamma"];
+    const orders = abc.flatMap((a) =>
+      abc.flatMap((b) => abc.filter((c) => new Set([a, b, c]).size === 3).map((c) => [a, b, c])),
+    );
+    assert.equal(orders.length, 6);
+    for (const runners of orders) {
+      for (const [slow, fast] of [1, 2, 3].flatMap((x) => [1, 2, 3].map((y) => [x, y]))) {
+        const review = role({ runners: abc, rotateEveryRounds: slow ?? 1 });
+        const played = play(review, role({ runners, rotateEveryRounds: fast ?? 1 }), 60);
+        apart(played);
+        for (const seats of [played.reviewed, played.fixed]) {
+          for (let from = 0; from + 20 <= seats.length; from += 20) {
+            const window = new Set(seats.slice(from, from + 20));
+            assert.equal(window.size, 3, `${runners.join()} at ${String(slow)}/${String(fast)}`);
+          }
+        }
+      }
+    }
+  });
+
+  it("two agents: each keeps the seat it started in, because independence wins", () => {
+    const same = role(list("alpha", "beta"));
+    const played = play(same, same, 10);
+    apart(played);
+    assert.deepEqual([...new Set(played.reviewed)], ["alpha"]);
+    assert.deepEqual([...new Set(played.fixed)], ["beta"]);
+  });
+
+  it("a pinned reviewer stays while the fixers rotate around it", () => {
+    const fix = role(list("alpha", "beta", "gamma"));
+    const played = play(role({ pinned: "alpha" }), fix, 6);
+    apart(played);
+    assert.deepEqual(played.fixed, ["beta", "gamma", "beta", "gamma", "beta", "gamma"]);
+  });
+});
+
 describe("applyDowngrade", () => {
   const run: AssignmentDecision = {
     kind: "run",
     runnerId: "alpha",
+    turnOf: "alpha",
     model: "example-model",
     effort: "high",
   };
@@ -299,7 +481,12 @@ describe("applyDowngrade", () => {
   });
 
   it("does not put a downgrade model on a failover runner", () => {
-    const failedOver: AssignmentDecision = { kind: "run", runnerId: "beta", failoverFrom: "alpha" };
+    const failedOver: AssignmentDecision = {
+      kind: "run",
+      runnerId: "beta",
+      turnOf: "beta",
+      failoverFrom: "alpha",
+    };
     assert.deepEqual(applyDowngrade(failedOver, { model: "cheaper-model", effort: "low" }), {
       ...failedOver,
       effort: "low",
@@ -314,7 +501,7 @@ describe("applyDowngrade", () => {
 
 describe("assignFromStore", () => {
   const subject = { threadKey: "octo-org/widgets#7", repo: "octo-org/widgets" };
-  const input = { assignment: role({ failover: ["beta"] }), round: 1, enforcement: ALL };
+  const input = { assignment: role({ failover: ["beta"] }), turns: [], enforcement: ALL };
   const store = (listOpen: BreakerStore["listOpen"]): BreakerStore => ({
     listOpen,
     open: () => Promise.resolve(),
@@ -329,7 +516,12 @@ describe("assignFromStore", () => {
       T0,
       input,
     );
-    assert.deepEqual(decision, { kind: "run", runnerId: "beta", failoverFrom: "alpha" });
+    assert.deepEqual(decision, {
+      kind: "run",
+      runnerId: "beta",
+      turnOf: "alpha",
+      failoverFrom: "alpha",
+    });
   });
 
   it("fails closed: an unreadable store means paused, never a run", async () => {
@@ -344,12 +536,20 @@ describe("assignFromStore", () => {
 
 describe("assignmentLogEvent", () => {
   it("is silent for the configured first choice", () => {
-    assert.equal(assignmentLogEvent("review", { kind: "run", runnerId: "alpha" }), null);
+    assert.equal(
+      assignmentLogEvent("review", { kind: "run", runnerId: "alpha", turnOf: "alpha" }),
+      null,
+    );
   });
 
   it("names failover, pause and halt with stable event names", () => {
     assert.deepEqual(
-      assignmentLogEvent("review", { kind: "run", runnerId: "beta", failoverFrom: "alpha" }),
+      assignmentLogEvent("review", {
+        kind: "run",
+        runnerId: "beta",
+        turnOf: "beta",
+        failoverFrom: "alpha",
+      }),
       { event: "assignment.failover", fields: { role: "review", from: "alpha", to: "beta" } },
     );
     assert.deepEqual(
