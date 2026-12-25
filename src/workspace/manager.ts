@@ -95,12 +95,14 @@ export class GitWorkspaceManager implements WorkspaceManager {
       agentDir: path.join(layout.jobs, name),
       hostDir: path.join(layout.hostJobs, name),
     };
+    const expiry = request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt };
     // Register before create: from here on a crash leaves rows the janitor can act on.
     const record = await tracker.register({
       kind: "workspace",
       locator: dirs.agentDir,
       host,
       owner: request.owner,
+      ...expiry,
     });
     let hostRecordId: string;
     try {
@@ -110,6 +112,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
           locator: dirs.hostDir,
           host,
           owner: request.owner,
+          ...expiry,
         })
       ).id;
     } catch (error) {

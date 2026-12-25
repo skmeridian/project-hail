@@ -506,7 +506,7 @@ Command tags are plain words in comments, so they work on every forge. A tag cou
 
 | Key                | Default                | Meaning                                                                                                   |
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix.                                                                                           |
+| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                     |
 | `review`           | `bot:review`           | Asks for a review.                                                                                        |
 | `hold`             | `bot:hold-merge`       | In the pull request description: holds the merge.                                                         |
 | `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                         |
