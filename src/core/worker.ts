@@ -18,7 +18,7 @@ import type {
   WorkerMode,
 } from "./types.js";
 import { startClaimLoop } from "./workerLoop.js";
-import type { ClaimHold, ClaimLoopEnd, WorkerCaps } from "./workerLoop.js";
+import type { ClaimHold, ClaimLoopEnd, LongLoad, WorkerCaps } from "./workerLoop.js";
 
 /** Idle wait between claim attempts unless configured otherwise. */
 export const DEFAULT_POLL_MS = 2000;
@@ -86,8 +86,8 @@ export interface WorkerDeps {
   readonly onJobError?: JobErrorHook;
   /** When given, the caps are re-read from it before every claim. */
   readonly runtimeConfig?: Pick<RuntimeConfigStore, "get">;
-  /** Overload protection; see `createMemoryGate`. */
-  readonly holdClaims?: (inFlight: number) => ClaimHold;
+  /** Overload protection for agent jobs; see `createMemoryGate`. */
+  readonly holdLongClaims?: (load: LongLoad) => ClaimHold;
   /** Kinds to leave queued right now, decided outside core (for example while every runner is paused). */
   readonly excludeKinds?: () => readonly JobKind[] | Promise<readonly JobKind[]>;
   /** Threads to serve first, read before every claim. */
@@ -100,6 +100,8 @@ export interface WorkerDeps {
   readonly headReader?: HeadReader;
   /** May end a job before its handler runs; see `JobRunnerDeps.preflight`. */
   readonly preflight?: JobRunnerDeps["preflight"];
+  /** The ownership fence the stores were built with; see `JobRunnerDeps.decisions`. */
+  readonly decisions?: JobRunnerDeps["decisions"];
   /** Worker ids alive on this host, for start-up reaping of jobs held by dead processes. */
   readonly liveWorkerIds?: () => Promise<readonly string[]>;
   /**
@@ -257,6 +259,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
             ...(deps.failureNotice === undefined ? {} : { failureNotice: deps.failureNotice }),
             ...(deps.replanJob === undefined ? {} : { replanJob: deps.replanJob }),
             ...(deps.preflight === undefined ? {} : { preflight: deps.preflight }),
+            ...(deps.decisions === undefined ? {} : { decisions: deps.decisions }),
           },
           claimed,
         ),
@@ -264,7 +267,7 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
         runtimeConfig === undefined ? fallbackCaps : readWorkerCaps(runtimeConfig, fallbackCaps),
       clock,
       log,
-      ...(deps.holdClaims === undefined ? {} : { holdClaims: deps.holdClaims }),
+      ...(deps.holdLongClaims === undefined ? {} : { holdLongClaims: deps.holdLongClaims }),
       ...(deps.excludeKinds === undefined ? {} : { excludeKinds: deps.excludeKinds }),
       ...(deps.drainRequested === undefined ? {} : { drainRequested: deps.drainRequested }),
     },

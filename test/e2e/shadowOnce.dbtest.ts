@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { composeWorker } from "../../src/cli/compose/root.js";
+import { composeWorker, exhaustedNotice } from "../../src/cli/compose/root.js";
 import type { ComposedWorker, ComposeWorkerOptions } from "../../src/cli/compose/root.js";
 import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
 import type { HostRuntime } from "../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { connectDb } from "../../src/core/db.js";
 import { repoOwnershipId } from "../../src/core/ownership.js";
-import { OwnershipLostError } from "../../src/core/ownershipFence.js";
+import { OwnershipLostError, unfenced } from "../../src/core/ownershipFence.js";
+import { PgHoldStore } from "../../src/core/holds.js";
+import { PgJobStore } from "../../src/core/queue.js";
+import { TransientError } from "../../src/core/types.js";
 import { readMigrations } from "../../src/core/migrate.js";
 import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
@@ -38,8 +44,16 @@ const ENV = {
   HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
 };
 
+/** Where agents would work and where only the host writes. Created for the one worker that takes agent jobs. */
+const ROOTS = mkdtempSync(path.join(tmpdir(), "hail-e2e-"));
+
 const config = parseConfig(
   minimal({
+    workspace: {
+      root: path.join(ROOTS, "work"),
+      host_root: path.join(ROOTS, "host"),
+      accept_detection_only: true,
+    },
     secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_WEBHOOK_SECRET" },
     forges: {
       main: {
@@ -59,6 +73,12 @@ const config = parseConfig(
   }),
 );
 
+// The composed stores refuse a write outside a running job; the test's own preparations use these.
+const fence = unfenced("a test prepares state while no worker runs");
+const queueOf = ({ db }: ComposedWorker): PgJobStore =>
+  new PgJobStore(db, { fence, onExhausted: exhaustedNotice });
+const holdsOf = ({ db }: ComposedWorker): PgHoldStore => new PgHoldStore(db, { fence });
+
 interface LogLine {
   readonly event: string;
   readonly [field: string]: unknown;
@@ -71,14 +91,19 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     [`GET ${PULL_URL}`]: pullJson({ user: ALICE }),
     [`GET ${REPO_URL}/pulls/8`]: pullJson({ number: 8, user: ALICE }),
     [`GET ${REPO_URL}/pulls/9`]: pullJson({ number: 9, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/10`]: pullJson({ number: 10, user: ALICE }),
+    [`GET ${REPO_URL}/pulls/11`]: pullJson({ number: 11, user: ALICE }),
   });
   const lines: string[] = [];
   const warnings: string[] = [];
 
   before(async () => {
+    mkdirSync(path.join(ROOTS, "work"));
+    mkdirSync(path.join(ROOTS, "host"));
     scratch = await openTestDb();
   });
   after(async () => {
+    rmSync(ROOTS, { recursive: true, force: true });
     await scratch.close();
   });
 
@@ -205,7 +230,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   it("ends a step nobody implements as failed, with its notice job in the same write", async () => {
     const worker = await compose();
     try {
-      await worker.jobs.enqueue({
+      await queueOf(worker).enqueue({
         kind: "run.merge",
         threadKey: THREAD,
         dedupeKey: `${THREAD}:run.merge`,
@@ -253,13 +278,13 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const alice = { login: "alice", id: "101" };
     const worker = await compose();
     try {
-      await worker.jobs.enqueue({
+      await queueOf(worker).enqueue({
         kind: "run.notice",
         threadKey: THREAD,
         dedupeKey: `${THREAD}:run.notice:again`,
         payload: first.payload,
       });
-      await worker.deps.holds.place(THREAD, "hold-1", "invented hold", alice);
+      await holdsOf(worker).place(THREAD, "hold-1", "invented hold", alice);
     } finally {
       await worker.close();
     }
@@ -278,7 +303,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         ["hold-1"],
         "a hold outlives the process",
       );
-      assert.ok(await next.deps.holds.lift(THREAD, "hold-1", alice));
+      assert.ok(await holdsOf(next).lift(THREAD, "hold-1", alice));
     } finally {
       await next.close();
     }
@@ -308,7 +333,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       },
     });
     const threadKey = `octo-org/widgets#${String(number)}`;
-    const { jobId } = await worker.jobs.enqueue({
+    const { jobId } = await queueOf(worker).enqueue({
       kind: "pr.opened",
       threadKey,
       dedupeKey: `${threadKey}:pr.opened`,
@@ -337,6 +362,60 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     },
   );
 
+  it(
+    "spends the retry budget of a failed attempt after the handler has ended",
+    { timeout: 60_000 },
+    async () => {
+      const job = await stopDuringAJob(10, 1, () => Promise.reject(new TransientError("invented")));
+      assert.equal(job?.state, "queued");
+      assert.equal(job.attempts, 1);
+      const spent = await scratch.db.query(
+        "SELECT 1 FROM retry_budget WHERE thread_key = $1 AND counter = 'attempt'",
+        ["octo-org/widgets#10"],
+      );
+      assert.equal(spent.rows.length, 1);
+    },
+  );
+
+  it(
+    "ends a job that plans the next step once, and the next step runs",
+    { timeout: 60_000 },
+    async () => {
+      // The ending and the job it plans are one fenced write, made after the handler returned. If the
+      // fence did not reach it, the job would be handed back and run again, for ever and without a word.
+      await scratch.db.query("DELETE FROM job");
+      const threadKey = "octo-org/widgets#11";
+      const worker = await compose(scratch.schema, {
+        mode: "drain",
+        capabilities: new Set(["workspace", "agent"]),
+      });
+      await queueOf(worker).enqueue({
+        kind: "pr.opened",
+        threadKey,
+        dedupeKey: `${threadKey}:pr.opened`,
+        payload: {},
+      });
+      lines.length = 0;
+      const summary = await worker.run();
+      const all = (await jobs()).sort((a, b) => Number(a.id) - Number(b.id));
+      assert.deepEqual(
+        all.map(({ kind, state, attempts }) => ({ kind, state, attempts })),
+        [
+          { kind: "pr.opened", state: "done", attempts: 1 },
+          // No agent is composed in this build: the review was started, and it fails with a notice.
+          { kind: "run.internal-review", state: "failed", attempts: 1 },
+          { kind: "run.notice", state: "done", attempts: 1 },
+        ],
+      );
+      const starts = events().filter((line) => line.event === "job.start");
+      assert.deepEqual(
+        starts.map((line) => line["kind"]),
+        ["pr.opened", "run.internal-review", "run.notice"],
+      );
+      assert.equal(summary.claimed, 3);
+    },
+  );
+
   it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
     const worker = await compose();
     let jobId: string;
@@ -347,7 +426,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       assert.ok(key !== null);
       assert.equal(await ownership.owner(key), null, "a finished run releases its leases");
       assert.ok((await ownership.claim(key, "hail-other", 3_600_000)).held);
-      const queued = await worker.jobs.enqueue({
+      const queued = await queueOf(worker).enqueue({
         kind: "run.merge",
         threadKey: THREAD,
         dedupeKey: `${THREAD}:run.merge:second`,

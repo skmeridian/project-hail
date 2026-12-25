@@ -8,10 +8,17 @@ import {
   createNodeProcessHost,
 } from "../../../src/runners/process/nodeProcessHost.js";
 import { createCwdReader } from "../../../src/runners/process/strays.js";
+import { withTrackedProcess } from "../../../src/runners/process/tracked.js";
 import { createTreeKiller } from "../../../src/runners/process/tree.js";
 import type { TreeKiller } from "../../../src/runners/process/tree.js";
 import { JOB_LAUNCHER_SCRIPT } from "../../../src/runners/process/windowsJob.js";
-import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv, tempDir, watch } from "./support.js";
+import { parseConfig } from "../../../src/config/parse.js";
+import { parseDuration } from "../../../src/util/duration.js";
+import { minimal } from "../../config/fixtures.js";
+import { FakeClock } from "../../fakes/clock.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
+import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv } from "./support.js";
+import { noteStarted, tempDir, watch } from "./support.js";
 
 const windows = process.platform === "win32";
 /** Time allowed for a child to print its first line; Windows adds the job launcher's start. */
@@ -24,7 +31,7 @@ const everStarted: number[] = [];
 
 function note(pid: number | undefined): number {
   assert.ok(pid !== undefined, "the child should have started");
-  everStarted.push(pid);
+  everStarted.push(noteStarted(pid));
   return pid;
 }
 
@@ -147,6 +154,42 @@ describe("node process host", () => {
     const chattyExit = await chatty.exited;
     assert.equal(chattyExit.idleKilled, false);
     assert.equal(chattyExit.timedOut, true);
+  });
+
+  it("lets a run that keeps printing go on past 30 minutes, and ends it at the wall clock", async () => {
+    // The configured defaults, on a manual clock, with a real child that never stops printing.
+    const { timeout, idle_timeout } = parseConfig(minimal()).agents["helper"] ?? assert.fail();
+    const clock = new FakeClock();
+    const slow = createNodeProcessHost({ killer, trackIntervalMs: 0, clock });
+    const child = slow.spawn(
+      childSpec("chatty", {
+        limits: { wallClockMs: parseDuration(timeout), idleMs: parseDuration(idle_timeout) },
+      }),
+    );
+    note(child.pid);
+    let printed = 0;
+    child.onStdoutLine(() => (printed += 1));
+    const state = { ended: false };
+    void child.exited.then(() => (state.ended = true));
+    /** Five minutes pass, and the child prints during them. */
+    const step = async (): Promise<void> => {
+      const before = printed;
+      while (printed === before && !state.ended) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      clock.advance(5 * 60_000);
+    };
+    for (let minutes = 0; minutes < 115; minutes += 5) await step();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(state.ended, false, "1 h 55 min in, still printing: not stopped");
+    await step();
+    while (!state.ended) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      clock.advance(1000);
+    }
+    const exit = await child.exited;
+    assert.equal(exit.killReason, "timeout");
+    assert.equal(exit.idleKilled, false);
   });
 
   it("kills a child that is silent after its final answer, and only after markFinal", async () => {
@@ -283,6 +326,28 @@ describe("node process host", () => {
   });
 });
 
+describe("output printed before the first listener", () => {
+  it("reaches a caller that is slow to record the pid, also when the child has ended", async () => {
+    // Recording the pid reads the process's start time, which takes a PowerShell start on Windows.
+    // The child is ready long before this.
+    const inspect = (): Promise<{ generation: string }> =>
+      new Promise((resolve) => {
+        setTimeout(() => resolve({ generation: "ticks:1" }), windows ? 6_000 : 1_500);
+      });
+    const deps = { host, ledger: new MemoryResourceTracker(), hostName: "worker-a", inspect };
+    const options = { owner: { kind: "run", id: "r1" } } as const;
+    await withTrackedProcess(deps, childSpec("sleep"), options, async (child) => {
+      const seen = watch(child);
+      assert.deepEqual(seen.stdout, ["ready"]);
+      await seen.line(/^ready$/u);
+    });
+    await withTrackedProcess(deps, childSpec("echo", { stdin: "hi" }), options, async (child) => {
+      assert.equal((await child.exited).exitCode, 0);
+      assert.match(watch(child).stdout.join("\n"), /"stdin":"hi"/u);
+    });
+  });
+});
+
 describe("node process host stop order", () => {
   /** The real killer, recording the order of its calls; the first listing waits to be released. */
   function recording(): { killer: TreeKiller; order: string[] } {
@@ -334,6 +399,36 @@ describe("node process host stop order", () => {
     assert.deepEqual(order.slice(0, 2), ["list", "kill"], "the look was started, then abandoned");
     assert.equal((await child.exited).killReason, "aborted");
     await assertAllGone((p) => host.isAlive(p), [pid]);
+  });
+
+  it("does not kill by pid once the root ended during the look", async () => {
+    let killed = 0;
+    let looks = 0;
+    let pid = 0;
+    const late = createNodeProcessHost({
+      killer: {
+        ...killer,
+        list: async () => {
+          looks += 1;
+          if (looks > 1) return killer.list();
+          process.kill(pid, "SIGKILL");
+          await assertAllGone((p) => host.isAlive(p), [pid]);
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          return null;
+        },
+        killTree: (target) => {
+          killed += 1;
+          return killer.killTree(target);
+        },
+      },
+      trackIntervalMs: 0,
+      lookBeforeKillMs: 15_000,
+    });
+    const child = late.spawn(childSpec("sleep"));
+    pid = note(child.pid);
+    await watch(child).line(/^ready$/u);
+    await child.kill();
+    assert.equal(killed, 0, "the pid may belong to another process by now");
   });
 
   it("has no working-directory sweep on Windows at all", () => {

@@ -1,0 +1,313 @@
+// The agent-run store against the migrated schema, together with the two
+// readers of its table: the janitor's lease reader and database retention.
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, it } from "node:test";
+
+import { PgAgentRunStore } from "../../src/core/agentRunsPg.js";
+import type { Db, SqlParam } from "../../src/core/db.js";
+import { withDbRetry } from "../../src/core/db.js";
+import { PgLeaseReader } from "../../src/core/leasesPg.js";
+import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
+import { unfenced } from "../../src/core/ownershipFence.js";
+import type { StateStoreOptions } from "../../src/core/stateRows.js";
+import { PgThreadStore } from "../../src/core/threads.js";
+import type { AgentRunEnd, NewAgentRun } from "../../src/core/types.js";
+import { openTestDb } from "./support/testDb.js";
+import type { TestDb } from "./support/testDb.js";
+
+const KEY = "octo-org/widgets#7";
+const EXITED: AgentRunEnd = { state: "exited", exitCode: 0, failure: null };
+const LOST: AgentRunEnd = { state: "lost", exitCode: null, failure: "host-gone" };
+
+let testDb: TestDb;
+
+before(async () => {
+  testDb = await openTestDb();
+});
+after(async () => {
+  await testDb.close();
+});
+beforeEach(async () => {
+  await testDb.db.query("TRUNCATE thread, agent_run");
+});
+
+const store = (options: Partial<StateStoreOptions> = {}, db: Db = testDb.db): PgAgentRunStore =>
+  new PgAgentRunStore(db, {
+    isShadow: () => false,
+    fence: unfenced("run store tests"),
+    ...options,
+  });
+
+const run = (extra: Partial<NewAgentRun> = {}): NewAgentRun => ({
+  jobId: "12",
+  threadKey: KEY,
+  role: "reviewer",
+  runner: "alpha",
+  model: null,
+  host: "host-a",
+  resultPath: null,
+  transcriptPath: null,
+  ...extra,
+});
+
+/** A database whose first transaction commits and is then answered with a connection reset. */
+function loseCommitOnce(inner: Db): Db {
+  let armed = true;
+  return {
+    query: (text, params) => inner.query(text, params),
+    transaction: async (fn) => {
+      const result = await inner.transaction(fn);
+      if (armed) {
+        armed = false;
+        throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+      }
+      return result;
+    },
+    retry: (safety, fn) =>
+      withDbRetry(safety, fn, { attempts: 3, delayMs: 0, sleep: () => Promise.resolve() }),
+    close: () => Promise.resolve(),
+  };
+}
+
+/** The janitor's readers take the driver's looser query signature. */
+const driver = {
+  query: (text: string, values?: unknown[]) => testDb.db.query(text, values as SqlParam[]),
+};
+
+async function count(): Promise<number> {
+  return (await testDb.db.query("SELECT 1 FROM agent_run")).rowCount;
+}
+
+describe("PgAgentRunStore", () => {
+  it("records a run before it is spawned and returns the stored row", async () => {
+    const runs = store();
+    const input = run({ model: "m-1", resultPath: "C:\\scratch\\r.json", transcriptPath: "/t/1" });
+    const started = await runs.start(input);
+    const { id, startedAt, heartbeatAt, ...rest } = started;
+    assert.ok(id !== "" && startedAt instanceof Date && heartbeatAt instanceof Date);
+    assert.deepEqual(rest, {
+      ...input,
+      pid: null,
+      state: "starting",
+      lastActivityAt: null,
+      finishedAt: null,
+      exitCode: null,
+      failure: null,
+    });
+    assert.deepEqual(await runs.get(id), started);
+    assert.equal(await runs.get("no-such-run"), null);
+  });
+
+  it("applies progress, and a late heartbeat does not move the last activity back", async () => {
+    const runs = store();
+    const { id, heartbeatAt } = await runs.start(run());
+    const recent = new Date("2026-01-02T03:04:05.000Z");
+    // The largest process id and exit code Windows can report.
+    assert.equal(
+      await runs.touch(id, { pid: 4_294_967_295, state: "running", lastActivityAt: recent }),
+      true,
+    );
+    await runs.touch(id, { lastActivityAt: new Date(recent.getTime() - 60_000) });
+    await runs.touch(id);
+    const now = await runs.get(id);
+    assert.deepEqual(
+      [now?.pid, now?.state, now?.lastActivityAt],
+      [4_294_967_295, "running", recent],
+    );
+    assert.ok((now?.heartbeatAt.getTime() ?? 0) > heartbeatAt.getTime());
+    await runs.finish(id, { state: "killed", exitCode: 4_294_967_295, failure: "timeout" });
+    assert.equal((await runs.get(id))?.exitCode, 4_294_967_295);
+  });
+
+  it("keeps the first end, and a finished run is not touched again", async () => {
+    const runs = store();
+    const { id } = await runs.start(run());
+    await runs.finish(id, EXITED);
+    const ended = await runs.get(id);
+    await runs.finish(id, LOST);
+    assert.equal(await runs.touch(id, { state: "running", pid: 1 }), false);
+    assert.deepEqual(await runs.get(id), ended);
+    assert.equal(ended?.state, "exited");
+    assert.equal(await runs.touch("no-such-run"), false);
+    await runs.finish("no-such-run", EXITED);
+  });
+
+  it("keeps one whole end when several arrive at once with heartbeats", async () => {
+    const runs = store();
+    const { id } = await runs.start(run());
+    await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        index % 3 === 0
+          ? runs.touch(id, { state: "running" })
+          : runs.finish(id, index % 3 === 1 ? EXITED : LOST),
+      ),
+    );
+    const { state, exitCode, failure } = (await runs.get(id)) ?? {};
+    assert.ok(state === "exited" || state === "lost");
+    assert.deepEqual({ state, exitCode, failure }, state === "exited" ? EXITED : LOST);
+  });
+
+  it("records one run when the answer to its start was lost", async () => {
+    const started = await store({}, loseCommitOnce(testDb.db)).start(run());
+    assert.equal(await count(), 1);
+    assert.deepEqual(await store().get(started.id), started);
+  });
+
+  it("lists unfinished runs, optionally of one host", async () => {
+    const runs = store();
+    const a = await runs.start(run());
+    const b = await runs.start(run({ host: "host-b" }));
+    await runs.finish((await runs.start(run())).id, EXITED);
+    const ids = async (host?: string) => (await runs.listActive(host)).map((entry) => entry.id);
+    assert.deepEqual(await ids(), [a.id, b.id]);
+    assert.deepEqual(await ids("host-b"), [b.id]);
+    assert.deepEqual(await ids("host-c"), []);
+  });
+
+  it("marks the mode of a run, and ends it after the mode changed", async () => {
+    const { id } = await store({ isShadow: () => true }).start(run());
+    await store().start(run());
+    const rows = await testDb.db.query<{ shadow: boolean }>(
+      "SELECT shadow FROM agent_run ORDER BY started_at",
+    );
+    assert.deepEqual(
+      rows.rows.map((row) => row.shadow),
+      [true, false],
+    );
+    const live = store();
+    assert.equal((await live.listActive()).length, 2);
+    assert.equal(await live.touch(id), true);
+    await live.finish(id, EXITED);
+    assert.equal((await live.get(id))?.state, "exited");
+  });
+
+  it("fences starts and heartbeats, but lets a worker without a lease end its run", async () => {
+    const { id, heartbeatAt } = await store().start(run());
+    const fenced: string[] = [];
+    const stale = store({
+      fence: async (tx, threadKey) => {
+        await tx.query("SELECT 1", []);
+        fenced.push(threadKey);
+        throw new Error("stale lease");
+      },
+    });
+    await assert.rejects(stale.start(run()), /stale lease/u);
+    await assert.rejects(stale.touch(id), /stale lease/u);
+    assert.deepEqual(fenced, [KEY, KEY]);
+    assert.equal(await count(), 1);
+    assert.deepEqual((await store().get(id))?.heartbeatAt, heartbeatAt);
+    await stale.finish(id, EXITED);
+    assert.equal((await store().get(id))?.state, "exited");
+  });
+
+  it("follows its pull request through a repository rename", async () => {
+    const threads = new PgThreadStore(testDb.db, { fence: unfenced("a store test") });
+    await threads.ensure("octo-org/gadgets#7", "octo-org/gadgets", 7, "repo-42");
+    const { id } = await store().start(run({ threadKey: "octo-org/gadgets#7" }));
+    await threads.ensure(KEY, "octo-org/widgets", 7, "repo-42");
+    assert.equal((await store().get(id))?.threadKey, KEY);
+    assert.equal(await store().touch(id), true);
+  });
+});
+
+describe("runs whose host has gone", () => {
+  const STALE = 300;
+
+  /** A job claimed ten minutes ago and a run started under that claim; ages in seconds. */
+  async function supervised(jobBeat: number, runBeat: number): Promise<string> {
+    const job = await testDb.db.query<{ id: string }>(
+      `INSERT INTO job (thread_key, kind, dedupe_key, state, claimed_by, lease_token, claimed_at, heartbeat_at)
+       VALUES ($1, 'run.fixer', 'k', 'claimed', 'w', gen_random_uuid()::text, now() - interval '10 minutes',
+               now() - make_interval(secs => $2))
+       RETURNING id::text AS id`,
+      [KEY, jobBeat],
+    );
+    const { id } = await store().start(run({ jobId: job.rows[0]?.id ?? "" }));
+    await testDb.db.query(
+      `UPDATE agent_run SET started_at = now() - interval '9 minutes',
+              heartbeat_at = now() - make_interval(secs => $2) WHERE id = $1`,
+      [id, runBeat],
+    );
+    return id;
+  }
+
+  beforeEach(async () => {
+    await testDb.db.query("TRUNCATE job");
+  });
+
+  it("are ended once both the job's lease and the run's heartbeat have expired", async () => {
+    const id = await supervised(400, 400);
+    assert.deepEqual(await store().markLost(STALE), [id]);
+    const ended = await store().get(id);
+    assert.deepEqual([ended?.state, ended?.failure, ended?.exitCode], ["lost", "host-gone", null]);
+    assert.deepEqual(await store().markLost(STALE), []);
+    assert.deepEqual(await new PgLeaseReader(driver).liveOwners([{ kind: "run", id }]), []);
+  });
+
+  it("are kept while either one is live", async () => {
+    await supervised(10, 400);
+    assert.deepEqual(await store().markLost(STALE), [], "a quiet agent under a live worker");
+    await testDb.db.query("TRUNCATE job");
+    await testDb.db.query("TRUNCATE agent_run");
+    await supervised(400, 10);
+    assert.deepEqual(await store().markLost(STALE), [], "a live run under a silent claim");
+  });
+
+  it("are ended when the job is back in the queue, finished, deleted or claimed anew", async () => {
+    for (const change of [
+      "UPDATE job SET state = 'queued', claimed_by = NULL, lease_token = NULL, claimed_at = NULL, heartbeat_at = NULL",
+      "UPDATE job SET state = 'done', lease_token = NULL, finished_at = now()",
+      "DELETE FROM job",
+      "UPDATE job SET claimed_at = now(), heartbeat_at = now()",
+    ]) {
+      const id = await supervised(10, 400);
+      await testDb.db.query(change);
+      assert.deepEqual(await store().markLost(STALE), [id], change);
+      await testDb.db.query("TRUNCATE job");
+    }
+  });
+
+  it("are ended by one of several janitors, and a run that ended itself keeps its end", async () => {
+    const id = await supervised(400, 400);
+    const done = await store().start(run());
+    await store().finish(done.id, EXITED);
+    const ended = await Promise.all(Array.from({ length: 6 }, () => store().markLost(STALE)));
+    assert.deepEqual(ended.flat(), [id]);
+    assert.equal((await store().get(done.id))?.state, "exited");
+  });
+});
+
+describe("readers of agent_run", () => {
+  it("the janitor sees a run as alive until it has ended", async () => {
+    const runs = store();
+    const starting = { kind: "run", id: (await runs.start(run())).id } as const;
+    const running = { kind: "run", id: (await runs.start(run())).id } as const;
+    const ended = { kind: "run", id: (await runs.start(run())).id } as const;
+    await runs.touch(running.id, { state: "running" });
+    await runs.finish(ended.id, LOST);
+    assert.deepEqual(await new PgLeaseReader(driver).liveOwners([starting, running, ended]), [
+      starting,
+      running,
+    ]);
+  });
+
+  it("retention deletes only runs that ended before the limit", async () => {
+    const runs = store();
+    const active = await runs.start(run());
+    const recent = await runs.start(run());
+    const old = await runs.start(run());
+    await runs.finish(recent.id, EXITED);
+    await runs.finish(old.id, EXITED);
+    await testDb.db.query("UPDATE agent_run SET started_at = now() - interval '400 days'");
+    await testDb.db.query(
+      "UPDATE agent_run SET finished_at = now() - interval '399 days' WHERE id = $1",
+      [old.id],
+    );
+    const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter(
+      (rule) => rule.table === "agent_run",
+    );
+    await runRetention(driver, rules, { now: () => new Date() });
+    assert.equal(await runs.get(old.id), null);
+    assert.ok((await runs.get(active.id)) !== null && (await runs.get(recent.id)) !== null);
+  });
+});

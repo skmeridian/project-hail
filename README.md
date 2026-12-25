@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Nothing is usable yet.**
-> The repository holds the contracts and a growing set of tested building blocks, but little of it is wired together: the only job handlers implemented are the ones that post notices and run the internal review, and the only commands are `hail --version`, `hail --help`, `hail config check`, `hail migrate` and a shadow-mode-only `hail worker` (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). No full loop has ever run, no write has been sent to a real code host, and no agent has been run. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
+> The repository holds the contracts and a growing set of tested building blocks, but little of it is wired together: the only job handlers implemented are the ones that post notices and run the internal review, and the only commands are `hail --version`, `hail --help`, `hail config check`, `hail migrate`, `hail breaker` and a shadow-mode-only `hail worker` (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). No full loop has ever run, no write has been sent to a real code host, and no agent has been run. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Everything else below describes the design being implemented, not features you can run today.
 
 ## Contents
 
@@ -153,18 +153,20 @@ There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap
 
 ## Documentation
 
-| Document                                     | What it covers                                                                      |
-| -------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [docs/HISTORY.md](docs/HISTORY.md)           | Where the project started, what the earlier system taught us, and why it was built. |
-| [docs/concepts.md](docs/concepts.md)         | The vocabulary: thread, head, round, consent, verdict, gate, notice and the rest.   |
-| [docs/architecture.md](docs/architecture.md) | Components, data flow, stores, job lifecycle and invariants.                        |
-| [docs/consent.md](docs/consent.md)           | The consent policy and its four modes.                                              |
-| [docs/deployment.md](docs/deployment.md)     | Topologies: a VM, containers, serverless ingest.                                    |
-| [docs/threat-model.md](docs/threat-model.md) | What Hail protects, from whom, and what it does not defend against.                 |
-| [docs/faq.md](docs/faq.md)                   | Short answers to common questions.                                                  |
-| [docs/roadmap.md](docs/roadmap.md)           | v0.1, v0.2 and v0.3, with the status of each item.                                  |
-| [docs/decisions/](docs/decisions/README.md)  | Architecture decision records: why Hail is built the way it is.                     |
-| [docs/README.md](docs/README.md)             | The full documentation index.                                                       |
+| Document                                           | What it covers                                                                      |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [docs/HISTORY.md](docs/HISTORY.md)                 | Where the project started, what the earlier system taught us, and why it was built. |
+| [docs/concepts.md](docs/concepts.md)               | The vocabulary: thread, head, round, consent, verdict, gate, notice and the rest.   |
+| [docs/architecture.md](docs/architecture.md)       | Components, data flow, stores, job lifecycle and invariants.                        |
+| [docs/consent.md](docs/consent.md)                 | The consent policy and its four modes.                                              |
+| [docs/recommendations.md](docs/recommendations.md) | How to set Hail up well: sizes, limits, reviews, scaling, starting configurations.  |
+| [docs/reviewers.md](docs/reviewers.md)             | External reviewers: a second opinion from a person, a check or a hosted service.    |
+| [docs/deployment.md](docs/deployment.md)           | Topologies: a VM, containers, serverless ingest.                                    |
+| [docs/threat-model.md](docs/threat-model.md)       | What Hail protects, from whom, and what it does not defend against.                 |
+| [docs/faq.md](docs/faq.md)                         | Short answers to common questions.                                                  |
+| [docs/roadmap.md](docs/roadmap.md)                 | v0.1, v0.2 and v0.3, with the status of each item.                                  |
+| [docs/decisions/](docs/decisions/README.md)        | Architecture decision records: why Hail is built the way it is.                     |
+| [docs/README.md](docs/README.md)                   | The full documentation index.                                                       |
 
 These pages describe a design under construction, and say so where what they describe is not built. An installation guide will come with v0.1.
 

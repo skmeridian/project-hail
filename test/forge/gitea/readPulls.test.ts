@@ -170,7 +170,7 @@ describe("gitea pull request reads", () => {
     );
   });
 
-  it("stops paging once a page falls behind the polling cut-off", async () => {
+  it("stops paging once a whole page falls behind the cut-off", async () => {
     const { context, transport } = stubContext({ pageSize: 2 });
     const next = { link: '<x>; rel="next"' };
     transport.on("GET", `${R}/pulls?state=all&sort=recentupdate&page=1&limit=2`, {
@@ -180,15 +180,27 @@ describe("gitea pull request reads", () => {
       ],
       headers: next,
     });
+    // Out of order: 7 is newer than 8, which is listed before it.
+    transport.on("GET", `${R}/pulls?state=all&sort=recentupdate&page=2&limit=2`, {
+      json: [
+        pullFixture({ number: 6, updated_at: "2026-02-01T00:00:00Z" }),
+        pullFixture({ number: 7, updated_at: "2026-03-02T00:00:00Z" }),
+      ],
+      headers: next,
+    });
+    transport.on("GET", `${R}/pulls?state=all&sort=recentupdate&page=3&limit=2`, {
+      json: [pullFixture({ number: 5, updated_at: "2026-02-01T00:00:00Z" })],
+      headers: next,
+    });
     const found = await createPullReads(context).list(repo, {
       state: "all",
       updatedSince: "2026-03-01T00:00:00Z",
     });
     assert.deepEqual(
       found.map((p) => p.ref.number),
-      [9],
+      [9, 7],
     );
-    assert.equal(transport.requests.length, 1);
+    assert.equal(transport.requests.length, 3);
     await assert.rejects(createPullReads(context).list(repo, { updatedSince: "soon" }), (err) =>
       isHostError(err, "validation"),
     );

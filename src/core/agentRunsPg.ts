@@ -1,0 +1,188 @@
+import { randomUUID } from "node:crypto";
+
+import type { Db } from "./db.js";
+import type { LostRunMarker } from "./janitorRun.js";
+import { writeState } from "./stateRows.js";
+import type { StateStoreOptions } from "./stateRows.js";
+import type {
+  AgentRunEnd,
+  AgentRunProgress,
+  AgentRunRecord,
+  AgentRunState,
+  AgentRunStore,
+  NewAgentRun,
+} from "./types.js";
+
+const COLUMNS = `id, job_id, thread_key, role, runner, model, host, pid, state, started_at,
+  heartbeat_at, last_activity_at, finished_at, result_path, transcript_path, exit_code, failure`;
+
+interface AgentRunRow {
+  readonly id: string;
+  readonly job_id: string;
+  readonly thread_key: string;
+  readonly role: string;
+  readonly runner: string;
+  readonly model: string | null;
+  readonly host: string;
+  /** The driver returns `bigint` as text. */
+  readonly pid: string | null;
+  readonly state: AgentRunState;
+  readonly started_at: Date;
+  readonly heartbeat_at: Date;
+  readonly last_activity_at: Date | null;
+  readonly finished_at: Date | null;
+  readonly result_path: string | null;
+  readonly transcript_path: string | null;
+  readonly exit_code: string | null;
+  readonly failure: string | null;
+}
+
+function toRecord(row: AgentRunRow): AgentRunRecord {
+  return {
+    id: row.id,
+    jobId: row.job_id,
+    threadKey: row.thread_key,
+    role: row.role,
+    runner: row.runner,
+    model: row.model,
+    pid: row.pid === null ? null : Number(row.pid),
+    host: row.host,
+    state: row.state,
+    startedAt: row.started_at,
+    heartbeatAt: row.heartbeat_at,
+    lastActivityAt: row.last_activity_at,
+    finishedAt: row.finished_at,
+    resultPath: row.result_path,
+    transcriptPath: row.transcript_path,
+    exitCode: row.exit_code === null ? null : Number(row.exit_code),
+    failure: row.failure,
+  };
+}
+
+/**
+ * Agent runs on Postgres.
+ *
+ * Unlike the other per-thread state, a run is found whatever the mode: the
+ * process and its files are just as real in shadow mode, nothing is decided
+ * on a run row, and a repository that changes mode during a run must not
+ * strand it as running. The row still says in which mode it was started.
+ *
+ * `start` and `touch` are fenced. `finish` is not: a worker that lost its
+ * ownership lease must still be able to say its process has ended, or the
+ * janitor would take the run's resources for live ones for ever.
+ */
+export class PgAgentRunStore implements AgentRunStore, LostRunMarker {
+  constructor(
+    private readonly db: Db,
+    private readonly options: StateStoreOptions,
+  ) {}
+
+  async start(run: NewAgentRun): Promise<AgentRunRecord> {
+    // Made outside the retry, so a start whose answer was lost finds its own row.
+    const id = randomUUID();
+    const result = await writeState(
+      this.db,
+      this.options,
+      run.threadKey,
+      "replay-safe",
+      (tx, shadow) =>
+        tx.query<AgentRunRow>(
+          `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, model, host, state,
+                                  result_path, transcript_path)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'starting', $9, $10)
+           ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id
+           RETURNING ${COLUMNS}`,
+          [
+            id,
+            run.jobId,
+            run.threadKey,
+            shadow,
+            run.role,
+            run.runner,
+            run.model,
+            run.host,
+            run.resultPath,
+            run.transcriptPath,
+          ],
+        ),
+    );
+    const row = result.rows[0];
+    if (row === undefined) throw new Error("agent_run: the started run was not returned");
+    return toRecord(row);
+  }
+
+  async touch(runId: string, progress: AgentRunProgress = {}): Promise<boolean> {
+    const run = await this.get(runId);
+    if (run === null || run.finishedAt !== null) return false;
+    return writeState(this.db, this.options, run.threadKey, "replay-safe", async (tx) => {
+      const result = await tx.query(
+        `UPDATE agent_run
+         SET heartbeat_at = now(),
+             pid = COALESCE($2::bigint, pid),
+             state = COALESCE($3::text, state),
+             last_activity_at = GREATEST(last_activity_at, $4::timestamptz)
+         WHERE id = $1 AND finished_at IS NULL`,
+        [runId, progress.pid ?? null, progress.state ?? null, progress.lastActivityAt ?? null],
+      );
+      return result.rowCount > 0;
+    });
+  }
+
+  async finish(runId: string, end: AgentRunEnd): Promise<void> {
+    await this.db.retry("replay-safe", () =>
+      this.db.query(
+        `UPDATE agent_run SET state = $2, exit_code = $3, failure = $4, finished_at = now()
+         WHERE id = $1 AND finished_at IS NULL`,
+        [runId, end.state, end.exitCode, end.failure],
+      ),
+    );
+  }
+
+  /**
+   * Ends, as `lost`, the runs nobody supervises any more: the run's own
+   * heartbeat is older than `staleSeconds` AND the job claim it was started
+   * under is gone or equally silent. A quiet agent sends no heartbeat for a
+   * long time, so its worker's claim alone keeps the run alive. A later claim
+   * of the same job is another attempt with its own run and does not.
+   *
+   * One statement on the database clock: a heartbeat that arrives first
+   * wins. Not fenced, for the reason `finish` is not, and because the janitor
+   * cleans up after workers that no longer own anything.
+   */
+  async markLost(staleSeconds: number): Promise<readonly string[]> {
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<{ id: string }>(
+        `UPDATE agent_run r SET state = 'lost', failure = 'host-gone', finished_at = now()
+         WHERE r.finished_at IS NULL
+           AND r.heartbeat_at < now() - make_interval(secs => $1)
+           AND NOT EXISTS (
+             SELECT 1 FROM job j
+             WHERE j.id::text = r.job_id AND j.state = 'claimed' AND j.claimed_at <= r.started_at
+               AND j.heartbeat_at >= now() - make_interval(secs => $1))
+         RETURNING r.id`,
+        [staleSeconds],
+      ),
+    );
+    return result.rows.map((row) => row.id);
+  }
+
+  async get(runId: string): Promise<AgentRunRecord | null> {
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<AgentRunRow>(`SELECT ${COLUMNS} FROM agent_run WHERE id = $1`, [runId]),
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : toRecord(row);
+  }
+
+  async listActive(host?: string): Promise<AgentRunRecord[]> {
+    const result = await this.db.retry("replay-safe", () =>
+      this.db.query<AgentRunRow>(
+        `SELECT ${COLUMNS} FROM agent_run
+         WHERE finished_at IS NULL AND ($1::text IS NULL OR host = $1::text)
+         ORDER BY started_at, id`,
+        [host ?? null],
+      ),
+    );
+    return result.rows.map(toRecord);
+  }
+}

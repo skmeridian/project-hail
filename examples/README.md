@@ -2,17 +2,25 @@
 
 Example configurations for Project Hail (HAIL: Human AI Loop).
 
-| File                                   | Shows                                                                                                                                                             |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`minimal.yaml`](minimal.yaml)         | The smallest useful configuration: one forge, one agent, one repository, every default.                                                                           |
-| [`full.yaml`](full.yaml)               | Two forges, two rotating CLI agents and a local model, an external reviewer, budgets and the exhaustion policy, the security gate, checks, merge windows.         |
-| [`open-models.yaml`](open-models.yaml) | Review and fix on models called directly over an API, with no agent CLI: two local and two hosted endpoints. See [`docs/open-models.md`](../docs/open-models.md). |
+| File                                               | Shows                                                                                                                                                             |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`minimal.yaml`](minimal.yaml)                     | The smallest useful configuration: one forge, one agent, one repository, every default.                                                                           |
+| [`full.yaml`](full.yaml)                           | Two forges, two rotating CLI agents and a local model, an external reviewer, budgets and the exhaustion policy, the security gate, checks, merge windows.         |
+| [`open-models.yaml`](open-models.yaml)             | Review and fix on models called directly over an API, with no agent CLI: two local and two hosted endpoints. See [`docs/open-models.md`](../docs/open-models.md). |
+| [`single-developer.yaml`](single-developer.yaml)   | One developer, one machine: polling, internal review only, a person merges.                                                                                       |
+| [`small-team.yaml`](small-team.yaml)               | A small team: two agents that stand in for each other, an external reviewer that only advises, a person merges.                                                   |
+| [`busy-repository.yaml`](busy-repository.yaml)     | One repository with many pull requests: merge queue, regenerated lockfiles, both reviews required.                                                                |
+| [`many-repositories.yaml`](many-repositories.yaml) | One installation, many repositories: shared defaults, small overrides, a daily budget for each repository.                                                        |
+
+The last four are starting points for a situation; [`docs/recommendations.md`](../docs/recommendations.md) says which to pick and why.
 
 Other examples:
 
 | Path                                                               | Shows                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`reviewers/`](reviewers/README.md)                                | External reviewer definitions: [`hosted-comment-bot.yaml`](reviewers/hosted-comment-bot.yaml), [`auto-review-bot.yaml`](reviewers/auto-review-bot.yaml), [`human-approval.yaml`](reviewers/human-approval.yaml) and [`required-check.yaml`](reviewers/required-check.yaml). See [`docs/reviewers.md`](../docs/reviewers.md). |
+| [`external-review-quick.yaml`](external-review-quick.yaml)         | A complete configuration: external review the short way, with one person as the second opinion.                                                                                                                                                                                                                              |
+| [`external-review-full.yaml`](external-review-full.yaml)           | A complete configuration: external review with every setting. A service asked by comment, one that reports a check, and a person.                                                                                                                                                                                            |
 | [`policy/docs-single-round.mjs`](policy/docs-single-round.mjs)     | A policy plugin: a pull request that only changes documentation gets at most one review round.                                                                                                                                                                                                                               |
 | [`policy/dependency-approval.mjs`](policy/dependency-approval.mjs) | A policy plugin: a change to a dependency manifest needs a human approval of the current head commit before a merge. See [`docs/policy.md`](../docs/policy.md).                                                                                                                                                              |
 

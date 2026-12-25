@@ -17,15 +17,17 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: most
 
 These pages describe behaviour as designed. Each says which parts are on `main` and which are not.
 
+- [recommendations.md](recommendations.md): how to set Hail up well, for people who have never run an agent loop, with starting configurations. Advice from experience.
 - [deployment.md](deployment.md): topologies (a VM, containers, serverless ingest with container workers), the container image and the example manifests under [`../deploy/`](../deploy/README.md).
 - [configuration.md](configuration.md): the configuration file, key by key.
 - [coexistence.md](coexistence.md): sharing a forge with another bot, the ownership lease that keeps two Hail instances off one repository, and shadow mode for migration.
 - [consent.md](consent.md): the consent policy and its modes (label, reviewer, command, branch).
 - [checks.md](checks.md): how check results are read, required and reacted to.
 - [merging.md](merging.md): merge preconditions, strategies, modes and base drift.
-- [reviewers.md](reviewers.md): external reviewers and how a chain combines them.
+- [reviewers.md](reviewers.md): external reviewers: whether you want one, which exist, a quick and a full setup, and the reference for how they work inside.
 - [runners.md](runners.md) and [open-models.md](open-models.md): agent runners, and running roles on self-hosted or open-weight models.
 - [protocol.md](protocol.md): the structured result every agent role returns.
+- [limits.md](limits.md): size limits and loop bounds: every limit, its default, its hard ceiling, what it does when reached and what a person can do.
 - [budgets.md](budgets.md) and [token-economy.md](token-economy.md): limits, what happens when one runs out, and how token use is kept down.
 - [cleanup.md](cleanup.md): the resource ledger and the janitor.
 - [secrets.md](secrets.md): where secrets come from and the least privilege each needs.
@@ -44,7 +46,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 
 ## For contributors and maintainers
 
-- [decisions/](decisions/README.md): architecture decision records (ADRs) 0001 to 0007, the durable record of why Hail is built the way it is.
+- [decisions/](decisions/README.md): architecture decision records (ADRs) 0001 to 0008, the durable record of why Hail is built the way it is.
 - [memory/NOTES.md](memory/NOTES.md): the dated working log for maintainers and agents: current state, next steps, open questions.
 - [../AGENTS.md](../AGENTS.md): the working rules for people and AI coding agents, with the module layout and what each module may import.
 - [../src/README.md](../src/README.md): the source layout; each module directory has its own README with its status.

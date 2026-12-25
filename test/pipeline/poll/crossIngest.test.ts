@@ -72,8 +72,10 @@ function rig() {
   const forge = { prs: [pull(7)], comments: [] as ReturnType<typeof comment>[] };
   const source: PollSource = {
     listPrs: () => Promise.resolve(forge.prs),
+    getPr: () => Promise.reject(new Error("every pull request is listed")),
     listComments: () => Promise.resolve(forge.comments),
     listReviews: () => Promise.resolve([]),
+    listThreads: () => Promise.resolve([]),
   };
   const deps: PollDeps = {
     repos: () => [widgets],

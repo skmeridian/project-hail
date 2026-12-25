@@ -76,6 +76,7 @@ Accounting is conservative and visible.
 - **Reservations expire, spend does not.** Every reservation carries an expiry time. If a run has not settled by then, a periodic tick marks the row `expired` and its estimate stays counted as estimated spend: nobody knows what such a run consumed, so nothing is refunded on a guess. A settle that arrives late still replaces the estimate with the real figures. A run that never started releases its reservation at once; if that release arrives only after the reservation was marked `expired`, it still clears the held estimate, because the one thing known about that run is that it spent nothing. A settled run is never dropped.
 - **A lost settle is reported.** `BudgetLedger.settle` returns false, and logs `budget.settle.failed`, when it finds no reservation to settle: real usage that could not be recorded is a fault, not a no-op.
 - **Atomic.** The budget check and the reservation happen in one transaction (`BudgetLedger.reserve`), so two workers starting at the same moment cannot both pass a limit that has room for only one of them.
+- **A rename keeps the spend.** When a repository is renamed or transferred, the usage of its pull requests moves to the new name as soon as any of them is seen again, found by the immutable repository id the code host reports. The ledger itself stores the name, not that id, and budgets are summed by name; a code host that reports no id cannot be followed. A `scope_id` in the configuration that names the old slug or thread key must be updated by hand.
 - **Estimated versus reported.** When a runner reports token counts, they are used as they are. When it does not, Hail estimates from the size of the prompt and of the output (three characters per token, deliberately high) and marks the row `estimated`. Totals that include an estimate say so.
 - **Rounds come from verdicts.** A round is counted from recorded review verdicts; a run that failed or hung is not a round. When the verdict count is not supplied, the ledger's own count of rounds is used, which can only be higher.
 - **Per head and step.** Each ledger row carries the head commit and the role, so spend can be reported and limited per thread, head and step. Retry limits are counted the same way; see [token-economy.md](token-economy.md).
@@ -153,6 +154,8 @@ A pause is a breaker: a durable row saying "no agent work in this scope for now"
 | `time`      | The stated time passes.                                                                                         |
 | `manual`    | An operator resumes it.                                                                                         |
 
+**A pause follows its repository through a rename.** The breaker of a `repo` scope stores the immutable repository id the code host reports, and a pull request is paused by that id first. After a rename or transfer the pause is listed under the new name. A repository that takes the old name is not paused by it and cannot lift it; until the paused repository is seen again, its breaker is listed as `id:<repository id>`, and an operator closes it under that name. The id is not known in three cases, and the pause then applies to whatever has the name: the code host reports no id, no pull request of the repository was seen yet, or repositories on two code hosts have the same name. When the repository that has the name is renamed and its id is known by then, the pause goes with it. On a code host that reports no id, a rename leaves the pause behind under the old name: open it again under the new one.
+
 Opening a breaker that is already open changes nothing, which is what makes the operator notice happen once. If a breaker cannot be read, agent work is treated as paused: failing closed costs a delay, failing open costs money.
 
 ## Notices: exactly one
@@ -185,6 +188,8 @@ The patch is stored in the database, not on disk, because the next run may be on
 - a patch over the size cap (5 MiB by default) is not offered;
 - a patch is handed to exactly one later run;
 - old patches are removed by retention in bounded batches.
+
+**Ending a pause by hand.** `hail breaker list` shows every open breaker with its scope, reason and end. `hail breaker clear <scope>` closes one, for example `hail breaker clear runner:hosted`; the audit table records who did it (`--by <name>`, by default the operating system's user name). Waiting jobs are due at once. A job may wait for a limited time only (24 hours by default) and then ends as failed; those that ended that way since the pause opened are queued again, unless their pull request has had a later job of the same kind.
 
 Each breaker open, replacement and close is written to an audit table with the actor.
 

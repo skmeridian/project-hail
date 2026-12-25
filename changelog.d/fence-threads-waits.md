@@ -1,0 +1,1 @@
+Changed: The Postgres stores for thread state and parked waits write only while the instance still holds the repository under the lease epoch the work was decided under. A stale instance's write is refused and rolled back, its job is handed back without spending an attempt, and the sweep of expired waits skips repositories another instance owns.

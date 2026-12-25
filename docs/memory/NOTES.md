@@ -16,13 +16,13 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Current state
 
-- Opt-ins, limit grants, command consent, the verdict log and step budgets have Postgres stores and migrations (block `150`). `createStateStores` in `src/pipeline/stores` builds them for the composition root.
+- Opt-ins, limit grants, command consent, the verdict log and step budgets have Postgres stores and migrations (block `150`), and so do agent runs (`011`). Token usage per pull request stays in `usage_ledger`, under the same run id. `createStateStores` in `src/pipeline/stores` builds them for the composition root.
 - Rows are kept apart by write mode. Consequence for `command` consent: an opt-in given while a repository was in shadow mode does not carry over; after going live a new consent refresh is needed.
 
 ### Next steps
 
 - Compose the stores into the worker and plug the ownership fence into `StateStoreOptions.fence`.
-- An agent-run store on Postgres is still missing. `PgLimitGrantStore.use` records what a grant was spent on; the loop governor does not call it yet.
+- `PgLimitGrantStore.use` records what a grant was spent on; the loop governor does not call it yet.
 
 ---
 
@@ -229,3 +229,12 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - `checkConfig` (`src/config/check.ts`) is the logic of `hail config check`; `pnpm schema:write` regenerates the JSON Schema.
 - `src/cli/compose` holds pure mappers from configuration to module options. They are tested against `examples/full.yaml`; nothing calls them.
 - Open: no CLI command is wired (`hail config check` included). No mapper yet for the webhook server, worker, runners, reviewers, security gate, observability or supervisor. `routing.owned_repos` and shadow mode are decided by `routeRepo` but nothing enforces them at run time. Nothing checks that a secret source's scheme has a configured provider. The merge module has no `{author}` placeholder, so `toMergeConfig` refuses a template that uses it although the schema accepts it.
+
+---
+
+## 2026-12-24: Internal review and fix handlers
+
+- `src/pipeline/handlers` holds `createReviewHandler` (`run.internal-review`) and `createFixHandler` (`run.fixer`), both registered in `HANDLER_FACTORIES`. The handler bundle has an `agentStep` member (`ports.ts`) with what an agent step needs: runners, breakers, budget ledger, verdict log, step counters, checkout ports and per-repository agent settings.
+- Both are tested against in-memory fakes only (`test/pipeline/handlers/agentFakes.ts`, built into the harness).
+- `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; it needs a runner for claimed tests (without one no claim is verified) and, for the shared cache, a cross-process lock.
+- The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.

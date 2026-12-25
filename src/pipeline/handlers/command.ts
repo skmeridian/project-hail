@@ -27,6 +27,8 @@ import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
+import { retryExternal } from "./externalChain.js";
+import { GATE_WAIT_EFFECT } from "./gate.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
@@ -51,14 +53,14 @@ export const COMMAND_ORDER: readonly CommandName[] = [
   "fix",
 ];
 
-/** The permission each command needs. `extend` raises a limit to try again, so it needs what `retry` needs. */
+/** The permission each command needs. `extend` raises a limit, so it has a permission of its own, never lower than `maintainer`. */
 export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
   off: "consent.off",
   hold: "hold",
   unhold: "unhold",
   on: "consent.on",
   approve: "approve-merge",
-  extend: "retry",
+  extend: "extend",
   retry: "retry",
   review: "command.review",
   fix: "command.fix",
@@ -140,12 +142,14 @@ async function refuse(act: Act, kind: string, key: string, sentence: string): Pr
   ctx.log.event("command.refusal", { effect: kind, result });
 }
 
-/** Another attempt at this head: void the notices that stand at it, wake what waits for a command, re-drive. */
+/** Another attempt at this head: void the notices that stand at it, start its waits afresh, let the external reviewers be asked again, wake what waits for a command, re-drive. */
 async function tryAgain(act: Act): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr } = act;
   const head = pr.headSha;
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
+  await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
+  await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number);

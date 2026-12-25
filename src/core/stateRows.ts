@@ -1,4 +1,6 @@
 import type { Db, Queryable, ReplaySafety } from "./db.js";
+import { fencedWrite } from "./ownershipFence.js";
+import type { FencedStoreOptions } from "./ownershipFence.js";
 
 /**
  * What every store of per-thread pipeline state is given.
@@ -7,19 +9,13 @@ import type { Db, Queryable, ReplaySafety } from "./db.js";
  * rows must never be taken for real ones. Each row says in which mode it was
  * written, and a store reads only the rows of the thread's current mode.
  */
-export interface StateStoreOptions {
+export interface StateStoreOptions extends FencedStoreOptions {
   /**
    * True unless the thread's repository is live right now. Asked at every
    * call. Required, so no composition can forget it and record a shadow run
    * as real; an answer in doubt is `true`.
    */
   readonly isShadow: (threadKey: string) => boolean;
-  /**
-   * Runs inside each write's transaction, before the write. It throws when
-   * this instance may no longer write for the thread (its ownership lease
-   * was taken over), which rolls the write back. Absent: writes are unfenced.
-   */
-  readonly fence?: (tx: Queryable, threadKey: string) => Promise<void>;
 }
 
 /** First key of the advisory lock that serialises writes to one thread's state rows. */
@@ -45,13 +41,10 @@ export async function writeState<T>(
   fn: (tx: Queryable, shadow: boolean, attempt: number) => Promise<T>,
 ): Promise<T> {
   const shadow = options.isShadow(threadKey);
-  return db.retry(safety, (attempt) =>
-    db.transaction(async (tx) => {
-      await options.fence?.(tx, threadKey);
-      await lockState(tx, threadKey);
-      return fn(tx, shadow, attempt);
-    }),
-  );
+  return fencedWrite(db, options.fence, threadKey, safety, async (tx, attempt) => {
+    await lockState(tx, threadKey);
+    return fn(tx, shadow, attempt);
+  });
 }
 
 /**
@@ -101,7 +94,7 @@ export async function rekeyState(tx: Queryable, from: string, to: string): Promi
      WHERE v.thread_key = $2 AND v.shadow = o.shadow`,
     keys,
   );
-  for (const table of ["opt_in", "command_consent", "limit_grant", "verdict"]) {
+  for (const table of ["opt_in", "command_consent", "limit_grant", "verdict", "agent_run"]) {
     await tx.query(`UPDATE ${table} SET thread_key = $2 WHERE thread_key = $1`, keys);
   }
 }

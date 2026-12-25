@@ -12,10 +12,10 @@ export class AgentStepUnavailableError extends Error {
  * Stand-in for the agent-step ports until runners, checkouts and budgets are
  * composed. The verdict log and the step counters are real.
  *
- * Invariant: no agent runs and no model is called through it. The settings
- * answer null, which the ports define as "nothing is run"; no runner exists;
- * and every port that would do or record work rejects, so a handler that
- * ignored the null fails instead of going on without its budget.
+ * Invariant: no agent runs and no model is called through it, and that is
+ * never silent. The settings throw: null would mean "this repository wants no
+ * agent" and end the step quietly, while a throw fails it with the one notice
+ * every failed step gets.
  */
 export function unavailableAgentStep(
   hostName: string,
@@ -27,8 +27,8 @@ export function unavailableAgentStep(
     throw new AgentStepUnavailableError(port);
   };
   return {
-    settingsFor: () => null,
-    fixSettingsFor: () => null,
+    settingsFor: refuseNow("review settings"),
+    fixSettingsFor: refuseNow("fix settings"),
     instructionsFor: refuse("instructions"),
     ...stores,
     budget: { reserve: refuse("budget"), settle: refuse("budget"), release: refuse("budget") },

@@ -129,7 +129,7 @@ Paths are relative to `https://dev.azure.com/{organization}/{project}/_apis` (or
 - **Approvals.** Reviewer votes: `10` and `5` approve, `-5` and `-10` request changes, `0` is no position. Groups and declined reviewers are left out. **A vote does not name a commit**, so the capability is `approvals: unbound` and no approval record carries one. Vote times are read from the system threads the service writes for votes (the property names appear only in a documented sample); when one is missing, the pull request's creation time is used.
 - **Reviews.** One synthetic review per vote, with no body.
 - **Checks at a commit.** Policy evaluations and pull request statuses belong to a pull request, not a commit. `atCommit` adds them for every open pull request whose head is that commit. `AdoCheckReads.forPullRequest` (an addition to the contract) reads them for one pull request directly.
-- **`updatedAt` and `updatedSince`.** The service records no "last updated" time. `updatedAt` is the close time, else the creation time. With `updatedSince`, open pull requests are all returned (a superset, which is safe for polling) and closed ones are filtered by close time.
+- **`updatedAt` and `updatedSince`.** The service records no "last updated" time. `updatedAt` is the close time, else the creation time. With `updatedSince`, open pull requests are all returned (a superset) and closed ones are filtered by close time. Polling compares the head, labels and text of every open pull request itself, and reads the comments and reviews of an opted-in one again every hour, so without webhooks a new comment is noticed within about an hour.
 - **Pull request URL.** Built as `{instance}/{organization}/{project}/_git/{repository}/pullrequest/{id}`.
 
 ### What is unsupported

@@ -11,6 +11,7 @@ You answer review findings on one pull request by changing the code in this work
 - Never make a check pass by weakening it: do not change what an existing test expects, delete or skip tests or assertions, or edit CI, lint or build configuration to hide a failure.
 - Fix what the findings name. No unrelated refactoring, no new dependencies unless a finding requires one.
 - Each `BLOCKER` and `MAJOR` finding needs one disposition: `fixed` (with the commit, and the test that proves it), `declined` (only by citing a maintainer instruction id), or `deferred` (with where it is tracked).
+- Each review thread you act on is its own finding: give it its own disposition, with the thread id as `finding`. A reply counts only with one, and a fixed thread needs a `test`. A finding listed under a thread's id is that thread: one disposition answers both, and it needs a reply.
 - Run the relevant tests and report what you ran. The host runs the checks again; a claim that does not hold is rejected.
 - If "Preserved patch" is given, earlier unfinished work exists; apply it only if it still fits.
 

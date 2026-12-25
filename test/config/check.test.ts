@@ -35,7 +35,7 @@ describe("checkConfig", () => {
     assert.equal(valueOf(gadgets, "merge.mode"), '"manual"');
     assert.equal(valueOf(gadgets, "merge.strategy"), '"squash"', "inherited from defaults");
     assert.equal(valueOf(gears, "mode"), '"shadow"');
-    assert.equal(valueOf(widgets, "review.max_rounds"), "6");
+    assert.equal(valueOf(widgets, "limits.review.max_rounds_per_pr.max"), "10");
     assert.equal(valueOf(widgets, "trust.maintainers[1].id"), '"1002"');
     assert.equal(valueOf(widgets, "trust.maintainers[1].login"), '"bob"');
     assert.equal(valueOf(widgets, 'authz.permissions["command.review"]'), '"contributor"');
