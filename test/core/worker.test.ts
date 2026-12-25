@@ -166,6 +166,63 @@ describe("startWorker", () => {
     assert.equal(r.clock.pendingTimers, 0);
   });
 
+  /** A wait that ran out and, when taken, queues its follow-up. */
+  const overdue = (r: ReturnType<typeof rig>) => {
+    let due = 1;
+    return async (): Promise<number> => {
+      const taken = due;
+      due = 0;
+      if (taken > 0) await r.store.enqueue(newJob("comment", 1));
+      return taken;
+    };
+  };
+
+  for (const mode of ["once", "drain", "loop"] as const) {
+    it(`takes up a wait that ran out while no worker was there, in ${mode} mode`, async () => {
+      const r = rig();
+      r.registry.register("comment", done);
+      const worker = await r.start({ mode }, { takeExpiredWaits: overdue(r) });
+      if (mode === "loop") {
+        await pass(r, 2);
+        worker.stop();
+      }
+      assert.equal((await worker.done).claimed, 1);
+      const events = r.log.events.filter((event) => event.name === "worker.waits-expired");
+      assert.deepEqual(
+        events.map((event) => event.fields["count"]),
+        [1],
+      );
+    });
+  }
+
+  it("takes up waits again while it runs, before a drain ends, and after a failed look", async () => {
+    const r = rig();
+    r.registry.register("comment", done);
+    const take = overdue(r);
+    let looks = 0;
+    const takeExpiredWaits = () => {
+      looks += 1;
+      return looks === 1 ? Promise.reject(new Error("db down")) : take();
+    };
+    const drained = await r.start({}, { takeExpiredWaits });
+    assert.equal((await drained.done).claimed, 1, "the look before the end");
+    assert.ok(r.log.names().includes("worker.waits-expired.error"));
+
+    const later = rig();
+    later.registry.register("comment", done);
+    let due = false;
+    const once = overdue(later);
+    const worker = await later.start(
+      { mode: "loop" },
+      { takeExpiredWaits: () => (due ? once() : Promise.resolve(0)) },
+    );
+    await pass(later, 5);
+    due = true;
+    await pass(later, 62);
+    worker.stop();
+    assert.equal((await worker.done).claimed, 1, "the periodic look");
+  });
+
   it("reaps more often than once a minute when the lease is short", async () => {
     const r = rig();
     await abandoned(r);

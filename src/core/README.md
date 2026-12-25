@@ -88,7 +88,7 @@ One Hail instance acts on a repository at a time, but an instance that lost its 
 - `ensure` moves a renamed thread's rows in the other stores with it and is fenced for the new key, which names the same repository.
 - A rename also moves the job that is running under the old key: it loses its lease and is queued again under the new one (`jobRename.ts`), because it read its facts under a key that no longer holds them. `ownershipWriteFence` refuses what it still tries to write there, for every store at once. An effect it may have sent moves with the thread and is settled by its probe.
 - A thread whose key another repository has now steps aside: it waits under `id:<repository id>#<n>`, which no handler can act on, until its repository is seen under the new name. The other repository starts with a thread of its own, never with the consent, holds or verdicts of the old one.
-- `takeExpired` sweeps thread by thread and leaves the waits of repositories another instance holds to that instance.
+- The worker calls `takeExpired` when it starts, while it runs, and before a `drain` or `once` ends; a wait that ran out is never left alone. It sweeps thread by thread and leaves the waits of repositories another instance holds to that instance.
 
 The job queue is shared by all instances, so its fence is decided method by method:
 
