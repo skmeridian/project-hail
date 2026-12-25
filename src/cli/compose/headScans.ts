@@ -44,6 +44,11 @@ export interface ScanCheckout {
   history(): Promise<string>;
   /** Directories with the files of the head, and of the commit it was branched from. Made on the first call. */
   trees(): Promise<{ readonly head: string; readonly base: string; readonly mergeBase: string }>;
+  /**
+   * For each scan, whether it would be given nothing now that it was not given
+   * when the base's tip was `from`. Rejects when that cannot be told.
+   */
+  sameInputSince(from: string): Promise<Readonly<Record<ScanKind, boolean>>>;
   /** The configured audit commands, bound to this checkout. */
   readonly sources: readonly VulnSource[];
 }
@@ -132,6 +137,9 @@ async function scanVulnerabilities(
  *   again.
  * - A result is stored behind the ownership fence. When this instance no
  *   longer owns the repository, the job ends without an answer.
+ * - After the base moved, a clean result is kept only when the checkout shows
+ *   that a scan would be given nothing new, and it keeps its age. A result
+ *   that blocks, and any doubt, is scanned again.
  * - Nothing that matched is logged or stored: rule, file, line and commit.
  */
 export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Promise<HeadScans> {
@@ -168,7 +176,28 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
     configHash: digests[kind],
   });
 
+  const maxAge = (kind: ScanKind) =>
+    kind === "vulnerabilities" ? settings.vulnMaxAgeMs : undefined;
+
+  const keepsResult = async (kind: ScanKind, checkout: ScanCheckout): Promise<boolean> => {
+    const now = subject(kind, checkout.base);
+    const from = await store.cleanAtOtherBase(now, maxAge(kind));
+    if (from === null) return false;
+    try {
+      if (!(await checkout.sameInputSince(from))[kind]) return false;
+    } catch (error) {
+      if (endsJob(error, signal)) throw error;
+      return false;
+    }
+    signal.throwIfAborted();
+    if (!(await store.moveToBase(threadKey, now, from))) return false;
+    log.event("scan.kept", { thread: threadKey, head, kind, base: checkout.base });
+    answers[kind] = { head, outcome: "clean" };
+    return true;
+  };
+
   const scan = async (kind: ScanKind, checkout: ScanCheckout): Promise<void> => {
+    if (await keepsResult(kind, checkout)) return;
     const startedAt = clock.now().getTime();
     let judged: JudgedScan;
     try {
@@ -208,8 +237,7 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
     const missing: ScanKind[] = [];
     for (const kind of kinds) {
       if (!wanted[kind]) continue;
-      const maxAge = kind === "vulnerabilities" ? settings.vulnMaxAgeMs : undefined;
-      const known = await store.find(subject(kind, base), maxAge);
+      const known = await store.find(subject(kind, base), maxAge(kind));
       if (known === null) missing.push(kind);
       else answers[kind] = { head, outcome: known.outcome };
     }
