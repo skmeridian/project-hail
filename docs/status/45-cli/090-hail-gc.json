@@ -8,6 +8,6 @@
     "test/cli/compose/dueWork.dbtest.ts",
     "test/core/janitorRun.test.ts"
   ],
-  "limits": "One pass per call. A worker cleans its own host by itself, when that is due. The git object cache is removed only under the lock its users take. Tested on Linux with a real Postgres, a real child process and temporary directories, never on a host in use.",
+  "limits": "One pass per call. `--host-gone` gives up another host by an operator's word, tested with two host names on one directory, never with real containers. A worker cleans its own host by itself, when that is due. The git object cache is removed only under the lock its users take. Tested on Linux with a real Postgres, a real child process and temporary directories, never on a host in use.",
   "covers": ["command:gc"]
 }

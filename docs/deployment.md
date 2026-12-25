@@ -134,6 +134,12 @@ Two notes on the agent worker:
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. A worker cleans it by itself ([cleanup.md](cleanup.md#running-it)).
 
+### A host name that stays
+
+Hail knows a machine by its host name. A container gets a new one each time it is made, unless you set it. **When the workspace is on a volume that outlives the container, give the container a fixed host name**: `hostname:` in Compose, a StatefulSet in Kubernetes. Otherwise the new container takes what the old one left for the property of another machine, and keeps it for a week ([cleanup.md](cleanup.md#a-host-that-is-gone)). With an `emptyDir` or a `tmpfs` it does not matter, because the files go with the container.
+
+**Two workers that run at the same time on different machines must never have the same name.** A worker looks for the processes of its own name on its own machine, and takes them for ended when it does not find them. So do not scale a service with a fixed host name; give each copy its own.
+
 ### Memory
 
 On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
