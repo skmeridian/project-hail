@@ -85,11 +85,6 @@ export const workerCommand: Command = {
       placeholder: "<name>",
       help: "Postgres schema. Omitted: the role's default",
     },
-    {
-      name: "ephemeral-state",
-      kind: "boolean",
-      help: "DEVELOPER ONLY: keep thread and effect state in memory. Refused unless every repository is in shadow mode",
-    },
   ],
   run: async (context, args) => {
     const mode = MODES.find((candidate) => candidate === args.flags["mode"]);
@@ -109,12 +104,12 @@ export const workerCommand: Command = {
       const worker = await composeWorker(config, runtimeOf(context), {
         mode,
         capabilities: new Set(capabilities),
-        ephemeralState: args.flags["ephemeral-state"] === true,
         warn: context.stderr,
         ...(typeof schema === "string" ? { schema } : {}),
       });
       const summary = await worker.run();
-      return CLEAN_ENDS.has(summary.end) ? EXIT_OK : EXIT_FAILURE;
+      // A job that ended failed is a failure of this run: a scheduler that starts one worker per job must see it.
+      return CLEAN_ENDS.has(summary.end) && summary.failed === 0 ? EXIT_OK : EXIT_FAILURE;
     } catch (error) {
       if (error instanceof ConfigError) {
         context.stderr(`hail: ${formatIssues(error.issues)}\n`);

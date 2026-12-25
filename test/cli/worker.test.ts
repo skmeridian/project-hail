@@ -36,7 +36,7 @@ describe("hail worker", () => {
   });
 
   it("refuses to start without an instance id, naming the setting", async () => {
-    const result = await worker(["--mode", "once", "--ephemeral-state"]);
+    const result = await worker(["--mode", "once"]);
     assert.equal(result.code, EXIT_FAILURE);
     assert.match(result.err, /^hail: worker cannot start: routing\.instance_id is required/u);
     assert.equal(result.out, "", "nothing is logged before the refusal");
@@ -47,18 +47,16 @@ describe("hail worker", () => {
     "version: 1\nrouting:\n  instance_id: hail-a",
   );
 
-  it("refuses to run without durable state unless --ephemeral-state is given", async () => {
+  it("has no flag that keeps state in memory", async () => {
+    const result = await worker(["--mode", "once", "--ephemeral-state"], withInstance);
+    assert.equal(result.code, EXIT_USAGE);
+  });
+
+  it("refuses a live repository: this build runs shadow mode only", async () => {
     assert.notEqual(withInstance, MINIMAL);
     const result = await worker(["--mode", "once"], withInstance);
     assert.equal(result.code, EXIT_FAILURE);
-    assert.match(result.err, /pass --ephemeral-state/u);
-  });
-
-  it("refuses --ephemeral-state for a live repository, silently doing nothing else", async () => {
-    const result = await worker(["--mode", "once", "--ephemeral-state"], withInstance);
-    assert.equal(result.code, EXIT_FAILURE);
-    assert.match(result.err, /--ephemeral-state is refused while a served repository is live/u);
-    assert.ok(!result.err.includes("WARNING"), "the warning belongs to a run that starts");
+    assert.match(result.err, /this build runs shadow mode only/u);
   });
 
   it("reports an invalid configuration with its problems", async () => {

@@ -1,17 +1,19 @@
-import path from "node:path";
-
 import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
-import { schemaStatus } from "../../core/migrate.js";
-import type { SchemaStatus } from "../../core/migrate.js";
+import { PgEffectLedger } from "../../core/effects.js";
+import { PgHoldStore } from "../../core/holds.js";
+import { PgThreadStore } from "../../core/threads.js";
+import { PgWaitStore } from "../../core/waits.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
-import { JOB_FAILED_NOTICE } from "../../core/jobEndings.js";
+import { defaultFailureNotice, JOB_FAILED_NOTICE } from "../../core/jobEndings.js";
 import { createLogger } from "../../core/log.js";
 import { holdOwnership } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
+import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { OnExhausted } from "../../core/storeTypes.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
@@ -21,27 +23,20 @@ import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue
 import { noopExporter } from "../../observability/noop.js";
 import { MetricRegistry } from "../../observability/registry.js";
 import type { MetricsExporter } from "../../observability/types.js";
+import type { RootProbe } from "../../workspace/preflight.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
 import { parseDuration } from "../../util/duration.js";
-import { checkRootIsolation } from "../../workspace/preflight.js";
-import type { RootProbe, RunnerEnforcement } from "../../workspace/preflight.js";
-import {
-  EphemeralCommandConsentStore,
-  EphemeralEffectLedger,
-  EphemeralHoldStore,
-  EphemeralLimitGrantStore,
-  EphemeralOptInStore,
-  EphemeralThreadStore,
-  EphemeralWaitStore,
-} from "../ephemeral/stores.js";
 import { composeForges } from "./forges.js";
-import { composeHandlerDeps, leaseKeyOf } from "./handlerDeps.js";
+import { composeHandlerDeps, leaseKeyOf, ownershipOf } from "./handlerDeps.js";
 import type { HandlerStores } from "./handlerDeps.js";
 import { toRetryPolicy } from "./host.js";
+import { ownedOrNotNow } from "./ownedJobs.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
+import { assertRootIsolation, assertSchemaCurrent, servedRepos } from "./startChecks.js";
+import { unavailableStores } from "./unavailableStores.js";
 
 /** Environment variable holding the Postgres connection string. Its value is a credential and is never printed. */
 export const ENV_DATABASE_URL = "HAIL_DATABASE_URL";
@@ -52,11 +47,12 @@ export interface ComposeWorkerOptions {
   /** What this host offers; a worker claims only kinds whose needs it covers. Empty: short jobs only. */
   readonly capabilities: ReadonlySet<JobNeed>;
   /**
-   * Keep thread, wait, effect, hold, opt-in, limit-grant and command-consent
-   * state in this process's memory. A developer aid: refused unless every
-   * served repository is in shadow mode, and announced through `warn`.
+   * Replaces state stores. For tests only: the opt-in, limit-grant and
+   * command-consent stores have no Postgres implementation yet, and a test
+   * that needs them working passes in-memory ones. The command line never
+   * sets this.
    */
-  readonly ephemeralState: boolean;
+  readonly stores?: Partial<Pick<HandlerStores, "optIns" | "limitGrants" | "commandConsent">>;
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
@@ -82,7 +78,7 @@ export interface ComposedWorker {
    * it ends or a stop is requested, then releases the leases, flushes the
    * sinks and closes the database. Never leaves a timer or a connection open.
    */
-  run(): Promise<WorkerSummary>;
+  run(): Promise<WorkerSummary & { readonly failed: number }>;
   /** Closes the database without running. For a caller that composed and then decided not to run. */
   close(): Promise<void>;
 }
@@ -105,100 +101,6 @@ export const exhaustedNotice: OnExhausted = (job, reason) =>
         },
       ];
 
-/** The repositories this instance serves (listed, routed here, not off), by slug. */
-export function servedRepos(config: HailConfig): string[] {
-  return Object.keys(config.repos).filter((slug) => routeRepo(config, slug) !== "drop");
-}
-
-const ENFORCEMENT_ORDER: readonly RunnerEnforcement[] = ["prompt-only", "tool-policy", "sandboxed"];
-
-/**
- * The weakest enforcement a role that writes a workspace (`fix`, `resolve`)
- * accepts in any served repository. A role that states none accepts anything,
- * which is the weakest answer. Null when no served repository has such a role.
- */
-export function weakestWriteEnforcement(config: HailConfig): RunnerEnforcement | null {
-  let weakest: RunnerEnforcement | null = null;
-  for (const slug of servedRepos(config)) {
-    const roles = config.repos[slug]?.roles;
-    for (const role of [roles?.fix, roles?.resolve]) {
-      if (role === undefined) continue;
-      const level = role.min_enforcement ?? "prompt-only";
-      if (
-        weakest === null ||
-        ENFORCEMENT_ORDER.indexOf(level) < ENFORCEMENT_ORDER.indexOf(weakest)
-      ) {
-        weakest = level;
-      }
-    }
-  }
-  return weakest;
-}
-
-/**
- * The start-up check behind "agents cannot write the host root".
- *
- * Invariant: a worker that can run workspace jobs does not start while a
- * served repository has a role that writes a workspace and the check found a
- * problem, unless the operator set `workspace.accept_detection_only`. A
- * worker without the `workspace` capability never hands out a workspace, so
- * the check does not apply to it.
- *
- * @throws {ComposeError} naming the problem codes and the settings involved.
- */
-export async function assertRootIsolation(
-  config: HailConfig,
-  options: Pick<ComposeWorkerOptions, "capabilities" | "warn" | "rootProbe">,
-): Promise<void> {
-  if (!options.capabilities.has("workspace")) return;
-  const enforcement = weakestWriteEnforcement(config);
-  if (enforcement === null) return;
-  const { root, host_root: hostRoot, accept_detection_only: accepted } = config.workspace;
-  const codes: string[] =
-    hostRoot === undefined || root === undefined
-      ? ["roots-not-configured"]
-      : (
-          await checkRootIsolation(
-            {
-              workRoot: path.resolve(root),
-              hostRoot: path.resolve(hostRoot),
-              runnerEnforcement: enforcement,
-              agentIdentity: { kind: "same-user" },
-            },
-            options.rootProbe,
-          )
-        ).map((problem) => problem.code);
-  if (codes.length === 0) return;
-  if (accepted && !codes.includes("roots-overlap") && !codes.includes("roots-not-configured")) {
-    options.warn(
-      `WARNING: agents are not kept out of the host root (${codes.join(", ")}); ` +
-        "workspace.accept_detection_only is set, so a change there is detected, not prevented.\n",
-    );
-    return;
-  }
-  throw new ComposeError(
-    `workspace isolation check failed (${codes.join(", ")}): roles that write a workspace are ` +
-      "refused. Set workspace.root and workspace.host_root to separate directories that agents " +
-      "cannot write, require `sandboxed` runners for the fix and resolve roles, run this worker " +
-      "without the workspace capability, or accept detection only with workspace.accept_detection_only",
-  );
-}
-
-function ephemeralStores(
-  jobs: PgJobStore,
-  now: () => Date,
-): Omit<HandlerStores, "jobs" | "audit" | "commandSpend"> {
-  return {
-    threads: new EphemeralThreadStore(now),
-    effects: new EphemeralEffectLedger(now),
-    waits: new EphemeralWaitStore((job) => jobs.enqueue(job), now),
-    holds: new EphemeralHoldStore(now),
-    optIns: new EphemeralOptInStore(),
-    limitGrants: new EphemeralLimitGrantStore(),
-    commandConsent: new EphemeralCommandConsentStore(),
-  };
-}
-
 /**
  * The authorization stores declare their own, wider database type (any value
  * as a parameter). They only ever pass text, numbers, booleans, dates and
@@ -212,37 +114,6 @@ function loose(db: Queryable): {
   ): Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
 } {
   return { query: (text, values) => db.query(text, values as readonly SqlParam[]) };
-}
-
-/**
- * Refuses to go on unless the database's schema is exactly the one this
- * build ships: every migration applied, none unknown, none edited.
- *
- * Invariant: a process that reads and writes job and lease rows never runs
- * against a schema it was not written for, and never migrates by itself. On
- * any other answer, including a failure to ask, the pool is closed and the
- * process does not start. The message names files and the command to run.
- */
-export async function assertSchemaCurrent(
-  db: Db,
-  runtime: Pick<HostRuntime, "readMigrations">,
-): Promise<void> {
-  let status: SchemaStatus;
-  try {
-    status = await schemaStatus(db, await runtime.readMigrations());
-  } catch (error) {
-    await db.close().catch(() => undefined);
-    throw error;
-  }
-  if (status.state === "current") return;
-  await db.close().catch(() => undefined);
-  const detail =
-    status.state === "behind"
-      ? `${String(status.pending.length)} migration(s) are not applied; run \`hail migrate\` first`
-      : status.state === "ahead"
-        ? `the database has migrations this build does not know (${status.unknown.join(", ")}); it was migrated by a newer build, so run that build (\`hail migrate\` of this build refuses too)`
-        : `applied migrations differ from the shipped files (${status.changed.join(", ")}); restore them, then run \`hail migrate\``;
-  throw new ComposeError(`the database schema is not current: ${detail}`);
 }
 
 /** Wraps a registry so that `after` runs when any handler ends, however it ends. */
@@ -302,19 +173,12 @@ export async function composeWorker(
       "this instance serves no repository (see routing.owned_repos and repos.*.mode)",
     );
   }
-  if (!options.ephemeralState) {
-    throw new ComposeError(
-      "this build has no Postgres store for thread, wait, effect, hold, opt-in, limit-grant " +
-        "and command-consent state yet, so a worker cannot keep its state durably. For a " +
-        "shadow-mode trial only, pass --ephemeral-state",
-    );
-  }
   const live = served.filter((slug) => routeRepo(config, slug) === "live");
   if (live.length > 0) {
     throw new ComposeError(
-      `--ephemeral-state is refused while a served repository is live (${String(live.length)} ` +
-        "found): state kept in memory is lost at exit and a live effect would be repeated. " +
-        "Set mode: shadow on every served repository",
+      `this build runs shadow mode only, and ${String(live.length)} served repositories are ` +
+        "live: the worker does not yet compose everything a live run needs (see " +
+        "docs/deployment.md). Set mode: shadow on every served repository",
     );
   }
   await assertRootIsolation(config, options);
@@ -330,12 +194,17 @@ export async function composeWorker(
     sinks: [{ write: (line) => runtime.logLine(secrets.registry.scrub(line)) }],
     base: { instance_id: instanceId },
   });
-  options.warn(
-    "WARNING: --ephemeral-state: thread, wait, effect, hold, opt-in, limit-grant and " +
-      "command-consent state is kept in THIS PROCESS'S MEMORY and is lost when it exits. " +
-      "Shadow mode only. Never use this for real work.\n",
-  );
-  log.event("worker.ephemeral-state", { repos: served.length });
+  if (options.stores === undefined) {
+    // Said once, at start: these features answer "no" until their stores exist.
+    options.warn(
+      "hail: opt-in, limit-grant and command-consent state has no durable store in this " +
+        "build. Consent by command (consent.mode: command), opt-in times and limit grants " +
+        "are treated as absent.\n",
+    );
+    log.event("worker.stores-unavailable", {
+      stores: ["opt_in", "limit_grant", "command_consent"],
+    });
+  }
 
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
@@ -376,7 +245,12 @@ export async function composeWorker(
         ...loose(db),
         transaction: (fn) => db.transaction((tx) => fn(loose(tx))),
       }),
-      ...ephemeralStores(jobs, now),
+      threads: new PgThreadStore(db),
+      effects: new PgEffectLedger(db),
+      waits: new PgWaitStore(db),
+      holds: new PgHoldStore(db),
+      ...unavailableStores(),
+      ...options.stores,
     },
     ownership,
     instanceId,
@@ -395,8 +269,10 @@ export async function composeWorker(
     const forgeId = config.repos[slug]?.forge ?? config.default_forge;
     return leaseKeyOf(forges, { forgeId, slug });
   });
-  const hold = (): Promise<unknown> =>
-    holdOwnership(ownership, leaseKeys, { instanceId, ttlMs }, log).catch(() => undefined);
+  const lease = { instanceId, ttlMs };
+  const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
+  const threads = deps.threads;
+  let failed = 0;
 
   return {
     deps,
@@ -408,20 +284,50 @@ export async function composeWorker(
     async run() {
       let renewal: { cancel(): void } | undefined;
       let removeStop: (() => void) | undefined;
+      let released = false;
+      let renewing: Promise<unknown> = Promise.resolve();
       try {
-        await hold();
+        // An unreadable lease is not "nothing to do": the worker does not start, and says why.
+        const first = await holdOwnership(ownership, leaseKeys, lease, log);
+        if ([...first.values()].includes("unreadable")) {
+          throw new ComposeError("the repository ownership lease could not be read or taken");
+        }
         // Renewal is a convenience, not a guard: every job and every write reads the lease again.
         const renew = (): void => {
-          renewal = clock.setTimer(
-            () => {
-              void hold().then(renew);
-            },
-            Math.max(1000, Math.floor(ttlMs / 3)),
-          );
+          if (released) return;
+          renewal = clock.setTimer(() => {
+            if (released) return;
+            renewing = holdOwnership(ownership, leaseKeys, lease, log)
+              .catch((error: unknown) => {
+                log.event("ownership.renew-failed", {
+                  error: error instanceof Error ? error.name : "unknown",
+                });
+              })
+              .then(renew);
+          }, retryAfterMs);
         };
         renew();
         const worker = await startWorker(
-          { store: jobs, registry, clock, log },
+          {
+            store: jobs,
+            registry,
+            clock,
+            log,
+            failureNotice: defaultFailureNotice,
+            retryBudget: new PgRetryBudgetStore(db),
+            headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
+            runtimeConfig: new PgRuntimeConfigStore(db),
+            preflight: ownedOrNotNow({
+              defaultForgeId: forges.defaultForgeId,
+              decide: (repo) => ownershipOf({ config, forges, ownership, instanceId }, repo),
+              retryAt: () => new Date(now().getTime() + retryAfterMs),
+              log,
+            }),
+            onJobError: () => {
+              failed += 1;
+              return Promise.resolve();
+            },
+          },
           {
             workerId: makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36)),
             mode: options.mode,
@@ -442,10 +348,13 @@ export async function composeWorker(
           // The first request lets in-flight jobs finish; a second one interrupts them.
           worker.stop(stops > 1 ? { abortInFlight: true } : {});
         });
-        return await worker.done;
+        return { ...(await worker.done), failed };
       } finally {
         removeStop?.();
+        // No renewal may land after the release: stop the timer, then wait out one in flight.
+        released = true;
         renewal?.cancel();
+        await renewing;
         for (const key of leaseKeys) {
           await ownership.release(key, instanceId).catch(() => false);
         }

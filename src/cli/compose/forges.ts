@@ -80,7 +80,18 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
-    return { read: tokens, write: tokens };
+    if (auth.read_token === undefined) return { read: tokens, write: tokens };
+    // A separate read-only token: reads and clones never carry the credential that can write.
+    const readOnly = await deps.secrets.read(auth.read_token);
+    return {
+      read: new GitHubPatTokens({
+        botToken: () => readOnly,
+        botTokenSetting: `forges.${forgeId}.auth.read_token`,
+        operatorTokenSetting: `forges.${forgeId}.operator_token`,
+        ...operatorToken,
+      }),
+      write: tokens,
+    };
   }
   throw new ComposeError(`forges.${forgeId}.auth.type must be app or token for a GitHub forge`);
 }

@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compose/forges.js";
+import { composeWorker, exhaustedNotice } from "../../../src/cli/compose/root.js";
 import {
   assertRootIsolation,
   assertSchemaCurrent,
-  composeWorker,
-  exhaustedNotice,
   servedRepos,
   weakestWriteEnforcement,
-} from "../../../src/cli/compose/root.js";
+} from "../../../src/cli/compose/startChecks.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
@@ -257,7 +256,7 @@ describe("workspace isolation preflight", () => {
 });
 
 describe("composeWorker refusals", () => {
-  const compose = (cfg: HailConfig, ephemeralState: boolean, env: Record<string, string> = ENV) => {
+  const compose = (cfg: HailConfig, env: Record<string, string> = ENV) => {
     const warnings: string[] = [];
     const { runtime, lines } = testRuntime({ env });
     return {
@@ -267,7 +266,6 @@ describe("composeWorker refusals", () => {
         composeWorker(cfg, runtime, {
           mode: "once",
           capabilities: new Set(),
-          ephemeralState,
           warn: (text) => warnings.push(text),
         }),
     };
@@ -275,31 +273,23 @@ describe("composeWorker refusals", () => {
 
   it("needs routing.instance_id", async () => {
     const cfg = config("shadow", { routing: {} });
-    assert.match(await refusal(compose(cfg, true).run), /routing\.instance_id is required/u);
+    assert.match(await refusal(compose(cfg).run), /routing\.instance_id is required/u);
   });
 
-  it("does not run without durable state unless --ephemeral-state was given", async () => {
-    const attempt = compose(config("shadow"), false);
-    assert.match(await refusal(attempt.run), /--ephemeral-state/u);
-    assert.deepEqual(attempt.warnings, []);
-  });
-
-  it("refuses --ephemeral-state while any served repository is live, before anything is built", async () => {
-    const attempt = compose(config("live"), true);
-    assert.match(await refusal(attempt.run), /refused while a served repository is live/u);
+  it("runs shadow mode only: a live served repository is refused before anything is built", async () => {
+    const attempt = compose(config("live"));
+    assert.match(await refusal(attempt.run), /this build runs shadow mode only/u);
     assert.deepEqual(attempt.lines, [], "nothing may be logged or opened after a refusal");
+    assert.deepEqual(attempt.warnings, []);
   });
 
   it("needs the database URL and names only the variable", async () => {
     const { HAIL_DATABASE_URL: _url, ...env } = ENV;
-    assert.equal(
-      await refusal(compose(config("shadow"), true, env).run),
-      "HAIL_DATABASE_URL is not set",
-    );
+    assert.equal(await refusal(compose(config("shadow"), env).run), "HAIL_DATABASE_URL is not set");
   });
 
   it("refuses when no repository is served", async () => {
-    assert.match(await refusal(compose(config("off"), true).run), /serves no repository/u);
+    assert.match(await refusal(compose(config("off")).run), /serves no repository/u);
   });
 });
 

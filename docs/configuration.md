@@ -161,11 +161,11 @@ Each forge needs `webhook` or `polling` enabled; otherwise no event would ever a
 
 `auth` has a `type`:
 
-| `type`              | Keys                                                                     | Available for  |
-| ------------------- | ------------------------------------------------------------------------ | -------------- |
-| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional) | `github`       |
-| `token`             | `token` (secret reference), `username` (optional)                        | every kind     |
-| `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)             | `azure-devops` |
+| `type`              | Keys                                                                                                                                                                                                      | Available for  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `app`               | `app_id`, `private_key` (secret reference), `installation_id` (optional)                                                                                                                                  | `github`       |
+| `token`             | `token` (secret reference), `username` (optional), `read_token` (optional secret reference: a read-only token of the same account; when set, reads and clones use it and `token` is used for writes only) | every kind     |
+| `service-principal` | `tenant_id`, `client_id`, `client_secret` (secret reference)                                                                                                                                              | `azure-devops` |
 
 `app_id`, `installation_id`, `tenant_id` and `client_id` may be written directly or as a reference. Only GitHub is a reference adapter; the other kinds are planned and will be labelled experimental until verified against a live instance.
 

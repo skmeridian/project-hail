@@ -1,13 +1,14 @@
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { mayActOn, readOwnership, repoOwnershipId } from "../../core/ownership.js";
+import type { OwnershipDecision } from "../../core/ownership.js";
 import type { Clock, Logger, RepoOwnershipStore } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, LoopVerdict, RepoSettings } from "../../pipeline/handlers/deps.js";
-import { botAccounts, toAuthzOptions } from "./access.js";
+import { ownAccountIds, toAuthzOptions } from "./access.js";
 import { toConsentPolicy } from "./loop.js";
 import { toReviewStages } from "./review.js";
 
@@ -57,6 +58,30 @@ function listed(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
 }
 
 /**
+ * Whether this instance may act on a repository right now, with the reason
+ * when it may not. Reads the lease from the store on every call.
+ *
+ * Invariant: the one place the composed process decides ownership. The
+ * handlers' `mayAct` and the worker's check before a handler runs both ask
+ * here, so they can never disagree. A forge that is not composed, a throw
+ * and an unreadable lease are all "not allowed".
+ */
+export async function ownershipOf(
+  input: Pick<HandlerDepsInput, "config" | "forges" | "ownership" | "instanceId">,
+  repo: RepoRef,
+): Promise<OwnershipDecision> {
+  const settings = listed(input.config, repo);
+  if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
+    return { allowed: false, reason: "not-listed" };
+  }
+  const key = leaseKeyOf(input.forges, repo);
+  return mayActOn(key, await readOwnership(input.ownership, key), {
+    instanceId: input.instanceId,
+    repo: { mode: settings.mode, owned: settings.owned },
+  });
+}
+
+/**
  * Builds the bundle every pipeline handler works from.
  *
  * Invariants:
@@ -91,7 +116,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       consent: toConsentPolicy(settings, host.capabilities),
       consentContext: {
         isTrustedAuthor: (actor) => trusted.has(actor.id),
-        selfAccountIds: botAccounts(forge).map((account) => account.id),
+        selfAccountIds: ownAccountIds(forge),
         mayOptIn: (actor) => trusted.has(actor.id),
       },
       authz: authz.command,
@@ -135,16 +160,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
       })(pr);
     },
-    mayAct: async (repo) => {
-      const settings = listed(config, repo);
-      if (settings === undefined) return { allowed: false, epoch: null };
-      const key = leaseKeyOf(forges, repo);
-      const decision = mayActOn(key, await readOwnership(input.ownership, key), {
-        instanceId: input.instanceId,
-        repo: { mode: settings.mode, owned: settings.owned },
-      });
-      return { allowed: decision.allowed, epoch: null };
-    },
+    mayAct: async (repo) => ({ allowed: (await ownershipOf(input, repo)).allowed, epoch: null }),
     settingsFor,
     stages: (repo) => {
       const stages = toReviewStages(config, repo.slug);
@@ -166,10 +182,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
             },
       );
     },
-    self: (forgeId) => {
-      const forge = config.forges[forgeId];
-      return { accountIds: forge === undefined ? [] : [forge.bot_id] };
-    },
+    self: (forgeId) => ({ accountIds: ownAccountIds(config.forges[forgeId]) }),
     clock,
     log,
     metrics: input.metrics,

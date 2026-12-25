@@ -525,6 +525,7 @@
               "properties": {
                 "type": { "type": "string", "const": "token" },
                 "token": { "$ref": "#/$defs/__schema1" },
+                "read_token": { "$ref": "#/$defs/__schema1" },
                 "username": { "$ref": "#/$defs/__schema2" }
               },
               "required": ["type", "token"],

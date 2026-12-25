@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
+import { leaseKeyOf } from "../../src/cli/compose/handlerDeps.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
 import type { ComposedWorker } from "../../src/cli/compose/root.js";
 import { ComposeError, systemClock } from "../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { connectDb } from "../../src/core/db.js";
 import { readMigrations } from "../../src/core/migrate.js";
+import { createRepoOwnershipStore } from "../../src/core/ownershipPg.js";
 import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
 import type { Job } from "../../src/core/types.js";
 import { signGitHubBody } from "../../src/forge/github/signature.js";
@@ -84,13 +86,15 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     return composeWorker(config, runtime, {
       mode: "once",
       capabilities: new Set(),
-      ephemeralState: true,
       schema,
       warn: (text) => warnings.push(text),
     });
   };
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
-  const once = async (): Promise<number> => (await (await compose()).run()).claimed;
+  const once = async (): Promise<{ claimed: number; failed: number }> => {
+    const { claimed, failed } = await (await compose()).run();
+    return { claimed, failed };
+  };
   const jobs = async (): Promise<Job[]> => {
     const worker = await compose();
     try {
@@ -159,11 +163,15 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   });
 
   it("claims that one job, runs its handler and records the ending", async () => {
-    assert.equal(await once(), 1);
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
     const job = only(await jobs(), "pr.labeled");
     assert.equal(job.state, "done");
     assert.ok(job.outcome !== null, "a finished job carries its typed outcome");
-    assert.equal(await once(), 0, "once with an empty queue claims nothing and exits");
+    assert.deepEqual(
+      await once(),
+      { claimed: 0, failed: 0 },
+      "once with an empty queue claims nothing and exits",
+    );
   });
 
   it("ends a step nobody implements as failed, with its notice job in the same write", async () => {
@@ -178,7 +186,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     } finally {
       await worker.close();
     }
-    assert.equal(await once(), 1);
+    assert.deepEqual(await once(), { claimed: 1, failed: 1 }, "the run reports its failed job");
     const all = await jobs();
     const failed = only(all, "run.merge");
     assert.equal(failed.state, "failed");
@@ -190,7 +198,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
 
   it("runs the notice through the real handler: effect.would is logged and nothing is sent", async () => {
     lines.length = 0;
-    assert.equal(await once(), 1);
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
     const notice = only(await jobs(), "run.notice");
     assert.equal(notice.state, "done");
     assert.equal(notice.outcome?.reason, "shadowed");
@@ -211,12 +219,40 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     }
   });
 
-  it("never lets a credential reach a log line, and says loudly that state is in memory", () => {
+  it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
+    const worker = await compose();
+    let jobId: string;
+    try {
+      // Another instance takes the lease after this one released it at the end of its last run.
+      const ownership = createRepoOwnershipStore(worker.db);
+      const key = leaseKeyOf(worker.forges, { forgeId: "main", slug: "octo-org/widgets" });
+      assert.equal(await ownership.owner(key), null, "a finished run releases its leases");
+      assert.ok((await ownership.claim(key, "hail-other", 3_600_000)).held);
+      const queued = await worker.jobs.enqueue({
+        kind: "run.merge",
+        threadKey: THREAD,
+        dedupeKey: `${THREAD}:run.merge:second`,
+        payload: { headSha: HEAD },
+      });
+      jobId = queued.jobId;
+    } finally {
+      await worker.close();
+    }
+    lines.length = 0;
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    const after = (await jobs()).find((job) => job.id === jobId);
+    assert.equal(after?.state, "queued", "the job is not consumed");
+    assert.equal(after.attempts, 0, "and its attempt is refunded");
+    assert.ok(events().some((line) => line.event === "ownership.not-now"));
+    assert.ok(events().some((line) => line.event === "ownership.denied"));
+  });
+
+  it("never lets a credential reach a log line, and says which state has no durable store", () => {
     const everything = lines.join("\n") + warnings.join("\n");
     for (const value of [...Object.values(ENV), testDatabaseUrl()]) {
       assert.ok(!everything.includes(value), "a credential was logged");
     }
     assert.ok(warnings.length > 0);
-    for (const warning of warnings) assert.match(warning, /^WARNING: --ephemeral-state/u);
+    for (const warning of warnings) assert.match(warning, /has no durable store in this build/u);
   });
 });

@@ -216,7 +216,7 @@ pnpm test:db          # integration tests; skipped unless HAIL_TEST_DATABASE_URL
 pnpm cli --help       # run the CLI from source
 pnpm cli config check examples/minimal.yaml   # validate a configuration and print its effective settings
 HAIL_DATABASE_URL=postgres://... pnpm cli migrate   # apply pending database migrations
-HAIL_DATABASE_URL=postgres://... pnpm cli worker --mode once --ephemeral-state --config hail.config.yaml   # claim and run one job, shadow mode only
+HAIL_DATABASE_URL=postgres://... pnpm cli worker --mode once --config hail.config.yaml   # claim and run one job, shadow mode only
 ```
 
 Copy `.env.example` to `.env` for local settings. The source layout and its dependency rules are described in [src/README.md](src/README.md); the reasons behind the design are in [docs/decisions/](docs/decisions/README.md).
