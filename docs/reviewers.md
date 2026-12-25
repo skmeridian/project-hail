@@ -21,13 +21,14 @@ The host reads the pull request (comments, reviews, review threads, checks at he
 
 A verdict is one of:
 
-| Verdict    | Meaning                                                                                  |
-| ---------- | ---------------------------------------------------------------------------------------- |
-| `approved` | An all-clear for the head commit. Records whether it was bound by `commit` or by `time`. |
-| `changes`  | Findings at the head, as pointers (`FindingRef`) for the fixer to answer.                |
-| `declined` | The reviewer answered, but no review happened. Carries a reason and whether to retry.    |
-| `pending`  | The reviewer acknowledged the request and is still working.                              |
-| `none`     | Nothing since the request.                                                               |
+| Verdict       | Meaning                                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `approved`    | An all-clear for the head commit. Records whether it was bound by `commit` or by `time`.                              |
+| `changes`     | Findings at the head, as pointers (`FindingRef`) for the fixer to answer.                                             |
+| `declined`    | The reviewer answered, but no review happened. Carries a reason and whether to retry.                                 |
+| `unavailable` | The review cannot be had as configured (an agent reviewer with no independent runner). Never a pass; not asked again. |
+| `pending`     | The reviewer acknowledged the request and is still working.                                                           |
+| `none`        | Nothing since the request.                                                                                            |
 
 Only `approved` lets a pull request move on. Nothing else is ever read as a pass: not silence, not a timeout, not an answer Hail does not recognise.
 
@@ -44,22 +45,22 @@ A reviewer definition under which no approval could ever bind is refused when it
 
 Most hosted reviewers can be described by data: which accounts they post as, how they are asked, and which phrases mean what. `createCommentSummonedReviewer` builds a reviewer from such a definition.
 
-| Field                             | Meaning                                                                                        |
-| --------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `actors`                          | Accounts whose activity is the reviewer's. Compared without case and without a `[bot]` suffix. |
-| `summon.comment`                  | Comment posted to ask for a review, exactly as written, with nothing added.                    |
-| `summon.requestReview`            | Accounts to request a review from, where the forge supports it.                                |
-| `approved.in`                     | Where an approval may appear: `comment`, `review` or both.                                     |
-| `approved.match`                  | Pattern that means all-clear.                                                                  |
-| `approved.commit`                 | Pattern whose first capture group is the commit the reviewer read.                             |
-| `approved.commitFromReview`       | Accept the commit the forge recorded on a review when the text names none.                     |
-| `changes.unresolvedThreads`       | Open, current review threads by the reviewer are findings.                                     |
-| `changes.changesRequestedReviews` | A "changes requested" review by the reviewer is a finding.                                     |
-| `changes.match`                   | Optional pattern that means findings were raised.                                              |
-| `declined[]`                      | Patterns that mean no review happened, each with a host-written reason and `retryable`.        |
-| `pending.match`                   | Pattern that means "still working".                                                            |
-| `unrecognised`                    | What an answer matching nothing means: `declined` (default, retryable) or `pending`.           |
-| `policy`                          | Summon budget, silence window, summon identity, and the two opt-ins described on this page.    |
+| Field                             | Meaning                                                                                                         |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `actors`                          | Accounts whose activity is the reviewer's: `{ id, login?, bot? }`. See [Reviewer accounts](#reviewer-accounts). |
+| `summon.comment`                  | Comment posted to ask for a review, as written, followed on its own line by one hidden summon marker.           |
+| `summon.requestReview`            | Accounts to request a review from, where the forge supports it.                                                 |
+| `approved.in`                     | Where an approval may appear: `comment`, `review` or both.                                                      |
+| `approved.match`                  | Pattern that means all-clear.                                                                                   |
+| `approved.commit`                 | Pattern whose first capture group is the commit the reviewer read.                                              |
+| `approved.commitFromReview`       | Accept the commit the forge recorded on a review when the text names none.                                      |
+| `changes.unresolvedThreads`       | Open, current review threads by the reviewer are findings.                                                      |
+| `changes.changesRequestedReviews` | A "changes requested" review by the reviewer is a finding.                                                      |
+| `changes.match`                   | Optional pattern that means findings were raised.                                                               |
+| `declined[]`                      | Patterns that mean no review happened, each with a host-written reason and `retryable`.                         |
+| `pending.match`                   | Pattern that means "still working".                                                                             |
+| `unrecognised`                    | What an answer matching nothing means: `declined` (default, retryable) or `pending`.                            |
+| `policy`                          | Summon budget, silence window, summon identity, and the two opt-ins described on this page.                     |
 
 Patterns are regular expressions matched case-insensitively and line by line (`^` and `$` match at line ends; CRLF text is normalised first). A pattern longer than 500 characters or the first 65,536 characters of a body bound the matching work. Patterns come from the operator's configuration and are trusted; the text they run against is not.
 
@@ -77,14 +78,26 @@ When the host passes the receipt of a summon, only answers strictly after that r
 
 A reviewer is silent when its silence window (`silenceMinutes`) has passed since the request with no answer. A verdict or a decline is an answer. "Still working" is an answer only while fresh: the window restarts at the reviewer's last sign of life. A window of `0` switches silence handling off. Silence is treated like a decline and is never an approval.
 
+### Reviewer accounts
+
+A reviewer's accounts are identified by the code host's **stable account id**, written as a quoted string (digits or a UUID), plus whether the account is a bot: `{ id: "900002", login: "review-helper[bot]", bot: true }`. The `login` is a note for people and is never compared. `bot` defaults to `false`.
+
+- An actor is the reviewer's only when the code host reports the same id and the same kind of account. An actor without an id matches nobody.
+- A bot entry matches only an account the code host marks as a bot, so a person can never answer as a bot reviewer, whatever their login is. A person entry never matches a bot.
+- A login in place of an account is refused when configuration is read. Logins can be renamed and registered again by someone else, and several code hosts write an app's login as a person's login plus a suffix.
+
+### The summon marker
+
+A summon comment ends with one hidden marker, `<!-- hail: summon reviewer=<id> head=<sha> attempt=<n> -->` (the namespace is the installation's marker namespace). Before posting, the reviewer reads back the comments Hail's own accounts wrote on the pull request and posts nothing when the marker for this reviewer, head and attempt is already there. A post whose outcome was never learned, such as a timeout after the code host accepted it, is therefore not repeated. If the read-back fails, nothing is posted and the error goes to the job's retry policy. Only comments by Hail's own accounts (recognised by account id) are read, so a marker copied by someone else changes nothing.
+
 ## The native-review reviewer
 
-Approval by people (or any accounts) through the code host's own review feature. `createNativeReviewReviewer` takes the accounts (`users`), optionally `teams` whose membership the host resolves when it builds the reviewer, and `minApprovals` (default 1).
+Approval by people (or any accounts) through the code host's own review feature. `createNativeReviewReviewer` takes the accounts (`users`, by stable account id as above), optionally `teams` whose membership the host resolves when it builds the reviewer, and `minApprovals` (default 1).
 
 - Each account's newest position decides for that account. A plain comment review changes nobody's position; a dismissed review withdraws it.
 - An approval counts only when the code host recorded it against the head commit. Where the host records no commit, the approval binds to nothing unless `allowTimeBoundApproval` is set and it came after the head was pushed. An approval recorded for an older commit never counts.
 - "Changes requested" stands until that account reviews again or the review is dismissed, and blocks approval. Open, current review threads by the listed accounts block too (switch off with `unresolvedThreads: false` to leave threads to the merge gate).
-- The same person approving twice is one approval.
+- The same person approving twice is one approval, also across a rename: accounts are told apart by id.
 - These positions are state the code host ties to a commit, so an approval of the head given before Hail asked still stands.
 - A team that was not resolved to its members is refused when the reviewer is built: an unknown team approves nothing.
 
@@ -92,7 +105,7 @@ By default people are not asked (`requestReview` is empty) and are never treated
 
 ## The status-check reviewer
 
-A named check at the head commit acting as a reviewer. `createStatusCheckReviewer` takes the exact check name, optionally the `source` that must have produced it, and the conclusions that pass (`accept`, default only `success`).
+A named check at the head commit acting as a reviewer. `createStatusCheckReviewer` takes the exact check name, the `source` that must have produced it (required), and the conclusions that pass (`accept`, default only `success`).
 
 | Check at the head                                                          | Verdict                         |
 | -------------------------------------------------------------------------- | ------------------------------- |
@@ -103,11 +116,13 @@ A named check at the head commit acting as a reviewer. `createStatusCheckReviewe
 | `cancelled`, `timed_out`                                                   | `declined`, retryable           |
 | anything else, including `skipped`, `neutral` and an unreadable conclusion | `declined`, not retryable       |
 
-`skipped` and `neutral` pass only if you list them. Failing conclusions cannot be listed. Set `source` where anyone able to post a status could otherwise post one with the right name; a check with the right name from another source, or from no stated source, is then ignored. If several results share the name, every one must pass. A check is never summoned; one that never appears or never finishes becomes silence after `silence_minutes`.
+`skipped` and `neutral` pass only if you list them. Failing conclusions cannot be listed. `source` is required and is compared with the stable producer identity the code-host adapter reports for a check (`CheckRun.sourceId`, an app or integration id), never with a display name. A check name is free text: a workflow added in the pull request itself, or anyone able to post a status, can report under the same name, so a check with the right name from another producer, or from no stated producer, is ignored. Only results that state they are for the head commit count. When the producer reported the name several times at the head, the newest run alone decides (highest attempt, then latest creation): a passing re-run replaces an earlier failure, and a failing or still-running re-run replaces an earlier pass. A check is never summoned; one that never appears or never finishes becomes silence after `silence_minutes`.
 
 ## The agent reviewer (placeholder)
 
 A second local agent could act as a reviewer: the host would run it read-only and record its validated result as an `AgentReviewRecord`, which reaches the reviewer through `PrActivity.agentReviews`. The interface (`createAgentReviewer`, `AgentReviewLauncher`) exists so a chain can name such a reviewer, and its verdict rule is implemented and tested: the newest record for this reviewer and head decides, and no record is no verdict. **Nothing launches the agent or writes the record yet**, and `buildReviewer` refuses an `agent` reviewer unless the host supplies a launcher.
+
+**Independence.** `independence` is `different-runner` (the default) or `allow`. Under `different-runner` the review must be run by a runner other than the one that wrote the newest agent-made change on the pull request; otherwise an agent could approve its own fix. Every record names the reviewing runner and the authoring runner (or says that no agent wrote to the pull request), and the verdict carries the rule and both runner ids. When the rule is not met (the same runner reviewed, the record does not name its runner, or the host reports that it had no other runner) the verdict is `unavailable`: never a pass, not asked again, and in a chain that member is out of the running. `allow` lets the same runner review its own change and has to be written explicitly.
 
 ## Writing a definition
 

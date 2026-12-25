@@ -1,13 +1,14 @@
 import type { Sha } from "../forge/types.js";
 import {
+  accountIds,
   actorMatcher,
   assertPolicy,
   commitMatchesHead,
-  normaliseLogin,
   ReviewerSpecError,
   timeOf,
   windowElapsed,
 } from "./shared.js";
+import type { ReviewerAccount } from "./shared.js";
 import type { ExternalReviewer, FindingRef, ReviewerPolicy } from "./types.js";
 
 /**
@@ -17,13 +18,13 @@ import type { ExternalReviewer, FindingRef, ReviewerPolicy } from "./types.js";
 export interface NativeReviewSpec {
   readonly kind: "native-review";
   readonly id: string;
-  /** Accounts whose reviews count. */
-  readonly users?: readonly string[];
+  /** Accounts whose reviews count, by stable account id. */
+  readonly users?: readonly ReviewerAccount[];
   /** Teams whose members' reviews count. The host resolves membership when it builds the reviewer. */
   readonly teams?: readonly string[];
   /** Distinct approvers required at the head. Default 1. */
   readonly minApprovals?: number;
-  /** Accounts to request a review from when summoned. Default: none (just wait). */
+  /** Logins to request a review from when summoned. Default: none (just wait). Asking grants nothing: only `users` and `teams` decide whose review counts. */
   readonly requestReview?: readonly string[];
   /** Open, current threads by these accounts block approval. Default true. */
   readonly unresolvedThreads?: boolean;
@@ -33,13 +34,13 @@ export interface NativeReviewSpec {
 /** What the host resolved for a {@link NativeReviewSpec} that names teams. */
 export interface NativeReviewOptions {
   /** Team name to member accounts. A listed team that is missing here is refused: an unknown team approves nothing. */
-  readonly teamMembers?: Readonly<Record<string, readonly string[]>>;
+  readonly teamMembers?: Readonly<Record<string, readonly ReviewerAccount[]>>;
 }
 
 /**
  * Builds a reviewer that reads native approvals.
  *
- * Each account's newest position decides for that account: an approval counts
+ * Accounts are told apart by stable account id, never by login. Each account's newest position decides for that account: an approval counts
  * only when the forge recorded it against the head commit (or, with
  * `allowTimeBoundApproval`, when the forge records no commit and it came after
  * the head was pushed); "changes requested" stands until that account reviews
@@ -61,7 +62,7 @@ export function createNativeReviewReviewer(
     accounts.push(...members);
   }
   const isMine = actorMatcher(id, accounts);
-  const distinct = new Set(accounts.map(normaliseLogin)).size;
+  const distinct = accountIds(accounts).size;
   const needed = spec.minApprovals ?? 1;
   if (!Number.isInteger(needed) || needed < 1 || needed > distinct) {
     throw new ReviewerSpecError(
@@ -84,7 +85,8 @@ export function createNativeReviewReviewer(
     for (const review of ordered) {
       if (!isMine(review.author)) continue;
       if (review.state === "commented" || review.state === "pending") continue;
-      positions.set(normaliseLogin(review.author.login), review);
+      // `isMine` holds only for an actor with an id.
+      positions.set(review.author.id ?? "", review);
     }
 
     const findings: FindingRef[] = [];

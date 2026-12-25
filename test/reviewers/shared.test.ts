@@ -6,27 +6,44 @@ import {
   commitMatchesHead,
   compilePattern,
   isAfter,
-  normaliseLogin,
   ReviewerSpecError,
   scannable,
   windowElapsed,
 } from "../../src/reviewers/shared.js";
 import { at, HEAD, OLD } from "./helpers.js";
 
-describe("normaliseLogin and actorMatcher", () => {
-  it("ignores case, padding and a [bot] suffix", () => {
-    assert.equal(normaliseLogin("  Review-Helper[bot] "), "review-helper");
-    const mine = actorMatcher("r", ["Review-Helper[bot]"]);
-    assert.equal(mine({ login: "review-helper" }), true);
-    assert.equal(mine({ login: "REVIEW-HELPER[bot]" }), true);
-    assert.equal(mine({ login: "review-helper-2" }), false);
-    assert.equal(mine({ login: "" }), false);
+describe("actorMatcher", () => {
+  const bot = { id: "9001", login: "review-helper[bot]", bot: true };
+  const person = { id: "101", login: "alice", bot: false };
+
+  it("matches by stable account id and account kind, never by login", () => {
+    const mine = actorMatcher("r", [bot, person]);
+    assert.equal(mine({ login: "review-helper[bot]", id: "9001", isBot: true }), true);
+    assert.equal(mine({ login: "renamed[bot]", id: "9001", isBot: true }), true);
+    assert.equal(mine({ login: "alice", id: "101", isBot: false }), true);
+    // A forge that does not say whether an account is a bot: a person entry still matches by id.
+    assert.equal(mine({ login: "alice", id: "101" }), true);
+    assert.equal(mine({ login: "alice" }), false);
+    assert.equal(mine({ login: "alice", id: "202", isBot: false }), false);
   });
 
-  it("refuses an empty or blank account list", () => {
+  it("a human account never matches a bot reviewer", () => {
+    const mine = actorMatcher("r", [bot]);
+    for (const login of ["review-helper", "review-helper[bot]", "REVIEW-HELPER"]) {
+      assert.equal(mine({ login }), false, login);
+      assert.equal(mine({ login, id: "555", isBot: false }), false, login);
+      assert.equal(mine({ login, id: "9001", isBot: false }), false, login);
+      assert.equal(mine({ login, id: "9001" }), false, login);
+    }
+    // And a bot never matches a person entry.
+    assert.equal(actorMatcher("r", [person])({ login: "alice", id: "101", isBot: true }), false);
+  });
+
+  it("refuses an empty list, a login in place of an id, and one id of two kinds", () => {
     assert.throws(() => actorMatcher("r", []), ReviewerSpecError);
-    assert.throws(() => actorMatcher("r", ["alice", " "]), ReviewerSpecError);
-    assert.throws(() => actorMatcher("r", ["[bot]"]), ReviewerSpecError);
+    assert.throws(() => actorMatcher("r", [{ id: "alice", bot: false }]), ReviewerSpecError);
+    assert.throws(() => actorMatcher("r", [{ id: "", bot: false }]), ReviewerSpecError);
+    assert.throws(() => actorMatcher("r", [bot, { ...bot, bot: false }]), ReviewerSpecError);
   });
 });
 
