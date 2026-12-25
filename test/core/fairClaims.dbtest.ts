@@ -160,8 +160,10 @@ describe("fair claims", () => {
     const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
     const total = 60;
     for (const repo of ["octo-org/gadgets", "octo-org/tools", "octo-org/widgets"]) {
-      for (const entry of jobsOf(repo, total / 3, "run.internal-review")) {
-        await store.enqueue(entry);
+      // A scan takes a place just as an agent run does.
+      for (const [n, entry] of jobsOf(repo, total / 3, "run.internal-review").entries()) {
+        const kind = n % 2 === 0 ? entry.kind : "run.scan";
+        await store.enqueue({ ...entry, kind, dedupeKey: `${entry.threadKey}:${kind}` });
       }
     }
     const limits = { heavyTotal: 5, defaultRepo: { heavy: 2, sync: 1 }, perRepo: {} };
