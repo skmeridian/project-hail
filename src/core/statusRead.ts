@@ -76,7 +76,9 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
       FROM job j WHERE j.thread_key = t.thread_key AND j.state IN ('queued', 'claimed')
       ORDER BY CASE WHEN j.kind = ANY ($9) THEN 2 WHEN starts_with(j.kind, 'run.') THEN 0 ELSE 1 END,
         j.state, j.available_at, j.id LIMIT 1),
-    'agent', (SELECT jsonb_build_object('startedAt', a.started_at, 'lastOutputAt', a.last_activity_at)
+    'agent', (SELECT jsonb_build_object('startedAt', a.started_at, 'lastOutputAt', a.last_activity_at,
+        'idleLimitMs', a.idle_limit_ms, 'tool', CASE WHEN a.tool IS NOT NULL AND a.tool_since IS NOT NULL
+          THEN jsonb_build_object('name', a.tool, 'since', a.tool_since) END)
       FROM agent_run a JOIN job j ON j.id::text = a.job_id AND j.state = 'claimed'
       WHERE a.thread_key = t.thread_key AND a.finished_at IS NULL
       ORDER BY a.started_at DESC LIMIT 1),

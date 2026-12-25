@@ -121,14 +121,38 @@ describe("statusOf", () => {
       "assumption",
       3,
     ]);
-    const agent = { startedAt: ago(40), lastOutputAt: ago(IDLE + 1) };
+    const agent = {
+      ...{ startedAt: ago(40), lastOutputAt: ago(IDLE + 1), tool: null, idleLimitMs: null },
+    };
     assert.deepEqual(short({ job: job(), agent }), ["stuck", "operator", "assumption", IDLE + 1]);
     assert.equal(
       short({ job: job(), agent: { ...agent, lastOutputAt: ago(IDLE - 1) } })[0],
       "working",
     );
+    const own = { ...agent, idleLimitMs: (IDLE + 5) * 60_000 };
+    assert.equal(short({ job: job(), agent: own })[0], "working", "the limit of its own run");
     const late = short({ job: job({ claimed: false, dueAt: ago(14) }) });
     assert.deepEqual(late, ["queued", "operator", "assumption", 14]);
+  });
+
+  it("says what the agent does now, only while its worker gives signs, and no name that is not one word", () => {
+    const doing = (name: string, sign = 0) =>
+      statusOf(
+        facts({
+          job: job({ lastSign: ago(sign) }),
+          agent: {
+            ...{ startedAt: ago(12), lastOutputAt: ago(3), idleLimitMs: IDLE * 60_000 },
+            tool: { name, since: ago(4) },
+          },
+        }),
+        NOW,
+      ).doing;
+    assert.equal(
+      doing("Bash"),
+      `running Bash for 4 min; no sign for 3 min, is ended after ${String(IDLE)} min`,
+    );
+    assert.match(doing("rm -rf /srv/secret") ?? "", /^running other for 4 min/u);
+    assert.equal(doing("Bash", 3), null, "a lost worker's agent does nothing that is known");
   });
 
   it("says merged only with a source, and never from a job that ended", () => {

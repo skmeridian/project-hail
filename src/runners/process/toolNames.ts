@@ -1,7 +1,7 @@
 import { TOOL_NAMES } from "../direct/tools.js";
 
 /** The built-in tools of the agents Hail knows, as their output names them. */
-const KNOWN: ReadonlySet<string> = new Set([
+export const KNOWN_TOOLS: ReadonlySet<string> = new Set([
   // Claude Code
   ...["Agent", "Bash", "BashOutput", "Edit", "Glob", "Grep", "KillShell", "MultiEdit"],
   ...["NotebookEdit", "Read", "Skill", "Task", "TodoWrite", "WebFetch", "WebSearch", "Write"],
@@ -20,5 +20,5 @@ const KNOWN: ReadonlySet<string> = new Set([
  * one could say anything, and the row is read by status reports and exports.
  */
 export function knownToolName(name: string): string {
-  return KNOWN.has(name) ? name : "other";
+  return KNOWN_TOOLS.has(name) ? name : "other";
 }

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 
 import { EXIT_OK, runCli } from "../../src/cli/run.js";
-import { READER_SQL, withCodes } from "../../scripts/reader-codes.js";
+import { READER_SQL, withLists } from "../../scripts/reader-codes.js";
 import { connectDb } from "../../src/core/db.js";
 import type { Db } from "../../src/core/db.js";
 import { STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
@@ -146,8 +146,8 @@ describe("the reader account", () => {
       cursor,
     );
     await run(
-      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, transcript_path)
-       VALUES ($2, '1', $1, false, $2, $2, $2, 'running', $2)`,
+      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, transcript_path, tool, tool_since, ended)
+       VALUES ($2, '1', $1, false, $2, $2, $2, 'running', $2, $2, now(), $2)`,
       ...[KEY, HIDDEN],
     );
     for (const view of await names(views, "VIEW")) {
@@ -228,6 +228,13 @@ describe("the reader account", () => {
       `INSERT INTO poll_cursor (repo_key, cursor, revision) VALUES ('octo-org/gadgets', $1::jsonb, 1)`,
       JSON.stringify({ prs: { 13: { state: word }, [word]: { state: "open" } } }),
     );
+    await run(
+      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, tool, tool_since)
+       VALUES ('w', '2', $1, false, $2, $2, $2, 'running', $2, now()), ('b', '2', $1, false, $2, $2, $2, 'running', 'Bash', now())`,
+      ...[key, word],
+    );
+    const { rows: tools } = await reader.query("SELECT tool FROM agent_run WHERE job_id = '2'");
+    assert.deepEqual(tools.map(({ tool }) => tool).sort(), ["Bash", "other"]);
     for (const view of await names(views, "VIEW")) {
       const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
       assert.ok(!text.includes(word), `${view}: ${text}`);
@@ -245,7 +252,7 @@ describe("the reader account", () => {
 
   it("knows the same codes as hail status, and the steps that Hail has", async () => {
     const sql = await readFile(READER_SQL, "utf8");
-    assert.equal(sql, withCodes(sql, STATUS_CODES), "run pnpm reader:write");
+    assert.equal(sql, withLists(sql), "run pnpm reader:write");
     const wrapped = STATUS_CODES.flatMap((code) => [
       ...[code, `${code}-again`, `${code}-expired`, `${code}-expired-again`, `no-progress-${code}`],
       ...[`${code}-launch`, `launch-${code}`, `${code}-pending`, `limit-${code}`, `${code} x`],

@@ -154,6 +154,23 @@ describe("hail status against Postgres", () => {
     assert.match(String(await cause()), /changes more files/u);
   });
 
+  it("says what the agent does now", async () => {
+    const key = await thread(12);
+    await sql(
+      `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_at, heartbeat_at)
+       VALUES ('run.fixer', 'a', $1, 'claimed', now(), now())`,
+      key,
+    );
+    await sql(
+      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, last_activity_at, tool, tool_since, idle_limit_ms)
+       SELECT 'r', id::text, thread_key, false, 'fixer', 'x', 'x', 'running', now() - interval '2 minutes', 'Bash',
+              now() - interval '3 minutes', 1500000 FROM job`,
+    );
+    const doing = "running Bash for 3 min; no sign for 2 min, is ended after 25 min";
+    assert.equal((await json(key)).pullRequests[0]?.["doing"], doing);
+    assert.ok((await hail(key)).out.includes(`\nThe agent now: ${doing}\n`));
+  });
+
   it("one pull request: the first two lines are the answer; what is about an older commit says so", async () => {
     const key = await thread(12);
     await effect(key, EFFECTS.terminal, HEAD, { reason: "limit-pr-max-files" });
@@ -193,8 +210,8 @@ describe("hail status against Postgres", () => {
       ...[key, bad, ALL],
     );
     await sql(
-      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, model, host, pid, state, transcript_path, failure)
-       SELECT 'r', id::text, thread_key, false, $1, $1, $1, $1, 4242424, 'running', $1, $1 FROM job WHERE state = 'claimed'`,
+      `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, model, host, pid, state, transcript_path, failure, tool, tool_since, ended)
+       SELECT 'r', id::text, thread_key, false, $1, $1, $1, $1, 4242424, 'running', $1, $1, $1, now(), $1 FROM job WHERE state = 'claimed'`,
       ALL,
     );
     await sql(

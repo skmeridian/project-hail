@@ -73,6 +73,7 @@ export function jsonOf({ facts, status }: StatusEntry): Record<string, unknown> 
   if (status.state === "not-opted-in") return base;
   return {
     ...base,
+    doing: status.doing,
     next: status.next,
     command: status.command,
     ...(status.command === null ? {} : { commandNote: COMMAND_NOTE }),
@@ -104,6 +105,7 @@ export function textOf({ facts, status }: StatusEntry, now: Date): string {
   if (status.state === "not-opted-in") return `${lines[0] ?? ""}\n`;
   if (status.command?.includes("bot:") === true) lines.push(`(${COMMAND_NOTE})`);
   if (shadow === true) lines.push("Shadow mode: Hail changes nothing on the code host.");
+  if (status.doing !== null) lines.push(`The agent now: ${status.doing}`);
   const at = next?.at == null ? "" : `, due ${time(next.at)}`;
   if (next !== null) lines.push(`Next: ${next.step}${at}`);
   if (gate !== null) {

@@ -1,0 +1,1 @@
+Added: `hail status` says what the AI agent does now: which tool it waits for and since when, or how long it gave no sign. An agent looks stuck only after the silence limit of its own run. After the update, run `hail migrate` and then `deploy/postgres/reader.sql` again.

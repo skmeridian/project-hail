@@ -39,6 +39,7 @@ For more than one, a table: pull request, state, who must act, cause, since when
 | Why has it not merged?        | `cause`, then `against`                                                                                                              |
 | What does it wait for?        | `cause` and `next`                                                                                                                   |
 | Is anything stuck?            | `state` is `stuck`; also name each entry whose `certainty` is `assumption`                                                           |
+| What is it doing now?         | `doing`. A tool that runs for long is work, not a hang                                                                               |
 | Is the worker alive?          | `worker`. `unknown` means unknown, not dead                                                                                          |
 | How many work, how many wait? | `counts`: `working` against `queued` and `waiting`                                                                                   |
 | What do you need from me?     | every entry whose `whoActs` is not `nobody`; name the role, you do not know which one the person has                                 |
