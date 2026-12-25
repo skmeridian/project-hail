@@ -5,8 +5,9 @@ import type { ClassifiedError, RetryClass } from "../../core/types.js";
  *
  * - `not_found`: missing, or hidden by lack of access (forges often answer the same for both).
  * - `conflict`: a content conflict.
- * - `head_moved`: the expected-head guard refused; the decision was made on a stale commit.
+ * - `head_moved`: the expected-head guard refused (a head mismatch); the decision was made on a stale commit.
  * - `not_mergeable`: the forge refused the merge for a policy reason.
+ * - `protected_branch`: branch protection refused a push, an update or a delete. Never retried; a human decides.
  * - `forbidden`: the credential lacks permission.
  * - `validation`: the forge rejected the request as malformed.
  * - `rate_limited`: "not now"; see {@link RateLimited}.
@@ -19,6 +20,7 @@ export type HostErrorKind =
   | "conflict"
   | "head_moved"
   | "not_mergeable"
+  | "protected_branch"
   | "forbidden"
   | "validation"
   | "rate_limited"

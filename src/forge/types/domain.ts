@@ -47,8 +47,23 @@ export type ForgeIdentity = "bot" | "operator";
 /** An account on the forge. */
 export interface Actor {
   readonly login: string;
+  /**
+   * The forge's stable account id, as an opaque string. A login can be renamed
+   * or re-registered by someone else; the id cannot. Where both sides of a
+   * comparison carry an id, the id decides. Undefined: the forge does not say.
+   */
+  readonly id?: string;
   /** True when the forge marks the account as a bot, app or service account. Undefined: the forge does not say. */
   readonly isBot?: boolean;
+}
+
+/**
+ * True when two actors are the same account: by stable id when both carry
+ * one, otherwise by login. Never true on a login match that the ids contradict.
+ */
+export function sameAccount(a: Actor, b: Actor): boolean {
+  if (a.id !== undefined && b.id !== undefined) return a.id === b.id;
+  return a.login === b.login;
 }
 
 /** Pull request lifecycle state. */
@@ -77,6 +92,19 @@ export interface PullRequest {
   readonly mergedAt?: IsoTime;
   readonly mergeCommit?: Sha;
   readonly url: string;
+  /** The forge will merge by itself once its conditions hold. Undefined: not reported. Hail's gate still decides. */
+  readonly autoMerge?: boolean;
+  /** The pull request sits in a merge queue. Dequeue before pushing to it. Undefined: not reported or no queue. */
+  readonly inMergeQueue?: boolean;
+  /** For a fork head: maintainers may push to it. Hail still never pushes to a fork. Undefined: not reported. */
+  readonly maintainerCanModify?: boolean;
+  /**
+   * Who last edited the body; null when the forge says nobody did (the author's
+   * text stands). Undefined: the forge does not report it, and the body is then
+   * NOT trusted. `Spec:` lines and body markers count as instruction only when
+   * the last editor is trusted.
+   */
+  readonly bodyLastEditor?: Actor | null;
 }
 
 /** Whether the pull request can merge, normalised across forges. */
@@ -89,6 +117,17 @@ export interface Mergeability {
   readonly hostVerdict?: "clean" | "blocked" | "unstable" | "unknown";
   /** Raw forge value, for logs and notices only. */
   readonly raw?: string;
+  /** The pull request is a draft, which blocks a merge on most forges. Undefined: not reported. */
+  readonly draft?: boolean;
+  /** The pull request is in the merge queue right now. Undefined: not reported or no queue. */
+  readonly inMergeQueue?: boolean;
+  /**
+   * The forge's stated reasons for `hostVerdict: "blocked"`, as stable
+   * lowercase codes (`required-checks`, `review-required`, `conflicts`,
+   * `draft`, `behind-base`, `queue`). For notices; an empty or absent list
+   * never means "not blocked".
+   */
+  readonly blockedReasons?: readonly string[];
 }
 
 /** The forge's overall approval verdict for a pull request. */
@@ -132,6 +171,53 @@ export interface Comment {
   readonly body: string;
   readonly createdAt: IsoTime;
   readonly updatedAt?: IsoTime;
+  /**
+   * Whether the text was changed after it was posted. This is the edit state;
+   * `lastEditor` only names who. Undefined: the forge does not report it, and
+   * the state is then inferred from the timestamps (`updatedAt` equal to
+   * `createdAt` means unedited). With neither, the state is unknown and the
+   * comment is never a command.
+   */
+  readonly edited?: boolean;
+  /**
+   * The account that last edited the comment, when the forge names one. Null
+   * or undefined: no editor is named. That alone NEVER means "not edited": an
+   * edit by an account that has since been deleted has no named editor
+   * either. An edited comment without a named editor is not a command. See
+   * {@link commandAuthors}.
+   */
+  readonly lastEditor?: Actor | null;
+  /** Hidden or collapsed on the forge (spam, outdated, resolved). A minimized comment is never a command. */
+  readonly minimized?: boolean;
+}
+
+/**
+ * The accounts that must ALL be trusted for a comment to count as a command:
+ * its author and, when it was edited, its last editor. Returns null when the
+ * comment cannot be a command at all: it is minimized, it was edited and the
+ * forge names no editor (the editor's account was deleted, or the forge does
+ * not report editors), or the forge reports neither `edited` nor `updatedAt`
+ * so nobody can tell whether it was edited.
+ *
+ * Fail closed: the edit state comes from `edited` when the forge reports it
+ * and from the timestamps otherwise, never from the absence of an editor. A
+ * trusted author's comment edited by anyone else, or by nobody the forge can
+ * name, is data, not instruction.
+ */
+export function commandAuthors(comment: Comment): readonly Actor[] | null {
+  if (comment.minimized === true) return null;
+  const editor = comment.lastEditor;
+  if (editor !== undefined && editor !== null) {
+    return sameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
+  }
+  // No editor is named. Only a comment KNOWN to be unedited can be a command:
+  // the forge says so, or it reports both timestamps and they agree. When it
+  // reports neither, the edit state is unknown and unknown is not "unedited".
+  const unedited =
+    comment.edited === undefined
+      ? comment.updatedAt !== undefined && comment.updatedAt === comment.createdAt
+      : !comment.edited;
+  return unedited ? [comment.author] : null;
 }
 
 /** A submitted review. */
@@ -200,6 +286,49 @@ export interface CheckRun {
   readonly pipelineId?: string;
   readonly url?: string;
   readonly completedAt?: IsoTime;
+  /** The commit the result is for. A result for another commit says nothing about the head. */
+  readonly headSha?: Sha;
+  /** Attempt number of the run at this commit, starting at 1. Only the newest attempt of a name counts. */
+  readonly runAttempt?: number;
+  readonly createdAt?: IsoTime;
+  /** Lets a check that stays `queued` or `in_progress` past an age threshold be reported instead of waited on forever. */
+  readonly startedAt?: IsoTime;
+  /**
+   * Stable identity of the producer (an app or integration id), as opposed to
+   * the display `source`. A required check is bound to this identity, not
+   * only to `name`: any actor with status permission can post a check with
+   * the same name.
+   */
+  readonly sourceId?: string;
+  /** The forge's branch protection requires this check. Undefined: not reported. */
+  readonly required?: boolean;
+}
+
+/**
+ * Reduces check results to the ones that count: for each `(sourceId, name)`
+ * only the newest attempt, and only results that state they are for `head`.
+ * A result that does not name its commit is NOT current: asking the forge
+ * "for `head`" proves nothing about what an adapter, a cache or a reused
+ * status actually returned, and a verdict binds to one commit. The key is
+ * the stable producer identity `sourceId`, never the display `source`, which
+ * anyone posting a status can choose. Pure.
+ */
+export function currentChecks(checks: readonly CheckRun[], head: Sha): CheckRun[] {
+  const newest = new Map<string, CheckRun>();
+  for (const check of checks) {
+    if (check.headSha === undefined || check.headSha !== head) continue;
+    const key = JSON.stringify([check.sourceId ?? null, check.name]);
+    const seen = newest.get(key);
+    if (seen === undefined || isNewerCheck(check, seen)) newest.set(key, check);
+  }
+  return [...newest.values()];
+}
+
+function isNewerCheck(candidate: CheckRun, seen: CheckRun): boolean {
+  const a = candidate.runAttempt ?? 0;
+  const b = seen.runAttempt ?? 0;
+  if (a !== b) return a > b;
+  return (candidate.createdAt ?? "") >= (seen.createdAt ?? "");
 }
 
 /** An issue. Text fields are untrusted. */

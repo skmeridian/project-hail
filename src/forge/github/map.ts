@@ -1,9 +1,9 @@
 import { HostError } from "../types.js";
-import type { Actor, ChangedFile, CheckConclusion, CheckStatus } from "../types.js";
+import type { Actor, ChangedFile, CheckConclusion, CheckStatus, Comment } from "../types.js";
 import type { MergeMethod, PrRef, RepoRef, Review } from "../types.js";
 import { at, isRecord, optBool, optInt, optSha, optString } from "./json.js";
 import { reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
-import type { GitHubCheckRun, GitHubComment, GitHubPullRequest } from "./types.js";
+import type { GitHubCheckRun, GitHubPullRequest } from "./types.js";
 
 /**
  * Pure mappers from GitHub's JSON to Hail's domain types. No IO. Every
@@ -16,14 +16,31 @@ const WHAT = "GitHub response";
 /** The login GitHub shows for content whose author account no longer exists. */
 export const GHOST_LOGIN = "ghost";
 
-/** A REST `user` object. A null user (deleted account) becomes the ghost account, which no allowlist contains. */
+/**
+ * A REST `user` object, with its stable account id. A null user (deleted
+ * account) becomes the ghost account, which no allowlist contains.
+ */
 export function restActor(user: unknown): Actor {
   if (!isRecord(user)) return { login: GHOST_LOGIN };
-  return { login: reqString(user, "login", WHAT), isBot: user["type"] === "Bot" };
+  const id = optInt(user, "id", WHAT);
+  return withoutUndefined<Actor>({
+    login: reqString(user, "login", WHAT),
+    id: id === undefined ? undefined : String(id),
+    isBot: user["type"] === "Bot",
+  });
 }
 
 /**
- * A GraphQL `Actor` selected as `{ __typename login }`, or null when absent.
+ * The GraphQL selection {@link graphqlActor} expects on an `Actor`. The
+ * interface itself has no id, so each account type is asked for its own.
+ */
+export const ACTOR_FIELDS = `__typename login
+  ... on User { databaseId } ... on Bot { databaseId }
+  ... on Organization { databaseId } ... on Mannequin { databaseId }`;
+
+/**
+ * A GraphQL `Actor` selected with {@link ACTOR_FIELDS}, or null when absent.
+ * `databaseId` is the same account id REST reports as `id`.
  *
  * GraphQL reports an App account as `name` while REST and webhooks report
  * `name[bot]`. The suffix is restored here so one account has one spelling
@@ -34,7 +51,12 @@ export function graphqlActor(node: unknown): Actor | null {
   if (!isRecord(node)) return null;
   const login = reqString(node, "login", WHAT);
   const isBot = node["__typename"] === "Bot";
-  return { login: isBot && !login.endsWith("[bot]") ? `${login}[bot]` : login, isBot };
+  const id = optInt(node, "databaseId", WHAT);
+  return withoutUndefined<Actor>({
+    login: isBot && !login.endsWith("[bot]") ? `${login}[bot]` : login,
+    id: id === undefined ? undefined : String(id),
+    isBot,
+  });
 }
 
 function mergeMethod(value: string): MergeMethod {
@@ -73,13 +95,14 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
     // For an open pull request this field holds a throwaway test merge, not a merge commit.
     mergeCommit: merged ? optSha(json, "merge_commit_sha", WHAT) : undefined,
     url: reqString(json, "html_url", WHAT),
-    autoMerge: isRecord(autoMerge)
-      ? {
-          method: mergeMethod(reqString(autoMerge, "merge_method", WHAT)),
-          enabledBy: isRecord(autoMerge["enabled_by"]) ? restActor(autoMerge["enabled_by"]) : null,
-        }
-      : null,
+    autoMerge: isRecord(autoMerge),
+    autoMergeMethod: isRecord(autoMerge)
+      ? mergeMethod(reqString(autoMerge, "merge_method", WHAT))
+      : undefined,
     maintainerCanModify: optBool(json, "maintainer_can_modify", WHAT),
+    // Neither is in the REST answer; `get` adds them from GraphQL.
+    inMergeQueue: undefined,
+    bodyLastEditor: undefined,
   });
 }
 
@@ -95,14 +118,19 @@ export function mapChangedFile(json: unknown): ChangedFile {
   });
 }
 
-/** A REST issue comment. It carries no edit or visibility facts; see {@link mapGraphqlComment}. */
-export function mapRestComment(json: unknown): GitHubComment {
-  return withoutUndefined<GitHubComment>({
+/**
+ * A REST issue comment. REST reports neither whether a comment was edited nor
+ * by whom, so `edited` and `lastEditor` stay absent and the shared rule falls
+ * back to the timestamps. See {@link mapGraphqlComment}.
+ */
+export function mapRestComment(json: unknown): Comment {
+  return withoutUndefined<Comment>({
     id: String(reqInt(json, "id", WHAT)),
     author: restActor(at(json, "user")),
     body: optString(json, "body", WHAT) ?? "",
     createdAt: reqString(json, "created_at", WHAT),
     updatedAt: optString(json, "updated_at", WHAT),
+    edited: undefined,
     lastEditor: undefined,
     minimized: undefined,
   });
@@ -110,10 +138,18 @@ export function mapRestComment(json: unknown): GitHubComment {
 
 /** The GraphQL selection {@link mapGraphqlComment} expects on an `IssueComment`. */
 export const COMMENT_FIELDS = `fullDatabaseId databaseId body createdAt updatedAt lastEditedAt isMinimized
-  author { __typename login } editor { __typename login }`;
+  author { ${ACTOR_FIELDS} } editor { ${ACTOR_FIELDS} }`;
 
-/** A GraphQL `IssueComment` selected with {@link COMMENT_FIELDS}. */
-export function mapGraphqlComment(node: unknown): GitHubComment {
+/**
+ * A GraphQL `IssueComment` selected with {@link COMMENT_FIELDS}.
+ *
+ * The edit state is reported on its own, never through the editor: `edited`
+ * is true when GitHub records an edit time or names an editor, and
+ * `lastEditor` is the named editor or null. An edit by an account that has
+ * since been deleted is therefore `edited: true, lastEditor: null`, which is
+ * not the same as a comment nobody edited and can never count as a command.
+ */
+export function mapGraphqlComment(node: unknown): Comment {
   // `fullDatabaseId` is a BigInt sent as a string; `databaseId` is a 32-bit
   // integer that newer comment ids no longer fit.
   const full = at(node, "fullDatabaseId");
@@ -121,15 +157,15 @@ export function mapGraphqlComment(node: unknown): GitHubComment {
     typeof full === "string" && /^[0-9]+$/u.test(full)
       ? full
       : String(reqInt(node, "databaseId", WHAT));
-  const author = graphqlActor(at(node, "author")) ?? { login: GHOST_LOGIN };
-  const edited = optString(node, "lastEditedAt", WHAT) !== undefined;
+  const editor = graphqlActor(at(node, "editor"));
   return {
     id,
-    author,
+    author: graphqlActor(at(node, "author")) ?? { login: GHOST_LOGIN },
     body: reqString(node, "body", WHAT),
     createdAt: reqString(node, "createdAt", WHAT),
     updatedAt: reqString(node, "updatedAt", WHAT),
-    lastEditor: edited ? graphqlActor(at(node, "editor")) : author,
+    edited: editor !== null || optString(node, "lastEditedAt", WHAT) !== undefined,
+    lastEditor: editor,
     minimized: at(node, "isMinimized") === true,
   };
 }
@@ -198,16 +234,13 @@ export function mapCheckRun(json: unknown): GitHubCheckRun {
     status,
     conclusion:
       status === "completed" ? conclusion(optString(json, "conclusion", WHAT)) : undefined,
-    source: slug ?? (appId === undefined ? undefined : `app:${String(appId)}`),
+    source: slug,
     pipelineId: suite === undefined ? undefined : String(suite),
     url: optString(json, "html_url", WHAT) ?? optString(json, "details_url", WHAT),
     completedAt: optString(json, "completed_at", WHAT),
     headSha: reqSha(json, "head_sha", WHAT),
     origin: "check-run",
-    app:
-      appId === undefined
-        ? undefined
-        : withoutUndefined<{ id: string; slug?: string }>({ id: String(appId), slug }),
+    sourceId: appId === undefined ? undefined : `app:${String(appId)}`,
     createdAt: undefined,
     startedAt: optString(json, "started_at", WHAT),
     runAttempt: undefined,
@@ -220,6 +253,7 @@ export function mapCommitStatus(json: unknown, headSha: string): GitHubCheckRun 
   const state = reqString(json, "state", WHAT);
   const pending = state === "pending";
   const updatedAt = optString(json, "updated_at", WHAT);
+  const creator = optInt(json, "creator.id", WHAT);
   return withoutUndefined<GitHubCheckRun>({
     name: reqString(json, "context", WHAT),
     status: pending ? "in_progress" : "completed",
@@ -237,7 +271,8 @@ export function mapCommitStatus(json: unknown, headSha: string): GitHubCheckRun 
     completedAt: pending ? undefined : updatedAt,
     headSha,
     origin: "status",
-    app: undefined,
+    // A status has no App; the account that posted it is its stable producer.
+    sourceId: creator === undefined ? undefined : `user:${String(creator)}`,
     createdAt: optString(json, "created_at", WHAT),
     startedAt: undefined,
     runAttempt: undefined,

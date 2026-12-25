@@ -47,13 +47,15 @@ Subscribe the webhook (content type `application/json`) to exactly the events in
 
 Everything else, including `ping`, parses to `null`. The native action is always kept in the event, so a handler can tell `ready_for_review` from `opened` and `enqueued` from `dequeued`.
 
-An event whose sender is one of the configured `selfLogins` is still returned, flagged `selfAuthored`, so the bot's own writes are recorded but never start work by themselves.
+An event whose sender is one of the configured `selfAccountIds` or `selfLogins` is still returned, flagged `selfAuthored`, so the bot's own writes are recorded but never start work by themselves. Prefer account ids: a login can be renamed. A signature, event or delivery header sent more than once is refused.
 
 ## Reads
 
 - A list is complete or the call throws `truncated`. A missing object is `not_found` or an explicit `null`, never a default.
 - Logins have one spelling: GraphQL reports an App account without the `[bot]` suffix that REST and webhooks use, so the mappers restore it.
-- Checks are read at a full commit id, never at a branch name.
+- Actors carry the stable account id as well as the login.
+- A comment's edit state is explicit: `edited` says whether it changed, `lastEditor` names who. An edit by an account that no longer exists is `edited: true` with no editor, and is never a command.
+- Checks are read at a full commit id, never at a branch name. Every result carries that commit and a stable `sourceId` (`app:<id>` for a check run, `user:<id>` for a commit status), never a display name.
 - Mergeability keeps "still computing" as its own `unknown` state.
 
 Status: the webhook source and the read operations are implemented. Writes, review threads, the merge queue and the assembled `CodeHost` are not implemented yet.

@@ -3,7 +3,7 @@ import type { ApprovalRecord, ApprovalState, ApprovalSummary } from "../types.js
 import type { ForgeIdentity, PrRef, Review, Sha } from "../types.js";
 import type { GitHubApi } from "./api.js";
 import { at, optSha, optString, reqString } from "./json.js";
-import { GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
+import { ACTOR_FIELDS, GHOST_LOGIN, graphqlActor, mapReview, reviewState } from "./map.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullPath, pullVariables } from "./pulls.js";
 import type { GitHubPullRequestReads } from "./pulls.js";
@@ -22,7 +22,7 @@ const APPROVALS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $
       reviewDecision
       latestOpinionatedReviews(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { state submittedAt author { __typename login } commit { oid } }
+        nodes { state submittedAt author { ${ACTOR_FIELDS} } commit { oid } }
       }
     }
   }

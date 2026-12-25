@@ -84,15 +84,56 @@ export interface AgentRunner extends RunnerInfo {
   classify(exit: ExitInfo): FailureVerdict;
 }
 
-/** What the host gives an in-process runner. */
+/** A response from the configured model endpoint. */
+export interface ModelResponse {
+  readonly status: number;
+  /** Header names in lower case. */
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+}
+
+/**
+ * The only network door an in-process runner has. The host builds it for one
+ * run: it is pinned to the configured endpoint (a path may not leave it, and
+ * redirects off it are refused), and the host attaches the credential itself,
+ * so the runner's code never sees a key and cannot reach any other address.
+ */
+export interface ModelClient {
+  /** The configured endpoint origin and base path, for logs. */
+  readonly endpoint: string;
+  /** Sends a JSON body to a path under the endpoint. Rejects on a network failure. */
+  post(
+    path: string,
+    body: unknown,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<ModelResponse>;
+}
+
+/**
+ * What the host gives an in-process runner. The boundary is a type, not a
+ * convention: a runner that uses only `model` cannot exfiltrate to another
+ * host or read a secret.
+ */
 export interface InProcessContext {
+  /**
+   * The host-mediated model client. Optional only while hosts written
+   * against contract v1 exist; new runners use nothing else for IO.
+   */
+  readonly model?: ModelClient;
   /** Reports an event; the host writes the transcript, feeds activity and collects usage from these. */
   emit(event: AgentEvent): void;
   /** Aborted on timeout, supersede or shutdown. */
   readonly signal: AbortSignal;
-  /** The HTTP boundary, injected so tests script it. */
+  /**
+   * @deprecated Use {@link InProcessContext.model}. A raw `fetch` can reach
+   * any address; hosts will stop providing a general one.
+   */
   readonly fetch: typeof fetch;
-  /** Reads an allowed environment variable by name (the request's auth names only); undefined when unset. */
+  /**
+   * @deprecated Use {@link InProcessContext.model}; the host attaches the
+   * credential. Reads an allowed environment variable by name (the request's
+   * auth names only); undefined when unset.
+   */
   secret(name: string): string | undefined;
 }
 

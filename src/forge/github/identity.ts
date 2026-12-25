@@ -1,7 +1,7 @@
 import type { Actor, ForgeIdentity, GitCredentials, Identity } from "../types.js";
 import type { RateBudget, RepoRef, TokenProvider } from "../types.js";
 import type { GitHubApi } from "./api.js";
-import { at, isRecord, reqInt, reqRecord, reqString } from "./json.js";
+import { at, isRecord, optInt, reqInt, reqRecord, reqString } from "./json.js";
 import { canonicalLogin } from "./types.js";
 
 /** Configuration of the GitHub {@link Identity}. */
@@ -13,7 +13,7 @@ export interface GitHubIdentityOptions {
   readonly selfLogins?: readonly string[];
 }
 
-const VIEWER_QUERY = `query { viewer { __typename login } }`;
+const VIEWER_QUERY = `query { viewer { __typename login databaseId } }`;
 
 /**
  * Builds the identity service.
@@ -36,7 +36,12 @@ export function createIdentity(options: GitHubIdentityOptions): Identity {
       const viewer = reqRecord(data, "viewer", "GitHub response");
       const login = reqString(viewer, "login", "GitHub response");
       if (as === "bot") self.add(canonicalLogin(login));
-      return { login, isBot: viewer["__typename"] === "Bot" || login.endsWith("[bot]") };
+      const id = optInt(viewer, "databaseId", "GitHub response");
+      return {
+        login,
+        ...(id === undefined ? {} : { id: String(id) }),
+        isBot: viewer["__typename"] === "Bot" || login.endsWith("[bot]"),
+      };
     },
 
     isSelf(login: string): boolean {
