@@ -1,0 +1,8 @@
+{
+  "item": "Windows (Windows runner): unit tests, real-process and real-`git` tests",
+  "level": "integration",
+  "wired": "n/a",
+  "date": "2026-12-24",
+  "evidence": [".github/workflows/ci.yml", "test/runners/process/windowsJob.test.ts"],
+  "limits": "Node 24 only. The Postgres tests do not run on Windows, and the build is not run there. Hail has never run as a service on a Windows host."
+}

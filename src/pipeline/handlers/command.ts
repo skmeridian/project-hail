@@ -12,8 +12,8 @@ import { editStateOf } from "../../authz/types.js";
 import type { Account, Action, Decision, DenyReason, EditState } from "../../authz/types.js";
 import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import { selfEventPreflight } from "../../core/selfEvents.js";
-import type { HandlerContext, NewJob } from "../../core/types.js";
+import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfEvents.js";
+import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
@@ -38,15 +38,16 @@ import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
-import { GATE_WAIT_EFFECT } from "./gate.js";
-import { SCAN_ENDED_EFFECT } from "./scan.js";
+import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
+import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { optInFacts, planStep, standDown } from "./route.js";
+import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
+import { lookAfterComment } from "./wake.js";
 
 /** A command a human can give in a comment. */
 export type CommandName = keyof CommandTagSet;
@@ -185,10 +186,12 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_WAIT_EFFECT, head);
   await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
+  await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
-  if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
+  if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   const stage = firstStage(deps.stages(scope.repo));
   return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
@@ -262,8 +265,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "off":
       if ((await deps.readConsent(scope.pr)).granted) return [];
-      await standDown(deps, threadKey, "consent-off");
-      return [];
+      return standDown(deps, threadKey, "consent-off", head);
   }
 }
 
@@ -286,12 +288,32 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  *   jobs stored with this job's ending.
  */
 export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
+  const left: NewJob[] = [];
+  const outcome: OutcomeWithFollowUps = await runComment(deps, ctx, left);
+  if (left.length === 0) return outcome;
+  const jobs = [...(outcome.followUps ?? []), ...left];
+  return { ...outcome, followUps: [...new Map(jobs.map((job) => [job.dedupeKey, job])).values()] };
+};
+
+/** Handles one comment. `left` receives what must run however this ends, once consent is gone. */
+async function runComment(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  left: NewJob[],
+): Promise<OutcomeWithFollowUps> {
   const scope = await scopeOf(deps, ctx, "command.ignored");
   if (isOutcome(scope)) return scope;
   const self = selfEventPreflight(() => deps.self(scope.repo.forgeId), ["comment"])(ctx);
   if (self !== null) {
     ctx.log.event("command.ignored", { reason: self.reason });
-    return self;
+    // The event does not say whose comment it is, so it runs no command. The code host may
+    // know, and the comment may be the answer that the external review waits for.
+    if (self.reason !== AUTHOR_UNIDENTIFIED_REASON) return self;
+    const id = ctx.job.payload["commentId"];
+    const of = { kind: "pr" as const, ...scope.pr };
+    const read = typeof id === "string" ? await scope.host.comments.get(scope.repo, id, of) : null;
+    if (read === null) return self;
+    return { ...self, followUps: await lookAfterComment(deps, ctx, scope, read) };
   }
   const commentId = ctx.job.payload["commentId"];
   if (typeof commentId !== "string" || commentId === "") {
@@ -317,7 +339,8 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     // When consent does not stand after the refresh, the thread is stood down: doing less
     // needs no further authorisation.
     if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
-      await standDown(deps, threadKey, "consent-off");
+      const head = (await deps.threads.get(threadKey))?.headSha ?? null;
+      left.push(...(await standDown(deps, threadKey, "consent-off", head)));
       withdrawn = true;
     }
   }
@@ -331,8 +354,13 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
       mentionsTag(comment.body, settings.tags[name]) ||
       (name === "hold" && holdTags.some((tag) => holdMarks(comment.body, tag).length > 0)),
   );
+  // Whatever else it is, the comment may be the answer that an external reviewer was asked for.
+  const look = async (outcome: Outcome): Promise<OutcomeWithFollowUps> => ({
+    ...outcome,
+    followUps: await lookAfterComment(deps, ctx, scope, comment),
+  });
   if (named.length === 0) {
-    return ignore(ctx, "command.ignored", "not-a-command", "the comment carries no command");
+    return look(ignore(ctx, "command.ignored", "not-a-command", "the comment carries no command"));
   }
   if (withdrawn && named.includes("off")) {
     ctx.log.event("command.done", { ran: "off", named: named.join(","), follow_ups: 0 });
@@ -356,7 +384,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   if (!(await deps.effects.record(threadKey, COMMAND_EFFECT_KIND, key, mine))) {
     const owner = (await deps.effects.get(threadKey, COMMAND_EFFECT_KIND, key))?.detail?.["jobId"];
     if (owner !== ctx.job.id) {
-      return ignore(ctx, "command.ignored", "duplicate-command", "the comment already ran");
+      return look(ignore(ctx, "command.ignored", "duplicate-command", "the comment already ran"));
     }
   }
 
@@ -471,7 +499,7 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;
       // Withdrawn while this job ran: nothing more is done and nothing is enqueued.
-      await standDown(deps, threadKey, "no-consent");
+      left.push(...(await standDown(deps, threadKey, "no-consent", pr.headSha)));
       return ignore(ctx, "command.ignored", "no-consent", "the pull request is not opted in");
     }
     ran.push(name);
@@ -485,9 +513,8 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
     named: named.join(","),
     follow_ups: unique.length,
   });
-  const outcome: OutcomeWithFollowUps =
-    ran.length === 0
-      ? { kind: "ignored", summary: `refused: ${named.join(", ")}`, reason: "denied" }
-      : { kind: "done", summary: `ran: ${ran.join(", ")}`, followUps: unique };
-  return outcome;
-};
+  if (ran.length === 0) {
+    return look({ kind: "ignored", summary: `refused: ${named.join(", ")}`, reason: "denied" });
+  }
+  return { kind: "done", summary: `ran: ${ran.join(", ")}`, followUps: unique };
+}

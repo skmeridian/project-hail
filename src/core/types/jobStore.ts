@@ -59,6 +59,18 @@ export interface RequeueOptions {
   readonly reason: string;
 }
 
+/**
+ * How a "not now" re-queue ended.
+ *
+ * - `requeued`: back in the queue, attempt refunded.
+ * - `exhausted`: the job was deferred too many times and was ended as failed
+ *   (reason `requeue-limit`) instead. The store enqueued its notice job in
+ *   the same transaction, so the caller tells nobody a second time.
+ * - `superseded`: a queued twin already carries the work; this row ended quietly.
+ * - `lease-lost`: nothing was written; the caller stops.
+ */
+export type RequeueResult = "requeued" | "exhausted" | "superseded" | "lease-lost";
+
 /** What {@link JobStore.reap} and {@link JobStore.reapDeadHolders} did. */
 export interface ReapResult {
   /** Jobs put back in the queue. */
@@ -187,9 +199,10 @@ export interface JobStore {
   /**
    * Puts the job back in the queue and refunds the attempt. Used for "not now"
    * conditions (rate limit, paused runners) that must not consume the retry budget.
-   * @returns false when the lease is lost.
+   * A store may bound how often one job is deferred; past the bound the job ends as
+   * failed instead. @returns what happened to the row, so a stop is never reported as a re-queue.
    */
-  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<boolean>;
+  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<RequeueResult>;
 
   /**
    * Marks a claimed job as superseded so its holder loses the lease on the
@@ -213,10 +226,11 @@ export interface JobStore {
    *
    * - worker liveness: `heartbeatAt` is older than `staleSeconds`;
    * - work liveness, when `idleSeconds` is given: `lastActivityAt` (the claim
-   *   time while it is still null) is older than `idleSeconds`. A worker whose
-   *   timer still heartbeats while its handler or agent hangs is caught by
-   *   this test and by nothing else, so the tick passes it for every job kind
-   *   that reports activity.
+   *   time while it is still null) is older than `idleSeconds`. It would
+   *   catch a worker whose timer still heartbeats while its handler hangs,
+   *   and a healthy job that is quiet for that long too. No caller passes it:
+   *   what a handler waits for (an agent, a command, git) has a time limit
+   *   of its own.
    *
    * Both ages are measured on the store's clock. Idempotent and safe to run
    * concurrently from several hosts.

@@ -1,0 +1,4 @@
+{
+  "title": "Pipeline",
+  "intro": "The loop itself. Every job kind except `run.notice`, `run.internal-review`, `run.fixer`, comments and the pull request, review and check events the router handles is registered with a placeholder that ends the job as unhandled; a test proves the placeholder fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command."
+}

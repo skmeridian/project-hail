@@ -253,6 +253,36 @@ describe("storeGovernor", () => {
     assert.equal(await t.may("fix", "h-d"), "park no-progress-findings-not-decreasing");
   });
 
+  it("counts a round on a commit of shadow mode at that commit, and its review as the internal one", async () => {
+    const asked: string[] = [];
+    const s = await setup({
+      measure: ({ headSha }) => {
+        asked.push(headSha);
+        return Promise.resolve(sized(1));
+      },
+    });
+    for (let i = 0; i < MAX.review.perHead.max; i += 1) await s.spend("review", "c1");
+    const at = { threadKey: THREAD, headSha: "h1", step: "review" as const };
+    assert.equal((await s.ask(at)).action, "continue");
+    assert.equal((await s.ask({ ...at, unpushedSha: "c1" })).action, "stop");
+    assert.deepEqual(asked, ["h1", "h1"], "only the head on the code host can be measured");
+
+    const u = await setup();
+    for (let i = 0; i < DEFAULT_LOOP_LIMITS.unanswered.perHead.max; i += 1) {
+      await u.steps.spend({ threadKey: THREAD, headSha: "c1", step: UNANSWERED_STEP });
+    }
+    const external = { threadKey: THREAD, headSha: "h1", step: "external" as const };
+    assert.equal((await u.ask(external)).action, "continue");
+    assert.equal((await u.ask({ ...external, unpushedSha: "c1" })).action, "stop");
+
+    const t = await setup();
+    await t.review("h1", found("a"));
+    for (const name of ["b", "c", "d"]) {
+      await t.review(`c-${name}`, found(name), { source: "internal-unpushed" });
+    }
+    assert.equal(await t.may("fix", "c-d"), "park no-progress-findings-not-decreasing");
+  });
+
   /** Finding `a` at four heads, with a fix round after each of the first three; what the governor says then. */
   const comesBack = async (
     s: Awaited<ReturnType<typeof setup>>,
@@ -324,6 +354,42 @@ describe("storeGovernor", () => {
       ["run.notice"],
     );
     assert.equal(notices[0]?.payload["reason"], "no-progress-repeated-finding");
+  });
+
+  it("counts what a second round at the same head was judged", async () => {
+    // A record of shadow mode never counts as a live round, whichever round it was.
+    for (const [second, shadow] of [[null], ["deferred"], ["deferred", true]] as const) {
+      const s = await setup();
+      for (const head of ["h1", "h2", "h3"]) {
+        await s.review(head, found("a"));
+        await s.fix(head);
+        await s.answered(head, "infra-error");
+        if (second === null) continue;
+        await s.fix(head);
+        await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
+          claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: second }],
+          ...(shadow === true ? { shadow } : {}),
+        });
+      }
+      await s.review("h4", found("a"));
+      const counted = second !== null && shadow !== true;
+      const reason = counted ? "repeated-finding" : "findings-not-decreasing";
+      assert.equal(await s.may("fix", "h4"), `park no-progress-${reason}`);
+    }
+  });
+
+  it("counts the round after one that a crash left without a record", async () => {
+    const s = await setup();
+    for (const head of ["h1", "h2", "h3"]) {
+      await s.review(head, found("a"));
+      await s.fix(head);
+      await s.fix(head);
+      await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
+        claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: "deferred" }],
+      });
+    }
+    await s.review("h4", found("a"));
+    assert.equal(await s.may("fix", "h4"), "park no-progress-repeated-finding");
   });
 
   it("a row nobody can read counts for nothing", async () => {

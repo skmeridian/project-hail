@@ -1,0 +1,9 @@
+{
+  "item": "Reconcile handler",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/pipeline/handlers/registry.ts", "test/pipeline/handlers/registry.test.ts"],
+  "limits": "Placeholder: ends ignored.",
+  "covers": ["job:reconcile.repo"]
+}
