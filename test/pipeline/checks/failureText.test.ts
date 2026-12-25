@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 
+import { tailBytes } from "../../../src/forge/logTail.js";
 import { failureLogText, plainLogText } from "../../../src/pipeline/checks/index.js";
 import { SecretValueRegistry } from "../../../src/secrets/index.js";
 import { inventedValue } from "../../fakes/secrets.js";
@@ -66,6 +68,30 @@ describe("failureLogText", () => {
       assert.match(text, /^plain word\n/u);
       assert.match(text, /error: boom$/u);
     }
+  });
+
+  it("leaves nothing of a private key, wherever the download was cut", () => {
+    // Encoded digests of invented words: the look of a key, and no key.
+    const digest = (word: string): string => createHash("sha512").update(word).digest("base64");
+    const body = [...["a", "b", "c"].map((word) => digest(word).slice(0, 64)), "Qm9ndXM5eA=="];
+    const mark = (edge: string): string => `-----${edge} ${["PRIVATE", "KEY"].join(" ")}-----`;
+    for (const eol of ["\n", "\r\n", "\n2026-01-02T03:04:05.1234567Z "]) {
+      const log = [mark("BEGIN"), ...body, mark("END"), "error: boom", "done"].join(eol);
+      for (let max = 40; max <= log.length + 10; max += 1) {
+        const text = prepare(tailBytes(log, max));
+        for (const line of body) {
+          for (let at = 0; at + 8 <= line.length; at += 1) {
+            assert.ok(!text.includes(line.slice(at, at + 8)), `limit ${String(max)}: ${text}`);
+          }
+        }
+        if (max > 130) assert.match(text, /error: boom\ndone$/u);
+      }
+    }
+  });
+
+  it("does not take ordinary lines for the rest of a key", () => {
+    const log = `error\nbuild\nsrc/widgets/index\n${"a1".repeat(32)}\nTests failed\n`;
+    assert.equal(prepare(log), log.trimEnd());
   });
 
   it("redacts before it cuts, wherever the cut falls", () => {
