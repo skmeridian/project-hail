@@ -744,6 +744,8 @@ The optional rules of the repository: host-computed conditions that need no mode
 
 Each key is a rule id. Its value is a mode (`off`, `advisory` or `required`) or a mapping with `mode` and the rule's parameters. An unknown rule id or parameter stops loading.
 
+`hail worker` does not check these rules yet. While one is `required` it refuses every merge, and an `advisory` one reports nothing. `hail config check` warns about both.
+
 | Key                               | Parameters                         |
 | --------------------------------- | ---------------------------------- |
 | `conventional-title`              | `types`, `require_scope`, `scopes` |
@@ -880,6 +882,8 @@ A vulnerability source has a `type`:
 `format` names an output Hail can read directly: `pnpm-audit`, `npm-audit`, `pip-audit`, `cargo-audit` or `osv-scanner`. For any other tool that prints JSON, `mapping` gives dotted paths into the output: `items` (the list of findings), and within one finding `id`, `severity` and optionally `package`.
 
 The first element of `run` is a program name or an absolute path. A relative path would name a file of the pull request and is refused. `config_files` lists globs of files in the repository that configure the tool, such as its ignore list: Hail takes them from the base branch, so a pull request cannot change them. The files of common package managers are treated this way without being listed.
+
+`hail worker` does not check `risky_changes` yet. While an entry has the action `require-approval` it refuses every merge, and an entry with `finding` raises nothing. `hail config check` warns about both.
 
 Each entry of `risky_changes`:
 

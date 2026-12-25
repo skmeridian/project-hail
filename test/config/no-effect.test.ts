@@ -154,7 +154,9 @@ describe("the list of settings without effect", () => {
 describe("hail config check, for a setting without effect", () => {
   const warned = (patch: Raw): string[] =>
     checkConfig(minimal(patch))
-      .warnings.filter(({ message }) => /effect yet|not built yet|treats as/u.test(message))
+      .warnings.filter(({ message }) =>
+        /effect yet|not built yet|treats as|not checked by|no effect on/u.test(message),
+      )
       .map(({ path: at, message }) => `${at} ${message}`);
   const repo = (settingsOf: Raw): string[] => warned({ repos: { "octo-org/widgets": settingsOf } });
 
@@ -184,6 +186,39 @@ describe("hail config check, for a setting without effect", () => {
       assert.deepEqual(others, []);
       assert.match(first, /not built yet.*every merge is refused/u);
     }
+  });
+
+  it("says that an advisory rule and a finding for a risky change report nothing", () => {
+    const finding = { id: "ci-files", paths: ["ci/**"], action: "finding" };
+    const found = repo({
+      rules: { "conventional-title": "advisory", "linked-issue": { mode: "advisory" } },
+      security: { risky_changes: [finding] },
+    });
+    assert.equal(found.length, 3);
+    assert.match(found[0] ?? "", /rules\.conventional-title is advisory and has no effect yet/u);
+    assert.match(found[1] ?? "", /rules\.linked-issue is advisory/u);
+    assert.match(found[2] ?? "", /risky_changes\.ci-files has the action finding.*raises no/u);
+    assert.deepEqual(repo({ rules: { "conventional-title": "off" } }), []);
+    assert.deepEqual(repo({ mode: "off", rules: { "conventional-title": "advisory" } }), []);
+  });
+
+  it("says that a required rule and an approval for a risky change refuse every merge", () => {
+    const approval = { id: "ci-files", paths: ["ci/**"], action: "require-approval" };
+    const found = repo({
+      rules: { "conventional-title": "required", "linked-issue": { mode: "required" } },
+      security: { risky_changes: [approval] },
+    });
+    assert.equal(found.length, 3);
+    for (const line of found)
+      assert.match(line, /not checked by this version, so .* refuses every merge/u);
+  });
+
+  it("says that teams give nobody a role on GitHub", () => {
+    const [line = "", ...others] = repo({
+      authz: { roles: { maintainer: { teams: ["widget-owners"] } } },
+    });
+    assert.deepEqual(others, []);
+    assert.match(line, /authz\.roles\.maintainer\.teams has no effect on GitHub/u);
   });
 
   it("warns about a secret store and about trusting an author", () => {

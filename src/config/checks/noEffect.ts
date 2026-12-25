@@ -99,6 +99,45 @@ const served = (config: HailConfig): HailConfig => ({
   repos: Object.fromEntries(Object.entries(config.repos).filter(([, { mode }]) => mode !== "off")),
 });
 
+/**
+ * Warnings for the rules of a repository that `hail worker` does not evaluate
+ * yet, where the value decides what happens: a `required` one refuses every
+ * merge (`uncomposedConditions`), and an advisory one says nothing, which
+ * nobody would notice. Whoever composes the rules removes the line here.
+ */
+function unevaluatedRules(config: HailConfig): ConfigIssue[] {
+  return Object.values(config.repos).flatMap(({ slug, rules, security, authz, forge }) => {
+    const at = (...path: readonly string[]): string => formatPath(["repos", slug, ...path]);
+    const refused = "is not checked by this version, so `hail worker` refuses every merge";
+    const catalogue = Object.entries(rules).flatMap(([id, rule]) => {
+      const mode = typeof rule === "string" ? rule : rule?.mode;
+      if (mode === "required") return [{ path: at("rules", id), message: refused }];
+      if (mode !== "advisory") return [];
+      const message =
+        "is advisory and has no effect yet: `hail worker` does not check it and reports nothing";
+      return [{ path: at("rules", id), message }];
+    });
+    const risky = security.risky_changes.map(({ id, action }) => ({
+      path: at("security", "risky_changes", id),
+      message:
+        action === "finding"
+          ? "has the action finding and has no effect yet: `hail worker` raises no finding for it"
+          : refused,
+    }));
+    const teams =
+      config.forges[forge]?.kind !== "github"
+        ? []
+        : Object.entries(authz.roles)
+            .filter(([, role]) => role.teams.length > 0)
+            .map(([role]) => ({
+              path: at("authz", "roles", role, "teams"),
+              message:
+                "has no effect on GitHub: Hail does not read teams there, so list the accounts by id",
+            }));
+    return [...catalogue, ...risky, ...teams];
+  });
+}
+
 /** Whether a blocking setting asks for more than Hail does: `wait` is what an unreadable input gets anyway. */
 export function unreadableRefusals(rules: Readonly<Record<string, string | undefined>>): string[] {
   return Object.keys(rules).filter((condition) => rules[condition] === "refuse");
@@ -139,5 +178,5 @@ export function noEffectWarnings(config: HailConfig): ConfigIssue[] {
     message:
       "has no effect yet: no secret store is part of this build, and a secret from one fails when it is first read. Use env, file or exec",
   }));
-  return [...unread, ...editor, ...stores];
+  return [...unread, ...unevaluatedRules(seen), ...editor, ...stores];
 }
