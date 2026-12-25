@@ -423,6 +423,7 @@ describe("run.merge handler: the gate", () => {
   it("refuse: the plain configured tag on a line of the description never merges", async () => {
     for (const [tag, body] of [
       ["bot:hold-merge", "Adds a widget.\n\nbot:hold-merge"],
+      ["loop:wait", "Adds a widget.\n\nbot:hold-merge"],
       ["loop:wait", "Adds a widget.\r\n\r\n* LOOP:WAIT \r\n"],
       ["bot:hold-merge", "Adds a widget.\n\n**bot:hold-merge**: waiting for the release"],
     ] as const) {
@@ -434,7 +435,7 @@ describe("run.merge handler: the gate", () => {
       assert.deepEqual(kinds(queued), ["run.notice"]);
       const [notice] = notices(queued);
       assert.equal(notice?.payload["reason"], "hold");
-      assert.match(JSON.stringify(notice?.payload), new RegExp(`\`${tag}\` on line 3`, "u"));
+      assert.match(JSON.stringify(notice?.payload), new RegExp(`with \`${tag}\`.* on line 3`, "u"));
     }
   });
 

@@ -121,10 +121,11 @@ test("a hold marker in the description holds the fixer too", async (t) => {
   });
 });
 
-test("the plain configured tag in the description holds the fixer, and its line is named", async () => {
-  for (const [tag, line] of [
-    ["bot:hold-merge", "bot:hold-merge"],
-    ["loop:wait", "- Loop:Wait"],
+test("the configured word and the default one in the description hold the fixer, and the line is named", async () => {
+  for (const [tag, line, named] of [
+    ["bot:hold-merge", "bot:hold-merge", "`bot:hold-merge`"],
+    ["loop:wait", "- Loop:Wait", "`loop:wait` or `bot:hold-merge`"],
+    ["loop:wait", "bot:hold-merge", "`loop:wait` or `bot:hold-merge`"],
   ] as const) {
     const w = await ready();
     const { settings } = w.harness;
@@ -133,6 +134,6 @@ test("the plain configured tag in the description holds the fixer, and its line 
     w.host.editPr(w.pr, { body: `Adds a widget.\r\n\r\n${line}\r\n` });
     const outcome = await run(w);
     assert.equal(w.agents.calls.length, 0);
-    assert.match(JSON.stringify(notices(outcome)[0]), new RegExp(`\`${tag}\` on line 3`, "u"));
+    assert.match(JSON.stringify(notices(outcome)[0]), new RegExp(`with ${named} on line 3`, "u"));
   }
 });

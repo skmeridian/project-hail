@@ -1,4 +1,5 @@
 import type { PullRequest } from "../../forge/types.js";
+import { holdWords } from "../../util/holdTag.js";
 import type { HoldMark } from "../../util/holdTag.js";
 import { tagHint } from "../notices.js";
 import { bodyHolds } from "../trust.js";
@@ -62,7 +63,7 @@ export function describeHolds(
       : []),
     ...(lines.length > 0
       ? [
-          `The description holds the merge with ${tagHint(settings.holdMarker)} on line ${listed(lines)}. Remove it there, then comment ${tagHint(settings.tags.retry)}.`,
+          `The description holds the merge with ${holdWords(settings.holdMarker).map(tagHint).join(" or ")} on line ${listed(lines)}. Remove it there, then comment ${tagHint(settings.tags.retry)}.`,
         ]
       : []),
   ];
