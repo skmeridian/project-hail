@@ -16,19 +16,55 @@ import type { ChainVerdict, PrActivity } from "../../reviewers/types.js";
  */
 export type Readable<T> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly why: "unreadable" | "rate-limited"; readonly detail?: string };
+  | { readonly ok: false; readonly why: "unreadable"; readonly detail?: string }
+  | {
+      readonly ok: false;
+      /**
+       * "Not now", which is different from "cannot": the read will work again
+       * after `retryAt`. For the decision at hand it still counts as
+       * unreadable (consent, holds and threads fail closed), but the job is
+       * re-queued past `retryAt` instead of posting a notice or giving up.
+       */
+      readonly why: "rate-limited";
+      /** When the forge said to come back. Absent: it did not say; back off. */
+      readonly retryAt?: Date;
+      readonly detail?: string;
+    };
 
 /** Wraps a value that was read. */
 export function readable<T>(value: T): Readable<T> {
   return { ok: true, value };
 }
 
-/** Marks a read that failed. */
+/** Marks a read that failed. Prefer {@link rateLimited} for a rate limit, so the reset time is kept. */
 export function unreadable(
   why: "unreadable" | "rate-limited" = "unreadable",
   detail?: string,
 ): Readable<never> {
   return detail === undefined ? { ok: false, why } : { ok: false, why, detail };
+}
+
+/** Marks a read that was refused by a rate limit, keeping when to come back. */
+export function rateLimited(retryAt?: Date, detail?: string): Readable<never> {
+  return {
+    ok: false,
+    why: "rate-limited",
+    ...(retryAt === undefined ? {} : { retryAt }),
+    ...(detail === undefined ? {} : { detail }),
+  };
+}
+
+/**
+ * The earliest time worth retrying a set of reads: the latest `retryAt` among
+ * the rate-limited ones, or null when none is rate-limited with a stated time.
+ */
+export function retryAtOf(reads: readonly Readable<unknown>[]): Date | null {
+  let latest: Date | null = null;
+  for (const read of reads) {
+    if (read.ok || read.why !== "rate-limited" || read.retryAt === undefined) continue;
+    if (latest === null || read.retryAt.getTime() > latest.getTime()) latest = read.retryAt;
+  }
+  return latest;
 }
 
 /** Whether a human has opted this pull request in, under the configured consent policy. */

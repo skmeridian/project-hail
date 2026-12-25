@@ -3,8 +3,10 @@ import { describe, it } from "node:test";
 
 import {
   decideThreadResolution,
+  identifySpecLines,
   judgeDecline,
   judgeFixClaim,
+  specLineId,
 } from "../../../src/pipeline/protocol/index.js";
 import type {
   FixClaimObservation,
@@ -82,23 +84,51 @@ describe("judgeFixClaim", () => {
 });
 
 describe("judgeDecline", () => {
-  const spec: SpecLine[] = [
-    { id: "S1", text: "Keep the v1 response shape." },
-    { id: "S2", text: "No new dependencies." },
-  ];
-  const decline = (specRef: string) =>
-    judgeDecline({ finding: "F1", kind: "declined", reason: "because", specRef }, spec);
+  const spec = identifySpecLines(["Keep the v1 response shape.", "No new dependencies."]);
+  const [keep, noDeps] = spec as [SpecLine, SpecLine];
+  const decline = (specRef: string, lines: readonly Pick<SpecLine, "text">[] = spec) =>
+    judgeDecline({ finding: "F1", kind: "declined", reason: "because", specRef }, lines);
 
-  it("accepts a decline that cites a trusted line by id or by text", () => {
-    for (const ref of ["S2", " s2 ", "No new dependencies.", "Spec:  no NEW   dependencies."]) {
+  it("derives a line's id from its text, not its position", () => {
+    assert.match(noDeps.id, /^S-[0-9a-f]{8}$/u);
+    assert.equal(noDeps.id, specLineId("Spec:  no NEW   dependencies."));
+    assert.notEqual(noDeps.id, keep.id);
+    const reordered = identifySpecLines(["No new dependencies.", "Keep the v1 response shape."]);
+    assert.equal(reordered[0]?.id, noDeps.id);
+    assert.equal(identifySpecLines(["a", "A ", "Spec: a", " "]).length, 1);
+  });
+
+  it("accepts a decline that cites a trusted line by its id or by its text", () => {
+    for (const ref of [
+      noDeps.id,
+      ` ${noDeps.id.toLowerCase()} `,
+      "No new dependencies.",
+      "Spec:  no NEW   dependencies.",
+    ]) {
       const judged = decline(ref);
       assert.equal(judged.kind, "accepted");
-      assert.equal(judged.kind === "accepted" && judged.spec.id, "S2");
+      assert.equal(judged.kind === "accepted" && judged.spec.id, noDeps.id);
     }
   });
 
+  it("rejects a positional id", () => {
+    for (const ref of ["S1", "S2", "s-1", "1"]) assert.equal(decline(ref).kind, "rejected");
+  });
+
+  it("rejects an id once the line it named was edited, reordered away or removed", () => {
+    const edited = identifySpecLines(["Keep the v1 response shape.", "New dependencies are fine."]);
+    assert.equal(decline(noDeps.id, edited).kind, "rejected");
+    assert.equal(decline(noDeps.id, [keep]).kind, "rejected");
+    assert.equal(decline(keep.id, edited).kind, "accepted");
+  });
+
+  it("does not believe an id attached to a line: it recomputes it from the text", () => {
+    const forged = [{ id: noDeps.id, text: "Anything the fixer likes." }];
+    assert.equal(decline(noDeps.id, forged).kind, "rejected");
+  });
+
   it("rejects a decline that cites anything else", () => {
-    for (const ref of ["S3", "dependencies", "The maintainers said so.", "Spec:", "  "]) {
+    for (const ref of ["S-00000000", "dependencies", "The maintainers said so.", "Spec:", "  "]) {
       const judged = decline(ref);
       assert.equal(judged.kind, "rejected");
       assert.equal(judged.kind === "rejected" && judged.reason, "no-such-spec");
@@ -106,11 +136,7 @@ describe("judgeDecline", () => {
   });
 
   it("rejects every decline when no trusted line is in force", () => {
-    const judged = judgeDecline(
-      { finding: "F1", kind: "declined", reason: "r", specRef: "S1" },
-      [],
-    );
-    assert.equal(judged.kind, "rejected");
+    assert.equal(decline(noDeps.id, []).kind, "rejected");
   });
 });
 

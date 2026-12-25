@@ -1,7 +1,12 @@
-import type { Actor } from "../forge/types.js";
-
 import { higherRole } from "./matrix.js";
-import type { ForgePermission, Role, RoleFacts, RoleResolution, RoleSources } from "./types.js";
+import type {
+  Account,
+  ForgePermission,
+  Role,
+  RoleFacts,
+  RoleResolution,
+  RoleSources,
+} from "./types.js";
 
 /**
  * Role sources that grant nothing to anyone. Configuration starts from this,
@@ -10,10 +15,9 @@ import type { ForgePermission, Role, RoleFacts, RoleResolution, RoleSources } fr
 export const NO_ROLE_SOURCES: RoleSources = {
   users: { contributor: [], maintainer: [], operator: [] },
   blocked: [],
-  botLogins: [],
+  botIds: [],
   forgePermission: null,
   teams: [],
-  caseSensitiveLogins: false,
 };
 
 /**
@@ -31,27 +35,26 @@ export const DEFAULT_FORGE_PERMISSION_ROLES: Readonly<Record<ForgePermission, Ro
   none: "none",
 };
 
-/** True when `login` is in `list` under the configured comparison. An empty login matches nothing. */
-export function loginListed(
-  login: string,
-  list: readonly string[],
-  caseSensitive: boolean,
-): boolean {
-  if (login === "") return false;
-  if (caseSensitive) return list.includes(login);
-  const wanted = login.toLowerCase();
-  return list.some((entry) => entry.toLowerCase() === wanted);
+/**
+ * True when the account id is in `list`. Ids are opaque and compared exactly;
+ * the empty id (the adapter could not supply one) matches nothing.
+ */
+export function idListed(id: string, list: readonly string[]): boolean {
+  return id !== "" && list.includes(id);
+}
+
+/** True when both are the same account: equal, non-empty ids. Logins are not compared. */
+export function sameAccount(a: Account, b: Account): boolean {
+  return a.id !== "" && a.id === b.id;
 }
 
 /**
  * True when the account's text must never be read as a command: the forge
- * marks it as a bot, app or service account, or it is a listed identity
+ * marks it as a bot, app or service account, or its id is a listed identity
  * (Hail's own account, the account it posts as, another bot).
  */
-export function isBotIdentity(actor: Actor, sources: RoleSources): boolean {
-  return (
-    actor.isBot === true || loginListed(actor.login, sources.botLogins, sources.caseSensitiveLogins)
-  );
+export function isBotIdentity(actor: Account, sources: RoleSources): boolean {
+  return actor.isBot === true || idListed(actor.id, sources.botIds);
 }
 
 /**
@@ -60,14 +63,19 @@ export function isBotIdentity(actor: Actor, sources: RoleSources): boolean {
  *
  * Invariants: the role is the highest one granted by a source that was
  * positively read; an unreadable forge permission or team membership grants
- * `none` from that source; a blocked login and a bot identity are always
- * `none`; only the login decides, never a display name, an e-mail address or
- * an association string. With no sources configured everyone is `none`.
+ * `none` from that source; a blocked account and a bot identity are always
+ * `none`; only the stable account id decides, never the login, a display
+ * name, an e-mail address or an association string, so a renamed account
+ * keeps its role and a re-registered login inherits nothing. With no sources
+ * configured, or with no account id, the role is `none`.
  */
-export function resolveRole(actor: Actor, sources: RoleSources, facts: RoleFacts): RoleResolution {
-  const cs = sources.caseSensitiveLogins;
-  if (actor.login === "") return { role: "none", source: "none", unreadable: [] };
-  if (loginListed(actor.login, sources.blocked, cs)) {
+export function resolveRole(
+  actor: Account,
+  sources: RoleSources,
+  facts: RoleFacts,
+): RoleResolution {
+  if (actor.id === "") return { role: "none", source: "none", unreadable: [] };
+  if (idListed(actor.id, sources.blocked)) {
     return { role: "none", source: "blocked", unreadable: [] };
   }
   if (isBotIdentity(actor, sources)) return { role: "none", source: "bot", unreadable: [] };
@@ -83,7 +91,7 @@ export function resolveRole(actor: Actor, sources: RoleSources, facts: RoleFacts
   };
 
   for (const candidate of ["operator", "maintainer", "contributor"] as const) {
-    if (loginListed(actor.login, sources.users[candidate], cs)) grant(candidate, "explicit");
+    if (idListed(actor.id, sources.users[candidate])) grant(candidate, "explicit");
   }
 
   if (sources.forgePermission !== null && facts.forgePermission !== null) {
