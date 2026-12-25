@@ -105,6 +105,24 @@ class Grants {
     );
   }
 
+  /**
+   * The grant one more conflict resolution may use up, past the limit per
+   * file. One grant is one attempt: `gone` are those an attempt has used. A
+   * grant that raised the limit per pull request at this head covers the
+   * files as well, so one command is enough when both limits are reached.
+   */
+  forConflict(gone: readonly string[]): string | null {
+    const limit = "update.max_attempts_per_file";
+    const inForce = this.state.grants.find(
+      (grant) =>
+        !gone.includes(grant.id) &&
+        (grant.limit === limit ||
+          (grant.limit === "update.max_rounds_per_pr" && grant.headSha === this.state.headSha)) &&
+        whole(grant.used) + (this.spent.get(grant.id) ?? 0) > 0,
+    );
+    return inForce?.id ?? this.takeWhole(limit)?.id ?? null;
+  }
+
   uses(): GrantUse[] {
     return [...this.spent].map(([grantId, units]) => ({ grantId, units }));
   }
@@ -158,6 +176,28 @@ function checkElapsed(grants: Grants, state: LoopState, base: number): Omit<Halt
     max = Math.max(max, raised(grant));
   }
   return actual <= max ? null : { limit, actual, max, atCeiling: actual > ceiling };
+}
+
+/**
+ * Checks the files that conflict now. One file at the limit holds the whole
+ * resolution back: a model resolves them together, and the files that are
+ * new to the conflict do not make the old one easier.
+ */
+function checkFiles(
+  grants: Grants,
+  conflict: NonNullable<LoopState["conflict"]>,
+  base: number,
+): { readonly halt: Omit<Halt, "action"> | null; readonly extension?: string } {
+  const limit = "update.max_attempts_per_file";
+  const { ceiling } = LIMIT_BOUNDS[limit];
+  const files = conflict.files.filter(({ open }) => !(open < base)).sort((a, b) => b.open - a.open);
+  const [worst] = files;
+  if (worst === undefined) return { halt: null };
+  const atCeiling = !(worst.open < ceiling);
+  const extension = atCeiling ? null : grants.forConflict(conflict.extensions);
+  if (extension !== null) return { halt: null, extension };
+  const named = files.map(({ file }) => file);
+  return { halt: { limit, actual: worst.open, max: base, atCeiling, files: named } };
 }
 
 /** Reasons an extension can always answer, however often they came up. */
@@ -279,6 +319,15 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     const { perHead } = config.rounds[step];
     bounded(`${step}.max_rounds_per_head`, count(state.roundsAtHead), perHead, rounds);
   }
+  let extension: string | undefined;
+  if (state.conflict !== null) {
+    const { max, action } = config.rounds.update.perFile;
+    const base = clampToBound("update.max_attempts_per_file", max);
+    const files = checkFiles(grants, state.conflict, base);
+    if (files.halt !== null)
+      halts.push({ ...files.halt, step, action: actionOf(files.halt, action) });
+    extension = files.extension;
+  }
   if (state.step === "external") {
     const { unanswered } = state;
     const { perHead, perPr } = config.unanswered;
@@ -340,7 +389,8 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   }
   if (decisive === undefined) {
     const room = lineAllowance === undefined ? {} : { lineAllowance };
-    return { kind: "continue", warnings, consume: grants.uses(), ...room };
+    const used = extension === undefined ? {} : { extension };
+    return { kind: "continue", warnings, consume: grants.uses(), ...room, ...used };
   }
   return {
     kind: decisive.action,

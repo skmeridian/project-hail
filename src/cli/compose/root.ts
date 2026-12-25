@@ -203,6 +203,7 @@ export async function composeWorker(
     throw error;
   });
   const threadStore = new PgThreadStore(db, { fence });
+  const runtimeConfig = new PgRuntimeConfigStore(db);
   const deps = composeHandlerDeps({
     config,
     forges,
@@ -228,7 +229,7 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? unavailableGovernor,
     agentStep,
-    mergeStep: composeGateStep({ config, forges, db, clock }),
+    mergeStep: composeGateStep({ config, forges, db, clock, runtimeConfig }),
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
@@ -289,7 +290,7 @@ export async function composeWorker(
             failureNotice: defaultFailureNotice,
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
-            runtimeConfig: new PgRuntimeConfigStore(db),
+            runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
