@@ -75,6 +75,7 @@ function rig() {
     getPr: () => Promise.reject(new Error("every pull request is listed")),
     listComments: () => Promise.resolve(forge.comments),
     listReviews: () => Promise.resolve([]),
+    listThreads: () => Promise.resolve([]),
   };
   const deps: PollDeps = {
     repos: () => [widgets],

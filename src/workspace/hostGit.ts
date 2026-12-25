@@ -10,7 +10,7 @@ import {
   WriteRefusedError,
   writeModeOf,
 } from "../forge/writeGuard.js";
-import type { RepoRef } from "../forge/types.js";
+import type { CodeHost, RepoRef } from "../forge/types.js";
 import type { AgentHead } from "./agentRepo.js";
 import {
   assertSealed,
@@ -22,7 +22,7 @@ import {
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
 import { GitError, splitOutput } from "./git.js";
 import { readPushFacts } from "./inspect.js";
-import type { PushPolicy, PushViolation } from "./policy.js";
+import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
 import type {
@@ -32,6 +32,7 @@ import type {
   MergeOutcome,
   MergePrediction,
   PushAuth,
+  PushCheck,
   PushOutcome,
   PushRequest,
   Workspace,
@@ -420,15 +421,108 @@ export class GitHost implements HostGit {
     return { kind: "merged", theirs, head, regenerated: toRegenerate };
   }
 
-  async push(workspace: Workspace, request: PushRequest): Promise<PushOutcome> {
+  async commitLeftovers(
+    workspace: Workspace,
+    message: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const { git, identity } = this.options;
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const agent = await this.adoptAgentHead(workspace, signal);
+    if (agent.sha === null || agent.branch !== workspace.branch) return false;
+    const local = at(workspace, signal);
+    // From an index the host just made: only the working tree is the agent's.
+    await this.rebuildIndex(workspace, agent.sha, signal);
+    await git.run(["add", "--all"], local);
+    if (await git.test(["diff", "--cached", "--quiet", "--no-ext-diff"], local)) return false;
+    await git.run(["commit", "--no-verify", "--quiet", "-m", message], { ...local, identity });
+    await this.publishToAgent(workspace, signal);
+    return true;
+  }
+
+  async pendingDiff(workspace: Workspace, signal?: AbortSignal): Promise<string> {
+    const head = await this.head(workspace, signal);
+    const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"];
+    const diff = await this.options.git.run(
+      ["diff", ...flags, "--src-prefix=a/", "--dst-prefix=b/", workspace.headSha, head],
+      at(workspace, signal),
+    );
+    return diff.stdout;
+  }
+
+  async contains(
+    workspace: Workspace,
+    head: string,
+    sha: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    assertFullSha(head, "the head");
+    const commit = await this.resolveCommit(workspace, sha, signal);
+    if (commit === null) return false;
+    return this.options.git.test(
+      ["merge-base", "--is-ancestor", commit, head],
+      at(workspace, signal),
+    );
+  }
+
+  async hasFile(
+    workspace: Workspace,
+    sha: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const commit = await this.resolveCommit(workspace, sha, signal);
+    if (commit === null) return false;
+    const read = await this.options.git.run(["cat-file", "-t", `${commit}:${file}`], {
+      ...at(workspace, signal),
+      okExitCodes: [0, 1, 128],
+    });
+    return read.exitCode === 0 && read.stdout.trim() === "blob";
+  }
+
+  /** The full id of a commit named by an untrusted, possibly abbreviated id; null when it names none. */
+  private async resolveCommit(
+    workspace: Workspace,
+    sha: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    if (!/^[0-9a-f]{7,64}$/u.test(sha)) return null;
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const read = await this.options.git.run(
+      ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`],
+      { ...at(workspace, signal), okExitCodes: [0, 1, 128] },
+    );
+    return read.exitCode === 0 ? read.stdout.trim() : null;
+  }
+
+  async checkPush(workspace: Workspace, check: PushCheck): Promise<PushOutcome> {
+    const { signal } = check;
+    const ready = await this.inspectPush(workspace, {
+      ...{ host: check.host, remoteUrl: check.remoteUrl },
+      expected: check.expectedRemoteHead ?? workspace.headSha,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if ("kind" in ready) return ready;
+    return { kind: "shadowed", head: ready.newHead, files: ready.files.length };
+  }
+
+  /** What every push is judged by before the remote is contacted: the facts of a push that may go, or how it ended. */
+  private async inspectPush(
+    workspace: Workspace,
+    request: {
+      readonly host: CodeHost;
+      readonly remoteUrl: string;
+      readonly expected: string;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<PushFacts | PushOutcome> {
     const { git, log, pushPolicy } = this.options;
     const local = at(workspace, request.signal);
-    const { host } = request;
+    const { host, expected } = request;
     const { repo } = workspace;
     // Refused before any work: writes are off, or the host is not the guarded one.
     assertWritable(host, repo, PUSH_OP);
-    assertPlainRemote(request.auth.url, repo.slug);
-    const expected = request.expectedRemoteHead ?? workspace.headSha;
+    assertPlainRemote(request.remoteUrl, repo.slug);
     assertFullSha(expected, "the expected remote head");
     const refuse = (violations: PushViolation[]): PushOutcome => {
       log.event("workspace.push.refused", {
@@ -494,6 +588,20 @@ export class GitHost implements HostGit {
         },
       ]);
     }
+    return facts;
+  }
+
+  async push(workspace: Workspace, request: PushRequest): Promise<PushOutcome> {
+    const { git, log } = this.options;
+    const local = at(workspace, request.signal);
+    const { host, signal } = request;
+    const { repo } = workspace;
+    const expected = request.expectedRemoteHead ?? workspace.headSha;
+    const facts = await this.inspectPush(workspace, {
+      ...{ host, expected, remoteUrl: request.auth.url },
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if ("kind" in facts) return facts;
 
     // In shadow the remote is not contacted at all: the credential is a stand-in.
     if (writeModeOf(host, repo) === "live") {
