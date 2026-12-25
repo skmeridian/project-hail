@@ -22,7 +22,8 @@ const DECLINED = "the reviewer answered that it did not review";
  * Invariants:
  * - An approval is bound to a commit: by the commit the code host recorded on
  *   a review, by the commit `commit_pattern` finds in the text, or, only with
- *   `allow_time_bound_approval`, by time.
+ *   `allow_time_bound_approval`, by time. The pipeline supplies no such time
+ *   yet, so today nothing is bound by it.
  * - A `comment-pattern` reviewer without `approve_pattern` never approves.
  * - Accounts are compared by stable id. The configuration does not say whether
  *   an account is a bot, so its kind is left open and not compared.

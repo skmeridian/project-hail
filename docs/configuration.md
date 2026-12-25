@@ -252,7 +252,7 @@ Keys for every type:
 | `silence`                   | never   | Time without any answer before the reviewer counts as silent. Without it, Hail asks once and posts one notice after a day. |
 | `summon_identity`           | `bot`   | `bot` or `operator`: who posts the request. `operator` needs `operator_token` on the repository's forge.                   |
 | `auto_reviews_on_push`      | `false` | The reviewer reviews every push by itself; no request is posted.                                                           |
-| `allow_time_bound_approval` | `false` | Accept an approval that names no commit when it came after the head was pushed. Weaker, so it is opt-in.                   |
+| `allow_time_bound_approval` | `false` | No effect yet: Hail cannot tell when a pull request last came to a commit, so it counts no approval by time alone.         |
 
 ## `budgets`
 

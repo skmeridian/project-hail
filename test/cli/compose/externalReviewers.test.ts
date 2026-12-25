@@ -105,22 +105,22 @@ describe("composeExternalReviewers", () => {
     assert.notEqual(await gate(), "gate-pass", "the answer was for the earlier commit");
   });
 
-  it("binds an approval by time in the external step only where the setting allows it", async () => {
-    for (const [allow, reason] of [
-      [true, "external-approved"],
-      [false, "external-waiting"],
-    ] as const) {
-      const h = createStageHarness({ stages: { internal: "off", external: "required" } });
-      const service = { ...without("commit_pattern"), allow_time_bound_approval: allow };
-      h.setup = setup({ second: service }).of();
-      const pr = h.addOptedInPr();
-      const run = () => h.run(h.jobFor("run.external-review", pr.ref, { headSha: pr.headSha }));
-      await run();
-      h.clock.advance(MINUTE);
-      const helper = { login: HELPER, id: "9001", isBot: true };
-      h.host.addComment({ kind: "pr", ...pr.ref }, helper, "No issues found.");
-      assert.equal((await run()).job.outcome?.reason, reason);
-    }
+  it("does not count an approval by time after the head went away and came back", async () => {
+    const h = createStageHarness({ stages: { internal: "off", external: "required" } });
+    const service = { ...without("commit_pattern"), allow_time_bound_approval: true };
+    h.setup = setup({ second: service }).of();
+    const pr = h.addOptedInPr();
+    const run = (headSha: string) => h.run(h.jobFor("run.external-review", pr.ref, { headSha }));
+    const first = pr.headSha;
+    await run(first);
+    h.clock.advance(MINUTE);
+    h.host.pushHead(pr.ref, OLD);
+    h.clock.advance(MINUTE);
+    const helper = { login: HELPER, id: "9001", isBot: true };
+    h.host.addComment({ kind: "pr", ...pr.ref }, helper, "No issues found.");
+    h.clock.advance(MINUTE);
+    h.host.pushHead(pr.ref, first);
+    assert.notEqual((await run(first)).job.outcome?.reason, "external-approved");
   });
 
   it("answers null for a stage that is off, and builds nothing for it", () => {
@@ -228,6 +228,17 @@ describe("composeExternalReviewers", () => {
     const old = `Found 1 issue.\nReviewed commit: ${OLD}`;
     assert.equal(then(reviewerOf(SERVICE), old), "approved", "it says it read another commit");
     assert.equal(then(reviewerOf(without("commit_pattern")), old), "changes");
+  });
+
+  it("an answer that approves and raises findings is findings", () => {
+    const reviewer = reviewerOf(SERVICE);
+    const clean = `No issues found.\nReviewed commit: ${HEAD}`;
+    const requested = review(HELPER, "changes_requested", 5, { body: clean, commit: HEAD });
+    assert.equal(verdict(reviewer, { reviews: [requested] }), "changes", "in a review");
+    const both = comment(HELPER, `${clean}\nFound 1 issue: fix the leak.`, 5);
+    assert.equal(verdict(reviewer, { comments: [both] }), "changes", "in a comment");
+    const later = comment(HELPER, clean, 6);
+    assert.equal(verdict(reviewer, { comments: [both, later] }), "approved", "a later approval");
   });
 
   it("a review recorded on an earlier commit is asked about again, and blocks after an approval", () => {

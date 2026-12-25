@@ -236,6 +236,7 @@ const reviewerPolicy = {
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
   /** Accept an approval that names no commit when it came after the head was pushed. Weaker, so opt-in. */
+  /** Accepted, and without effect until an adapter reports when a pull request last came to its head. */
   allow_time_bound_approval: z.boolean().default(false),
 };
 

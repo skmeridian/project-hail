@@ -26,14 +26,14 @@ export function noPassWarnings(config: HailConfig): ConfigIssue[] {
       const reviewer = config.reviewers[id];
       if (reviewer?.type !== "comment-pattern" || unbound.has(id)) continue;
       if (reviewer.approve_pattern === undefined || reviewer.commit_pattern !== undefined) continue;
-      if (reviewer.allow_time_bound_approval) continue;
       unbound.add(id);
       warnings.push({
         path: formatPath(["reviewers", id, "commit_pattern"]),
         message:
           "is not set, so an approval that this reviewer writes in a comment never counts: nothing says which commit it is for. " +
           "Only an approval in a review on the code host counts, because the host records its commit. " +
-          "Set it to the reviewer's own wording around the commit id if it answers in comments",
+          "Set it to the reviewer's own wording around the commit id if it answers in comments. " +
+          "allow_time_bound_approval does not replace it: Hail cannot tell yet when a pull request last came to a commit",
       });
     }
     if (reviewers.length - mute.length >= needed) continue;

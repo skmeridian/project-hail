@@ -368,20 +368,25 @@ export function createCommentSummonedReviewer(spec: CommentSummonedSpec): Extern
     return { to: "nothing" };
   };
 
+  /** Whether the answer states findings, for whatever commit. */
+  const statesFindings = (answer: Answer): boolean =>
+    (spec.changes.changesRequestedReviews && answer.changesRequested) ||
+    (changes !== null && changes.test(answer.text));
+
+  /** An answer that approves and states findings is findings: in doubt it is no approval. */
   const isApproval = (answer: Answer): boolean =>
-    approved !== null && approvedIn.has(answer.source) && approved.test(answer.text);
+    approved !== null &&
+    approvedIn.has(answer.source) &&
+    approved.test(answer.text) &&
+    !statesFindings(answer);
 
   /**
    * Whether the answer raises findings that count for `head`. In doubt they
    * do: only the reviewer's own statement of another commit takes them away.
    * A link or a number in the text never does.
    */
-  const raisesFindings = (answer: Answer, head: Sha): boolean => {
-    const raised =
-      (spec.changes.changesRequestedReviews && answer.changesRequested) ||
-      (changes !== null && changes.test(answer.text));
-    return raised && statedCommit(answer, head) !== "other";
-  };
+  const raisesFindings = (answer: Answer, head: Sha): boolean =>
+    statesFindings(answer) && statedCommit(answer, head) !== "other";
 
   const toFinding = (answer: Answer): FindingRef => ({
     source: answer.source,

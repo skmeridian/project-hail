@@ -13,7 +13,7 @@
 - A summon comment carries a hidden marker (reviewer, head, attempt) and is read back before posting, so an unknown outcome is not answered by posting again. With `summon.marker: none` the comment carries nothing extra and the host's stored comment id identifies the summon instead. A marker-free summon whose post had an unknown outcome is posted again only after two read-backs, at least 30 seconds apart by the injected clock, both failed to find it (`summonReadback.ts`); until then it stops with a transient error and posts nothing, because a forge's comment list can lag behind a post it accepted.
 - A status-check reviewer names its producer (`source`, required); the newest run of that producer under that name decides.
 - An agent reviewer is independent of the runner that wrote the change unless configuration says `independence: allow`; a review that is not independent, or whose author of the head commit the host could not establish, is `unavailable`, never a pass.
-- An approval must name the commit it covers. Binding by time is weaker and applies only when `allowTimeBoundApproval` is set.
+- An approval must name the commit it covers. Binding by time is weaker and applies only when `allowTimeBoundApproval` is set and the activity carries `headPushedAt`; the pipeline does not set it, because no adapter reports it.
 - No vendor product is named or preset here. Every phrase a reviewer is recognised by is configuration; illustrative definitions live in [`examples/reviewers/`](../../examples/reviewers/README.md).
 - Reasons that reach a notice are written by the host. A reviewer's own text is untrusted and appears only as a finding body, which is quoted as data wherever it enters a prompt.
 

@@ -47,7 +47,7 @@ describe("hail config check, for an external review that can never pass", () => 
     };
     assert.equal(warned({}), 1);
     assert.equal(warned({ commit_pattern: "Reviewed commit: ([0-9a-f]{7,40})" }), 0);
-    assert.equal(warned({ allow_time_bound_approval: true }), 0);
+    assert.equal(warned({ allow_time_bound_approval: true }), 1, "time binds nothing yet");
     assert.equal(warned({}, "advisory"), 0);
   });
 
