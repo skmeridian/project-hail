@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { LONG_KINDS } from "../../src/core/types.js";
 import type { ClaimedJob, JobKind, WorkerMode } from "../../src/core/types.js";
-import { startClaimLoop } from "../../src/core/workerLoop.js";
-import type { ClaimHold, ClaimLoopDeps, WorkerCaps } from "../../src/core/workerLoop.js";
+import { LONG_START_WINDOW_MS, startClaimLoop } from "../../src/core/workerLoop.js";
+import type { ClaimHold, ClaimLoopDeps, LongLoad, WorkerCaps } from "../../src/core/workerLoop.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { claimedJob, deferred, flush } from "./support.js";
@@ -196,54 +196,60 @@ describe("claim loop caps", () => {
 });
 
 describe("claim loop holds, drains and failures", () => {
-  it("holds further claims while the gate says so, but only when something is in flight", async () => {
-    let hold: ClaimHold = { hold: true, reason: "low-available-bytes" };
-    const seen: number[] = [];
-    const r = rig("loop", [claimedJob("1", "comment", 1), claimedJob("2", "comment", 2)], {
-      holdClaims: (inFlight) => {
-        seen.push(inFlight);
+  it("holds only agent jobs while the gate says so, and only once one is running", async () => {
+    let hold: ClaimHold = { hold: true, reason: "low-memory" };
+    const seen: LongLoad[] = [];
+    const queue = [
+      claimedJob("1", "run.fixer", 1),
+      claimedJob("2", "run.fixer", 2),
+      claimedJob("3", "comment", 3),
+    ];
+    const r = rig("loop", queue, {
+      holdLongClaims: (load) => {
+        seen.push(load);
         return hold;
       },
     });
     await flush();
-    assert.deepEqual([...r.running.keys()], ["1"], "an idle worker claims despite the gate");
-    r.clock.advance(POLL * 2);
+    assert.deepEqual([...r.running.keys()], ["1", "3"], "the short job is not held back");
+    assert.deepEqual(seen[0], { running: 1, starting: 1 });
+    r.clock.advance(LONG_START_WINDOW_MS);
     await flush();
-    assert.equal(r.running.size, 1);
-    assert.ok(seen.every((count) => count > 0));
+    assert.equal(r.running.size, 2);
+    assert.deepEqual(seen.at(-1), { running: 1, starting: 0 });
     assert.equal(r.log.names().filter((name) => name === "worker.claim.hold").length, 1);
     hold = { hold: false };
     r.clock.advance(POLL);
     await flush();
-    assert.equal(r.running.size, 2);
+    assert.deepEqual([...r.running.keys()], ["1", "3", "2"]);
     assert.ok(r.log.names().includes("worker.claim.resume"));
     r.loop.stop();
-    await r.finish("1");
-    await r.finish("2");
+    for (const id of ["1", "2", "3"]) await r.finish(id);
     await r.loop.done;
   });
 
-  it("fails closed when the gate throws: a busy worker holds, an idle one still claims", async () => {
+  it("fails closed when the gate throws: no second agent job, short jobs still run", async () => {
     let broken = true;
-    const r = rig("loop", [claimedJob("1", "comment", 1), claimedJob("2", "comment", 2)], {
-      holdClaims: () => {
+    const queue = [
+      claimedJob("1", "run.fixer", 1),
+      claimedJob("2", "run.fixer", 2),
+      claimedJob("3", "comment", 3),
+    ];
+    const r = rig("loop", queue, {
+      holdLongClaims: () => {
         if (broken) throw new Error("probe crashed");
         return { hold: false };
       },
     });
     await flush();
-    assert.deepEqual([...r.running.keys()], ["1"], "an idle worker claims despite the broken gate");
-    r.clock.advance(POLL * 2);
-    await flush();
-    assert.equal(r.running.size, 1, "a busy worker does not claim past a gate it cannot read");
+    assert.deepEqual([...r.running.keys()], ["1", "3"]);
     assert.ok(r.log.names().includes("worker.claim.gate.error"));
     broken = false;
     r.clock.advance(POLL);
     await flush();
-    assert.equal(r.running.size, 2);
+    assert.equal(r.running.size, 3);
     r.loop.stop();
-    await r.finish("1");
-    await r.finish("2");
+    for (const id of ["1", "2", "3"]) await r.finish(id);
     await r.loop.done;
   });
 

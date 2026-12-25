@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
@@ -184,6 +185,10 @@ describe("command handler", () => {
       await s.harness.effects.has(s.threadKey, NOTICE_EFFECT, `limit-reached:max-rounds:${head}`),
       false,
     );
+    assert.ok(
+      await s.harness.effects.has(s.threadKey, EXTERNAL_RETRY_EFFECT, `${head}:1`),
+      "the external reviewers may be asked again",
+    );
   });
 
   it("extend records one audited limit grant for the head and re-drives", async () => {
@@ -195,7 +200,7 @@ describe("command handler", () => {
       [[s.pr.headSha, "u-mona"]],
     );
     const actions = (await s.harness.audit.list()).map((row) => row.action).sort();
-    assert.deepEqual(actions, ["limit.extend", "retry"]);
+    assert.deepEqual(actions, ["extend", "limit.extend"]);
     assert.equal((await s.say(BOB, "bot:extend")).job.outcome?.reason, "denied");
     assert.equal(s.harness.limitGrants.grants.length, 1);
   });

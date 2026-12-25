@@ -239,7 +239,7 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         const order = [await next(), await next(), await next(), await next()];
         assert.deepEqual(
           order.filter((thread) => thread.startsWith("octo-org/widgets")),
-          ["octo-org/widgets#2", "octo-org/widgets#3", "octo-org/widgets#1"],
+          ["octo-org/widgets#2", "octo-org/widgets#1", "octo-org/widgets#3"],
         );
         assert.ok(order.indexOf("octo-org/gadgets#1") < 2, "the other repository kept its turn");
       }));
@@ -284,6 +284,27 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         const next = await store.claim({ workerId: WORKER_B, limits });
         assert.equal(next?.job.kind, "run.internal-review");
         assert.equal(await store.claim({ workerId: WORKER_B, limits }), null);
+      }));
+
+    it("serves the rest of a repository beside a priority thread that always has work", () =>
+      withStore(async ({ store }) => {
+        const busy = "octo-org/widgets#9";
+        await store.enqueue(job("comment", {}, busy));
+        for (let n = 1; n <= 3; n += 1) {
+          await store.enqueue(job("comment", {}, `octo-org/widgets#${String(n)}`));
+        }
+        const order: string[] = [];
+        for (let turn = 0; turn < 7; turn += 1) {
+          const claimed = await store.claim({ workerId: WORKER_A, priorityThreads: [busy] });
+          assert.ok(claimed !== null);
+          order.push(claimed.job.threadKey);
+          await store.finish(claimed.lease, { kind: "done", summary: "ok" });
+          if (claimed.job.threadKey === busy) await store.enqueue(job("comment", {}, busy));
+        }
+        assert.deepEqual(
+          order.map((thread) => thread.slice(-1)),
+          ["9", "1", "9", "2", "9", "3", "9"],
+        );
       }));
 
     it("issues a fresh lease token with every claim and refuses a lease without one", () =>

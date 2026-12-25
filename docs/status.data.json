@@ -757,11 +757,11 @@
         },
         {
           "item": "Agent-run store",
-          "level": "not-built",
+          "level": "integration",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": ["src/core/README.md"],
-          "limits": "Contract only. No Postgres implementation and no migration."
+          "evidence": ["test/core/agentRunsPg.dbtest.ts"],
+          "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. Nothing marks the runs of a vanished host as lost yet, and no command composes the store."
         },
         {
           "item": "Usage ledger, budget ledger, breaker store, preserved-work store",
@@ -908,9 +908,10 @@
           "date": "2026-12-24",
           "evidence": [
             "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts"
+            "test/pipeline/handlers/registry.test.ts",
+            "test/pipeline/handlers/externalReview.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested against in-memory fakes (`test/pipeline/handlers/externalReview.test.ts`), but no composition registers it, no reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
           "covers": ["job:run.external-review"]
         },
         {
@@ -1088,7 +1089,7 @@
             "test/pipeline/limits/progress.test.ts",
             "test/pipeline/limits/governor.test.ts"
           ],
-          "limits": "Pure functions tested on invented figures. No handler builds the governor's state from the stores, so no real pull request has been measured or stopped."
+          "limits": "Pure functions tested on invented figures. No handler builds the governor's state from the stores, so no real pull request has been measured or stopped. The `limits` configuration section loads and maps onto them."
         }
       ]
     },
@@ -1266,7 +1267,7 @@
         },
         {
           "item": "Status snapshot queries and the `hail status` report text",
-          "level": "unit",
+          "level": "integration",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": [
@@ -1274,7 +1275,7 @@
             "test/observability/snapshot.dbtest.ts",
             "src/observability/README.md"
           ],
-          "limits": "The Postgres test runs the SQL against temporary tables in an assumed shape, not against Hail's migrations, so it does not count as integration-tested. There is no `hail status` command. To raise: point the test at the migrated schema.",
+          "limits": "The Postgres test runs every query against the migrated schema; the aggregation details run against temporary tables. There is no `hail status` command.",
           "covers": [
             "observability:snapshot.ts",
             "observability:snapshotQueries.ts",
@@ -1425,6 +1426,7 @@
             "test/config/schema.test.ts",
             "test/config/load.test.ts",
             "test/config/resolve.test.ts",
+            "test/config/limits.test.ts",
             "test/config/published.test.ts"
           ],
           "limits": "Reachable through `hail config check` only. Most keys are accepted and validated but consumed by nothing, because the modules they configure are not composed."

@@ -4,10 +4,12 @@ import type { HailConfig } from "../../config/types.js";
 import { DEFAULT_JANITOR_POLICY } from "../../core/janitorTypes.js";
 import type { JanitorPolicy } from "../../core/janitorTypes.js";
 import { DEFAULT_RETENTION_DAYS } from "../../core/retention.js";
+import type { MemoryGatePolicy } from "../../core/memoryGate.js";
 import type { RetentionDays } from "../../core/retention.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import type { RetryPolicy } from "../../core/retry.js";
 import type { ClaimLimits, RepoClaimLimits } from "../../core/types.js";
+import type { WorkerCaps } from "../../core/workerLoop.js";
 import type { SecretDeclaration } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { foldRepoSlug } from "../../util/threadKey.js";
@@ -91,6 +93,21 @@ export function toClaimLimits(config: HailConfig): ClaimLimits {
     defaultRepo: { agent: 1, sync: 1 },
     perRepo,
   };
+}
+
+/**
+ * Maps `jobs` onto the worker's caps. `total` bounds agent and short jobs
+ * together, so it is the sum: a full agent lane then still leaves every
+ * short slot the configuration promises.
+ */
+export function toWorkerCaps(config: HailConfig): WorkerCaps {
+  const { concurrency, short_concurrency } = config.jobs;
+  return { total: concurrency + short_concurrency, long: concurrency };
+}
+
+/** Maps `jobs.min_free_memory` onto the memory gate. */
+export function toMemoryGate(config: HailConfig): MemoryGatePolicy {
+  return { minAvailableBytes: bytes(config.jobs.min_free_memory) };
 }
 
 /** The declared secrets, as the secret resolver takes them. Names and sources only. */

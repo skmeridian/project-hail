@@ -1,8 +1,9 @@
 /**
  * The handlers' durable state on Postgres: opt-ins, limit grants, command
- * consent, the verdict log, step budgets and the merge line. Composition code builds all of
+ * consent, the verdict log, step budgets, agent runs and the merge line. Composition code builds all of
  * them with {@link createStateStores}.
  */
+import { PgAgentRunStore } from "../../core/agentRunsPg.js";
 import type { Db } from "../../core/db.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import { PgVerdictLog } from "../../core/verdictsPg.js";
@@ -52,6 +53,8 @@ export interface StateStores {
   readonly steps: PgStepLedger;
   /** `store` of the gate's merge line. */
   readonly mergeLine: PgMergeLineStore;
+  /** `agentStep.runs`, and the agent executor's `runs`. */
+  readonly runs: PgAgentRunStore;
 }
 
 /** Builds every state store over one database. `forges` must be the guarded hosts the handlers get. */
@@ -71,5 +74,6 @@ export function createStateStores(
     verdicts: new PgVerdictLog(db, options),
     steps: new PgStepLedger(db, options),
     mergeLine: new PgMergeLineStore(db, options),
+    runs: new PgAgentRunStore(db, options),
   };
 }
