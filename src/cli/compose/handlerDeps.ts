@@ -1,0 +1,176 @@
+import { configFor } from "../../config/resolve.js";
+import type { HailConfig, RepoConfig } from "../../config/types.js";
+import { mayActOn, readOwnership } from "../../core/ownership.js";
+import type { OwnershipDecision } from "../../core/ownership.js";
+import type { Clock, Logger, RepoOwnershipStore } from "../../core/types.js";
+import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
+import { threadKeyFor } from "../../forge/types.js";
+import { createConsentReader } from "../../pipeline/consent/index.js";
+import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
+import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
+import { ownAccountIds, toAuthzOptions } from "./access.js";
+import { toConsentPolicy } from "./loop.js";
+import type { RepoIdentities } from "./repoIdentity.js";
+import { toReviewStages } from "./review.js";
+
+/** The state stores a handler bundle is built on. Which implementation is behind each is the root's decision. */
+export type HandlerStores = Pick<
+  HandlerDeps,
+  | "jobs"
+  | "threads"
+  | "effects"
+  | "waits"
+  | "holds"
+  | "optIns"
+  | "limitGrants"
+  | "audit"
+  | "commandSpend"
+  | "commandConsent"
+>;
+
+/** What {@link composeHandlerDeps} needs besides the stores. */
+export interface HandlerDepsInput {
+  readonly config: HailConfig;
+  /** Already wrapped by the write guard; see `composeForges`. */
+  readonly forges: ForgeRegistry;
+  readonly stores: HandlerStores;
+  readonly ownership: Pick<RepoOwnershipStore, "owner">;
+  /** Connects a repository's slug to its lease key. */
+  readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
+  /** This instance's id in the ownership lease (`routing.instance_id`). */
+  readonly instanceId: string;
+  readonly clock: Clock;
+  readonly log: Logger;
+  readonly metrics: HandlerDeps["metrics"];
+  /** Bounds every loop. It counts for itself, from the stores; see `unavailableGovernor`. */
+  readonly loopGovernor: HandlerDeps["loopGovernor"];
+  /** What the review and fix handlers run agents with; see `unavailableAgentStep`. */
+  readonly agentStep: HandlerDeps["agentStep"];
+}
+
+function listed(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
+  const found = configFor(config, repo.slug);
+  return found === undefined || found.forge !== repo.forgeId ? undefined : found;
+}
+
+/**
+ * Whether this instance may act on a repository right now, with the reason
+ * when it may not. Reads the lease from the store on every call.
+ *
+ * Invariant: the one place the composed process decides ownership. The
+ * handlers' `mayAct` and the worker's check before a handler runs both ask
+ * here, so they can never disagree. A forge that is not composed, a throw
+ * and an unreadable lease are all "not allowed".
+ */
+export async function ownershipOf(
+  input: Pick<HandlerDepsInput, "config" | "forges" | "ownership" | "identities" | "instanceId">,
+  repo: RepoRef,
+): Promise<OwnershipDecision> {
+  const settings = listed(input.config, repo);
+  if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
+    return { allowed: false, reason: "not-listed" };
+  }
+  const key = input.identities.leaseKeyOf(repo);
+  return mayActOn(key, await readOwnership(input.ownership, key), {
+    instanceId: input.instanceId,
+    repo: { mode: settings.mode, owned: settings.owned },
+  });
+}
+
+/**
+ * Builds the bundle every pipeline handler works from.
+ *
+ * Invariants:
+ * - `mayAct` reads the ownership lease from the store on every call and
+ *   answers `allowed` only for a listed repository routed to this instance,
+ *   not off, whose lease names this instance. Any failure is "not allowed".
+ * - Settings come from the loaded configuration only, never from a pull
+ *   request; a repository that is not listed has no settings and nothing is
+ *   done for it.
+ * - Consent is read fresh on every call, through the guarded code host.
+ * - Identity is account ids: the trusted-author list, the bot's own accounts
+ *   and who may opt in are compared by id, never by login.
+ *
+ * Not composed yet, and therefore closed: there is no live permission lookup
+ * (`permissions` answers undefined, so a role comes only from the configured
+ * account lists).
+ */
+export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
+  const { config, forges, stores, clock, log } = input;
+  const threadKeyOf = (pr: { readonly repo: RepoRef; readonly number: number }): string =>
+    threadKeyFor(pr, forges.defaultForgeId);
+
+  const settingsFor = (repo: RepoRef): RepoSettings | null => {
+    const settings = listed(config, repo);
+    const forge = config.forges[repo.forgeId];
+    if (settings === undefined || forge === undefined) return null;
+    const host = forges.get(repo.forgeId);
+    const authz = toAuthzOptions(config, settings);
+    const trusted = new Set(settings.authz.roles.maintainer.users.map((account) => account.id));
+    return {
+      consent: toConsentPolicy(settings, host.capabilities),
+      consentContext: {
+        isTrustedAuthor: (actor) => trusted.has(actor.id),
+        selfAccountIds: ownAccountIds(forge),
+        mayOptIn: (actor) => trusted.has(actor.id),
+      },
+      authz: authz.command,
+      rateLimits: authz.rateLimits,
+      denialNotice: authz.denialNotice,
+      tags: {
+        ...DEFAULT_COMMAND_TAG_SET,
+        review: settings.commands.review,
+        fix: settings.commands.fix,
+        retry: settings.commands.retry,
+        approve: settings.commands.approve,
+      },
+      markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
+    };
+  };
+
+  return {
+    forges,
+    ...stores,
+    permissions: () => undefined,
+    readConsent: (pr) => {
+      const settings = settingsFor(pr.repo);
+      if (settings === null) {
+        // Not listed: the empty label grants nothing, so the reader answers "no consent".
+        return createConsentReader({
+          isTrustedAuthor: () => false,
+          selfAccountIds: [],
+          policy: { mode: "label", label: "" },
+          getPr: (ref) => forges.get(ref.repo.forgeId).prs.get(ref),
+          threadKeyOf,
+        })(pr);
+      }
+      const host = forges.get(pr.repo.forgeId);
+      const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
+      return createConsentReader({
+        ...settings.consentContext,
+        policy: settings.consent,
+        getPr: (ref) => host.prs.get(ref),
+        threadKeyOf,
+        commandStore: stores.commandConsent,
+        ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
+      })(pr);
+    },
+    mayAct: async (repo) => {
+      const decision = await ownershipOf(input, repo);
+      return decision.allowed ? { allowed: true, epoch: decision.epoch } : { allowed: false };
+    },
+    settingsFor,
+    stages: (repo) => {
+      const stages = toReviewStages(config, repo.slug);
+      return stages === undefined
+        ? { internal: "off", external: "off" }
+        : { internal: stages.internal, external: stages.external };
+    },
+    loopGovernor: input.loopGovernor,
+    agentStep: input.agentStep,
+    self: (forgeId) => ({ accountIds: ownAccountIds(config.forges[forgeId]) }),
+    clock,
+    log,
+    metrics: input.metrics,
+  };
+}
