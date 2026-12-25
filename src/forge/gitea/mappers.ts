@@ -275,6 +275,7 @@ export interface WireReviewComment {
   readonly author: Actor | null;
   readonly body: string;
   readonly createdAt: string | null;
+  readonly updatedAt: string | null;
   readonly resolved: boolean;
 }
 
@@ -293,6 +294,7 @@ export function toReviewComment(value: unknown): WireReviewComment {
     author: optActor(wire, "user"),
     body: text(wire, "body"),
     createdAt: optStr(wire, "created_at") ?? null,
+    updatedAt: optStr(wire, "updated_at") ?? null,
     resolved: optActor(wire, "resolver") !== null,
   };
 }

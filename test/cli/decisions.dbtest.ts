@@ -113,13 +113,24 @@ describe("hail decisions against Postgres", () => {
     assert.equal(code, EXIT_OK, "a stuck pull request is a finding, not a failed command");
     assert.match(
       text,
-      /^5 pull request.*1 outdated, 4 without a decision, 2 where nothing is due\n$/mu,
+      /^5 pull request.*1 outdated, 0 with an unknown head, 4 without a decision, 2 where nothing is due\n$/mu,
     );
     assert.match(
       text,
       /2b2b2b2b2b2b +- +outdated +NOTHING IS DUE .*; would-not-merge was for 1a1a1a1a1a1a/u,
     );
     assert.deepEqual(await numbers("--outcome", "would-not-merge"), [], "not of the current head");
+  });
+
+  it("says that the head is unknown, and counts such a decision under no outcome", async () => {
+    const key = await thread(1);
+    await decide(key, NEW, "would-merge", "2031-03-04T10:00:00Z");
+    await scratch.db.query("UPDATE thread SET head_sha = NULL WHERE thread_key = $1", [key]);
+    const { lines } = await hail();
+    assert.match(lines[0] ?? "", /#1 +- +- +head unknown .*would-merge was for 2b2b2b2b2b2b/u);
+    assert.match(lines[1] ?? "", /^1 pull request\(s\), 0 would-merge, .* 0 outdated, 1 with an/u);
+    assert.deepEqual(await numbers("--outcome", "would-merge"), []);
+    assert.deepEqual(await numbers("--missing"), [1]);
   });
 
   it("filters by repository in any letter case and by time", async () => {

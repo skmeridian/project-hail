@@ -105,14 +105,23 @@ describe("hail decisions", () => {
     assert.equal(jsonOf(entry())["outdated"], null);
   });
 
+  it("a decision whose pull request has no known head is not shown as the current outcome", () => {
+    const { decision } = entry();
+    const due = { kind: "nothing", lastJob: null } as const;
+    const unknown = entry({ currentHead: null, decision: null, outdated: decision, due });
+    assert.deepEqual(columnsOf(unknown).slice(1, 4), ["-", "-", "head unknown"]);
+    assert.match(columnsOf(unknown)[4] ?? "", /would-merge-if was for 3f3f3f3f3f3f/u);
+    assert.deepEqual([jsonOf(unknown)["head"], jsonOf(unknown)["outcome"]], [null, null]);
+  });
+
   it("the last line counts all that match; a line before it says how many the limit left out", () => {
     const list = {
-      ...{ entries: [entry()], total: 9, outdated: 2, undecidedYet: 1, stuck: 1 },
+      ...{ entries: [entry()], total: 9, outdated: 2, headUnknown: 0, undecidedYet: 1, stuck: 1 },
       outcomes: { "would-merge": 3, "would-merge-if": 1, "would-not-merge": 2, undecided: 0 },
     };
     assert.equal(
       countsOf(list),
-      "9 pull request(s), 3 would-merge, 1 would-merge-if (not a yes), 2 would-not-merge, 0 undecided, 2 outdated, 1 without a decision, 1 where nothing is due",
+      "9 pull request(s), 3 would-merge, 1 would-merge-if (not a yes), 2 would-not-merge, 0 undecided, 2 outdated, 0 with an unknown head, 1 without a decision, 1 where nothing is due",
     );
     assert.match(leftOut(list), /^8 older one\(s\) not shown; use --limit/u);
     assert.equal(leftOut({ ...list, total: 1 }), "");

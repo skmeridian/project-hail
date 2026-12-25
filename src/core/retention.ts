@@ -5,10 +5,12 @@
  *
  * Only rows that are final are ever eligible: a queued or claimed job, a
  * running agent run and a live resource row are never deleted, whatever
- * their age.
+ * their age. What a limit or a "did I do this already" check reads about a
+ * pull request outlives the pull request ({@link RetentionRule.pullRequest}).
  */
 import type { CleanupLog } from "./resourceTracking.js";
 import type { Queryable } from "./resourcesPg.js";
+import { SHADOW_COMMIT_NEEDED } from "./shadowCommits.js";
 
 /** How one table is pruned. Identifiers and `where` are code constants, never user input. */
 export interface RetentionRule {
@@ -17,6 +19,19 @@ export interface RetentionRule {
   readonly timeColumn: string;
   /** Extra SQL condition restricting deletion to final rows. `$1` is the time before which a row is old. */
   readonly where?: string;
+  /**
+   * For a table with a `thread_key` whose rows are read while the pull
+   * request is open. A row then goes only when it is old AND the pull request
+   * has been closed for as long as `keepDays` (`thread.closed_at`). An open
+   * one keeps its rows whatever their age, and so does one that nobody has
+   * seen closed. The two values differ only for a key that no thread has:
+   * - `must-be-closed`: the row stays. For what bounds or records Hail's work.
+   * - `not-open`: age decides. For rows that also exist for pull requests Hail
+   *   never took up. A thread row is never deleted, so its absence proves
+   *   that. These rows keep the key a rename took away, so a thread's former
+   *   keys count as well.
+   */
+  readonly pullRequest?: "must-be-closed" | "not-open";
   /** Rows older than this many days are deleted. `null` keeps everything. */
   readonly keepDays: number | null;
 }
@@ -56,14 +71,19 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
  *
  * Deleting old deliveries also forgets their ids, so a webhook redelivered
  * after the limit would be accepted again; keep `delivery` at least as long
- * as the code host may redeliver. The same holds for `processed_event`:
- * once a row is gone, the same comment version delivered again, by webhook
- * or by a poll that looks back that far, is taken in again.
+ * as the code host may redeliver. The comment or review in it is still known
+ * by `processed_event`, which an open pull request keeps: a poll that looks
+ * back further than the limit must not run an old command again.
  */
 export function retentionRules(days: RetentionDays): RetentionRule[] {
   return [
     { table: "delivery", timeColumn: "received_at", keepDays: days.delivery },
-    { table: "processed_event", timeColumn: "recorded_at", keepDays: days.processedEvent },
+    {
+      table: "processed_event",
+      timeColumn: "recorded_at",
+      pullRequest: "not-open",
+      keepDays: days.processedEvent,
+    },
     { table: "scan_result", timeColumn: "scanned_at", keepDays: days.scanResult },
     {
       table: "agent_run",
@@ -75,9 +95,21 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       table: "job",
       timeColumn: "finished_at",
       where: "state IN ('done', 'failed')",
+      pullRequest: "not-open",
       keepDays: days.job,
     },
-    { table: "effect", timeColumn: "created_at", keepDays: days.effect },
+    {
+      table: "effect",
+      timeColumn: "created_at",
+      pullRequest: "must-be-closed",
+      keepDays: days.effect,
+    },
+    {
+      table: "work_log",
+      timeColumn: "ended_at",
+      pullRequest: "must-be-closed",
+      keepDays: days.effect,
+    },
     // An equal decision does not move `decided_at`, so the newest one of a pull request stays until
     // that has been closed that long ($1). One at an earlier head goes by its age.
     {
@@ -90,18 +122,21 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
                          WHERE t.thread_key = shadow_decision.thread_key AND t.closed_at < $1)`,
       keepDays: days.effect,
     },
-    { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
-    // As long as effects: an open pull request must not lose the time it has used.
-    { table: "work_log", timeColumn: "ended_at", keepDays: days.effect },
-    // They bound the loop, so they go only once the pull request has been closed that long ($1).
+    {
+      table: "shadow_commit",
+      timeColumn: "created_at",
+      where: `NOT ${SHADOW_COMMIT_NEEDED}`,
+      keepDays: days.shadowCommit,
+    },
     {
       table: "conflict_try",
       timeColumn: "started_at",
-      where: `EXISTS (SELECT 1 FROM thread t
-                      WHERE t.thread_key = conflict_try.thread_key AND t.closed_at < $1)`,
+      pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
+    // One row for each kind of work; an old one belongs to an instance that is gone.
+    { table: "scheduled_task", timeColumn: "started_at", keepDays: days.resource },
     {
       table: "resource",
       timeColumn: "released_at",
@@ -154,6 +189,17 @@ function sqlState(error: unknown): string | undefined {
   return undefined;
 }
 
+/** The condition of {@link RetentionRule.pullRequest}. `$1` is the time before which a row is old. */
+function pullRequestEnded(table: string, rule: NonNullable<RetentionRule["pullRequest"]>): string {
+  return rule === "must-be-closed"
+    ? `EXISTS (SELECT 1 FROM thread t
+               WHERE t.thread_key = ${table}.thread_key AND t.closed_at < $1)`
+    : `${table}.thread_key IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread t
+                   WHERE (t.thread_key = ${table}.thread_key
+                          OR t.former_keys @> ARRAY[${table}.thread_key])
+                     AND (t.closed_at IS NULL OR t.closed_at >= $1))`;
+}
+
 async function prune(
   db: Queryable,
   rule: RetentionRule & { keepDays: number },
@@ -161,7 +207,11 @@ async function prune(
 ): Promise<RetentionResult> {
   const { table, timeColumn } = rule;
   const cutoff = new Date((options.now ?? (() => new Date()))().getTime() - rule.keepDays * DAY_MS);
-  const condition = `${timeColumn} < $1${rule.where === undefined ? "" : ` AND (${rule.where})`}`;
+  const condition = [
+    `${timeColumn} < $1`,
+    ...(rule.where === undefined ? [] : [`(${rule.where})`]),
+    ...(rule.pullRequest === undefined ? [] : [pullRequestEnded(table, rule.pullRequest)]),
+  ].join(" AND ");
   if (options.dryRun === true) {
     const result = await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${condition}`, [
       cutoff,

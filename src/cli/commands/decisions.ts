@@ -87,7 +87,8 @@ export function columnsOf(entry: ShadowListEntry): string[] {
   const line = [pr, short(currentHead), "-"];
   if (outdated === null) return [...line, "no decision yet", next, ""];
   const was = `${outdated.outcome} was for ${short(outdated.headSha)} (${judged(outdated)})`;
-  return [...line, "outdated", `${next}; ${was}`, time(outdated.decidedAt)];
+  const state = currentHead === null ? "head unknown" : "outdated";
+  return [...line, state, `${next}; ${was}`, time(outdated.decidedAt)];
 }
 
 function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
@@ -113,7 +114,11 @@ export function jsonOf(entry: ShadowListEntry): Record<string, unknown> {
   return {
     ...{ thread: threadKey, repo, number },
     ...(decision === null ? { head: currentHead, ...NO_DECISION } : jsonDecision(decision)),
-    /** The newest decision at an earlier head. It is not in `outcome`, which speaks of the current head only. */
+    /**
+     * The newest decision at an earlier head, or any one while `head` is null
+     * because Hail does not know the current head. It is not in `outcome`,
+     * which speaks of the current head only.
+     */
     outdated: outdated === null ? null : jsonDecision(outdated),
     /** `job`, `wait`, `ended`, or `nothing` for one that is stuck; null when the current head has its decision. */
     due,
@@ -129,6 +134,7 @@ export function countsOf(list: ShadowList): string {
       return name === "would-merge-if" ? `${count} ${NO_YES}` : count;
     }),
     `${String(list.outdated)} outdated`,
+    `${String(list.headUnknown)} with an unknown head`,
     `${String(list.undecidedYet)} without a decision`,
     `${String(list.stuck)} where nothing is due`,
   ].join(", ");

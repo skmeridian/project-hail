@@ -340,21 +340,21 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 | `transcripts.max_age`        | `14d`   | Transcripts older than this are removed. **No effect yet.**                                                                                 |
 | `transcripts.max_total_size` | `1GB`   | The most disk all transcripts may use; the oldest go first. **No effect yet.**                                                              |
 | `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.** |
-| `batch_size`                 | `500`   | Rows or resources handled per pass. **No effect yet.**                                                                                      |
+| `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                         |
 
 ## `retention`
 
 How long finished rows are kept in the database. All are durations.
 
-| Key              | Default | Rows                                                                                                                             |
-| ---------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `deliveries`     | `14d`   | Received webhook deliveries. **No effect yet.**                                                                                  |
-| `jobs`           | `30d`   | Finished jobs. **No effect yet.**                                                                                                |
-| `agent_runs`     | `30d`   | Finished agent runs. **No effect yet.**                                                                                          |
-| `effects`        | `90d`   | Records of side effects already performed. **No effect yet.**                                                                    |
-| `audit`          | `365d`  | Audit rows. **No effect yet.**                                                                                                   |
-| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. **No effect yet.** |
-| `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                                             |
+| Key              | Default | Rows                                                                                                          |
+| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
+| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
+| `jobs`           | `30d`   | Finished jobs.                                                                                                |
+| `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
+| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `audit`          | `365d`  | Audit rows.                                                                                                   |
+| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                          |
 
 ## `jobs`
 
@@ -511,16 +511,16 @@ How a human opts one pull request in. Whatever the mode, consent is read fresh b
 
 Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ.
 
-| Key                | Default                | Meaning                                                                                                           |
-| ------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                             |
-| `review`           | `bot:review`           | Asks for a review.                                                                                                |
-| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                                     |
-| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                                 |
-| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                             |
-| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md).         |
-| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit.                   |
-| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id. **No effect yet.** |
+| Key                | Default                | Meaning                                                                                                                                                                                 |
+| ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fix`              | `bot:fix`              | Asks for a fix of what is open. Text after the command is not passed on to the fixer.                                                                                                   |
+| `review`           | `bot:review`           | Asks for a review.                                                                                                                                                                      |
+| `hold`             | `bot:hold-merge`       | Holds the merge and the fixer, in the description or in a comment. See below.                                                                                                           |
+| `require_evidence` | `bot:require-evidence` | In the pull request description: demands evidence from the fixer.                                                                                                                       |
+| `retry`            | `bot:retry`            | Asks for one more automatic attempt after a stop at the current head.                                                                                                                   |
+| `extend`           | `bot:extend`           | Raises one limit once for this pull request, after a stop or park at a limit. See [limits.md](limits.md).                                                                               |
+| `approve`          | `bot:approve`          | Approves a risky change at the current head, where the forge has no approval bound to a commit. A commit may follow it; see [authorization.md](authorization.md#when-a-command-counts). |
+| `waive`            | `bot:waive`            | Waives one optional rule for this pull request at the current head: the tag, then the rule id. **No effect yet.**                                                                       |
 
 **Holding a pull request.** Start a line of the description with the `hold` tag. Whatever follows on that line is the reason. All of these hold it:
 

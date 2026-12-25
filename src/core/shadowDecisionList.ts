@@ -24,7 +24,10 @@ export interface ShadowListEntry {
   readonly currentHead: string | null;
   /** The decision at the current head, or null when there is none yet. */
   readonly decision: StoredShadowDecision | null;
-  /** The newest decision at an earlier head, when the current one has none. It says nothing about the current head. */
+  /**
+   * The newest decision at another head, when the current one has none or is
+   * not known. It says nothing about the current head.
+   */
   readonly outdated: StoredShadowDecision | null;
   /** Null when the current head has its decision. */
   readonly due: Due | null;
@@ -52,9 +55,11 @@ export interface ShadowList {
   readonly outcomes: Readonly<Record<ShadowOutcome, number>>;
   /** Decided at an earlier head only. */
   readonly outdated: number;
+  /** Decided, but Hail has no current head on record to compare the decision with. */
+  readonly headUnknown: number;
   /** Never decided. */
   readonly undecidedYet: number;
-  /** Of the last two, those nobody will go on with. */
+  /** Of the last three, those nobody will go on with. */
   readonly stuck: number;
 }
 
@@ -94,6 +99,7 @@ interface Row {
   readonly n_not_merge: number;
   readonly n_undecided: number;
   readonly n_outdated: number;
+  readonly n_unknown: number;
   readonly n_none: number;
   readonly n_stuck: number;
 }
@@ -128,7 +134,8 @@ function decisionOf(row: Row): StoredShadowDecision | null {
  * the counts belong to one moment.
  *
  * Invariant: a decision counts for the current head only. One at an earlier
- * head is returned and counted apart, and no filter by outcome finds it.
+ * head, or when the current head is not known, is returned and counted apart,
+ * and no filter by outcome finds it.
  */
 export async function listShadowDecisions(
   db: Pick<Db, "query">,
@@ -154,7 +161,7 @@ export async function listShadowDecisions(
            ORDER BY (s.head_sha IS NOT DISTINCT FROM t.head_sha) DESC, s.decided_at DESC LIMIT 1
          ) d ON true
          CROSS JOIN LATERAL (
-           SELECT d.head_sha IS NOT NULL AND d.head_sha = COALESCE(t.head_sha, d.head_sha) AS at_head
+           SELECT COALESCE(d.head_sha = t.head_sha, false) AS at_head
          ) h
          LEFT JOIN LATERAL (
            SELECT kind, available_at FROM job
@@ -180,7 +187,8 @@ export async function listShadowDecisions(
             (count(*) FILTER (WHERE at_head AND outcome = 'would-merge-if') OVER ())::int AS n_merge_if,
             (count(*) FILTER (WHERE at_head AND outcome = 'would-not-merge') OVER ())::int AS n_not_merge,
             (count(*) FILTER (WHERE at_head AND outcome = 'undecided') OVER ())::int AS n_undecided,
-            (count(*) FILTER (WHERE NOT at_head AND head_sha IS NOT NULL) OVER ())::int AS n_outdated,
+            (count(*) FILTER (WHERE NOT at_head AND head_sha IS NOT NULL AND current_head IS NOT NULL) OVER ())::int AS n_outdated,
+            (count(*) FILTER (WHERE head_sha IS NOT NULL AND current_head IS NULL) OVER ())::int AS n_unknown,
             (count(*) FILTER (WHERE head_sha IS NULL) OVER ())::int AS n_none,
             (count(*) FILTER (WHERE due = 'nothing') OVER ())::int AS n_stuck
        FROM seen
@@ -209,6 +217,7 @@ export async function listShadowDecisions(
       undecided: first?.n_undecided ?? 0,
     },
     outdated: first?.n_outdated ?? 0,
+    headUnknown: first?.n_unknown ?? 0,
     undecidedYet: first?.n_none ?? 0,
     stuck: first?.n_stuck ?? 0,
   };

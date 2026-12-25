@@ -98,13 +98,13 @@ octo-org/widgets#11  91bc03aa417f  pushed head              would-not-merge     
 octo-org/widgets#10  c07d5518e2ab  stored fix 66ab09d1f3c4  would-merge-if (not a yes)  open: checks-green: not-available-for-an-unpushed-commit  2031-03-04 07:05 UTC
 octo-org/widgets#9   5d04e7721cc8  -                        no decision yet             waits: external-pending, until 2031-03-05 07:00 UTC
 octo-org/widgets#8   e19a6b30f7d2  -                        outdated                    next is run.internal-review, due 2031-03-04 06:58 UTC; would-merge was for 0b8f4c2d91aa (pushed head)  2031-03-04 06:31 UTC
-5 pull request(s), 1 would-merge, 1 would-merge-if (not a yes), 1 would-not-merge, 0 undecided, 1 outdated, 1 without a decision, 0 where nothing is due
+5 pull request(s), 1 would-merge, 1 would-merge-if (not a yes), 1 would-not-merge, 0 undecided, 1 outdated, 0 with an unknown head, 1 without a decision, 0 where nothing is due
 ```
 
 - **An outcome is always about the current head.** The third column says what was judged there: the `pushed head`, or a `stored fix` that Hail made on top of it and did not push. Nobody can see a stored fix on the code host, so there is nothing to compare it with at that commit.
 - **`would-merge-if` is not a yes.** What follows `open:` is not answered.
-- **`outdated`** is a pull request whose only decisions are about earlier heads. It is counted apart, and `--outcome` never finds it.
-- `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision, the outdated ones included. The two cannot be combined.
+- **`outdated`** is a pull request whose only decisions are about earlier heads. It is counted apart, and `--outcome` never finds it. The same holds for `head unknown`: Hail has a decision, but no current head on record to compare it with.
+- `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision, those that are `outdated` or `head unknown` included. The two cannot be combined.
 - `--since` takes days, hours or a UTC date, and counts from the decision or from the last change Hail stored about the pull request. Omitted, it is 30 days, so look further back for one that got stuck long ago. All times are UTC.
 - `--limit` is the most lines to show, 100 when omitted. When lines were left out, one line says how many. The last line counts all that match the filters, shown or not.
 - **`NOTHING IS DUE` is a fault:** no job, no wait and no decision, so nobody goes on with that pull request. Please report it. `left` is not a fault: the pull request was closed or is no longer opted in.
