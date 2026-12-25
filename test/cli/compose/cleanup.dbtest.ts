@@ -101,7 +101,7 @@ describe("claimRoots against Postgres and real directories", () => {
 
         const marker = await fs.readFile(path.join(base, "work", "jobs", MARKER), "utf8");
         const id = /^installation: (\S+)$/mu.exec(marker)?.[1];
-        await lost.db.query("UPDATE installation SET id = $1", [id]);
+        await lost.db.query("UPDATE installation SET id = $1", [id ?? ""]);
         const log = new MemoryLogger();
         await claimRoots(config, lost.db, log);
         assert.deepEqual(log.events, []);
