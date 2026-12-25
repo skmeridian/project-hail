@@ -1,0 +1,1 @@
+Added: a Postgres store and migration for agent runs: a run is recorded before its process exists, keeps its first end, and can be ended even after its worker lost the repository or the repository changed mode.

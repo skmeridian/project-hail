@@ -27,6 +27,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [reviewers.md](reviewers.md): external reviewers and how a chain combines them.
 - [runners.md](runners.md) and [open-models.md](open-models.md): agent runners, and running roles on self-hosted or open-weight models.
 - [protocol.md](protocol.md): the structured result every agent role returns.
+- [limits.md](limits.md): size limits and loop bounds: every limit, its default, its hard ceiling, what it does when reached and what a person can do.
 - [budgets.md](budgets.md) and [token-economy.md](token-economy.md): limits, what happens when one runs out, and how token use is kept down.
 - [cleanup.md](cleanup.md): the resource ledger and the janitor.
 - [secrets.md](secrets.md): where secrets come from and the least privilege each needs.
