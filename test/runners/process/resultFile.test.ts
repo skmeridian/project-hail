@@ -48,7 +48,7 @@ describe("reading an agent's result file", () => {
   it("reports a missing file as absent, not as an error", async () => {
     const file = path.join(scratch, "never-written.txt");
     assert.deepEqual(await nodeScratchFs.readResult(file, options), { status: "absent" });
-    assert.equal(nodeScratchFs.readFile(file), null);
+    assert.equal(nodeScratchFs.readFile(file, 1024), null);
   });
 
   it("refuses a link to a file of the host's", async (t) => {
@@ -59,7 +59,7 @@ describe("reading an agent's result file", () => {
     }
     const read = await nodeScratchFs.readResult(file, options);
     assert.deepEqual(read, { status: "refused", reason: "it is not a regular file" });
-    assert.equal(nodeScratchFs.readFile(file), null, "the adapter's reader refuses it too");
+    assert.equal(nodeScratchFs.readFile(file, 1024), null, "the adapter's reader refuses it too");
   });
 
   it("refuses a file reached through a linked directory", async () => {
@@ -75,7 +75,7 @@ describe("reading an agent's result file", () => {
     const dir = path.join(scratch, "a-directory");
     mkdirSync(dir);
     assert.equal((await nodeScratchFs.readResult(dir, options)).status, "refused");
-    assert.equal(nodeScratchFs.readFile(dir), null);
+    assert.equal(nodeScratchFs.readFile(dir, 1024), null);
   });
 
   it("refuses a pipe at once instead of waiting for a writer", { skip: windows }, async () => {
@@ -84,7 +84,7 @@ describe("reading an agent's result file", () => {
     const startedAt = Date.now();
     const read = await nodeScratchFs.readResult(fifo, { ...options, timeoutMs: 60_000 });
     assert.deepEqual(read, { status: "refused", reason: "it is not a regular file" });
-    assert.equal(nodeScratchFs.readFile(fifo), null);
+    assert.equal(nodeScratchFs.readFile(fifo, 1024), null);
     assert.ok(Date.now() - startedAt < 20_000, "nothing waited on the pipe");
   });
 });
