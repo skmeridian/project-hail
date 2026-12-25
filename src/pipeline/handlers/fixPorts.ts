@@ -70,6 +70,8 @@ export interface FixCheckout extends Checkout {
    * one commit adds and a later one removes, and both would be pushed.
    */
   pendingDiff(): Promise<string>;
+  /** The local head: the commit id a push would send. The starting head when nothing was committed. */
+  head(): Promise<string>;
   /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
