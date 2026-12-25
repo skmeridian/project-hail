@@ -1,0 +1,1 @@
+Fixed: On Windows a run, or a pass of the janitor, no longer waits for ever, or reports a process as removed, when `taskkill` fails: the root is ended on its own, every wait has a limit, and a process that is still running keeps its row in the resource ledger.

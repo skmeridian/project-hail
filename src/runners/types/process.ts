@@ -56,6 +56,12 @@ export interface ProcessExit {
   readonly killReason?: KillReason;
   /** Set when the process could not be started at all. */
   readonly launchError?: string;
+  /**
+   * True when the process was still running after every attempt to kill it
+   * and the host stopped waiting. It has not ended; whoever tracks it must
+   * keep its record so that the janitor tries again.
+   */
+  readonly killFailed?: true;
 }
 
 /** The kill reason of an exit, read from `killReason` or, for a v1 host, from the flags. Pure. */
@@ -78,9 +84,12 @@ export interface SpawnedProcess {
   onStderrLine(listener: (line: string) => void): void;
   /** Tells the host the agent gave its final answer, arming the post-final watchdog. */
   markFinal(): void;
-  /** Kills the whole process tree. Idempotent. Resolves when the tree is gone. */
+  /** Kills the whole process tree. Idempotent. Resolves when `exited` does: check `killFailed` there. */
   kill(): Promise<void>;
-  /** Resolves once, after the process ended and its output was flushed. Never rejects. */
+  /**
+   * Resolves once, after the process ended and its output was flushed, or,
+   * with `killFailed`, when it could not be killed in a bounded time. Never rejects.
+   */
   readonly exited: Promise<ProcessExit>;
 }
 

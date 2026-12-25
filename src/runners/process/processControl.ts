@@ -146,6 +146,7 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
       );
       return identities.filter((identity): identity is ProcessIdentity => identity !== null);
     },
+    // Whether it worked is for the remover to find out, by looking at the process again.
     killTree: async (pid) => {
       await options.killer.killTree(pid);
     },

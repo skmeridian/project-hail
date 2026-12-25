@@ -377,6 +377,22 @@ describe("node process host stop order", () => {
     await assertAllGone((p) => host.isAlive(p), [pid]);
   });
 
+  it("kills again by handle when the first kill does nothing", async () => {
+    const deaf = createNodeProcessHost({
+      killer: { ...killer, killTree: () => Promise.resolve(false) },
+      trackIntervalMs: 0,
+      killConfirmMs: 50,
+    });
+    const child = deaf.spawn(childSpec("sleep"));
+    const pid = noteStarted(child.pid ?? 0);
+    await watch(child).line(/^ready$/u);
+    await child.kill();
+    const exit = await child.exited;
+    assert.equal(exit.killReason, "aborted");
+    assert.equal(exit.killFailed, undefined);
+    await assertAllGone((p) => host.isAlive(p), [pid]);
+  });
+
   it("does not kill by pid once the root ended during the look", async () => {
     let killed = 0;
     let looks = 0;
