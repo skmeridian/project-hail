@@ -54,6 +54,7 @@ export function createSummonContext(host: CodeHost, input: SummonContextInput): 
     summonRecord: {
       read: () => record.read(),
       begin: (at) => (live() ? record.begin(at) : Promise.resolve()),
+      noteAbsent: (at) => (live() ? record.noteAbsent(at) : Promise.resolve()),
       confirm: (commentId) =>
         live() && !isShadowId(commentId) ? record.confirm(commentId) : Promise.resolve(),
     },

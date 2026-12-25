@@ -19,6 +19,7 @@ import {
 } from "./suites/stateStores.suite.js";
 import { waitStoreSuite } from "./suites/waitStore.suite.js";
 import { stopNotice } from "./support/stopNotice.js";
+import { loseAnswerOnce } from "./support/flakyDb.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
@@ -124,6 +125,47 @@ describe("PgHoldStore: stored text", () => {
   });
 });
 
+describe("PgThreadStore: a cycle write whose answer was lost", () => {
+  const key = "octo-org/widgets#1";
+
+  it("reports the round it began, not 'not applied'", async () => {
+    await reset();
+    const plain = new PgThreadStore(testDb.db);
+    await plain.ensure(key, "octo-org/widgets", 1);
+    const flaky = new PgThreadStore(
+      loseAnswerOnce(testDb.db, (text) => text.includes("cycle + 1")),
+    );
+    assert.equal(await flaky.beginCycle(key, 0), 1);
+    assert.equal((await plain.get(key))?.cycle, 1);
+  });
+
+  it("reports a round it handed back as handed back", async () => {
+    await reset();
+    const plain = new PgThreadStore(testDb.db);
+    await plain.ensure(key, "octo-org/widgets", 1);
+    await plain.beginCycle(key, 0);
+    const flaky = new PgThreadStore(
+      loseAnswerOnce(testDb.db, (text) => text.includes("cycle - 1")),
+    );
+    assert.equal(await flaky.handBackCycle(key, 1), true);
+    assert.equal((await plain.get(key))?.cycle, 0);
+  });
+
+  it("does not claim a round another caller began", async () => {
+    await reset();
+    const plain = new PgThreadStore(testDb.db);
+    await plain.ensure(key, "octo-org/widgets", 1);
+    // The other caller wins first; this caller's write matches nothing and
+    // its answer is then lost, so it replays and must still say "not applied".
+    assert.equal(await plain.beginCycle(key, 0), 1);
+    const flaky = new PgThreadStore(
+      loseAnswerOnce(testDb.db, (text) => text.includes("cycle + 1")),
+    );
+    assert.equal(await flaky.beginCycle(key, 0), null);
+    assert.equal((await plain.get(key))?.cycle, 1);
+  });
+});
+
 describe("PgThreadStore: a renamed repository", () => {
   it("moves the thread's waits, holds, effects, budgets and queued jobs with it", async () => {
     await reset();
@@ -192,6 +234,28 @@ describe("PgWaitStore: atomic hand-over", () => {
     await assert.rejects(waits.resume("", "checks", "aaa"), /threadKey/);
     await assert.rejects(waits.takeExpired(new Date(), 10), /threadKey/);
     assert.equal((await waits.list("")).length, 1, "the wait must survive a failed hand-over");
+  });
+
+  it("keeps an expired notice wait when its notice job cannot be enqueued", async () => {
+    await reset();
+    const waits = new PgWaitStore(testDb.db, {
+      expiryNotice: (wait) => ({
+        kind: "run.notice",
+        threadKey: "",
+        dedupeKey: `notice:${wait.reason}`,
+        payload: {},
+      }),
+    });
+    const key = "octo-org/widgets#1";
+    await waits.wait(key, "aaa", "human-ruling", ["ruling"], new Date(Date.now() - 1_000), {
+      onExpiry: "notice",
+    });
+    await assert.rejects(waits.takeExpired(new Date(), 10), /threadKey/);
+    assert.equal(
+      (await waits.list(key)).length,
+      1,
+      "no wait, no job and no notice must not happen",
+    );
   });
 
   it("hands expired waits to exactly one of several concurrent sweepers", async () => {

@@ -3,7 +3,10 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind } from "../../../src/core/types.js";
 import type { PullRequest, Target } from "../../../src/forge/types.js";
-import { SUMMON_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
+import {
+  SUMMON_COMMENT_EFFECT,
+  SUMMON_EFFECT,
+} from "../../../src/pipeline/handlers/externalChain.js";
 import { EXTERNAL_PENDING } from "../../../src/pipeline/handlers/externalReview.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import { sameFinding } from "../../../src/pipeline/types.js";
@@ -16,6 +19,7 @@ import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js
 import type { ExternalReviewer, ReviewerPolicy } from "../../../src/reviewers/types.js";
 import { FakeAgentReviewLauncher } from "../../fakes/agentReviewLauncher.js";
 import { BOT } from "./harness.js";
+import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -32,12 +36,16 @@ const QUIET: ReviewerPolicy = {
   allowTimeBoundApproval: false,
 };
 
-function helper(policy: Partial<ReviewerPolicy> = {}, id = "helper"): ExternalReviewer {
+function helper(
+  policy: Partial<ReviewerPolicy> = {},
+  id = "helper",
+  marker: "hidden" | "none" = "hidden",
+): ExternalReviewer {
   return createCommentSummonedReviewer({
     kind: "comment-summoned",
     id,
     actors: [{ id: HELPER.id, login: HELPER.login, bot: true }],
-    summon: { comment: SUMMON_TEXT },
+    summon: { comment: SUMMON_TEXT, marker },
     approved: { in: ["comment"], match: "looks good", commit: "commit ([0-9a-f]{7,40})" },
     changes: { unresolvedThreads: true, changesRequestedReviews: true },
     declined: [],
@@ -57,7 +65,7 @@ interface Scene {
   readonly pr: PullRequest;
   readonly target: Target;
   readonly key: string;
-  run(): Promise<{ job: Job; queued: readonly Job[] }>;
+  run(): Promise<RunReport>;
   summons(): string[];
 }
 
@@ -219,6 +227,22 @@ describe("run.external-review handler", () => {
   it("sends the summon when the read-back shows the earlier attempt never arrived", async () => {
     const s = scene();
     s.h.effects.seed(s.key, SUMMON_EFFECT, `helper:${s.pr.headSha}:1`, "attempted", s.pr.headSha);
+    await s.run();
+    assert.equal(s.summons().length, 1);
+  });
+
+  it("posts a lost marker-free summon again only after two spaced read-backs found nothing", async () => {
+    const s = scene("required", [helper({}, "helper", "none")]);
+    const key = `helper:${s.pr.headSha}:1`;
+    s.h.effects.seed(s.key, SUMMON_EFFECT, key, "attempted", s.pr.headSha);
+    s.h.effects.seed(s.key, SUMMON_COMMENT_EFFECT, key, "reserved", s.pr.headSha);
+    assert.equal((await s.run()).result, "retry");
+    assert.deepEqual(s.summons(), [], "one empty read-back is not proof of a lost post");
+    s.h.clock.advance(5 * MINUTE);
+    await s.run();
+    assert.deepEqual(s.summons(), [SUMMON_TEXT]);
+    const row = await s.h.effects.get(s.key, SUMMON_COMMENT_EFFECT, key);
+    assert.equal(row?.state, "confirmed");
     await s.run();
     assert.equal(s.summons().length, 1);
   });
