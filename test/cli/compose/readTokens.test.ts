@@ -144,6 +144,13 @@ describe("the check of auth.read_token before a worker clones", () => {
     }
   });
 
+  it("does not take an empty list of scopes as proof for a fine-grained token", async () => {
+    const reader = "github_pat_invented";
+    const { refused } = await check({ "octo-org/widgets": { scopes: "" } }, { reader });
+    assert.match(refused, /^nothing proves/u);
+    assert.ok(!refused.includes("github_pat"));
+  });
+
   it("takes the scopes of a classic token as proof for all repositories", async () => {
     const { refused, warned } = await check({
       "octo-org/widgets": missing,

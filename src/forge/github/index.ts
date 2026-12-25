@@ -9,7 +9,7 @@ export type { GitHubWebhookOptions } from "./webhook.js";
 export { GITHUB_WEBHOOK_EVENTS } from "./events.js";
 export { signGitHubBody, verifyGitHubSignature } from "./signature.js";
 export { DEFAULT_API_URL, DEFAULT_API_VERSION, GitHubApi, repoPath } from "./api.js";
-export { readTokenReach } from "./readTokenReach.js";
+export { isFineGrainedToken, readTokenReach } from "./readTokenReach.js";
 export type { TokenReach } from "./readTokenReach.js";
 export type { GitHubApiOptions } from "./api.js";
 export { UNPACED, createWritePacer } from "./pacing.js";

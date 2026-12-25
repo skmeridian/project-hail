@@ -1,7 +1,8 @@
 import type { HailConfig } from "../../config/types.js";
 import type { JobNeed } from "../../core/types.js";
 import { GitHubPatTokens, githubApiHeaders } from "../../forge/github/auth.js";
-import { DEFAULT_API_URL, readTokenReach, repoPath } from "../../forge/github/index.js";
+import { DEFAULT_API_URL, isFineGrainedToken } from "../../forge/github/index.js";
+import { readTokenReach, repoPath } from "../../forge/github/index.js";
 import type { TokenReach } from "../../forge/github/index.js";
 import { FetchTransport } from "../../forge/transport.js";
 import { HostError } from "../../forge/types.js";
@@ -70,10 +71,11 @@ export async function checkReadTokens(
       tokens: new GitHubPatTokens({ botToken: () => value, botTokenSetting: setting }),
       defaultHeaders: githubApiHeaders(),
     });
+    const token = { fineGrained: isFineGrainedToken(value) };
     let proved = false;
     const unseen: string[] = [];
     for (const slug of repos) {
-      const reach = await reachIn(transport, { forgeId, slug }, setting);
+      const reach = await reachIn(transport, { forgeId, slug }, token, setting);
       if (reach === null) unseen.push(slug);
       if (reach?.kind === "writes") {
         throw new ComposeError(
@@ -106,10 +108,12 @@ export async function checkReadTokens(
 async function reachIn(
   transport: FetchTransport,
   repo: RepoRef,
+  token: { readonly fineGrained: boolean },
   setting: string,
 ): Promise<TokenReach | null> {
   try {
-    return readTokenReach(await transport.request({ method: "GET", path: repoPath(repo), repo }));
+    const answer = await transport.request({ method: "GET", path: repoPath(repo), repo });
+    return readTokenReach(answer, token);
   } catch (error) {
     const kind = error instanceof HostError ? error.kind : "error";
     if (kind === "not_found") return null;
