@@ -1,4 +1,4 @@
 {
   "title": "Runners",
-  "intro": "No runner has ever started an agent session or called a model. To raise a CLI adapter, run one read-only and one workspace-write session with the real CLI through the agent executor and record the CLI version, the date and what was observed in `docs/runners.md`. To raise a direct-runner protocol, do the same against a real endpoint and record it in `docs/open-models.md`."
+  "intro": "The rows marked live-verified say which CLI version was run and what was not tried. No direct runner has ever called a model. To raise a CLI adapter, run one read-only and one workspace-write session with the real CLI through the agent executor and record the CLI version, the date and what was observed in `docs/runners.md`. To raise a direct-runner protocol, do the same against a real endpoint and record it in `docs/open-models.md`."
 }
