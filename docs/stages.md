@@ -71,12 +71,12 @@ Any row works with `merge.mode: manual` or `dry-run`. The fourth column says whe
 | `advisory` | `advisory` | off   | only with `allow_unreviewed` | no review                           | a person                  |
 | `advisory` | `off`      | on    | only with `allow_unreviewed` | no review                           | the fixer                 |
 | `advisory` | `off`      | off   | only with `allow_unreviewed` | no review                           | a person                  |
-| `off`      | `advisory` | on    | only with `allow_unreviewed` | no review                           | the fixer                 |
+| `off`      | `advisory` | on    | only with `allow_unreviewed` | no review                           | a person                  |
 | `off`      | `advisory` | off   | only with `allow_unreviewed` | no review                           | a person                  |
 | `off`      | `off`      | on    | only with `allow_unreviewed` | no review                           | no review, so no findings |
 | `off`      | `off`      | off   | only with `allow_unreviewed` | no review                           | no review, so no findings |
 
-An `advisory` review is still a review: its findings go to the fixer when there is one, and they never block.
+An `advisory` review is still a review: its findings never block. The fixer is offered those of the internal review once.
 
 ## When no review is required
 
@@ -92,13 +92,13 @@ Name your required checks (`checks.required`), because nothing else catches a mi
 
 The handlers follow these rules today, as library code. A test runs every mix of the two reviews, the fixer and the merge modes `manual`, `direct` and `queue` through them, and checks that each ends at the merge step or in exactly one notice.
 
-| Situation                              | Fixer on                                                                                       | Fixer off                                               |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| A `required` review asks for changes   | The fixer runs. After its push, the first review that is on starts again.                      | One notice: the findings wait for a person.             |
-| An `advisory` review asks for changes  | The findings are posted. The fixer runs only when `review.advisory_findings` is `fix`.         | The findings are posted, and the pull request moves on. |
-| A required check fails                 | The fixer gets the check's name and link. With both reviews off, this is what starts a fix.    | One notice: a required check failed.                    |
-| Everything passes, and Hail merges     | The merge step. Without a required review: one notice, unless `merge.allow_unreviewed` is set. | The same.                                               |
-| Everything passes, and a person merges | The merge step says that the pull request is ready.                                            | The same.                                               |
+| Situation                              | Fixer on                                                                                                                        | Fixer off                                               |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| A `required` review asks for changes   | The fixer runs. After its push, the first review that is on starts again.                                                       | One notice: the findings wait for a person.             |
+| An `advisory` review asks for changes  | The fixer gets the internal findings once, for the severities in `review.blocking_severities`. External ones are only recorded. | The findings are posted, and the pull request moves on. |
+| A required check fails                 | The fixer gets the check's name and link. With both reviews off, this is what starts a fix.                                     | One notice: a required check failed.                    |
+| Everything passes, and Hail merges     | The merge step. Without a required review: one notice, unless `merge.allow_unreviewed` is set.                                  | The same.                                               |
+| Everything passes, and a person merges | The merge step says that the pull request is ready.                                                                             | The same.                                               |
 
 Rounds, budgets, holds and the opt-in limit the fixer in the same way whether or not a review runs.
 

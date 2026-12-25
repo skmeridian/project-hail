@@ -6,7 +6,6 @@ import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import type { StageMode } from "../../../src/pipeline/handlers/deps.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js";
-import { MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
@@ -58,9 +57,10 @@ function setUp(mix: Mix, extra: (h: StageHarness) => void = () => undefined): St
     allowUnreviewed: false,
     externalReviewRequired: external === "required",
   };
-  if (h.agent.settings !== null && internal === "off") {
-    h.agent.settings = { ...h.agent.settings, review: null };
-  }
+  const { settings } = h.agent;
+  assert.ok(settings);
+  const review = internal === "off" ? null : settings.review;
+  h.agent.settings = { ...settings, review, advisoryFindings: "fix" };
   if (!fixer) h.agent.fixSettings = null;
   if (external !== "off") {
     const reviewer = createStatusCheckReviewer({
@@ -166,8 +166,11 @@ describe("every mix of stages ends in the merge step, a wait or one notice", () 
       const end = await play(setUp(mix), mix, "reviews ask for changes");
       endsOnce(end, mix);
       if (!reviewed) {
-        assert.equal(end.merges, mayMerge ? 1 : 0, "an advisory review blocks nothing");
-        assert.equal(end.agentRuns, 0);
+        // An advisory internal finding is offered to the fixer once; here that run gives no result.
+        const offered = mix.internal === "advisory" && mix.fixer;
+        assert.equal(end.agentRuns > 0, offered);
+        const merges = mayMerge && !offered ? 1 : 0;
+        assert.equal(end.merges, merges, "an advisory review blocks nothing");
         return;
       }
       assert.equal(end.merges, 0);
@@ -183,17 +186,6 @@ describe("every mix of stages ends in the merge step, a wait or one notice", () 
       if (mix.fixer && mayMerge) assert.match(end.prompt, /Required check "build" failed/u);
     });
   }
-
-  it("advisory findings that should be fixed do not hold a repository without a fixer", async () => {
-    const mix: Mix = { internal: "advisory", external: "off", fixer: false, merge: "manual" };
-    const h = setUp(mix, (own) => {
-      if (own.agent.settings === null) return;
-      own.agent.settings = { ...own.agent.settings, advisoryFindings: "fix" };
-    });
-    const end = await play(h, mix, "reviews ask for changes");
-    endsOnce(end, mix);
-    assert.equal(end.merges, 1);
-  });
 });
 
 describe("with both reviews off every other protection holds", () => {
@@ -214,7 +206,7 @@ describe("with both reviews off every other protection holds", () => {
     const h = setUp(mix);
     const pr = h.addOptedInPr();
     const key = h.threadKey(pr.ref);
-    await h.holds.place(key, "c1", "wait for alice", { id: MONA.id, login: "mona" });
+    await h.holds.place(key, "c1", "wait for alice", { id: "u-mona", login: "mona" });
     const held = await play(h, mix, "all is well", pr);
     assert.equal(held.merges, 0, "hold");
     endsOnce(held, mix);

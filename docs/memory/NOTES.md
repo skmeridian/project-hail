@@ -21,7 +21,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Next steps
 
-- Composition must supply `FixSettings.failingChecks` from the same source as the gate's checks, and `AgentRepoSettings.review: null` for a repository without a review role.
+- Composition must supply `FixSettings.failingChecks` from the same source as the gate's checks.
 - Repeat the table with the merge executor once it is on `main`.
 - Silent ends that remain: an internal review of an empty diff, and `bot:fix` when nothing is open.
 
