@@ -1,4 +1,4 @@
 {
   "title": "Deployment shapes",
-  "intro": "No shape can run as a whole today: every one starts `hail tick`, which does not exist, or gives `hail worker` flags it does not have. To raise a row, deploy the shape on a real host, cluster or account and record in `docs/deployment.md` (or the shape's README under `deploy/`) what was deployed, on which platform version, the date and what was observed."
+  "intro": "No shape can run as a whole today: the systemd, Compose and Kubernetes files give `hail worker` flags it does not have, and the serverless wrappers have no worker of their own. To raise a row, deploy the shape on a real host, cluster or account and record in `docs/deployment.md` (or the shape's README under `deploy/`) what was deployed, on which platform version, the date and what was observed."
 }

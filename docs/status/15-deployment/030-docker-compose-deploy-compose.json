@@ -4,6 +4,6 @@
   "wired": "no",
   "date": "2026-12-25",
   "evidence": ["deploy/README.md", "docs/deployment.md"],
-  "limits": "Its services run `hail tick`, which does not exist, and `hail worker` with flags it does not have. Never started.",
+  "limits": "Its services run `hail worker` with flags it does not have. Never started.",
   "covers": ["deploy:compose"]
 }

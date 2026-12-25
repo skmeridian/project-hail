@@ -1,7 +1,7 @@
 # Project Hail on Docker Compose: every role as a container, state in Postgres.
 #
-# STATUS: target shape, never started. `migrate` and `serve` run as shown;
-# `worker` has other flags than shown, and `tick` does not exist yet.
+# STATUS: target shape, never started. `migrate`, `serve` and `tick` run as
+# shown; `worker` has other flags than shown.
 #
 # Usage, from the repository root:
 #   cp deploy/compose/.env.example deploy/compose/.env   # then fill it in (git ignores .env)
