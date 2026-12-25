@@ -26,7 +26,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.gate.on_unreadable", normal: {}, blocks: true },
   { path: "forges.*.auth.installation_id" },
   { path: "forges.*.polling.lookback", normal: "1h" },
-  { path: "forges.*.pacing.min_remaining", normal: 100 },
   { path: "agents.*.structured_output", normal: false },
   { path: "exhaustion.preserve_work", normal: true },
   { path: "exhaustion.notify.pr_notice", normal: true },
