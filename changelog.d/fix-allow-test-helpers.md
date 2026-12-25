@@ -1,1 +1,1 @@
-Added: `fix.allow: [test-helpers]` lets a fix change a file that only tests import, such as a file-based route, without opening test configuration or CI workflows. The notice about such a refusal names the file, the test, the rule and the setting.
+Added: `fix.allow: [test-helpers]` lets a fix change a file with working code that only tests import, such as a file-based route, without opening test configuration, CI workflows or anything that may hold what a test expects. The notice about such a refusal names the setting.

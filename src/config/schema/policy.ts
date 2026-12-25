@@ -89,6 +89,19 @@ export const markers = z
   })
   .prefault({});
 
+/**
+ * Who is mentioned when Hail stops and needs an answer. Nobody by default.
+ * Names are written without the `@`; which form fits depends on the
+ * repository's code host (`src/util/mentions.ts`).
+ */
+export const mentions = z
+  .strictObject({
+    people: z.array(text).max(10).default([]),
+    /** Teams, or groups on GitLab. Only where the code host has a way to mention one. */
+    teams: z.array(text).max(10).default([]),
+  })
+  .prefault({});
+
 /** Severities a finding may carry. Mirrors `Severity` in the pipeline contract. */
 export const SEVERITIES = ["BLOCKER", "MAJOR", "MINOR"] as const;
 

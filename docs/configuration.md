@@ -454,7 +454,7 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge` and `sync`.
 
 ### `trust`
 
@@ -524,6 +524,35 @@ The hidden markers Hail leaves in what it posts. Change the prefix when another 
 | `prefix`        | `hail`  | The prefix (namespace) of the markers Hail writes. |
 | `read_prefixes` | `[]`    | Older prefixes that are still read, never written. |
 
+### `mentions`
+
+Whom Hail mentions when it stops and needs an answer from a person. Nobody by default.
+
+| Key      | Default | Meaning                                                                      |
+| -------- | ------- | ---------------------------------------------------------------------------- |
+| `people` | `[]`    | Up to 10 people, written as the table below says.                            |
+| `teams`  | `[]`    | Up to 10 teams, or groups on GitLab, where the code host can mention a team. |
+
+The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do.
+
+- **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
+- **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
+- **Shadow mode mentions nobody,** because it posts nothing.
+
+Write names without the `@`:
+
+| Code host       | A person                 | A team                                        |
+| --------------- | ------------------------ | --------------------------------------------- |
+| GitHub          | the login                | `organization/team`                           |
+| GitLab          | the username             | the path of a group, such as `group/subgroup` |
+| Gitea / Forgejo | the username             | `organization/team`                           |
+| Bitbucket Cloud | the Atlassian account id | not available                                 |
+| Azure DevOps    | the user's id, a UUID    | not available                                 |
+
+A name that does not fit the repository's code host stops the configuration from loading. Teams on a host marked "not available" are ignored, and `hail config check` warns about them. Hail cannot check that an account or team exists, or that the code host will notify it: most hosts notify only people who can read the repository.
+
+These names decide nothing. Who may give Hail commands is set in [`authz`](#authz).
+
 ### `roles`
 
 Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used). `review` is required unless `review.internal` is `off`, and `fix` while `fix.enabled`.
@@ -579,22 +608,24 @@ Any combination is allowed. The gate decides which verdicts it needs from these 
 
 The fixer commits in its workspace; Hail checks the commits and pushes them itself.
 
-| Key                 | Default        | Meaning                                                                                                                                                                                                                                                                        |
-| ------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`           | `true`         | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                                                                   |
-| `auto_retry`        | `1`            | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.                                                                                                                                                                                     |
-| `verify_checks`     | `true`         | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                                                                      |
-| `protected_paths`   | `[]`           | Globs a fixer commit may never touch. A commit that does is not pushed.                                                                                                                                                                                                        |
-| `test_paths`        | common layouts | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file.                                            |
-| `harness_paths`     | common files   | What decides which tests run and how: `package.json`, runner configuration, task files, CI workflows, test environment files, automatic mocks. A fixer commit that touches one is not pushed; a human decides.                                                                 |
-| `allow`             | `[]`           | Lift one of these for the fixer: `harness-changes` (all that `harness_paths` guards), `test-changes` (changing an existing test) or `test-helpers` (only the rule on files that nothing but a test imports; see below). Deleting or switching off a test always needs a human. |
-| `max_changed_lines` | none           | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                                                                        |
+| Key                 | Default        | Meaning                                                                                                                                                                                                                                                                              |
+| ------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`           | `true`         | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                                                                         |
+| `auto_retry`        | `1`            | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.                                                                                                                                                                                           |
+| `verify_checks`     | `true`         | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                                                                            |
+| `protected_paths`   | `[]`           | Globs a fixer commit may never touch. A commit that does is not pushed.                                                                                                                                                                                                              |
+| `test_paths`        | common layouts | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file.                                                  |
+| `harness_paths`     | common files   | What decides which tests run and how: `package.json`, runner configuration, task files, CI workflows, test environment files, automatic mocks. A fixer commit that touches one is not pushed; a human decides.                                                                       |
+| `allow`             | `[]`           | Lift one of these for the fixer: `harness-changes` (all that `harness_paths` guards), `test-changes` (changing an existing test) or `test-helpers` (only the rule on helpers of the tests that hold working code; see below). Deleting or switching off a test always needs a human. |
+| `max_changed_lines` | none           | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                                                                              |
 
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.
 
 - A new test in an existing file is recognised in JavaScript and TypeScript, when it is a whole `it`, `test` or `describe` call outside every existing test. Anything else, such as an import, a hook, a mock or a line inside a test, counts as a change to the existing tests. In other languages any change to an existing test file does.
-- With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is a changed file that a changed test imports and no other code uses, because it looks like a test helper (`test-helper-changed`).
-- **File-based routing** is the usual reason to set `allow: [test-helpers]`. No code imports a route file, so a fix to one together with a new test for it looks like a changed helper and goes to a person. The setting lifts that rule alone: workflows, test configuration and test scripts stay guarded. What you lose: a fixer could change a real helper outside `test_paths` so that a test passes.
+- With `harness_paths` set, a file that a test script in `package.json` names is guarded as well (`harness-changed`), and so is an existing file that looks like a helper of the tests (`test-helper-changed`): a test imports it and no other code does. All JavaScript and TypeScript tests of the start commit count, not only the changed ones. Relative paths, `baseUrl` and `paths` of `tsconfig.json`, the usual `@/`, packages of the repository and the entry points in `package.json` are resolved. A mention of the file in a text or a comment is no import.
+- An import that cannot be resolved, or whose path is computed, is ignored unless a changed file may be its target; then a person decides, and the notice names both. The same goes for a repository with more than 20,000 files or 64 MB of code to read, or when reading takes longer than 20 seconds: "could not be determined".
+- A file that a test is named after is the subject of that test and no helper: `route.test.ts` beside `route.ts` or in a `__tests__` folder beside it, or `test/a/b.test.ts` for `src/a/b.ts`. For names that many folders have, such as `index`, `route` or `page`, the folder must match too. The test must exist at the start commit, and a file that exports only data is never cleared this way. An entry point that no code names and no test is named after goes to a person.
+- **File-based routing** is the usual reason to set `allow: [test-helpers]`. No code imports a route file, so a fix to one that a test imports, but that no test is named after, looks like a changed helper. The setting lifts that rule alone: workflows, test configuration and test scripts stay guarded, and so does everything that may hold what a test expects: data files, snapshots, fixtures, and modules that export only data or of which that cannot be told. What you lose: a fixer could change a real helper outside `test_paths`, such as a fake server, so that a test passes.
 - A pull request that is meant to change tests still works: its author changes them, or the fixer's refused change goes to a person with one notice. To let the fixer do it, set `allow`.
 - A new test runs code too, in the same process as the others. These rules make tampering visible; they are not a sandbox.
 

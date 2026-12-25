@@ -28,10 +28,14 @@ export type FixPushOutcome =
       readonly violations: readonly {
         readonly rule: string;
         readonly action: "refuse" | "needs-human";
-        /** Untrusted text. */
-        readonly path?: string;
-        /** The changed test that imports `path`. Untrusted text. */
-        readonly importedBy?: string;
+        /** For a changed file that is, or may be, a helper of the tests. The paths are untrusted text. */
+        readonly helper?: {
+          readonly path: string;
+          readonly basis: "only-tests" | "unclear" | "limit";
+          /** It may hold what a test expects, so only `harness-changes` lifts the rule. */
+          readonly data: boolean;
+          readonly importedBy?: string;
+        };
       }[];
     }
   | { readonly kind: "head-moved"; readonly remoteHead: string | null }

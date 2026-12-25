@@ -4,7 +4,9 @@ import type { GitRunner, GitRunOptions } from "./git.js";
 import { splitOutput } from "./git.js";
 import type { PushedFile } from "./policy.js";
 import type { Insertion } from "./testChanges.js";
-import { addsOnlyTests, filesOfTestScripts, importsOf, moduleOf } from "./testChanges.js";
+import { addsOnlyTests, filesOfTestScripts } from "./testChanges.js";
+import type { TestHelper } from "./testHelpers.js";
+import { findTestHelpers } from "./testHelpers.js";
 
 /**
  * What the new head is compared with, so that only the run's own changes are
@@ -44,19 +46,13 @@ export async function comparisonTree(
   return tree;
 }
 
-/** A file taken for a test helper, and a changed test that imports it. */
-export interface TestHelper {
-  readonly path: string;
-  readonly importedBy: string;
-}
-
 /** What a change does to the tests beyond the paths it touches. */
 export interface TestFacts {
   /** Existing test files that only gained complete new tests. */
   readonly onlyNewTests: ReadonlySet<string>;
   /** Changed files that a test script names though no path rule does. */
   readonly testScripts: readonly string[];
-  /** Changed files that a changed test imports and no other code uses. */
+  /** Changed files that are, or may be, helpers of the tests. */
   readonly testHelpers: readonly TestHelper[];
 }
 
@@ -74,6 +70,8 @@ export async function readTestFacts(
     readonly files: readonly Pick<PushedFile, "path" | "status" | "addedLines" | "deletedLines">[];
     readonly insertions: ReadonlyMap<string, readonly Insertion[]>;
     readonly isTest: (file: string) => boolean;
+    /** False: `testScripts` and `testHelpers` are not wanted and stay empty. */
+    readonly support: boolean;
   },
 ): Promise<TestFacts> {
   const { before, newHead, files, isTest } = change;
@@ -86,11 +84,9 @@ export async function readTestFacts(
   };
 
   const onlyNewTests = new Set<string>();
-  const importers = new Map<string, string>();
   for (const file of files.filter((one) => one.status !== "deleted" && isTest(one.path))) {
     const text = await read(newHead, file.path);
     if (text === null) continue;
-    for (const target of importsOf(file.path, text)) importers.set(target, file.path);
     const inserted = change.insertions.get(file.path) ?? [];
     const lines = inserted.reduce((sum, { count }) => sum + count, 0);
     if (file.status !== "modified" || file.deletedLines !== 0 || file.addedLines !== lines)
@@ -99,19 +95,14 @@ export async function readTestFacts(
   }
 
   const testScripts: string[] = [];
-  const testHelpers: TestHelper[] = [];
-  for (const { path: file, status } of files) {
+  const others: string[] = [];
+  // An added file was not there to judge anything.
+  for (const { path: file, status } of change.support ? files : []) {
     if (status === "added" || isTest(file)) continue;
-    if (await isCalledByTestScript(file, read, before)) {
-      testScripts.push(file);
-      continue;
-    }
-    const importedBy = importers.get(moduleOf(file));
-    if (importedBy === undefined) continue;
-    if (!(await isUsedOutsideTests(git, at, before, file, isTest))) {
-      testHelpers.push({ path: file, importedBy });
-    }
+    const list = (await isCalledByTestScript(file, read, before)) ? testScripts : others;
+    list.push(file);
   }
+  const testHelpers = await findTestHelpers(git, at, before, others, isTest);
   return { onlyNewTests, testScripts, testHelpers };
 }
 
@@ -127,23 +118,4 @@ async function isCalledByTestScript(
     if (text !== null && filesOfTestScripts(manifest, text).has(file)) return true;
     if (dir === ".") return false;
   }
-}
-
-/** Whether a file that is no test names this module, as product code does. */
-async function isUsedOutsideTests(
-  git: GitRunner,
-  at: GitRunOptions,
-  tree: string,
-  file: string,
-  isTest: (file: string) => boolean,
-): Promise<boolean> {
-  const stem = path.posix.basename(moduleOf(file)).replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&");
-  const pattern = `["'/]${stem}(/index)?(\\.[A-Za-z]+)*["']`;
-  const found = await git.run(["grep", "-l", "-z", "-I", "-E", "-e", pattern, tree, "--"], {
-    ...at,
-    okExitCodes: [0, 1],
-  });
-  return splitOutput(found.stdout, "nul")
-    .map((name) => name.slice(tree.length + 1))
-    .some((name) => name !== file && !name.endsWith(".md") && !isTest(name));
 }

@@ -86,6 +86,20 @@ describe("runRetention", () => {
     assert.equal(by["resource"], "done");
   });
 
+  it("says that a rule failed when its column does not exist, with the code, and goes on", async () => {
+    const events: unknown[] = [];
+    const log = { event: (_name: string, fields?: object) => void events.push(fields) };
+    const rule = { table: "delivery", timeColumn: "changed_at", keepDays: 1 };
+    const others = rules.filter(({ table }) => table === "job");
+    const [bad, next] = await runRetention(database.pool, [rule, ...others], { now, log });
+    assert.deepEqual([bad?.status, bad?.code], ["failed", "42703"]);
+    assert.equal(next?.status, "done");
+    assert.deepEqual(events[0], {
+      ...{ table: "delivery", rows: 0, status: "failed", dryRun: false },
+      code: "42703",
+    });
+  });
+
   it("works in bounded batches and continues on the next pass", async () => {
     await database.pool.query(
       `INSERT INTO delivery SELECT 'd' || n, $1 FROM generate_series(1, 25) AS n`,

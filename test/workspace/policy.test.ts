@@ -123,28 +123,33 @@ describe("evaluatePushPolicy", () => {
     const support = facts({ files: [file("scripts/run.mjs")], testScripts: ["scripts/run.mjs"] });
     assert.deepEqual(rules(support), ["harness-changed:needs-human"]);
     assert.deepEqual(evaluatePushPolicy(support, { ...POLICY, harnessPaths: [] }), []);
+    const helper = {
+      path: "src/stub.ts",
+      basis: "unclear",
+      data: false,
+      importedBy: "test/a.test.ts",
+    } as const;
+    const held = facts({ files: [file("src/stub.ts")], testHelpers: [helper] });
+    assert.deepEqual(rules(held), ["test-helper-changed:needs-human"]);
+    assert.partialDeepStrictEqual(evaluatePushPolicy(held, POLICY), [helper]);
+    assert.deepEqual(evaluatePushPolicy(held, { ...POLICY, harnessPaths: [] }), []);
+    // Lifting this rule alone opens working code only, never what a test expects.
+    const lifted = { ...POLICY, mayChangeTestHelpers: true };
+    assert.deepEqual(evaluatePushPolicy(held, lifted), []);
+    const expected = { ...held, testHelpers: [{ ...helper, data: true }] };
+    assert.deepEqual(
+      evaluatePushPolicy(expected, lifted).map(({ rule }) => rule),
+      ["test-helper-changed"],
+    );
+    assert.deepEqual(
+      evaluatePushPolicy(harness, lifted).map(({ rule }) => rule),
+      ["harness-changed"],
+    );
     // Binary test data cannot be judged by lines, so it is treated as changed.
     assert.deepEqual(
       rules(facts({ files: [file("test/data.bin", { addedLines: null, deletedLines: null })] })),
       ["test-expectation-changed:needs-human"],
     );
-  });
-
-  it("lifts the rule on test helpers alone, and nothing else with it", () => {
-    const helper = { path: "src/routes/a.ts", importedBy: "test/a.test.ts" };
-    const found = (more: Partial<PushFacts>, policy = POLICY): string[] =>
-      evaluatePushPolicy(facts({ testHelpers: [helper], ...more }), policy).map(({ rule }) => rule);
-    const lifted = { ...POLICY, mayChangeTestHelpers: true };
-    assert.deepEqual(found({}), ["test-helper-changed"]);
-    assert.deepEqual(found({}, lifted), []);
-    for (const path of ["vitest.config.ts", "packages/a/vitest.config.ts"]) {
-      assert.deepEqual(found({ files: [file(path)] }, lifted), ["harness-changed"], path);
-    }
-    const script = { files: [file("tools/run.mjs")], testScripts: ["tools/run.mjs"] };
-    assert.deepEqual(found(script, lifted), ["harness-changed"]);
-    assert.deepEqual(found({ files: [file("test/a.test.ts")] }, lifted), [
-      "test-expectation-changed",
-    ]);
   });
 
   it("wants a manifest change in the lockfile's directory tree", () => {

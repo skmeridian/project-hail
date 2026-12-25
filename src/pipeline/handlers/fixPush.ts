@@ -47,21 +47,26 @@ const shownPath = (path: string): string =>
   // eslint-disable-next-line no-control-regex -- replacing control characters is the point
   `\`${path.replace(/[`\u0000-\u001f\u007f\u2028\u2029]/gu, "?").slice(0, 200)}\``;
 
-/** Why a file was taken for a test helper, and the one setting that lifts that rule. */
+/** Which file was taken for a helper of the tests, why, and what a person can do. */
 function helperText(
   violations: Extract<FixPushOutcome, { kind: "refused" }>["violations"],
 ): string {
-  const helpers = violations.flatMap(({ path, importedBy }) =>
-    path === undefined || importedBy === undefined ? [] : [{ path, importedBy }],
-  );
+  const helpers = violations.flatMap(({ helper }) => (helper === undefined ? [] : [helper]));
   const [first] = helpers;
   if (first === undefined) return "";
-  const more = helpers.length > 1 ? ` (and ${String(helpers.length - 1)} more like it)` : "";
+  const file = shownPath(first.path);
+  const by = shownPath(first.importedBy ?? "");
+  const why = {
+    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
+    limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
+  }[first.basis];
+  const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  const setting = helpers.some(({ data }) => data) ? "harness-changes" : "test-helpers";
+  const held = first.data ? " It may hold what a test expects." : "";
   return (
-    ` The changed test ${shownPath(first.importedBy)} imports ${shownPath(first.path)}${more}` +
-    " and no other code names it, so it looks like a helper of the tests (`test-helper-changed`)." +
-    " If it is product code, such as a file-based route, a maintainer can lift this rule alone" +
-    " with `fix.allow: [test-helpers]`."
+    ` ${why}${held}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    ` (\`test-helper-changed\`) with \`fix.allow: [${setting}]\`.`
   );
 }
 
@@ -90,7 +95,7 @@ export interface FixScene {
   readonly pull: PullRequest;
   readonly findings: readonly StoredFinding[];
   readonly specLines: readonly string[];
-  /** The ids of the unresolved review threads: a disposition may answer one of these too. */
+  /** The unresolved review threads the fixer could read: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
 }
 

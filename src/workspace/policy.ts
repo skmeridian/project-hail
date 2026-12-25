@@ -1,5 +1,6 @@
 import type { SecretKind } from "../util/redact.js";
 import { pathMatcher } from "./glob.js";
+import type { HelperBasis, TestHelper } from "./testHelpers.js";
 
 /** How a file differs from the remote head because of the run, in the commit about to be pushed. */
 export interface PushedFile {
@@ -59,8 +60,8 @@ export interface PushFacts {
   readonly disableMarkers: readonly LineRef[];
   /** Changed files that a test script names. */
   readonly testScripts: readonly string[];
-  /** Changed files that a changed test imports and no other code uses, each with that test. */
-  readonly testHelpers: readonly { readonly path: string; readonly importedBy: string }[];
+  /** Changed files that are, or may be, helpers of the tests. */
+  readonly testHelpers: readonly TestHelper[];
 }
 
 /** A lockfile and the manifests that justify changing it. Names are file names, matched in any directory. */
@@ -79,7 +80,7 @@ export interface PushPolicy {
   readonly harnessPaths: readonly string[];
   /** True: existing tests may be changed. Deleting or disabling a test still needs a human. */
   readonly mayChangeTests?: boolean;
-  /** True: a file that only tests import may be changed. Lifts nothing else. */
+  /** True: a helper of the tests that holds working code may be changed. One that may hold what a test expects stays guarded. */
   readonly mayChangeTestHelpers?: boolean;
   readonly lockfiles: readonly LockfileRule[];
   readonly maxFiles: number;
@@ -119,11 +120,19 @@ export interface PushViolation {
   readonly action: "refuse" | "needs-human";
   readonly path?: string;
   readonly line?: number;
-  /** For `test-helper-changed`: the changed test that imports the file. */
+  /** For `test-helper-changed`: why the file is taken for a helper, and the file with the import that decided it. */
+  readonly basis?: HelperBasis;
+  readonly data?: boolean;
   readonly importedBy?: string;
   /** A short fixed description. Never contains file content or a secret. */
   readonly detail: string;
 }
+
+const HELPER_DETAIL: Readonly<Record<HelperBasis, string>> = {
+  "only-tests": "a file that tests import, and no other code does, was changed",
+  unclear: "a changed file may be a helper of the tests: an import could not be resolved",
+  limit: "whether a changed file is a helper of the tests could not be determined",
+};
 
 const dirOf = (file: string): string =>
   file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
@@ -174,15 +183,14 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
   const isTest = pathMatcher(policy.testPaths);
   const isHarness = pathMatcher(policy.harnessPaths);
   const testScripts = new Set(policy.harnessPaths.length > 0 ? facts.testScripts : []);
-  if (policy.harnessPaths.length > 0 && policy.mayChangeTestHelpers !== true) {
-    for (const helper of facts.testHelpers) {
-      found.push({
-        rule: "test-helper-changed",
-        action: "needs-human",
-        ...helper,
-        detail: "a file that a changed test imports, and no other code uses, was changed",
-      });
-    }
+  for (const helper of policy.harnessPaths.length > 0 ? facts.testHelpers : []) {
+    if (policy.mayChangeTestHelpers === true && !helper.data) continue;
+    found.push({
+      rule: "test-helper-changed",
+      action: "needs-human",
+      ...helper,
+      detail: HELPER_DETAIL[helper.basis],
+    });
   }
   const changedNames = facts.files.map((file) => file.path);
   for (const marker of facts.disableMarkers) {

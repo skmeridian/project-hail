@@ -13,7 +13,17 @@ import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
-import { THREAD, answer, fails, fakeRunner, followUpKinds, notices, world } from "./support.js";
+import { MONA } from "./harness.js";
+import {
+  THREAD,
+  answer,
+  fails,
+  fakeRunner,
+  followUpKinds,
+  listReviewer,
+  notices,
+  world,
+} from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
 const KIND = "run.fixer";
@@ -143,7 +153,7 @@ test("a fix is committed, scanned and pushed by the host, then the thread goes b
 
 test("the fixer is handed the findings and the starting commit, as data and host values", async () => {
   const w = await ready();
-  w.host.addThread(w.pr, { body: "Please rename this." });
+  w.host.addThread(w.pr, { author: MONA, body: "Please rename this." });
   w.agents.script(fixed());
   await run(w);
 
@@ -306,16 +316,30 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   assert.doesNotMatch(await notice("protected-path"), /yours to settle/u);
 });
 
-test("a refused helper names the file, the test that imports it, the rule and the setting", async () => {
-  const w = await ready();
-  const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
-  const at = { path: "src/routes/a`\n# b.ts", importedBy: "test/routes.test.ts" };
-  w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, ...at }] };
-  w.agents.script(fixed());
-  const text = JSON.stringify((await run(w)).followUps);
-  assert.match(text, /`test\/routes\.test\.ts` imports `src\/routes\/a\?\?# b\.ts`/u);
-  assert.match(text, /`test-helper-changed`.*`fix\.allow: \[test-helpers\]`/u);
-  assert.match(text, /yours to settle/u);
+type Helper = NonNullable<
+  Extract<FixPushOutcome, { kind: "refused" }>["violations"][number]["helper"]
+>;
+
+test("a refused helper is named with the reason, and a person is told what to do", async () => {
+  const path = "src/routes/a`\n# b.ts";
+  const by = { importedBy: "test/routes.test.ts" };
+  const notice = async (helper: Helper) => {
+    const w = await ready();
+    const violation = { rule: "test-helper-changed", action: "needs-human" } as const;
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ ...violation, helper }] };
+    w.agents.script(fixed());
+    const text = JSON.stringify((await run(w)).followUps);
+    assert.match(text, /`src\/routes\/a\?\?# b\.ts`.*`test-helper-changed`/u);
+    return text;
+  };
+  const only = await notice({ path, basis: "only-tests", data: false, ...by });
+  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  assert.match(only, /`fix\.allow: \[test-helpers\]`/u);
+  const data = await notice({ path, basis: "only-tests", data: true, ...by });
+  assert.match(data, /may hold what a test expects.*`fix\.allow: \[harness-changes\]`/u);
+  const unclear = await notice({ path, basis: "unclear", data: false, ...by });
+  assert.match(unclear, /import in `test\/routes\.test\.ts` could not be resolved and may mean/u);
+  assert.match(await notice({ path, basis: "limit", data: true }), /could not be determined/u);
 });
 
 test("after a push that did arrive, the next job finds no verdict at the new head and routes on", async () => {
@@ -516,7 +540,7 @@ test("threads are answered by the host and resolved only on verified claims", as
     "verified claim: the reply is posted, guarded, and the thread resolved",
     async () => {
       const w = await ready();
-      const thread = w.host.addThread(w.pr);
+      const thread = w.host.addThread(w.pr, { author: MONA });
       w.agents.script(
         fixed({ dispositions: withThreads(thread.id), threadReplies: reply(thread.id) }),
       );
@@ -533,7 +557,7 @@ test("threads are answered by the host and resolved only on verified claims", as
     "a claim that does not hold: the reply is posted, the thread stays open",
     async () => {
       const w = await ready();
-      const thread = w.host.addThread(w.pr);
+      const thread = w.host.addThread(w.pr, { author: MONA });
       w.fixCheckouts.observation = {
         shaOnBranch: true,
         testExists: true,
@@ -552,7 +576,7 @@ test("threads are answered by the host and resolved only on verified claims", as
 
   await t.test("a claim the host could not measure is not verified", async () => {
     const w = await ready();
-    const thread = w.host.addThread(w.pr);
+    const thread = w.host.addThread(w.pr, { author: MONA });
     w.fixCheckouts.observation = new Error("the test runner did not start");
     w.agents.script(
       fixed({ dispositions: withThreads(thread.id), threadReplies: reply(thread.id) }),
@@ -563,7 +587,12 @@ test("threads are answered by the host and resolved only on verified claims", as
 
   await t.test("a thread the host may not resolve stays open", async () => {
     const w = await ready();
+    listReviewer(w, "u-ext");
     const thread = w.host.addThread(w.pr, { author: { login: "external-reviewer", id: "u-ext" } });
+    await w.verdicts.record({
+      ...{ threadKey: THREAD, headSha: w.head(), source: "second-reader", verdict: "changes" },
+      ...{ cycle: 0, detail: { findings: [{ source: "thread", id: thread.id }] } },
+    });
     w.agents.script(
       fixed({ dispositions: withThreads(thread.id), threadReplies: reply(thread.id) }),
     );
@@ -575,7 +604,7 @@ test("threads are answered by the host and resolved only on verified claims", as
 
   await t.test("a decline without a trusted instruction closes nothing", async () => {
     const w = await ready();
-    const thread = w.host.addThread(w.pr);
+    const thread = w.host.addThread(w.pr, { author: MONA });
     const [f1] = withThreads();
     w.agents.script(
       fixed({
@@ -603,7 +632,7 @@ test("threads are answered by the host and resolved only on verified claims", as
     "consent withdrawn after the push: no reply, no summary, nothing queued",
     async () => {
       const w = await ready();
-      const thread = w.host.addThread(w.pr);
+      const thread = w.host.addThread(w.pr, { author: MONA });
       w.fixCheckouts.onPushed = (head) => {
         w.host.pushHead(w.pr, head);
         w.revokeConsent();
@@ -634,11 +663,11 @@ test("a thread rests on the disposition that names it and on no other", () => {
 test("a fix of a nearby finding never resolves an unrelated thread", async () => {
   const w = await ready();
   // Both threads sit on F1's own line; only one of them is named by a disposition.
-  const named = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
-  const nearby = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
-  const farAway = w.host.addThread(w.pr, { path: "docs/guide.md", line: 90 });
-  const untested = w.host.addThread(w.pr, { path: "docs/guide.md", line: 3 });
-  const deferred = w.host.addThread(w.pr, { path: "src/pool.ts", line: 9 });
+  const named = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  const nearby = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  const farAway = w.host.addThread(w.pr, { author: MONA, path: "docs/guide.md", line: 90 });
+  const untested = w.host.addThread(w.pr, { author: MONA, path: "docs/guide.md", line: 3 });
+  const deferred = w.host.addThread(w.pr, { author: MONA, path: "src/pool.ts", line: 9 });
   const all = [named, nearby, farAway, untested, deferred];
   w.agents.script(
     fixed({
@@ -674,7 +703,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
 test("a thread declined on a trusted instruction is answered in the canonical form and resolved", async () => {
   const w = await ready();
   w.agent.instructions = { specLines: [SPEC] };
-  const thread = w.host.addThread(w.pr);
+  const thread = w.host.addThread(w.pr, { author: MONA });
   const [f1] = withThreads();
   w.agents.script(
     fixed({
@@ -694,7 +723,7 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
 test("a reply whose outcome is unknown is found again by its marker, not by its exact text", async () => {
   const w = await ready();
   const newHead = "1".repeat(40);
-  const thread = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
   // An earlier attempt reached the forge, which stored the text its own way; the ledger never saw it confirmed.
   const marker = formatMarker("hail", "fix-reply", { head: newHead, thread: thread.id });
   await w.host.threads.reply(w.pr, thread.id, `Stored its own way.\n\n${marker}`);
@@ -735,7 +764,7 @@ test("a reply names its head: in a hidden marker, and in a line where the forge 
 test("without markers, an earlier round's reply is not taken for this round's", async () => {
   const w = await ready({ markerNamespace: null });
   const newHead = "1".repeat(40);
-  const thread = w.host.addThread(w.pr);
+  const thread = w.host.addThread(w.pr, { author: MONA });
   const claim: JudgedClaim = {
     finding: thread.id,
     claimed: "fixed",
@@ -921,7 +950,7 @@ test("a pass from declines made in shadow mode does not count once the repositor
 
 test("shadow mode: every step runs as a recorded, held-back effect and the round ends terminally", async () => {
   const w = await ready();
-  const thread = w.host.addThread(w.pr, { path: "src/widget.ts", line: 2 });
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
   await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
   const before = w.head();
   w.harness.mode = "shadow";
