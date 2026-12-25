@@ -8,8 +8,9 @@ import { buildNotice, roundBrakeNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
-import { readActivity, readChain } from "./externalChain.js";
+import { readActivity, readChain, spendUnanswered } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
+import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
 import { ignore, isOutcome } from "./common.js";
 import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
@@ -21,18 +22,23 @@ export const EXTERNAL_PENDING = "external-pending";
 const MIN_WAIT_MS = 60_000;
 /** Log event of a job this handler ended without acting. */
 const EVENT = "external.skipped";
-/** The verdict source name the internal review owns; no external reviewer may use it. */
-const INTERNAL_SOURCE = "internal";
+
+/** Verdict sources Hail itself writes. A reviewer under one of these names would speak for the internal review. */
+const RESERVED_SOURCES: readonly string[] = [INTERNAL_SOURCE, DECLINE_SOURCE];
+/** Longest stored text of an agent reviewer's finding. */
+const MAX_STORED_BODY = 10_000;
 
 /**
  * What the fixer is told about one external finding: where it is and its
  * host-computed identity. The reviewer's text is not stored; the fixer reads
- * it from the code host by id, quoted as data.
+ * it from the code host by id, quoted as data. Only an agent reviewer's text
+ * (`keepBody`) is on no code host, so it is stored, cut to a limit; it is
+ * untrusted like any other.
  *
  * Invariant: the fingerprint's source is `external`, so it never equals the
  * fingerprint of an internal finding, whatever path, line and title agree.
  */
-function findingDetail(finding: FindingRef): JsonObject {
+function findingDetail(finding: FindingRef, keepBody: boolean): JsonObject {
   const title = finding.body.split(/\r?\n/u, 1)[0]?.slice(0, 200).trim() ?? "";
   const print = fingerprintFinding(
     {
@@ -48,6 +54,7 @@ function findingDetail(finding: FindingRef): JsonObject {
     ...(finding.path === undefined ? {} : { path: finding.path }),
     ...(finding.line === undefined ? {} : { line: finding.line }),
     fingerprint: { ...print },
+    ...(keepBody ? { body: finding.body.slice(0, MAX_STORED_BODY) } : {}),
   };
 }
 
@@ -56,7 +63,6 @@ async function recordVerdicts(
   deps: StageDeps,
   threadKey: string,
   head: string,
-  cycle: number,
   members: readonly MemberState[],
 ): Promise<void> {
   const known = await deps.verdicts.atHead(threadKey, head);
@@ -68,7 +74,12 @@ async function recordVerdicts(
     const detail: JsonObject =
       verdict.kind === "approved"
         ? { evidenceId: verdict.evidenceId, binding: verdict.binding }
-        : { findings: verdict.findings.map(findingDetail) };
+        : {
+            // Only an agent reviewer's verdict names its independence record.
+            findings: verdict.findings.map((finding) =>
+              findingDetail(finding, verdict.independence !== undefined),
+            ),
+          };
     // The same answer is recorded once; a second "changes" with other findings is a new row.
     // Compared by value: a stored record does not keep the order of its keys.
     const same: unknown = JSON.parse(JSON.stringify(detail));
@@ -77,6 +88,9 @@ async function recordVerdicts(
         row.source === id && row.verdict === outcome && isDeepStrictEqual({ ...row.detail }, same),
     );
     if (repeat) continue;
+    // The round is this reviewer's own count of verdicts: the log the loop governor counts rounds from.
+    const earlier = await deps.verdicts.history(threadKey, id);
+    const cycle = earlier.filter((row) => row.carriedFrom === undefined).length + 1;
     await deps.verdicts.record({
       threadKey,
       headSha: head,
@@ -104,6 +118,9 @@ async function recordVerdicts(
  *   with one notice instead of waiting on.
  * - Consent is read immediately before the first summon; without it nothing
  *   is asked and nothing is said.
+ * - Nobody is asked before the loop governor agreed to one more `external`
+ *   round, and a request that ended without a verdict spends the commit's
+ *   allowance the governor reads.
  * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate.
  */
 export function externalReviewHandler(deps: StageDeps): Handler {
@@ -128,7 +145,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       return { ...skipped, followUps: toGate };
     }
     const setup = deps.externalReview(ref.repo);
-    if (setup === null || setup.chain.reviewers.includes(INTERNAL_SOURCE)) {
+    if (setup === null || setup.chain.reviewers.some((id) => RESERVED_SOURCES.includes(id))) {
       return stop(
         buildNotice({
           kind: "config-invalid",
@@ -143,25 +160,49 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       );
     }
 
-    const [activity, since, thread] = await Promise.all([
+    const [activity, since] = await Promise.all([
       readActivity(deps, host, pr, threadKey),
       headSince(deps, target, threadKey, head),
       deps.threads.ensure(threadKey, ref.repo.slug, ref.number, ref.repo.id),
     ]);
-    // Consent is the last read before the first write.
+    /** Asks the governor for one more `step`: null, or the outcome that ends this job instead. */
+    const govern = async (step: "fix" | "external"): Promise<StageOutcome | null> => {
+      const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
+      if (loop.action === "continue") return null;
+      if (mode === "advisory") {
+        const summary = `not asked again (${loop.reason}, advisory)`;
+        return { kind: "done", reason: "external-limited", summary, followUps: toGate };
+      }
+      if (loop.action === "park" && loop.until > deps.clock.now()) {
+        await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
+          onExpiry: "resume",
+          followUp: { kind: "run.external-review", payload: { headSha: head } },
+        });
+        const summary = `parked by the loop governor (${loop.reason})`;
+        return { kind: "done", reason: "external-parked", summary, followUps: [] };
+      }
+      return stop(
+        roundBrakeNotice(context, loop.reason, loop.detail, limitNoticeKind(loop.action)),
+        "the loop limit was reached",
+      );
+    };
+
+    const chain = { deps, target, setup, threadKey, activity, headSince: since };
+    let reading: ChainReading = await readChain(chain);
+    const asks = reading.due.length > 0;
+    // Consent is the last read of the code host before the first write.
     const withheld = await consentStop(deps, ctx, EVENT, ref);
     if (withheld !== null) return withheld;
-
-    const reading: ChainReading = await readChain({
-      deps,
-      target,
-      setup,
-      threadKey,
-      activity,
-      headSince: since,
-      ctx,
-    });
-    await recordVerdicts(deps, threadKey, head, thread.cycle, reading.members);
+    await spendUnanswered(deps, target, threadKey, head, reading.unanswered);
+    if (asks) {
+      const limited = await govern("external");
+      if (limited !== null) {
+        await recordVerdicts(deps, threadKey, head, reading.members);
+        return limited;
+      }
+      reading = await readChain({ ...chain, ctx });
+    }
+    await recordVerdicts(deps, threadKey, head, reading.members);
     const { verdict } = reading;
     ctx.log.event("external.verdict", {
       head,
@@ -181,21 +222,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         return done(`approved by ${verdict.by.join(", ")}`, toGate);
       case "changes": {
         if (mode === "advisory") return done("findings recorded (advisory)", toGate);
-        const loop = await deps.loopGovernor({ threadKey, headSha: head, step: "fix" });
-        const now = deps.clock.now();
-        if (loop.action === "park" && loop.until.getTime() > now.getTime()) {
-          await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
-            onExpiry: "resume",
-            followUp: { kind: "run.external-review", payload: { headSha: head } },
-          });
-          return done(`parked by the loop governor (${loop.reason})`, []);
-        }
-        if (loop.action !== "continue") {
-          return stop(
-            roundBrakeNotice(context, loop.reason, loop.detail, limitNoticeKind(loop.action)),
-            "the loop limit was reached",
-          );
-        }
+        const limited = await govern("fix");
+        if (limited !== null) return limited;
         const fix = stepJob("run.fixer", threadKey, head);
         return done(`${String(verdict.findings.length)} external finding(s)`, [
           { ...fix, payload: { ...fix.payload, source: "external" } },

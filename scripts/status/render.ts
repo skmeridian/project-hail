@@ -280,13 +280,12 @@ function evidenceLink(path: string): string {
 /**
  * Renders the whole page. The page is a pure function of the data, so "the
  * page and the data disagree" is a string comparison.
+ *
+ * It prints no totals: two changes that each add a row merge cleanly, but a
+ * total merged from both would be wrong.
  */
 export function renderStatusPage(data: StatusData): string {
   const names = new Map(data.levels.map((level) => [level.id, level.name]));
-  const counts = LEVEL_IDS.map((id) => [
-    names.get(id) ?? id,
-    String(allRows(data).filter(({ row }) => row.level === id).length),
-  ]);
   const lines: string[] = [
     "# What is confirmed to work, and what is not",
     "",
@@ -314,10 +313,6 @@ export function renderStatusPage(data: StatusData): string {
     "- **Evidence date** is the day the evidence was produced or last confirmed.",
     "- **Evidence** links to the tests or documents that back the level.",
     "- **Known limits** says what the evidence does not cover and, where it is not obvious, what would raise the level.",
-    "",
-    "Rows at each level:",
-    "",
-    ...table(["Level", "Rows"], counts),
   ];
   for (const section of data.sections) {
     lines.push(

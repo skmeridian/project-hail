@@ -469,6 +469,113 @@ describe("run.external-review handler", () => {
     assert.equal(new Set(s.summons()).size, asked + 1, "with a marker of its own");
   });
 
+  it("asks the governor before anybody is asked, and only then", async () => {
+    const s = scene();
+    const steps: string[] = [];
+    s.h.governor = (question) => {
+      steps.push(question.step);
+      return steps.length > 1
+        ? { action: "stop", reason: "external-limit", detail: "Too many requests." }
+        : { action: "continue" };
+    };
+    await s.run();
+    assert.deepEqual(steps, ["external"]);
+    await s.run();
+    assert.deepEqual(steps, ["external"], "a look that asks nobody is no round");
+    s.h.clock.advance(20 * MINUTE);
+    const { queued } = await s.run();
+    assert.equal(s.summons().length, 1, "stopped before the second request");
+    const notices = queued.filter((job) => job.kind === "run.notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.payload["notice"], "limit-reached");
+  });
+
+  it("spends the commit's allowance once for a request that ended without a verdict", async () => {
+    const s = scene();
+    const spent = (): Promise<number> =>
+      s.h.deps.agentStep.steps.read({
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "external-unanswered",
+      });
+    await s.run();
+    assert.equal(await spent(), 0);
+    s.h.clock.advance(20 * MINUTE);
+    await s.run();
+    await s.run();
+    assert.equal(await spent(), 1, "one silent request, however often it is looked at");
+    s.h.clock.advance(20 * MINUTE);
+    await s.run();
+    await s.run();
+    assert.equal(await spent(), 2);
+  });
+
+  it("records an answer again after a different one, numbered by the reviewer's own rounds", async () => {
+    const s = scene("advisory");
+    const thread = s.h.host.addThread(s.pr.ref, { author: HELPER });
+    await s.run();
+    const [first] = await s.h.verdicts.history(s.key);
+    assert.ok(first);
+    await s.h.verdicts.record({ ...first, verdict: "pass", cycle: 2, detail: {} });
+    await s.run();
+    const rows = await s.h.verdicts.history(s.key);
+    assert.deepEqual(
+      rows.map((row) => [row.verdict, row.cycle]),
+      [
+        ["changes", 1],
+        ["pass", 2],
+        ["changes", 3],
+      ],
+      thread.id,
+    );
+  });
+
+  it("stores the text of an agent reviewer's finding only, because no code host holds it", async () => {
+    const forge = scene("advisory");
+    forge.h.host.addThread(forge.pr.ref, { author: HELPER });
+    await forge.run();
+    const agent = scene("advisory", [
+      createAgentReviewer(
+        { kind: "agent", id: "second", independence: "allow", policy: QUIET },
+        new FakeAgentReviewLauncher(),
+      ),
+    ]);
+    agent.h.reviewsByAgents = [
+      {
+        reviewerId: "second",
+        head: agent.pr.headSha,
+        at: agent.h.clock.now().toISOString(),
+        id: "run-1",
+        runner: "runner-b",
+        author: { kind: "human" },
+        result: {
+          kind: "changes",
+          findings: [{ source: "review", id: "f-1", body: "Off by one\n" + "x".repeat(20_000) }],
+        },
+      },
+    ];
+    await agent.run();
+    const bodyOf = async (s: Scene): Promise<unknown> => {
+      const found = (await s.h.verdicts.history(s.key))[0]?.detail["findings"];
+      return (found as readonly JsonObject[])[0]?.["body"];
+    };
+    assert.equal(await bodyOf(forge), undefined);
+    const body = await bodyOf(agent);
+    assert.ok(typeof body === "string" && body.startsWith("Off by one"));
+    assert.equal(body.length, 10_000);
+  });
+
+  it("refuses a reviewer named like one of Hail's own verdict sources", async () => {
+    for (const id of ["internal", "decline"]) {
+      const s = scene();
+      if (s.h.setup === null) throw new Error("the scene has a chain");
+      s.h.setup = { ...s.h.setup, chain: { mode: "all", reviewers: [id] } };
+      const { queued } = await s.run();
+      assert.equal(queued[0]?.payload["reason"], "external-not-configured");
+      assert.deepEqual(s.h.host.writes(), []);
+    }
+  });
+
   it("stops with one notice when a reviewer that never falls silent passes the overall limit", async () => {
     const s = scene("required", [helper({ silenceMinutes: 0 })]);
     await s.run();
