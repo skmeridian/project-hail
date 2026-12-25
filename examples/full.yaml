@@ -196,6 +196,21 @@ defaults:
   commands:
     retry: bot:retry
 
+  # Optional rules: host-computed, no model call, each off unless named. See docs/rules.md.
+  rules:
+    conventional-title: required
+    description-not-empty: advisory
+    tests-changed-with-source:
+      mode: advisory
+      source: ["src/**"]
+      tests: ["test/**"]
+    changelog-fragment-required:
+      mode: required
+      exempt: ["docs/**", "test/**"]
+    forbidden-paths:
+      mode: required
+      paths: ["**/*.pem"]
+
   markers:
     prefix: hail
 
