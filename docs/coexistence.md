@@ -72,6 +72,28 @@ The other bot does its work, and Hail watches the same pull requests. When both 
 
 Hail cannot know who asked. Its record says that Hail did not, and that somebody else did or nobody. With several reviewers, `any` takes an answer of any of them; `all` and `quorum` need as many as they do live.
 
+### What Hail would have done
+
+For every pull request Hail decides on in shadow mode there is one row per head in the table `shadow_decision`, and one `shadow.gate-decided` event each time that row changes. Compare these with what the other system or a person really did.
+
+| `outcome`         | Meaning                                                                                                                                                              |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `would-merge`     | Every condition held and none was missing                                                                                                                            |
+| `would-merge-if`  | Nothing stands against the merge, and `onlyIf` names what is not there yet: checks that still run, a merge window, a person who has to merge. **This is not a pass** |
+| `would-not-merge` | `because` names every condition that does not hold                                                                                                                   |
+| `undecided`       | A fact could not be read; `because` names it. The next try replaces the row                                                                                          |
+
+- A later decision at the same head replaces the earlier one. The row keeps the time of the first (`first_at`) and how many there were (`decisions`).
+- The row names the review and the external verdict it used, each with its commit, and holds the notice a live run would have posted, marked `"posted": false`.
+- It holds codes, commits, reviewer names and Hail's own text, never text of the pull request. Rows are kept as long as effects (`retention.effects`).
+- A step that only hands the pull request on, to a review or to the fixer, is no decision and writes no row. Neither does a pull request without consent.
+
+```sql
+SELECT thread_key, left(head_sha, 12) AS head, outcome, detail->'because' AS because,
+       detail->'onlyIf' AS only_if, decided_at
+FROM shadow_decision ORDER BY decided_at DESC;
+```
+
 ### The loop after a fix in shadow mode
 
 A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps the commit in its database ([how long](cleanup.md#commits-of-shadow-mode)) and goes on from there: the internal review reads the stored commit, the next fix starts from it, and so on.
@@ -81,7 +103,7 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 - Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
 - If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
 - When the review asks for nothing more, the loop ends in one recorded line, `shadow.loop-ended`, with the commit and the stage a live run would go to next. The required checks, an external review and the merge gate are not asked: they cannot see a commit that was not pushed. **The line is never a pass for them.**
-- A stored commit that is gone or damaged ends the loop in one notice. No fix is repeated.
+- A stored commit that is gone or damaged ends the loop in one notice. No fix is repeated. A finished round whose commit is not on record is `undecided` in the table above, too.
 
 ## Moving a repository to Hail
 
