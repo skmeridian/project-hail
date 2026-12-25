@@ -89,7 +89,7 @@ export const forbiddenPaths = defineRule({
   defaultMode: "off",
   params: RULE_PARAMS["forbidden-paths"],
   paramHelp: {
-    paths: "Required. Globs no pull request may touch; a rename counts at both paths.",
+    paths: "Globs no pull request may touch; a rename counts at both paths.",
   },
   needs: ["files"],
   fixable: false,
