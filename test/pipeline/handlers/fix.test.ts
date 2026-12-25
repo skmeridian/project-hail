@@ -489,7 +489,8 @@ test("the record of a round names a finding the fixer left out, and no size find
   assert.deepEqual(
     claims.map(({ claimed, judged }) => [claimed, judged]),
     [
-      ["fixed", "verified"],
+      // The claim names no test, so nothing proves it.
+      ["fixed", "unproven"],
       [null, "unanswered"],
     ],
   );

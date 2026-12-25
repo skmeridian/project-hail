@@ -11,7 +11,7 @@ import { buildNotice, fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import { parseResult } from "../protocol/parse.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ParsedResult } from "../types.js";
+import type { ClaimJudgement, ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
@@ -383,10 +383,11 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     });
     const claims = findings.map(({ id, fingerprint }) => {
       const claim = judged.find((item) => item.finding === id);
+      const judgement: ClaimJudgement = claim?.judgement ?? "unanswered";
       return {
         fingerprint: { ...fingerprint },
         claimed: claim?.claimed ?? null,
-        judged: claim?.judgement ?? "unanswered",
+        judged: judgement,
       };
     });
     await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
