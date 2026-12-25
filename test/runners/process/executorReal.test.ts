@@ -94,10 +94,15 @@ describe("agent executor with a real child", () => {
     assert.equal(result.exitCode, 0);
 
     const transcript = readFileSync(path.join(work.dir, "run-real-1", "transcript.log"), "utf8");
-    const envLine = /stdout +ENV (\{.*\})$/mu.exec(transcript);
-    assert.ok(envLine?.[1] !== undefined, transcript);
     assert.ok(!transcript.includes("host-credential") && !transcript.includes("host-secret"));
-    const env = JSON.parse(envLine[1]) as Record<string, string>;
+    // The child prints one variable per line; a value too long for a
+    // transcript line (a long PATH) is clipped and is not needed here.
+    const env: Record<string, string> = {};
+    for (const line of transcript.matchAll(/stdout +ENV (\[.*\])$/gmu)) {
+      const [name, value] = JSON.parse(line[1] ?? "[]") as [string, string];
+      env[name] = value;
+    }
+    assert.ok(Object.keys(env).length > 0, transcript);
     for (const name of ["GH_TOKEN", "HAIL_WEBHOOK_SECRET", "WIDGET_API_KEY", "DEPLOY_PASSWORD"]) {
       assert.equal(env[name], undefined, `${name} must not reach the child`);
     }
