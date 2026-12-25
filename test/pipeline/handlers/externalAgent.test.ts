@@ -61,7 +61,7 @@ function scene(options: Options = {}) {
     }),
   );
   const role = h.agent.settings?.review;
-  assert.ok(role !== undefined);
+  assert.ok(role !== undefined && role !== null);
   const settings: ExternalAgentSettings = {
     role: { ...role, assignment: { ...role.assignment, role: "external" } },
     notFixer: options.rules?.notFixer ?? "require",
