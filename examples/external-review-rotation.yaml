@@ -1,0 +1,82 @@
+# Project Hail: external reviewers that take turns, a hosted service and an agent.
+#
+# WORKS TODAY: this file loads, and `hail config check --strict` accepts it.
+# DOES NOT WORK YET: Hail is pre-alpha. External review is not connected to the
+# worker, so no reviewer is asked. See docs/status.md.
+#
+# One reviewer looks at each commit, and the next commit goes to the other one.
+# `alpha` fixes, `beta` reviews and `gamma` gives the second opinion when it is
+# its turn. Accounts, phrases and adapter names are invented placeholders. What
+# each setting does is in docs/reviewers.md (Full setup).
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    webhook:
+      secret: ${secret:webhook_secret}
+
+agents:
+  alpha:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+  beta:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+  gamma:
+    type: cli
+    adapter: example-cli-c
+    auth: { mode: subscription }
+
+reviewers:
+  hosted:
+    type: comment-pattern
+    accounts:
+      - { id: "5150", login: "review-service[bot]" }
+    summon_comment: "/review-service review {head}"
+    approve_pattern: "^No issues found at [0-9a-f]{40}"
+    changes_pattern: "^Found [0-9]+ issues?"
+    decline_pattern: "^Review skipped"
+    max_summons_per_head: 2
+    silence: 30m
+  local:
+    type: agent
+    agents: [gamma]
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+  roles:
+    review: { agents: [beta] }
+    fix: { agents: [alpha] }
+  review:
+    internal: required
+    external: required
+  external_review:
+    reviewers: [hosted, local]
+    # A different reviewer for every commit. 0 would ask both every time.
+    rotate_every_rounds: 1
+  merge:
+    mode: manual
+
+repos:
+  # Decides and logs, and writes nothing to the code host.
+  octo-org/widgets:
+    mode: shadow

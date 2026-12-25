@@ -85,6 +85,12 @@ function checkExternalReview(
       );
     }
   });
+  if (chain.rotate_every_rounds > 0 && chain.mode !== "all") {
+    report(
+      ["external_review", "rotate_every_rounds"],
+      "asks one reviewer per commit, so any and quorum have no meaning with it; leave mode out",
+    );
+  }
   if (new Set(chain.reviewers).size !== chain.reviewers.length) {
     report(["external_review", "reviewers"], "lists a reviewer more than once");
   }

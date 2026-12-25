@@ -1281,7 +1281,8 @@
       "properties": {
         "reviewers": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema2" } },
         "mode": { "default": "all", "type": "string", "enum": ["all", "any", "quorum"] },
-        "quorum": { "$ref": "#/$defs/__schema9" }
+        "quorum": { "$ref": "#/$defs/__schema9" },
+        "rotate_every_rounds": { "default": 0, "$ref": "#/$defs/__schema12" }
       },
       "additionalProperties": false
     },

@@ -247,6 +247,12 @@ describe("checks and merge", () => {
       /never be met/u,
     );
     assertIssue(
+      chain({ reviewers: ["second"], mode: "any", rotate_every_rounds: 1 }),
+      "defaults.external_review.rotate_every_rounds",
+      /one reviewer per commit/u,
+    );
+    assert.ok(parseConfig(chain({ reviewers: ["second"], rotate_every_rounds: 1 })));
+    assertIssue(
       chain({ reviewers: ["ci"] }),
       "defaults.external_review.reviewers[0]",
       /operator_token/u,

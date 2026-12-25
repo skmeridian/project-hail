@@ -23,6 +23,12 @@ export interface ExternalReviewSetup {
    * one notice, so a reviewer that never falls silent cannot hold it for ever.
    */
   readonly waitMs: number;
+  /**
+   * Above 0 the chain's reviewers take turns: one of them reviews a commit,
+   * and the next takes over after this many reviewed commits. Omitted or 0:
+   * all of them are asked. See `externalSeat.ts`.
+   */
+  readonly rotateEveryRounds?: number;
   /** How the chain's `agent` reviewers are run, by reviewer id. Absent: there are none. */
   readonly agents?: ReadonlyMap<string, ExternalAgentSettings>;
 }

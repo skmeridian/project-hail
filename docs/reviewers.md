@@ -9,7 +9,7 @@ An external reviewer gives a second opinion on a pull request, from outside Hail
 | The settings on this page                               | Load, and `hail config check` checks them                          |
 | Asking a reviewer, reading the answer, blocking a merge | Written and unit-tested; not connected                             |
 | An agent that Hail runs itself as the external reviewer | Written and unit-tested; not connected. The settings load          |
-| Agents taking turns inside one reviewer                 | Settings load. Turns between different reviewers: planned          |
+| Taking turns, between reviewers or between agents       | Written and unit-tested; not connected. The settings load          |
 | Requiring a different agent than the fixer's            | Settings load, for a reviewer that is an agent. By vendor: planned |
 
 ## Is it worth having?
@@ -164,13 +164,20 @@ Some services read everything after their command as an instruction. Hail can po
 
 These go under `external_review`, in `defaults` or for one repository.
 
-| Setting     | Default | What it does, and when to change it                                                                                           |
-| ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `reviewers` | `[]`    | The reviewers to use, by id.                                                                                                  |
-| `mode`      | `all`   | `all`: everyone must approve. `any`: one is enough, useful when a service is often down. `quorum`: at least `quorum` of them. |
-| `quorum`    | none    | How many must approve. Only with `mode: quorum`.                                                                              |
+| Setting               | Default | What it does, and when to change it                                                                                           |
+| --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `reviewers`           | `[]`    | The reviewers to use, by id.                                                                                                  |
+| `mode`                | `all`   | `all`: everyone must approve. `any`: one is enough, useful when a service is often down. `quorum`: at least `quorum` of them. |
+| `quorum`              | none    | How many must approve. Only with `mode: quorum`.                                                                              |
+| `rotate_every_rounds` | `0`     | `0` asks every reviewer. `1` lets them take turns, a different one for each commit. Only with `mode: all`.                    |
 
-In every mode, findings from one reviewer block the merge. Every reviewer in the list is asked for every pull request, so each one adds cost. **Planned:** rotation, so that reviewers take turns.
+In every mode, findings from one reviewer block the merge. Without rotation, every reviewer in the list is asked about every pull request, so each one adds cost.
+
+**Taking turns** costs one review per commit, and different eyes see the change over time. Hosted reviewers, people and agents can be in the same list ([example](../examples/external-review-rotation.yaml)):
+
+- A commit belongs to the reviewer that was asked about it. Nobody else's approval counts for that commit.
+- Only a verdict uses up a turn. When the reviewer does not answer, Hail stops with a notice and does not move on to the next one.
+- Do not combine turns with a service that reviews every push. It runs and costs every time, and its verdict counts only when it is its turn.
 
 ### 4. Choose `required` or `advisory`
 

@@ -12,6 +12,7 @@ import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { externalAgentJob } from "./externalAgentRecord.js";
 import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
+import { seated } from "./externalSeat.js";
 import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
 import { ignore, isOutcome } from "./common.js";
@@ -174,8 +175,11 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       const skipped = ignore(ctx, EVENT, "stage-off", "external review is switched off here");
       return { ...skipped, followUps: toGate };
     }
-    const setup = deps.externalReview(ref.repo);
-    if (setup === null || setup.chain.reviewers.some((id) => RESERVED_SOURCES.includes(id))) {
+    const configured = deps.externalReview(ref.repo);
+    if (
+      configured === null ||
+      configured.chain.reviewers.some((id) => RESERVED_SOURCES.includes(id))
+    ) {
       return stop(
         buildNotice({
           kind: "config-invalid",
@@ -217,6 +221,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       );
     };
 
+    const setup = await seated(deps, target, configured, { threadKey, head, claim: true });
     const chain = { deps, target, setup, threadKey, activity, headSince: since };
     let reading: ChainReading = await readChain(chain);
     const asks = reading.due.length > 0;

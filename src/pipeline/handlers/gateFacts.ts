@@ -19,6 +19,7 @@ import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
 
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { seated } from "./externalSeat.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
@@ -274,7 +275,7 @@ export async function readGateFacts(
     const reading = await readChain({
       deps,
       target: scope,
-      setup: chain,
+      setup: await seated(deps, scope, chain, { threadKey, head, claim: false }),
       threadKey,
       activity: activity.value,
       headSince: since,

@@ -623,11 +623,12 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 
 ### `external_review`
 
-| Key         | Default | Meaning                                                                                                                       |
-| ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `reviewers` | `[]`    | Ids from the top-level `reviewers`. Empty: no external review, unless `review.external` asks for one, which is then an error. |
-| `mode`      | `all`   | `all`: every reviewer must approve. `any`: one is enough. `quorum`: at least `quorum` must.                                   |
-| `quorum`    | none    | Required in `quorum` mode; not larger than the number of reviewers.                                                           |
+| Key                   | Default | Meaning                                                                                                                                                               |
+| --------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reviewers`           | `[]`    | Ids from the top-level `reviewers`. Empty: no external review, unless `review.external` asks for one, which is then an error.                                         |
+| `mode`                | `all`   | `all`: every reviewer must approve. `any`: one is enough. `quorum`: at least `quorum` must.                                                                           |
+| `quorum`              | none    | Required in `quorum` mode; not larger than the number of reviewers.                                                                                                   |
+| `rotate_every_rounds` | `0`     | `0`: every reviewer is asked. Above 0: the reviewers take turns, one per commit, and the next one takes over after this many reviewed commits. Only with `mode: all`. |
 
 In every mode, a reviewer that asks for changes on the current commit blocks approval.
 

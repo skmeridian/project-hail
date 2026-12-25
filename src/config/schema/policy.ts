@@ -213,6 +213,8 @@ export const externalReview = z
     mode: z.enum(["all", "any", "quorum"]).default("all"),
     /** Approvals needed in `quorum` mode. */
     quorum: positiveInt.optional(),
+    /** Above 0 the reviewers take turns, one per commit, changing after this many reviewed commits. 0: all are asked. */
+    rotate_every_rounds: count.default(0),
   })
   .prefault({});
 
