@@ -31,9 +31,11 @@ function findingText(finding: Finding): string {
   return `${finding.id} [${finding.severity}]${where} ${finding.title}\n${finding.body}`;
 }
 
-function threadText(thread: ReviewThread): string {
+function threadText(thread: ReviewThread, findings: readonly Finding[]): string {
   const where = thread.path === null ? "" : ` ${thread.path}:${String(thread.line ?? 0)}`;
-  return `thread ${thread.id}${where}\n${thread.body}`;
+  // A thread an external reviewer raised is a finding already: its text is not paid for twice.
+  const listed = findings.some((finding) => finding.id === thread.id);
+  return `thread ${thread.id}${where}\n${listed ? "(the finding with this id)" : thread.body}`;
 }
 
 /**
@@ -56,7 +58,10 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
   if (input.threads.length > 0) {
     data.push({
       kind: "threads",
-      text: input.threads.slice(0, MAX_THREADS).map(threadText).join("\n\n"),
+      text: input.threads
+        .slice(0, MAX_THREADS)
+        .map((thread) => threadText(thread, input.findings))
+        .join("\n\n"),
       maxChars: 6_000,
     });
   }
