@@ -65,6 +65,17 @@ describe("withTrackedProcess", () => {
     assert.deepEqual(ledger.active(), []);
   });
 
+  it("keeps the row of a process that could not be killed, for the janitor", async () => {
+    const { host, ledger, log, deps } = setup();
+    host.onSpawn = (spawned) => spawned.end({ exitCode: null, killFailed: true });
+    assert.equal(await withTrackedProcess(deps, spec, { owner }, () => Promise.resolve(1)), 1);
+    assert.deepEqual(
+      ledger.active().map((row) => row.locator),
+      ["5000"],
+    );
+    assert.ok(log.events.some(({ name }) => name === "process.kill-failed"));
+  });
+
   it("starts nothing when the ledger cannot record the process", async () => {
     const { host, ledger, deps } = setup();
     ledger.failNextRegister = new Error("database unavailable");

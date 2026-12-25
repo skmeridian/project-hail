@@ -1,6 +1,6 @@
 import type { ProbingBreakerStore } from "../../src/core/breakers.js";
 import { probeAttempts } from "../../src/core/breakers.js";
-import type { BreakerRecord, BudgetScope } from "../../src/core/types.js";
+import type { BreakerRecord, BudgetScope, NewBreaker } from "../../src/core/types.js";
 
 /** One audit line, as the Postgres store writes it. */
 export interface BreakerAuditLine {
@@ -8,6 +8,13 @@ export interface BreakerAuditLine {
   readonly scopeId: string;
   readonly action: "opened" | "replaced" | "closed";
   readonly actor: string;
+}
+
+/** A pause of a repository is listed under the repository of its thread. The fake knows no renames. */
+function listedAs(given: NewBreaker): Omit<BreakerRecord, "openedAt"> {
+  if (given.scope !== "repo") return given;
+  const { threadKey, ...breaker } = given;
+  return { ...breaker, scopeId: threadKey.slice(0, threadKey.lastIndexOf("#")) };
 }
 
 /**
@@ -31,7 +38,8 @@ export class FakeBreakerStore implements ProbingBreakerStore {
     return Promise.resolve(open.sort((a, b) => a.openedAt.getTime() - b.openedAt.getTime()));
   }
 
-  open(breaker: Omit<BreakerRecord, "openedAt">): Promise<void> {
+  open(given: NewBreaker): Promise<void> {
+    const breaker = listedAs(given);
     const key = FakeBreakerStore.key(breaker.scope, breaker.scopeId);
     const action = this.rows.has(key) ? "replaced" : "opened";
     this.rows.set(key, { ...breaker, openedAt: this.now() });
@@ -39,7 +47,8 @@ export class FakeBreakerStore implements ProbingBreakerStore {
     return Promise.resolve();
   }
 
-  openIfAbsent(breaker: Omit<BreakerRecord, "openedAt">, at: Date): Promise<boolean> {
+  openIfAbsent(given: NewBreaker, at: Date): Promise<boolean> {
+    const breaker = listedAs(given);
     const key = FakeBreakerStore.key(breaker.scope, breaker.scopeId);
     const existing = this.rows.get(key);
     const expired =
