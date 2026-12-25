@@ -7,7 +7,7 @@ import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { isDone } from "../../../src/pipeline/handlers/effect.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
-import { READY_EFFECT } from "../../../src/pipeline/handlers/merge.js";
+import { READY_EFFECT } from "../../../src/pipeline/handlers/finished.js";
 import { BRANCH_DELETE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";

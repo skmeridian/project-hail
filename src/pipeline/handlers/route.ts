@@ -13,6 +13,7 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
+import { isFinished } from "./finished.js";
 import type { HandlerFactory } from "./registry.js";
 import { firstStage, loopStepOf, stepJob } from "./stages.js";
 
@@ -256,7 +257,10 @@ async function routeConsented(
   const before = await covered([]);
   // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
   if (moved || fresh || before === "uncovered") {
-    const stage = firstStage(deps.stages(scope.repo));
+    // The gate passed here before and nothing was left to do. Only something else that changed can
+    // matter now, and the gate finds that out without a model; it repeats neither review nor comment.
+    const settled = await isFinished(deps, scope, { threadKey, head });
+    const stage = settled ? "run.merge" : firstStage(deps.stages(scope.repo));
     followUps = await planStep(deps, ctx, threadKey, head, stage, allowed);
   }
   const state = await covered(followUps);
@@ -295,7 +299,9 @@ async function routeConsented(
  *   a job, a wait with an expiry, or a terminal notice at its head. The
  *   handler asserts it and fails loudly rather than leave a thread stranded.
  * - A duplicated or late event is harmless: it finds the thread covered and
- *   enqueues nothing.
+ *   enqueues nothing. At a head whose gate already passed it asks the gate
+ *   again and starts no review itself: a new commit, a command or a blocker
+ *   the gate finds does.
  */
 export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
   const scope = await scopeOf(deps, ctx, "route.ignored");

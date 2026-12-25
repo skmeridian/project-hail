@@ -101,6 +101,8 @@ Code hosts sometimes get stuck. Each known case has an age limit and ends in one
 
 Every mode goes through the same gate and the same conditions.
 
+**After the pass, the head is finished.** When Hail does not merge a commit that passed (`manual`, `dry-run`, an armed `auto-merge`, shadow mode, or a build without a merge executor), it records that this commit is finished. A later event at the same commit asks the gate again and calls no model: nothing is reviewed twice, a condition that broke in the meantime is still acted on, and nobody is told twice. In `manual` mode one comment for each commit says that a person merges now. A new commit starts from the first stage, and so does a command. What finished in shadow mode does not count once the repository is live.
+
 ### The commit message
 
 For `squash` and `merge`, the title and body come from operator-written templates with the placeholders `{number}`, `{title}`, `{head}`, `{short_head}` and `{base}`, plus configured trailer lines.

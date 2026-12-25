@@ -54,12 +54,21 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, or a listed repository that `routing.owned_repos` leaves out.
+- **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
+- **Stages**: for each repository, which reviews run, whether the fixer runs and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 The report never shows the value of a secret-like setting. A setting whose name is `secret`, `token`, `password`, `key` or `key_id`, or ends in one of those after an underscore (`private_key`, `operator_token`), and everything under `headers`, is printed as `(set, not shown)`, even though it holds only a reference. Under `secrets`, a declaration's source is shown, because it says where a secret lives and not what it is; the arguments of an `exec` command are not.
 
 ```text
 configuration is valid
+
+stages:
+  octo-org/gadgets
+    internal review: required: it runs, and a merge needs its pass
+    external review: off: never runs
+    fixer: on
+    merge: a person merges; Hail says when the pull request is ready
 
 installation:
   version = 1
@@ -221,15 +230,17 @@ Keys for `type: direct`:
 
 A map from a reviewer id to one external reviewer: a second opinion outside the agent loop. Repositories choose reviewers in `external_review`. A reviewer has a `type`:
 
-| `type`            | Keys                                                                                  | What it is                                              |
-| ----------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment` | An account whose comments follow recognisable patterns. |
-| `native-review`   | `accounts`                                                                            | An account that leaves the forge's own reviews.         |
-| `status-check`    | `check`                                                                               | A status check whose result is the verdict.             |
+| `type`            | Keys                                                                                                   | What it is                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `comment-pattern` | `accounts`, `approve_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment`, `summon_marker` | An account whose comments follow recognisable patterns. |
+| `native-review`   | `accounts`                                                                                             | An account that leaves the forge's own reviews.         |
+| `status-check`    | `check`, `source`                                                                                      | A status check whose result is the verdict.             |
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
-Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id.
+Patterns are regular expressions. In `summon_comment`, `{head}` is replaced by the commit id. `summon_marker` is `hidden` (default) or `none`. Hail recognises its own request by a hidden marker at the end of the comment; `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction.
+
+`source` is required and says who must have reported the check, because anyone who can report a check can choose its name. It is a stable id, never a name: `app:<id>`, `app:<id>:workflow:<path>` for a check that a GitHub Actions workflow reports, or `user:<id>` for a status that an account posted. A check with the right name from anyone else is ignored. [reviewers.md](reviewers.md#1-find-the-account-id) shows how to look it up.
 
 Keys for every type:
 
@@ -540,7 +551,9 @@ Each stage is `required`, `advisory` or `off`:
 
 Any combination is allowed. The gate decides which verdicts it needs from these settings, never from a verdict being absent. When no stage is `required` (both `off`, both `advisory`, or one of each), no review can block a merge: an `advisory` verdict is posted and nothing more. Hail would then merge on checks and the other gate conditions alone, so such a configuration loads only when `merge.allow_unreviewed` is `true` or `merge.mode` is `manual` or `dry-run`, and the merge gate refuses by the same rule.
 
-`hail config check` prints one warning, starting `NO REVIEW IS REQUIRED`, for every repository in which no stage is required. The default (internal `required`, no external reviewer configured) prints nothing. A stage you set to `advisory` or `off` while the other is still required is listed under `notes`, which never fail `--strict`.
+[stages.md](stages.md#every-combination) lists every combination with the fixer and the merge.
+
+`hail config check` prints one line, starting `NO REVIEW IS REQUIRED`, for every repository in which no stage is required: a warning when Hail merges, and a note when a person does. The default (internal `required`, no external reviewer configured) prints nothing. A stage you set to `advisory` or `off` while the other is still required is listed under `notes`, which never fail `--strict`.
 
 | Key                     | Default                                       | Meaning                                                                                                                                                                                       |
 | ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -564,7 +577,7 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 
 | Key                 | Default | Meaning                                                                                                 |
 | ------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `enabled`           | `true`  | Run the fixer on findings.                                                                              |
+| `enabled`           | `true`  | Run the fixer on findings. `false`: findings go to a person.                                            |
 | `auto_retry`        | `1`     | Automatic retries after a failed fixer run, counted per commit: a new commit starts again.              |
 | `verify_checks`     | `true`  | Run `checks.commands` before pushing, and refuse the push when they fail.                               |
 | `protected_paths`   | `[]`    | Globs a fixer commit may never touch. A commit that does is not pushed.                                 |

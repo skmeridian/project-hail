@@ -9,6 +9,7 @@ import type { Readable } from "../types.js";
 
 import { effect, recordShadow } from "./effect.js";
 import { attempt } from "./gateFacts.js";
+import { markFinished } from "./finished.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts } from "./mergeIo.js";
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
@@ -79,9 +80,10 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
  * - Consent is read again before the deletion.
  */
 export async function finishMerged(run: MergeRun, reason = "merged"): Promise<StageOutcome> {
-  const { deps, ctx, setup, threadKey, head } = run;
+  const { deps, ctx, scope, setup, threadKey, head } = run;
   await deps.waits.clear(threadKey);
   if (setup.merge.deleteBranch) await deleteHeadBranch(run);
+  await markFinished(deps, scope, { threadKey, head }, "merged");
   ctx.log.event("merge.done", { head });
   return ended(reason, "merged at the expected head");
 }
@@ -121,6 +123,7 @@ export async function finishShadowed(run: MergeRun, reason: string): Promise<Sta
     }
   }
   assertStillShadow(run);
+  await markFinished(deps, scope, { threadKey, head }, "merged");
   ctx.log.event("merge.done", { head, shadow: true });
   return ended(reason, "shadow mode: the merge was planned and held back");
 }

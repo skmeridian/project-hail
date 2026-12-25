@@ -9,9 +9,11 @@ import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
 import { ignore, isOutcome } from "./common.js";
 import { recordFact, standingRow } from "./effect.js";
+import { handOver } from "./finished.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { postOnce } from "./post.js";
+import type { PostResult } from "./post.js";
 import { loopStepOf, stepJob } from "./stages.js";
 import { gateMissing, openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
@@ -96,18 +98,20 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * evaluates the repository's one predicate list and acts on the stop
  * taxonomy. A job that carries the gate's pass (`executeJob`) is handed to
  * `execute`, the merge executor. Without one the gate still decides, and a
- * pass ends there: no job is queued that nobody would handle.
+ * pass goes to a person: one comment, and the head is finished (`finished.ts`).
  *
  * Invariants:
  * - Every stop kind is handled, and each leaves the thread in exactly one
  *   state: a queued job (pass, route, wait, retry), a wait with an expiry
- *   and a follow-up (park, wait), one notice job (refuse), or nothing because
- *   nothing is due (skip).
+ *   and a follow-up (park, wait), one notice job (refuse), the record that the
+ *   head is finished (a pass nobody here carries out), or nothing because the
+ *   pull request is closed or no longer opted in, which the router stands down
+ *   without starting a review (skip).
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate's only write to the code host is an advisory rule's comment,
- *   once per (reason, head). Follow-ups are stored with the job's ending in
+ * - The gate's only writes to the code host are an advisory rule's comment,
+ *   once per (reason, head), and that one comment of a pass, once per head. Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -145,6 +149,7 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
       retryTag: target.settings.tags.retry,
       stages: deps.stages(target.repo),
       canMerge: execute !== undefined,
+      handOver: () => handOver(deps, ctx, target, { threadKey, head }),
       notice: (notice) => setup.notice?.(notice) ?? notice,
     });
   };
@@ -191,8 +196,10 @@ interface ActOn {
   notice(notice: Notice): Notice;
   readonly threadKey: string;
   readonly head: string;
-  /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
+  /** False when no merge executor is registered: a pass then goes to a person and nothing is queued. */
   readonly canMerge: boolean;
+  /** Tells people once that they merge this head, and records it as finished. */
+  handOver(): Promise<PostResult>;
   readonly retryTag: string;
   readonly stages: { readonly internal: string; readonly external: string };
 }
@@ -211,6 +218,12 @@ async function act(
   const limited = decision.kind !== "merge" && decision.blocker.retryAt !== undefined;
   if (!quiet && decision.kind !== "retry" && !limited) await deps.waits.clear(threadKey);
   if (decision.kind === "merge") {
+    if (!on.canMerge) {
+      const told = await on.handOver();
+      if (told === "not-owned" || told === "no-consent") {
+        return ignore(ctx, EVENT, told, "the pull request was not marked ready");
+      }
+    }
     ctx.log.event("gate.passed", { head: decision.head, merges: on.canMerge });
     return {
       kind: "done",
