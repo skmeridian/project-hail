@@ -225,7 +225,7 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal((await lost.row())?.state, "reserved", "never sent: the next holder plans again");
   });
 
-  it("hands what the gate blocks back to the gate, and stops on the operator's switch itself", async () => {
+  it("hands what the gate blocks back to the gate, and waits for the operator's switch itself", async () => {
     const red = scene();
     red.h.world.checks = "red";
     const back = await red.merge();
@@ -234,14 +234,24 @@ describe("run.merge handler: the merge executor", () => {
 
     const off = scene();
     off.h.world.killSwitch = true;
-    assert.deepEqual(notices((await off.merge()).queued), ["kill-switch"]);
+    const { queued } = await off.merge();
+    assert.deepEqual(notices(queued), ["kill-switch"]);
+    const again = merges(queued)[0];
+    assert.deepEqual(again?.payload, {
+      ...{ headSha: off.pr.headSha, execute: true },
+      waitsFor: "kill-switch",
+    });
+    assert.equal(again.availableAt.getTime(), off.h.clock.now().getTime() + 15 * MINUTE);
+    assert.equal(off.sent("prs.merge"), 0);
+    off.h.world.killSwitch = false;
+    assert.equal((await off.merge()).job.outcome?.reason, "merged", "lifted: the same job merges");
     // A switch nobody could read is not said to be on, but nothing is merged either.
     const unread = scene();
     Object.defineProperty(unread.h.world, "killSwitch", {
       get: () => assert.fail("no database"),
     });
     assert.deepEqual(notices((await unread.merge()).queued), ["kill-switch-unreadable"]);
-    for (const s of [red, off, unread]) assert.equal(s.sent("prs.merge"), 0);
+    for (const s of [red, unread]) assert.equal(s.sent("prs.merge"), 0);
   });
 
   it("writes switched off before the job ran, or under the plan, send nothing", async () => {

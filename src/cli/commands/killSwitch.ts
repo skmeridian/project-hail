@@ -1,5 +1,6 @@
-import { RUNTIME_KEY_KILL_SWITCH, killSwitchOn } from "../../core/killSwitch.js";
+import { RUNTIME_KEY_KILL_SWITCH, killSwitchOn, setKillSwitch } from "../../core/killSwitch.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
 import type { FlagSpec } from "../args.js";
 import type { Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
@@ -12,9 +13,6 @@ const BY: FlagSpec = {
   placeholder: "<name>",
   help: "Who changes it, for the audit table. Omitted: the operating system's user name",
 };
-
-const LIFTED =
-  "A pull request refused meanwhile does not come back by itself: ask for a retry on it.\n";
 
 /** `hail kill-switch status`: whether all merging is stopped, and since when. Changes nothing. */
 export const killSwitchStatusCommand: Command = {
@@ -37,7 +35,7 @@ export const killSwitchStatusCommand: Command = {
  * `hail kill-switch on` and `hail kill-switch off`.
  *
  * Exit codes: 0 when the switch now stands as asked, also when it did
- * before (then nothing is written); 1 when the database failed; 2 when
+ * before (then no change is recorded); 1 when the database failed; 2 when
  * nobody is named.
  *
  * Invariant: every change is stored with who made it, in one transaction.
@@ -57,14 +55,13 @@ function change(on: boolean): Command {
         return EXIT_USAGE;
       }
       return withDb(context, args, `kill-switch ${word}`, async (db) => {
-        const store = new PgRuntimeConfigStore(db);
-        if ((await killSwitchOn(store)) === on) {
-          context.stdout(`kill switch was already ${word}\n`);
-          return EXIT_OK;
-        }
-        if (on) await store.set(RUNTIME_KEY_KILL_SWITCH, true, actor);
-        else await store.clear(RUNTIME_KEY_KILL_SWITCH, actor);
-        context.stdout(`kill switch ${on ? "on: nothing is merged" : "off"}\n${on ? "" : LIFTED}`);
+        const { changed, woken } = await setKillSwitch(db, on, actor, {
+          notice: NOTICE_EFFECT,
+          terminal: TERMINAL_NOTICE_EFFECT,
+        });
+        const state = changed ? (on ? "on: nothing is merged" : "off") : `was already ${word}`;
+        const due = on ? "" : `, ${String(woken)} waiting merge(s) due now`;
+        context.stdout(`kill switch ${state}${due}\n`);
         return EXIT_OK;
       });
     },
