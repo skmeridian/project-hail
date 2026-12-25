@@ -20,6 +20,20 @@ import type { UnmeasuredSize } from "./sizeTypes.js";
 const whole = (value: number): number =>
   Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 
+/** The limits of one complete round. A grant of either fix limit covers all of them. */
+const ROUND_UNIT: readonly LimitId[] = [
+  "fix.max_rounds_per_head",
+  "fix.max_rounds_per_pr",
+  "review.max_rounds_per_pr",
+  "external.max_rounds_per_pr",
+];
+
+function covers(granted: LimitId, limit: LimitId, state: LoopState): boolean {
+  if (granted === limit) return true;
+  if (!granted.startsWith("fix.max_rounds_") || !ROUND_UNIT.includes(limit)) return false;
+  return limit !== "external.max_rounds_per_pr" || state.checks.external !== null;
+}
+
 /** Reads grants and keeps what this decision has used, so one unit is never used twice. */
 class Grants {
   private readonly spent = new Map<string, number>();
@@ -29,7 +43,9 @@ class Grants {
   private matching(limit: LimitId): ExtendGrant[] {
     const perHead = limit.endsWith("per_head");
     return this.state.grants.filter(
-      (grant) => grant.limit === limit && (!perHead || grant.headSha === this.state.headSha),
+      (grant) =>
+        covers(grant.limit, limit, this.state) &&
+        (!perHead || grant.headSha === this.state.headSha),
     );
   }
 
@@ -143,6 +159,8 @@ function pastCeilingUnmeasured(size: UnmeasuredSize): Halt[] {
  *   cannot reset it.
  * - A stop or park carries exactly one notice, about the first limit with
  *   action `stop`, or else the first with `park`, in a fixed order.
+ * - A fix and the review that checks it are one unit: a fix is refused when
+ *   no round is left for that review.
  * - A size finding never routes to a fixer: it stops, parks or warns.
  * - A change that could not be measured never continues: it stops when the
  *   totals alone are past a hard ceiling, and is otherwise `unmeasured`.
@@ -162,7 +180,8 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   ): void => {
     const base = clampToBound(key, configured.max);
     const halt = check(grants, key, actual, base, LIMIT_BOUNDS[key].ceiling, mode);
-    if (halt !== null) halts.push({ ...halt, action: actionOf(halt, configured.action) });
+    if (halt === null) return;
+    halts.push({ ...halt, step: state.step, action: actionOf(halt, configured.action) });
   };
 
   const rounds = config.rounds[state.step];
@@ -173,6 +192,15 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   bounded(`${state.step}.max_rounds_per_head`, count(state.roundsAtHead), rounds.perHead, {
     counter: true,
   });
+  if (state.step === "fix") {
+    // A fix nobody may check is not worth its tokens: both rounds are there, or neither starts.
+    for (const check of ["review", "external"] as const) {
+      const done = state.checks[check];
+      if (done === null) continue;
+      const max = config.rounds[check].perPr;
+      bounded(`${check}.max_rounds_per_pr`, count(done), max, { counter: true });
+    }
+  }
 
   const elapsed = state.now.getTime() - state.loopStartedAt.getTime();
   bounded(

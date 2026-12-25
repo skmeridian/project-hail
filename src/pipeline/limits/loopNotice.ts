@@ -1,4 +1,4 @@
-import type { BoundAction, LimitId, LoopNotice } from "./loopTypes.js";
+import type { BoundAction, LimitId, LoopNotice, LoopStep } from "./loopTypes.js";
 import type { Progress } from "./progress.js";
 import type { SizeFinding } from "./sizeTypes.js";
 
@@ -11,6 +11,8 @@ export interface Halt {
   readonly max: number;
   /** True when the value is one the hard ceiling does not allow: no extension can cover it. */
   readonly atCeiling: boolean;
+  /** The round that was asked for, when a loop bound halted it. */
+  readonly step?: LoopStep;
   readonly progress?: Extract<Progress, { kind: "no-progress" }>;
   readonly finding?: SizeFinding;
   /** The figure is the code host's own total, because the change could not be measured file by file. */
@@ -67,9 +69,16 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
     };
   }
   const perHead = halt.limit.endsWith("per_head");
+  if (halt.step === "fix" && !halt.limit.startsWith("fix.")) {
+    return {
+      what: "No review round is left to check another fix, so no fix was started.",
+      why: `${figures}. New commits do not reset this count.`,
+      first: ["Finish the change by hand, or close this pull request and open a smaller one."],
+    };
+  }
   return {
     what: `The loop reached its round limit ${perHead ? "at this commit" : "for this pull request"}.`,
-    why: `${figures}.`,
+    why: perHead ? `${figures}.` : `${figures}. New commits do not reset this count.`,
     first: [
       perHead
         ? "Push a commit: a new head has its own count for this limit."

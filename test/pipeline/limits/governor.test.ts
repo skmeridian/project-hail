@@ -27,6 +27,7 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   headSha: "h1",
   roundsAtHead: 0,
   roundsForPr: 0,
+  checks: { review: 0, external: null },
   history: [],
   size: { pr: lines(10) },
   loopStartedAt: T0,
@@ -101,6 +102,51 @@ describe("decideLoop", () => {
     const decision = decideLoop(state({ step: "external", roundsAtHead: 3 }), CONFIG);
     assert.ok(decision.kind !== "continue");
     assert.equal(decision.limit, "external.max_rounds_per_head");
+  });
+
+  describe("a fix and the review that checks it", () => {
+    const reviews = CONFIG.rounds.review.perPr.max;
+    const externals = CONFIG.rounds.external.perPr.max;
+
+    it("no fix starts when no review round is left to check it", () => {
+      const last = { checks: { review: reviews - 1, external: null } };
+      assert.equal(decideLoop(state(last), CONFIG).kind, "continue");
+      const decision = decideLoop(state({ checks: { review: reviews, external: null } }), CONFIG);
+      assert.equal(decision.kind, "stop");
+      assert.equal(decision.limit, "review.max_rounds_per_pr");
+      assert.match(decision.notice.what, /No review round is left/u);
+      const required = decideLoop(state({ checks: { review: 0, external: externals } }), CONFIG);
+      assert.ok(required.kind !== "continue");
+      assert.equal(required.limit, "external.max_rounds_per_pr");
+      // Only a fix needs a review after it.
+      const review = state({ step: "review", checks: { review: 0, external: externals } });
+      assert.equal(decideLoop(review, CONFIG).kind, "continue");
+    });
+
+    it("a grant of a fix limit buys the fix, its review and the required external review", () => {
+      const grants = [grant({ used: 1 })];
+      const checks = { review: reviews, external: externals };
+      const atFix = state({ roundsForPr: CONFIG.rounds.fix.perPr.max, checks, grants });
+      assert.equal(decideLoop(atFix, CONFIG).kind, "continue");
+      const atReview = state({ step: "review", roundsForPr: reviews, checks, grants });
+      assert.equal(decideLoop(atReview, CONFIG).kind, "continue");
+      const atExternal = state({ step: "external", roundsForPr: externals, checks, grants });
+      assert.equal(decideLoop(atExternal, CONFIG).kind, "continue");
+      const optional = { ...atExternal, checks: { review: reviews, external: null } };
+      assert.equal(decideLoop(optional, CONFIG).kind, "stop");
+      const second = { ...atReview, roundsForPr: reviews + 1 };
+      assert.equal(decideLoop(second, CONFIG).kind, "stop");
+    });
+
+    it("the text of a limit for the whole pull request does not send anyone to push a commit", () => {
+      for (const step of ["review", "fix", "external"] as const) {
+        const { max } = CONFIG.rounds[step].perPr;
+        const decision = decideLoop(state({ step, roundsForPr: max }), CONFIG);
+        assert.ok(decision.kind !== "continue");
+        assert.match(decision.notice.why, /New commits do not reset this count/u);
+        assert.doesNotMatch(decision.notice.actions.join(" "), /push/iu);
+      }
+    });
   });
 
   it("parks when the time limit has passed, and fails closed on an unreadable clock", () => {

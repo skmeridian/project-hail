@@ -1,6 +1,6 @@
 import { TransientError } from "../../core/types.js";
 import type { Clock, Logger, VerdictLog } from "../../core/types.js";
-import type { LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
+import type { StagePolicy, LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
 import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
 import type { FindingFingerprint } from "../types.js";
@@ -23,6 +23,8 @@ export interface ThreadLimits {
   readonly limits: LoopLimitsConfig;
   /** Severities that send a pull request to the fixer (`review.blocking_severities`). */
   readonly blockingSeverities: readonly string[];
+  /** Which reviews the repository runs: they decide what must be left before a fix may start. */
+  readonly stages: StagePolicy;
 }
 
 /** The stores and readers behind the governor. Each is read afresh for every question. */
@@ -39,6 +41,15 @@ export interface StoreGovernorDeps {
   measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
   readonly log: Pick<Logger, "event">;
+}
+
+/**
+ * The limit a grant is recorded against. Before a fix, a missing review round
+ * is granted as a complete round, or the next question would stop at the fix.
+ */
+function grantedLimit(limit: LimitId, step: LoopStep): LimitId {
+  const check = limit === "review.max_rounds_per_pr" || limit === "external.max_rounds_per_pr";
+  return step === "fix" && check ? "fix.max_rounds_per_pr" : limit;
 }
 
 /** How far one grant raises a limit: one round, or for size and time as much again as is configured. */
@@ -82,7 +93,8 @@ export function decideWithGrants(
     const expired = !(state.now.getTime() < grant.grantedAt.getTime() + ttl);
     if (grant.use !== null || grant.head !== state.headSha || expired) continue;
     const amount = amountFor(decision, limits);
-    const use = { limit: decision.limit, amount, historyLength: state.history.length };
+    const limit = grantedLimit(decision.limit, state.step);
+    const use = { limit, amount, historyLength: state.history.length };
     planned.set(grant.commentId, use);
     grants.push(toExtendGrant(grant, use, 0, ttl));
     decision = decideLoop({ ...state, grants }, limits);
@@ -119,7 +131,7 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
-    const { limits, blockingSeverities } = deps.limitsFor(threadKey);
+    const { limits, blockingSeverities, stages } = deps.limitsFor(threadKey);
     const [log, fixes, optIn, grants, claims, size] = await Promise.all([
       deps.verdicts.history(threadKey),
       deps.steps.byHead(threadKey, FIX_ROUND_STEP),
@@ -140,6 +152,10 @@ export function storeGovernor(
       headSha,
       roundsAtHead: rounds[step].atHead,
       roundsForPr: rounds[step].forPr,
+      checks: {
+        review: stages.internal === "off" ? null : rounds.review.forPr,
+        external: stages.external === "required" ? rounds.external.forPr : null,
+      },
       history: reviewHistory(log, claims, blockingSeverities),
       size,
       loopStartedAt: new Date(optIn.at),

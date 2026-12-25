@@ -43,6 +43,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     limitsFor: () => ({
       limits: DEFAULT_LOOP_LIMITS,
       blockingSeverities: ["BLOCKER", "MAJOR"],
+      stages: { internal: "required", external: "off" },
     }),
     verdicts,
     steps,
@@ -178,6 +179,28 @@ describe("storeGovernor", () => {
       assert.equal(await s.may("fix", "h1"), "continue");
       await s.fix("h1");
       assert.equal(await s.may("fix", "h1"), "stop limit-fix-max-rounds-per-head");
+    });
+
+    it("an extended fix can still be reviewed: one command buys both rounds", async () => {
+      const s = await setup();
+      const pass = { verdict: "pass" } as const;
+      for (let i = 1; i <= MAX.review.perPr.max; i += 1) await s.review(`h${i}`, {}, pass);
+      for (let i = 1; i <= MAX.fix.perPr.max; i += 1) await s.fix(`h${i}`);
+      assert.match(await s.may("fix", "h6"), /^stop/u);
+      s.grants.add(THREAD, "c1", "h6", START);
+      assert.equal(await s.may("fix", "h6"), "continue");
+      await s.fix("h6");
+      assert.equal(await s.may("review", "h7"), "continue");
+      await s.review("h7", {}, pass);
+      assert.match(await s.may("fix", "h7"), /^stop/u);
+      // The same holds when only the review round is missing.
+      const t = await setup();
+      for (let i = 1; i <= MAX.review.perPr.max; i += 1) await t.review(`h${i}`, {}, pass);
+      assert.equal(await t.may("fix", "h6"), "stop limit-review-max-rounds-per-pr");
+      t.grants.add(THREAD, "c1", "h6", START);
+      assert.equal(await t.may("fix", "h6"), "continue");
+      assert.equal(t.grants.rows[0]?.use?.limit, "fix.max_rounds_per_pr");
+      assert.equal(await t.may("review", "h7"), "continue");
     });
 
     it("a grant that is not enough, expired or given at another head stays unspent", async () => {
