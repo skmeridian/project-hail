@@ -68,7 +68,10 @@ describe("the look for closings nobody saw", () => {
         return Promise.resolve({ ref, state: answer, headSha: "a".repeat(40) } as PullRequest);
       },
       stableId: () => Promise.resolve(id),
-      jobs: new PgJobStore(scratch.db, { fence: ownershipWriteFence(() => null) }),
+      jobs: new PgJobStore(scratch.db, {
+        fence: ownershipWriteFence(() => null),
+        onExhausted: () => [],
+      }),
       defaultForgeId: "main",
     });
     const log = new MemoryLogger();
