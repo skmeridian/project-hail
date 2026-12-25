@@ -139,7 +139,7 @@ export function splitGitHubSlug(slug: string): { owner: string; name: string } {
 }
 
 /** What an installation token will be used for. Each use gets its own token with its own permissions. */
-export type GitHubTokenUse = "read" | "write" | "git-fetch" | "git-push";
+export type GitHubTokenUse = "read" | "write" | "git-fetch" | "git-push" | "ci-rerun";
 
 /** The `permissions` object of a token request: permission name to access level. */
 export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
@@ -158,6 +158,10 @@ export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
  * - `git-fetch`: cloning and fetching.
  * - `git-push`: pushing a branch. `workflows` is deliberately absent, so a
  *   pushed commit cannot change CI workflow files.
+ * - `ci-rerun`: starting a workflow run again. `actions: write` also allows
+ *   starting, stopping, approving, disabling and deleting runs and workflows,
+ *   so it is asked for by this use alone, and an app needs it only where an
+ *   operator turned re-runs on.
  *
  * GitHub refuses a request for a permission the app was not granted, so the
  * app must hold at least these; narrow or widen a use with the `permissions`
@@ -183,6 +187,7 @@ export const GITHUB_TOKEN_PERMISSIONS: Readonly<Record<GitHubTokenUse, GitHubTok
   },
   "git-fetch": { metadata: "read", contents: "read" },
   "git-push": { metadata: "read", contents: "write" },
+  "ci-rerun": { metadata: "read", actions: "write" },
 };
 
 /** Options for {@link GitHubAppTokens}. */

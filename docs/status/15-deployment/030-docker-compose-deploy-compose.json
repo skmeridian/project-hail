@@ -2,8 +2,8 @@
   "item": "Docker Compose (`deploy/compose`)",
   "level": "not-built",
   "wired": "no",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": ["deploy/README.md", "docs/deployment.md"],
-  "limits": "Its services run commands that do not exist. Never started.",
+  "limits": "Its services run `hail worker` with flags it does not have. Never started.",
   "covers": ["deploy:compose"]
 }
