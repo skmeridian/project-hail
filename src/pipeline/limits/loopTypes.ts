@@ -1,3 +1,4 @@
+import type { FileTries } from "./conflictTries.js";
 import type { WorkSpan } from "../../core/workLog.js";
 import { LIMIT_BOUNDS } from "../../util/limitBounds.js";
 import type { LimitBoundKey } from "../../util/limitBounds.js";
@@ -34,7 +35,7 @@ export interface LoopLimitsConfig {
   /** Rounds of each step: at one head, and over the whole life of the pull request. */
   readonly rounds: Readonly<
     Record<Exclude<LoopStep, "update">, { readonly perHead: LoopBound; readonly perPr: LoopBound }>
-  > & { readonly update: { readonly perPr: LoopBound } };
+  > & { readonly update: { readonly perFile: LoopBound; readonly perPr: LoopBound } };
   /** Requests to external reviewers that ended without a verdict. */
   readonly unanswered: { readonly perHead: LoopBound; readonly perPr: LoopBound };
   /** Time in which jobs of the pull request were running since the loop started, in milliseconds. */
@@ -68,6 +69,7 @@ export const DEFAULT_LOOP_LIMITS: LoopLimitsConfig = {
       perPr: bound("external.max_rounds_per_pr", "park"),
     },
     update: {
+      perFile: bound("update.max_attempts_per_file"),
       perPr: bound("update.max_rounds_per_pr", "park"),
     },
   },
@@ -86,6 +88,7 @@ export type LimitId =
   | SizeLimitId
   | `${Exclude<LoopStep, "update">}.max_rounds_per_head`
   | `${LoopStep}.max_rounds_per_pr`
+  | "update.max_attempts_per_file"
   | "external.max_unanswered_per_head"
   | "external.max_unanswered_per_pr"
   | "max_elapsed"
@@ -158,6 +161,15 @@ export interface LoopState {
   readonly checks: { readonly review: number | null; readonly external: number | null };
   /** Requests to external reviewers that ended without a verdict. */
   readonly unanswered: { readonly atHead: number; readonly forPr: number };
+  /**
+   * Before a conflict resolution: how often each file that conflicts now was
+   * tried, and the ids of the grants earlier attempts used up. Null for any
+   * other step, and where the asker only plans and knows no files.
+   */
+  readonly conflict: {
+    readonly files: readonly FileTries[];
+    readonly extensions: readonly string[];
+  } | null;
   /** Heads the fixer made out of a head at which a complete round was bought. */
   readonly fixedHeads: readonly FixedHead[];
   /** Recorded reviews and fix claims, oldest first. */
@@ -211,6 +223,8 @@ export type LoopDecision =
        * least 1. Tell the fixer, and check the result before it is pushed.
        */
       readonly lineAllowance?: number;
+      /** Before a conflict resolution past the limit per file: the grant it uses up. */
+      readonly extension?: string;
     }
   | {
       /**
