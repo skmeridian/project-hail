@@ -51,13 +51,11 @@ export type LoopVerdict =
 /**
  * The answer of the ownership seam. `epoch` identifies the lease the answer
  * was read under: a write decided under one epoch must not be sent under
- * another, because another instance took the repository over in between.
- * Null: the store has no fencing epoch yet (only "allowed now" is known).
+ * another, because another instance took the repository over in between. A
+ * refusal has no epoch, so there is no absent value two answers could agree on.
  */
-export interface OwnershipGrant {
-  readonly allowed: boolean;
-  readonly epoch: number | null;
-}
+export type OwnershipGrant =
+  { readonly allowed: true; readonly epoch: number } | { readonly allowed: false };
 
 /**
  * Hail's own record of when a pull request's current opt-in began. A command

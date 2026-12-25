@@ -22,10 +22,11 @@ function clocked(): { store: FakeRepoOwnershipStore; advance: (ms: number) => Pr
 
 repoOwnershipContract("in-memory fake", () => Promise.resolve(clocked()));
 
-const REPO = repoOwnershipId("https://forge.example", { slug: "octo-org/widgets", id: "101" });
+const REPO = "https://forge.example#id:101";
 const lease = (instanceId: string, repoId = REPO): RepoOwnership => ({
   repoId,
   instanceId,
+  epoch: 7,
   claimedAt: new Date("2026-03-01T12:00:00Z"),
   expiresAt: new Date("2026-03-01T12:01:00Z"),
 });
@@ -33,23 +34,26 @@ const mine: OwnershipReading = { readable: true, owner: lease("hail-a") };
 const live: OwnershipConfig = { instanceId: "hail-a", repo: { mode: "live", owned: true } };
 
 describe("repoOwnershipId", () => {
-  it("prefers the immutable id and folds the forge address", () => {
-    assert.equal(REPO, "https://forge.example#id:101");
-    assert.equal(
-      repoOwnershipId(" HTTPS://Forge.Example// ", { slug: "renamed/widgets", id: "101" }),
-      REPO,
-    );
+  it("uses the immutable id and folds the forge address", () => {
+    const repo = { slug: "octo-org/widgets", id: "101" };
+    assert.equal(repoOwnershipId("https://forge.example", repo), REPO);
+    const renamed = { slug: "renamed/widgets", id: "101" };
+    assert.equal(repoOwnershipId(" HTTPS://Forge.Example// ", renamed), REPO);
   });
 
-  it("falls back to the slug without regard to letter case", () => {
-    assert.equal(
-      repoOwnershipId("https://forge.example/", { slug: "Octo-Org/Widgets" }),
-      "https://forge.example#slug:octo-org/widgets",
-    );
+  it("gives no key to a repository without a stable id, which may then not be acted on", async () => {
+    const nameOnly: { slug: string; id?: string } = { slug: "octo-org/widgets" };
+    for (const repo of [nameOnly, { ...nameOnly, id: "" }, { ...nameOnly, id: "  " }]) {
+      assert.equal(repoOwnershipId("https://forge.example", repo), null);
+    }
+    const refused = { allowed: false, reason: "no-stable-id" };
+    assert.deepEqual(mayActOn(null, mine, live), refused);
+    const { store } = clocked();
+    assert.deepEqual(mayActOn(null, await readOwnership(store, null), live), refused);
   });
 
   it("keeps the same repository name on two forges apart", () => {
-    const repo = { slug: "octo-org/widgets" };
+    const repo = { id: "101" };
     assert.notEqual(
       repoOwnershipId("https://forge.example", repo),
       repoOwnershipId("https://other.example", repo),
@@ -58,11 +62,11 @@ describe("repoOwnershipId", () => {
 });
 
 describe("mayActOn", () => {
-  it("allows the holder, in the repository's mode", () => {
-    assert.deepEqual(mayActOn(REPO, mine, live), { allowed: true, mode: "live" });
+  it("allows the holder, in the repository's mode and under the lease's epoch", () => {
+    assert.deepEqual(mayActOn(REPO, mine, live), { allowed: true, mode: "live", epoch: 7 });
     assert.deepEqual(
       mayActOn(REPO, mine, { instanceId: "hail-a", repo: { mode: "shadow", owned: true } }),
-      { allowed: true, mode: "shadow" },
+      { allowed: true, mode: "shadow", epoch: 7 },
     );
   });
 
