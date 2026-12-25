@@ -348,6 +348,15 @@
           },
           "expr": "sum by (forge, result) (rate(hail_webhook_deliveries_total[5m]))",
           "legendFormat": "{{forge}} {{result}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(hail_unconfigured_repo_events_total[5m]))",
+          "legendFormat": "repository not configured"
         }
       ]
     },
