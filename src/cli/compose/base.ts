@@ -92,6 +92,21 @@ export function composeLogging(
 }
 
 /**
+ * The logger and the schema-checked database, for a command that never calls
+ * a code host and so needs none of its credentials. The caller closes the database.
+ *
+ * @throws {ComposeError} with a message that names settings and never a value.
+ */
+export async function composeStore(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): Promise<Pick<ProcessBase, "log" | "db">> {
+  const logging = composeLogging(config, runtime, options);
+  return { log: logging.log, db: await logging.openDb() };
+}
+
+/**
  * Builds what the worker and the scheduled commands share: secrets, the
  * logger, the guarded code hosts and a database whose schema was checked.
  *

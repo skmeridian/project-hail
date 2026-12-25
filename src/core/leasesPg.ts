@@ -1,6 +1,7 @@
 /**
  * Reads owner leases from Postgres for the janitor: a job is alive while it
- * is claimed, an agent run while it has not finished.
+ * is claimed or an agent run it started is, an agent run while it has not
+ * finished.
  */
 import type { LeaseReader } from "./janitorRun.js";
 import type { OwnerRef } from "./resources.js";
@@ -18,7 +19,16 @@ function column(row: unknown, name: string): string | null {
  * A job owner with a `lease` is alive only while the job is claimed AND its
  * attempt counter still equals that lease: the same job claimed again is a
  * different owner, so a crashed attempt's leftovers are not kept alive by the
- * retry. Any query failure (including a missing table) is thrown, which the
+ * retry.
+ *
+ * A job is also alive, for every attempt, while a run it started has not
+ * finished: the checkout belongs to the job and the process that writes in it
+ * to the run, and a worker that lost its claim may still be stopping its
+ * agent. A run row does not say which attempt started it, so an earlier
+ * attempt's leftovers wait too. A run whose host is gone is ended first
+ * (`LostRunMarker`), so this keeps nothing for ever.
+ *
+ * Any query failure (including a missing table) is thrown, which the
  * janitor reads as "cannot tell" and treats every leased owner as alive.
  */
 export class PgLeaseReader implements LeaseReader {
@@ -31,6 +41,7 @@ export class PgLeaseReader implements LeaseReader {
     const jobIds = ids("job");
     const runIds = ids("run");
     const attempts = new Map<string, string | null>();
+    const running = new Set<string>();
     if (jobIds.length > 0) {
       const result = await this.db.query(
         `SELECT id::text AS id, attempts FROM job
@@ -40,6 +51,15 @@ export class PgLeaseReader implements LeaseReader {
       for (const row of result.rows) {
         const id = column(row, "id");
         if (id !== null) attempts.set(id, column(row, "attempts"));
+      }
+      const started = await this.db.query(
+        `SELECT DISTINCT job_id AS id FROM agent_run
+         WHERE state IN ('starting', 'running') AND job_id = ANY($1::text[])`,
+        [jobIds],
+      );
+      for (const row of started.rows) {
+        const id = column(row, "id");
+        if (id !== null) running.add(id);
       }
     }
     const runs = new Set<string>();
@@ -56,7 +76,9 @@ export class PgLeaseReader implements LeaseReader {
     }
     return owners.filter((owner) => {
       if (owner.kind === "run") return runs.has(owner.id);
-      if (owner.kind !== "job" || !attempts.has(owner.id)) return false;
+      if (owner.kind !== "job") return false;
+      if (running.has(owner.id)) return true;
+      if (!attempts.has(owner.id)) return false;
       return owner.lease === undefined || attempts.get(owner.id) === owner.lease;
     });
   }

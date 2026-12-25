@@ -12,8 +12,9 @@ import type {
   GateRuleFacts,
 } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { Notice, PrSnapshot } from "../../../src/pipeline/types.js";
-import { DEFAULT_GATE_CONFIG } from "../../../src/pipeline/gate/index.js";
-import type { ChecksInput, GateConfig, ScanInput } from "../../../src/pipeline/gate/index.js";
+import { DEFAULT_GATE_CONFIG, NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
+import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/index.js";
+import type { ScanInput } from "../../../src/pipeline/gate/index.js";
 import { gateForMerge } from "../../../src/pipeline/merge/index.js";
 import type { MergeCapabilities, MergeConfig } from "../../../src/pipeline/merge/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
@@ -40,6 +41,8 @@ export interface StageHarness extends Harness {
   /** What the fact sources answer; a test changes a field to change the fact. */
   world: {
     checks: ChecksInput["verdict"];
+    /** The code host's rules about the merge, as the checks source reports them. */
+    hostRules: HostRules;
     /** The stable reason of the checks verdict; null: none. */
     checksReason: string | null;
     /** The commit the checks verdict names; null: the pull request's head. */
@@ -111,6 +114,7 @@ export function createStageHarness(
     world: {
       checks: "green",
       checksReason: null,
+      hostRules: NO_HOST_RULES,
       checksHead: null,
       secrets: "clean",
       vulnerabilities: "clean",
@@ -149,6 +153,7 @@ export function createStageHarness(
       Promise.resolve({
         head: harness.world.checksHead ?? pr.headSha,
         verdict: harness.world.checks,
+        hostRules: harness.world.hostRules,
         ...(harness.world.checksReason === null ? {} : { reason: harness.world.checksReason }),
       }),
     scans: (pr) => {
