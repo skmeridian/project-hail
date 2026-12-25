@@ -69,6 +69,8 @@ export interface RepoCursor {
   readonly notBefore?: IsoTime | undefined;
   /** When the first pass started; bounds `since` once that pass completes. Null afterwards. */
   readonly baselineAt: IsoTime | null;
+  /** The immutable id of the repository this is about. Absent where the forge adapter cannot read one. */
+  readonly repoId?: string | undefined;
   /** Keyed by pull request number in decimal. */
   readonly prs: Readonly<Record<string, SeenPr>>;
 }
@@ -98,6 +100,7 @@ const cursorSchema = z.strictObject({
   sinceBefore: z.string().optional(),
   notBefore: z.string().optional(),
   baselineAt: z.string().nullable(),
+  repoId: z.string().optional(),
   prs: z.record(z.string().regex(/^[1-9][0-9]*$/u), seenSchema),
 });
 
