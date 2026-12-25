@@ -42,6 +42,8 @@ interface Options {
   readonly runners?: readonly string[];
   readonly stage?: "required" | "advisory";
   readonly maxSummons?: number;
+  /** Whether there is evidence that a person pushed the head. Default true. */
+  readonly person?: boolean;
   readonly rules?: Partial<Pick<ExternalAgentSettings, "notFixer" | "notReviewer">>;
 }
 
@@ -53,7 +55,10 @@ function scene(options: Options = {}) {
       stages: { internal: "off", external: stage },
       agent: { runners: runners.map((id) => fakeRunner(id)), failover: runners.slice(1) },
     },
-    (harness) => ({ agentReviews: agentReviewReader(() => harness.stage) }),
+    (harness) => ({
+      agentReviews: agentReviewReader(() => harness.stage),
+      ...(options.person === false ? {} : { pushedByPerson: () => Promise.resolve(true) }),
+    }),
   );
   const role = h.agent.settings?.review;
   assert.ok(role !== undefined);
@@ -222,6 +227,38 @@ describe("run.external-agent handler", () => {
     assert.equal((await alone.ask()).job.outcome?.reason, "external-agent-unavailable");
     assert.deepEqual(alone.ranOn(), []);
     assert.equal((await alone.external()).job.outcome?.reason, "external-stalled");
+  });
+
+  it("a head whose author is not known is not taken for a person's", async () => {
+    const s = scene({ person: false });
+    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-unavailable");
+    assert.deepEqual(s.ranOn(), [], "no model is called for a review that could not count");
+    assert.ok(s.h.events().includes("external-agent.author-unknown"));
+    const ended = await s.external();
+    assert.equal(ended.job.outcome?.reason, "external-stalled");
+    assert.match(s.notice(ended), /not known who wrote this commit/u);
+    assert.deepEqual(await s.h.verdicts.history(s.key), []);
+  });
+
+  it("an unknown author is logged under prefer, ignored under off, and never replaces a recorded one", async () => {
+    for (const [notFixer, logged] of [
+      ["prefer", true],
+      ["off", false],
+    ] as const) {
+      const s = scene({ person: false, rules: { notFixer } });
+      s.h.agent.agents.script(reviewed("pass"));
+      await s.ask();
+      assert.equal(s.h.events().includes("external-agent.author-unknown"), logged, notFixer);
+      const row = await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${s.head()}:1`);
+      assert.deepEqual(row?.detail?.["author"], { kind: "unknown" });
+      assert.equal((await s.external()).job.outcome?.reason, "external-approved");
+    }
+    const recorded = scene({ person: false });
+    await recorded.wroteHead("alpha");
+    recorded.h.agent.agents.script(reviewed("pass"));
+    await recorded.ask();
+    assert.deepEqual(recorded.ranOn(), ["beta"]);
+    assert.equal((await recorded.external()).job.outcome?.reason, "external-approved");
   });
 
   it("prefers an agent other than the internal reviewer, and says so when it has to use that one", async () => {

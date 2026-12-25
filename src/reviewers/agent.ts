@@ -115,7 +115,11 @@ export function createAgentReviewer(
       author: newest.author,
     };
     if (result.kind === "unavailable") {
-      return { kind: "unavailable", reason: UNAVAILABLE, independence: record };
+      return {
+        kind: "unavailable",
+        reason: `${UNAVAILABLE}: ${result.reason}`,
+        independence: record,
+      };
     }
     const problem = independenceProblem(record);
     if (problem !== null) return { kind: "unavailable", reason: problem, independence: record };

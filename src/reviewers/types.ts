@@ -59,8 +59,8 @@ export interface AgentReviewRecord {
  * Who wrote the head commit an agent reviewer was given.
  *
  * - `runner`: Hail pushed the head, and this runner's fixer run wrote it.
- * - `human`: the host established that Hail did not push the head commit
- *   (its own push record names no push for it), so no runner wrote it.
+ * - `human`: the host has evidence that a person's account pushed the head.
+ *   That Hail has no record of a push is not such evidence.
  * - `unknown`: the host could not establish either. Under `different-runner`
  *   that is not independence: the verdict is `unavailable`.
  *
