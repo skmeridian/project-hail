@@ -149,8 +149,8 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
 
 /**
  * Trust of a pull request body by its last editor, with the holds written in
- * it. Pure. Nothing is on record about earlier versions of the body, so a
- * hold marker that somebody deleted is not remembered.
+ * it. Pure. A hold whose line is gone is not in here: the handlers add what the
+ * hold store has on record (`holds.ts`).
  */
 export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequest): BodyTrust {
   return trustOfBody(config, repo, pull);
