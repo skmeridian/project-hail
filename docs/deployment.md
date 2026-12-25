@@ -172,8 +172,13 @@ What to know when running it:
 
 - **A lost delivery stays lost.** GitHub does not send a failed delivery again by itself. Run at least two copies, or set `polling.enabled` for the same forge as well: a running worker then finds what was lost. A change that arrives both ways is queued once.
 - **A repository you add to the file needs no restart of `hail serve`.** It looks a repository it does not know up in the file as it is then. While the file cannot be read or is not valid, a delivery for such a repository is answered with 503 and shows as failed on GitHub, where you can send it again. Everything else (a new code host, a secret, `default_forge`) is read at start only, and a configuration in `HAIL_CONFIG` cannot change while a process runs.
-- **A repository you remove from the file** may be taken in until `hail serve` restarts, because a known repository is not looked up again. That does no harm: a worker that does not serve it ends the job without doing anything.
-- **`hail worker` reads the file at start only.** Restart the workers first and then add the webhook: a worker that does not know a repository ends its jobs without doing anything.
+- **To stop Hail for a repository, take it out of the file or set it to `mode: off`.** No restart is needed. A running worker looks at the file before every job and before every write, and ends the jobs of that repository without doing anything.
+  - An agent that is running at that moment runs to its end, and nothing is done with its answer.
+  - `hail serve` may still take events of the repository in. The worker ends those jobs too.
+  - **The file has to stay valid.** While it cannot be read or used, a worker goes on with what it read before, so that a typing mistake does not stop every repository. A repository taken out in the same edit is then **still served**. The worker says so once on standard error and as `config.reread-failed.warn`; `hail config check` finds the mistake before that.
+  - The worker keeps the repository's lease until it restarts. Restart it when another instance is to take the repository over.
+  - To stop one pull request, take the opt-in label off. A configuration in `HAIL_CONFIG` cannot change while a process runs: stop the worker instead.
+- **Everything else in the file is read by `hail worker` at start only,** also a new repository and a change from `shadow` to `live`. Restart the workers first and then add the webhook: a worker that does not know a repository ends its jobs without doing anything.
 - **What was missed before a repository was in the file** comes back only through polling. With `polling.enabled` for its forge a worker looks at the open pull requests by itself. Without polling, the next event of each pull request brings it in.
 - **To change the secret,** set the new one as `webhook.secret` and the old one as `webhook.previous_secret`, and restart. Then change it on GitHub, and remove `previous_secret` at the next restart. Both are read at start only.
 - **Limits.** A body may have 5 MiB, a request may take 30 seconds, and 128 connections may be open at once.

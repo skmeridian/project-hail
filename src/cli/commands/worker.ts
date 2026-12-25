@@ -126,6 +126,7 @@ export const workerCommand: Command = {
         mode,
         capabilities: new Set(capabilities),
         warn: context.stderr,
+        configOrigin: origin,
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
       });

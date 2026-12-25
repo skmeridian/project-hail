@@ -35,6 +35,12 @@ export interface HandlerDepsInput {
   /** Already wrapped by the write guard; see `composeForges`. */
   readonly forges: ForgeRegistry;
   readonly stores: HandlerStores;
+  /**
+   * The configuration as its file says now ({@link followRemovals}). It can
+   * only stop work on a repository; every setting comes from `config`.
+   * Absent: a repository is served as `config` says until the process ends.
+   */
+  readonly configNow?: () => Promise<HailConfig>;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
   /** Connects a repository's slug to its lease key. */
   readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
@@ -57,20 +63,30 @@ export interface HandlerDepsInput {
  * Invariant: the one place the composed process decides ownership. The
  * handlers' `mayAct` and the worker's check before a handler runs both ask
  * here, so they can never disagree. A forge that is not composed, a throw
- * and an unreadable lease are all "not allowed".
+ * and an unreadable lease are all "not allowed". So is a repository that was
+ * taken out of the configuration file, or switched off there, after this
+ * process started: that is how a person stops Hail for it.
  */
 export async function ownershipOf(
-  input: Pick<HandlerDepsInput, "config" | "forges" | "ownership" | "identities" | "instanceId">,
+  input: Pick<
+    HandlerDepsInput,
+    "config" | "configNow" | "forges" | "ownership" | "identities" | "instanceId"
+  >,
   repo: RepoRef,
 ): Promise<OwnershipDecision> {
   const settings = listedRepo(input.config, repo);
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
+  const now = input.configNow === undefined ? settings : listedRepo(await input.configNow(), repo);
+  if (now === undefined) return { allowed: false, reason: "not-listed" };
   const key = input.identities.leaseKeyOf(repo);
   return mayActOn(key, await readOwnership(input.ownership, key), {
     instanceId: input.instanceId,
-    repo: { mode: settings.mode, owned: settings.owned },
+    repo: {
+      mode: now.mode === "off" ? "off" : settings.mode,
+      owned: settings.owned && now.owned,
+    },
   });
 }
 
