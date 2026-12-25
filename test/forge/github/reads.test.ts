@@ -188,7 +188,7 @@ describe("GitHub labels and reviews", () => {
     transport.on("GET", /\/issues\/7\/events/u, {
       json: [
         { event: "labeled", actor: user("bob") },
-        dismissed(1, { ...user("alice"), id: 5 }),
+        dismissed(1, { login: "alice", id: 5, type: "User" }),
         dismissed(2, user("bob"), { dismissal_commit_id: HEAD }),
         dismissed(3, null, { state: "something-new" }),
       ],

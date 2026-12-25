@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Actor } from "../../../src/forge/types.js";
+import { REVIEW_CLEARED_EFFECT } from "../../../src/pipeline/handlers/changeRequests.js";
 import { BOB, MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 
@@ -96,6 +97,17 @@ describe("the command that clears a review", () => {
     assert.ok(actions.includes("review.clear") && actions.includes(second.id));
     s.ask(BOB);
     assert.ok((await s.gate()).blocked, "a new review stands on its own");
+  });
+
+  it("looks at the merge again when the clear was recorded and the job died after it", async () => {
+    const s = scene();
+    const { id } = s.ask(BOB);
+    await s.h.effects.reserve(s.key, REVIEW_CLEARED_EFFECT, id);
+    await s.h.effects.confirm(s.key, REVIEW_CLEARED_EFFECT, id, {});
+    const { queued } = await s.say(MONA, `bot:clear-review ${id}`);
+    assert.ok(queued.some(({ kind }) => kind === "run.merge"));
+    const said = s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).map(({ body }) => body);
+    assert.ok(said.every((body) => !body.includes("cleared nothing")));
   });
 
   it("does nothing for a stranger, for a quoted command or for an id that does not stand", async () => {

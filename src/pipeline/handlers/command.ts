@@ -205,7 +205,8 @@ export const NOTHING_CLEARED_EFFECT = "command.nothing-cleared";
 /**
  * Clears the reviews the comment names, one id per command line, and looks at
  * the merge again. Only a request that stands now can be cleared, and nothing
- * else: no hold, and no later review by the same account.
+ * else: no hold, and no later review by the same account. A review that is
+ * cleared already is no error: the job may have died before it looked again.
  */
 async function clearReviews(a: Act): Promise<NewJob[]> {
   const { deps, scope, threadKey, pr, actor, comment } = a;
@@ -213,6 +214,11 @@ async function clearReviews(a: Act): Promise<NewJob[]> {
   const named = new Set(tagArguments(comment.body, tag));
   const standing = await readChangeRequests(deps, scope, threadKey);
   const found = standing.filter(({ reviewId }) => named.has(reviewId));
+  for (const id of named) {
+    if (found.length > 0) break;
+    if (await isDone(deps, scope, { threadKey, kind: REVIEW_CLEARED_EFFECT, key: id }))
+      return tryAgain(a);
+  }
   if (found.length === 0) {
     const sentence = `The command ${tagHint(tag)} cleared nothing: it needs the id of a review that requests changes and still stands. The notice about the blocked merge shows it.`;
     await refuse(a, NOTHING_CLEARED_EFFECT, comment.id, sentence);

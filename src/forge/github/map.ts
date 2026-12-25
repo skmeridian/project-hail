@@ -1,6 +1,6 @@
 import { HostError } from "../types.js";
 import type { Actor, ChangedFile, CheckConclusion, CheckStatus, Comment } from "../types.js";
-import type { MergeMethod, PrRef, RepoRef, Review } from "../types.js";
+import type { MergeMethod, PrRef, RepoRef, Review, ReviewDismissal } from "../types.js";
 import { at, isRecord, optBool, optInt, optSha, optString } from "./json.js";
 import { reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
 import type { GitHubCheckRun, GitHubPullRequest } from "./types.js";

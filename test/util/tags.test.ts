@@ -6,7 +6,7 @@ import { defangTags, mentionsTag, scanProse, tagArguments } from "../../src/util
 describe("tagArguments", () => {
   it("reads one word per command line, and none from a quote, code or a longer word", () => {
     const body =
-      "bot:clear 7 please\r\nbot:clear\n> bot:clear 8\nsee bot:clear 9\nbot:clearer 10\n  bot:clear\t11";
+      "bot:clear 7 please\r\nbot:clear\n> bot:clear 8\nsee bot:clear 9\n\nbot:clearer 10\n  bot:clear\t11";
     assert.deepEqual(tagArguments(body, "bot:clear"), ["7", "11"]);
     assert.deepEqual(tagArguments("```\nbot:clear 7\n```", "bot:clear"), []);
   });
