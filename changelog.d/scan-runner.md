@@ -1,0 +1,1 @@
+Added: `composeScans` scans a pull request head: every commit it adds for secrets, and its dependencies with the configured audit commands, which run without credentials and with scanner settings from the base branch only. `security.vulnerabilities.sources[].config_files` names further files that configure a tool. No command calls it yet.

@@ -151,6 +151,18 @@ test("a fix is committed, scanned and pushed by the host, then the thread goes b
   });
 });
 
+test("an unproven fix of the internal review leaves no thread open; the review of the new head decides", async () => {
+  const w = await ready();
+  w.fixCheckouts.observation = { shaOnBranch: true, testExists: true, run: { kind: "not-run" } };
+  w.agents.script(fixed());
+  const outcome = await run(w);
+
+  assert.match(w.posted()[0] ?? "", /F1: claimed fixed, unproven/u);
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"], "and no notice to a person");
+  assert.equal(outcome.followUps?.[0]?.payload["headSha"], w.head());
+  assert.deepEqual(w.host.peekThreads(w.pr), []);
+});
+
 test("the fixer is handed the findings and the starting commit, as data and host values", async () => {
   const w = await ready();
   w.host.addThread(w.pr, { author: MONA, body: "Please rename this." });
