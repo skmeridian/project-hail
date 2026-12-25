@@ -4,15 +4,18 @@ import { afterStatus, anyOf, atLineStart } from "./anchor.js";
 /**
  * Codex CLI (`codex exec`), non-interactive mode with JSONL events.
  *
- * Flags were checked against `codex exec --help`; event shapes and failure
- * wording follow the vendor's published documentation and are not exercised
- * against a live session. See docs/runners.md for the verification record.
+ * Run in live sessions through Hail with version 0.180.0 on Linux; what was
+ * seen and what was not is recorded in docs/runners.md. The wording of a
+ * used-up allowance, of an outdated client and of a busy service still
+ * follows the vendor's documentation.
  *
  * Confinement is the CLI's own operating-system sandbox, selected per
- * profile. Where that sandbox cannot start on a host, override the runner's
- * enforcement in configuration instead of leaving a claim that does not hold.
- * `--ignore-user-config` keeps user-level settings and tool servers out of
- * the run; sign-in state is still read from the configuration home.
+ * profile. The sandbox alone is NOT enough: by default a command it stopped
+ * may be run again outside it, and in a non-interactive run nobody is asked.
+ * `approval_policy="never"` is what takes that way out, so the declared level
+ * rests on both arguments. `--ignore-user-config` keeps user-level settings
+ * and tool servers out of the run; sign-in state is still read from the
+ * configuration home.
  */
 export const codex: AdapterSpecInput = {
   command: "codex",
@@ -21,7 +24,16 @@ export const codex: AdapterSpecInput = {
   effort_map: { max: "high" },
   prompt: { via: "stdin" },
   args: [
-    ["exec", "--json", "--color", "never", "--ephemeral", "--ignore-user-config"],
+    ["exec", "--json", "--color", "never", "--ephemeral"],
+    ["--ignore-user-config", "--ignore-rules"],
+    // Without this a command the sandbox stopped can be run again OUTSIDE the sandbox.
+    ["--config", 'approval_policy="never"'],
+    // Instruction files of the checkout are written by the pull request.
+    ["--config", "project_doc_max_bytes=0"],
+    ["--config", "skills.include_instructions=false"],
+    // The connectors of the signed-in account, and what else reaches past the sandbox.
+    ["--disable", "apps", "--disable", "plugins", "--disable", "hooks"],
+    ["--disable", "image_generation", "--web-search", "disabled", "--no-subagents"],
     ["--cd", "{cwd}"],
     ["--output-last-message", "{scratch:last-message.txt}"],
     ["--model", "{model}"],
@@ -33,7 +45,17 @@ export const codex: AdapterSpecInput = {
   ],
   profiles: {
     "read-only": { enforcement: "sandboxed", args: ["--sandbox", "read-only"] },
-    "workspace-write": { enforcement: "sandboxed", args: ["--sandbox", "workspace-write"] },
+    "workspace-write": {
+      enforcement: "sandboxed",
+      args: [
+        ...["--sandbox", "workspace-write"],
+        // The sandbox opens the whole of /tmp by default; the run has directories of its own.
+        ...["--config", "sandbox_workspace_write.exclude_slash_tmp=true"],
+        ...["--add-dir", "{scratch}"],
+        // Git's directory is read-only by default, and the agent has to commit.
+        ...["--add-dir", "{cwd}/.git"],
+      ],
+    },
   },
   auth: {
     api_key_env: ["OPENAI_API_KEY", "CODEX_API_KEY"],
@@ -108,12 +130,16 @@ export const codex: AdapterSpecInput = {
         "(?:invalid|incorrect) api key",
         "(?:your )?(?:access |auth |oauth )?token (?:is |has )?expired",
         "(?:please )?run codex login",
+        // Every ending of this message in the CLI's source asks for a new sign-in.
+        "your access token could not be refreshed\\b",
       ),
     },
     {
       class: "outdated",
       self_exited_only: true,
       pattern: atLineStart(
+        // The option parser's answer to a flag this version does not have.
+        "unexpected argument '--(?:ephemeral|ignore-user-config|ignore-rules|disable|web-search|no-subagents)\\b",
         "this (?:model|feature|version)[^\\n]{0,30}(?:requires|needs) a newer version",
         "please (?:update|upgrade) codex",
         "unsupported (?:cli )?version",
