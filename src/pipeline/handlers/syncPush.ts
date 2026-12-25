@@ -287,6 +287,13 @@ export async function pushMerge(
       if (writeModeOf(host, target.repo) !== "shadow") {
         throw new TransientError("the write mode changed during a dry run");
       }
+      if (resolved) {
+        // The dry run is all that can be confirmed here. The store keeps it as a shadow record,
+        // so it clears nothing once the repository is live. First, so a crash repeats it.
+        await kit.agentStep.sync.tries.settled({
+          ...{ threadKey, headSha: from, baseSha: base, madeHead: merged.head },
+        });
+      }
       // The remote head never moves here: the thread ends at this head, as after a shadow fix.
       await markDone(kit, target, shadowKey(update));
       await markDone(kit, target, terminalKey(update), { reason: "update-shadowed" });

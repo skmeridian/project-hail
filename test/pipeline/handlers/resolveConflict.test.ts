@@ -543,6 +543,18 @@ test("every agent that ran is an author of the new head, after a failover too", 
   assert.deepEqual(await authorsOf(agentStepDeps(w.deps), THREAD, RESOLVED), ["alpha", "beta"]);
 });
 
+test("a dry run the push policy refuses settles no try", async () => {
+  const w = conflicting();
+  w.harness.mode = "shadow";
+  w.sync.pushOutcome = {
+    kind: "refused",
+    violations: [{ rule: "test-expectation-changed", action: "needs-human" }],
+  };
+  w.agents.script(settled);
+  assert.equal((await run(w)).reason, "push-refused");
+  assert.deepEqual(counted(w), ["started"]);
+});
+
 test("shadow mode runs every check, records the update and pushes nothing", async () => {
   const w = conflicting();
   w.harness.mode = "shadow";
@@ -553,7 +565,13 @@ test("shadow mode runs every check, records the update and pushes nothing", asyn
   assert.deepEqual(followUpKinds(outcome), []);
   assert.deepEqual(pushes(w), ["push:dry-run"]);
   assert.equal(w.head(), from);
-  assert.deepEqual(counted(w), ["started"]);
+  // The passed dry run settles the try; otherwise the tries of a shadow run would only add up.
+  assert.deepEqual(w.sync.counted.slice(1), [
+    {
+      ...{ was: "settled", threadKey: THREAD, headSha: from, baseSha: BASE },
+      madeHead: RESOLVED,
+    },
+  ]);
   assert.equal((await run(w)).reason, "already-shadowed");
   assert.equal(w.agents.calls.length, 1);
 });
