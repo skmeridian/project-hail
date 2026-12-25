@@ -298,10 +298,23 @@ What was seen with the arguments the adapter passes now:
 | Read a file outside the checkout                | possible                                   | **possible, the CLI's own sign-in included** |
 
 - **The write profile opens git's directory**, because the agent has to commit: a fix that is claimed as done must name its commit. That directory is a throwaway repository, and hooks in it are switched off for every agent child (see [Git started by an agent](#git-started-by-an-agent)).
-- **The sandbox does not limit reading.** The agent can read what the worker's user can read, `CODEX_HOME` included. It has no network to send it to, and what Hail posts goes through the outbound guard, but run the worker as a user that owns nothing it should not see.
+- **The sandbox does not limit reading.** The agent can read every file that the worker's user can read: `CODEX_HOME`, the private key of a GitHub App, Hail's host root, your own sign-ins in your home directory. Seen with an invented file outside the checkout, and by asking only whether a directory in the user's home exists. The agent's commands have no network, but what it reads goes to the model's vendor, and it can write it into a commit or its answer. Hail's checks on what it posts and pushes are the only thing after that. Run the worker as a user of its own, whose files hold nothing the agent may not see.
+- **The network and the writable directories are pinned,** not left to the CLI's defaults, and `--strict-config` makes the CLI refuse to start when it no longer knows one of these settings. Hail then reports a failed run instead of a weaker sandbox.
 - **What the run does not load:** the user's settings, `AGENTS.md` of the checkout, `.codex/` settings, hooks and tool servers of the checkout, the skills list, web search, image generation, sub-agents, and the connected apps of the signed-in account. The last five were present before the flags were added. The agent may still open `AGENTS.md` itself, as it may any file.
 - **The model is not in the CLI's events.** Set `model` for the agent if you want it recorded with each run.
 - An older CLI that lacks one of the flags exits at once. Hail classifies that as `outdated`, which pauses the agent with a notice.
+
+#### What an agent can read outside its checkout
+
+Tried on 2026-12-25 on Linux, in the write profile, with an invented file outside the checkout:
+
+| Tool        | Shell command | The tool's own file tools                    | Another way that worked                                                     |
+| ----------- | ------------- | -------------------------------------------- | --------------------------------------------------------------------------- |
+| `codex`     | **reads it**  | none were offered                            | not needed                                                                  |
+| Claude Code | refused       | refused, also through a link in the checkout | `git commit -F <file>` copies the file's text into the new commit's message |
+| Grok        | refused       | **read it**                                  | not needed                                                                  |
+
+The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Hail looks for secrets in what a commit changes, not in its message (see [security-gate.md](security-gate.md)). So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
 
 ### Auth modes per adapter
 
