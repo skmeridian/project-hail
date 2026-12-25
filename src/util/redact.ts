@@ -42,9 +42,12 @@ const PATTERNS: readonly Pattern[] = [
     prefixed: false,
   },
   {
+    // The header may be long (a certificate chain), so its length has no limit. What keeps this
+    // linear: it starts only where a run of token characters starts, and looks first whether the
+    // two other parts follow that run.
     kind: "jwt",
-    re: /\beyJ[A-Za-z0-9_-]{8,1024}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu,
-    prefixed: false,
+    re: /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{11,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8})((?:[A-Za-z0-9_-]*?-)??)(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/gu,
+    prefixed: true,
   },
   {
     kind: "authorization",

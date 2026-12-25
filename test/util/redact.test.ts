@@ -28,6 +28,12 @@ describe("redact", () => {
 
   it("redacts JWT-shaped values", () => {
     assert.equal(redact(`jwt=${jwt};`), "jwt=[REDACTED:jwt];");
+    assert.equal(redact(`id-${jwt} a.${jwt}`), "id-[REDACTED:jwt] a.[REDACTED:jwt]");
+  });
+
+  it("redacts a JWT whose header holds a certificate chain", () => {
+    const long = [["ey", "J"].join("") + filler(9_000), filler(16), filler(20)].join(".");
+    assert.equal(redact(`jwt=${long};`), "jwt=[REDACTED:jwt];");
   });
 
   it("redacts a PEM private key block, including CRLF text", () => {
@@ -133,8 +139,12 @@ describe("looksLikeSecret", () => {
 
 describe("redact on hostile text", () => {
   it("takes time in proportion to the length, not to its square", () => {
-    for (const unit of ["key", "a.", `-${["ey", "J"].join("")}aaaaaaaaa`]) {
-      const text = unit.repeat(Math.ceil(100_000 / unit.length));
+    const start = `-${["ey", "J"].join("")}aaaaaaaaa`;
+    const tails = ["", ".aaaaaaaa", ".aaaaaaaa.aaaaaaa", ".aaaaaaaa.aaaaaaaa"];
+    const texts = ["key", "a.", start, `${start}.`, "-"].flatMap((unit) =>
+      tails.map((tail) => [unit, unit.repeat(Math.ceil(100_000 / unit.length)) + tail] as const),
+    );
+    for (const [unit, text] of texts) {
       const began = performance.now();
       redact(text);
       // Well under a second; without a bound on the repeats it is most of a minute.
