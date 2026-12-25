@@ -312,7 +312,7 @@ describe("every outbound path goes through the write guard", () => {
     assert.ok(Object.isFrozen(issued));
   });
 
-  it("bypass 2: outside live there is no write-capable git token to push with", async () => {
+  it("bypass 2: outside live no write-capable git token is handed out", async () => {
     for (const mode of ["shadow", "off"] as const) {
       const { host, log } = guarded(mode);
       assert.equal(await host.identity.gitCredentials(REPO), null, mode);

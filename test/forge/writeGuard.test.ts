@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { EffectStore, OnceResult } from "../../src/core/types.js";
+import { TransientError } from "../../src/core/types.js";
+import type { EffectStore, OnceOptions, OnceResult } from "../../src/core/types.js";
 import {
   WOULD_TEXT_LIMIT,
   WriteRefusedError,
@@ -231,6 +232,111 @@ describe("onceWhenLive", () => {
     const other = { ...effect, key: "stop:def" };
     assert.equal((await onceWhenLive(target, other, post, options)).ran, true);
     assert.equal((await effects.get(other.threadKey, other.kind, other.key))?.state, "confirmed");
+  });
+
+  it("a live attempt of unknown outcome found in shadow is settled by a read, never made a shadow row", async () => {
+    let mode: WriteMode = "live";
+    const { fake, host, world } = setup(() => mode);
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const target = { host, repo: world.repo, effects };
+    const state = async (): Promise<unknown> => {
+      const row = await effects.get(effect.threadKey, effect.kind, effect.key);
+      return row === null ? null : [row.state, row.detail?.["shadow"] ?? false];
+    };
+    const post = async (): Promise<unknown> => {
+      const posted = await host.comments.post({ kind: "pr", ...world.pr }, "Stopped");
+      if (mode === "live") throw new Error("connection lost after sending");
+      return posted;
+    };
+    await assert.rejects(onceWhenLive(target, effect, post), /connection lost/u);
+    assert.equal(fake.writes().length, 1);
+
+    mode = "shadow";
+    // Without a probe nobody knows: it stays attempted.
+    assert.deepEqual(await onceWhenLive(target, effect, post), { ran: false, state: "attempted" });
+    assert.deepEqual(await state(), ["attempted", false]);
+    const probe = (): Promise<{ happened: boolean }> =>
+      Promise.resolve({ happened: fake.writes().length > 0 });
+    const options = { probe } as OnceOptions<unknown>;
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.deepEqual(await state(), ["confirmed", false]);
+
+    mode = "live";
+    assert.deepEqual(await onceWhenLive(target, effect, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.equal(fake.writes().length, 1, "the write was sent once in all");
+
+    // Proved absent: recorded as a shadow row, and sent for real once live.
+    const absent = { ...effect, key: "stop:absent" };
+    await effects.reserve(absent.threadKey, absent.kind, absent.key);
+    await effects.markAttempted(absent.threadKey, absent.kind, absent.key);
+    mode = "shadow";
+    const none = { probe: () => Promise.resolve({ happened: false as const }) };
+    const quiet = (): Promise<unknown> => host.comments.post({ kind: "pr", ...world.pr }, "Again");
+    assert.deepEqual(await onceWhenLive(target, absent, quiet, none), {
+      ran: false,
+      shadowed: true,
+    });
+    mode = "live";
+    assert.equal((await onceWhenLive(target, absent, quiet, none)).ran, true);
+    assert.equal(fake.writes().length, 2);
+  });
+
+  it("a mode that flips to shadow while the write runs neither loses it nor sends it twice", async () => {
+    let mode: WriteMode = "live";
+    const { fake, host, world } = setup(() => mode);
+    const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+    const target = { host, repo: world.repo, effects };
+    const post = (): Promise<unknown> => host.comments.post({ kind: "pr", ...world.pr }, "Stopped");
+    const options = {
+      probe: () => Promise.resolve({ happened: fake.writes().length > 0 }),
+    } as OnceOptions<unknown>;
+
+    // Before the request: the stand-in proves nothing was sent.
+    const before = await onceWhenLive(target, effect, () => ((mode = "shadow"), post()), options);
+    assert.deepEqual(before, { ran: false, shadowed: true });
+    assert.equal(fake.writes().length, 0);
+    mode = "live";
+    assert.equal((await onceWhenLive(target, effect, post, options)).ran, true);
+    assert.equal(fake.writes().length, 1);
+
+    // After the request: the outcome is settled by a read on the retry, in either mode.
+    const late = { ...effect, key: "stop:late" };
+    const flipAfter = async (): Promise<unknown> => {
+      const posted = await post();
+      mode = "shadow";
+      return posted;
+    };
+    await assert.rejects(onceWhenLive(target, late, flipAfter, options), TransientError);
+    assert.equal(fake.writes().length, 2);
+    assert.equal((await onceWhenLive(target, late, post, options)).ran, false);
+    mode = "live";
+    assert.deepEqual(await onceWhenLive(target, late, post, options), {
+      ran: false,
+      state: "confirmed",
+    });
+    assert.equal(fake.writes().length, 2, "sent once although the mode changed twice");
+
+    // From shadow to live while it runs: the write may have gone out, so it is not a shadow row.
+    mode = "shadow";
+    const early = { ...effect, key: "stop:early" };
+    const goLive = (): Promise<unknown> => ((mode = "live"), post());
+    await assert.rejects(onceWhenLive(target, early, goLive, options), TransientError);
+    assert.equal(fake.writes().length, 3);
+    assert.equal((await onceWhenLive(target, early, post, options)).ran, false);
+    assert.equal(fake.writes().length, 3);
+
+    // A failure in shadow sent nothing and leaves nothing to settle.
+    mode = "shadow";
+    const failing = { ...effect, key: "stop:failing" };
+    const fail = (): Promise<unknown> => Promise.reject(new Error("unreadable"));
+    await assert.rejects(onceWhenLive(target, failing, fail), /unreadable/u);
+    assert.equal(await effects.get(failing.threadKey, failing.kind, failing.key), null);
   });
 
   it("records nothing in shadow with a store that cannot tell a shadow row from a real one", async () => {

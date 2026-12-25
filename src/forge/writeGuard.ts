@@ -1,3 +1,4 @@
+import { EffectNotSentError, TransientError } from "../core/types.js";
 import type { ClassifiedError, Clock, EffectLedger, EffectStore, Logger } from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
@@ -193,17 +194,21 @@ export const SHADOW_EFFECT_FLAG = "shadow";
 /** Appended to an effect key when the plain key holds a shadow row, so the live effect runs once for real. */
 export const LIVE_KEY_SUFFIX = ":live";
 
+type LedgerSteps = Pick<EffectLedger, "get" | "reserve" | "confirm" | "release">;
+
 /** The effect store, with the step-by-step ledger methods when the implementation has them. */
-type Effects = EffectStore & Partial<Pick<EffectLedger, "get" | "reserve" | "confirm">>;
+type Effects = EffectStore & Partial<LedgerSteps>;
 
 /** The ledger methods the shadow rule needs, or null for a store that offers only `once`/`has`/`record`. */
-function ledgerOf(effects: Effects): Pick<EffectLedger, "get" | "reserve" | "confirm"> | null {
-  const { get, reserve, confirm } = effects;
-  if (get === undefined || reserve === undefined || confirm === undefined) return null;
+function ledgerOf(effects: Effects): LedgerSteps | null {
+  const { get, reserve, confirm, release } = effects;
+  if (get === undefined || reserve === undefined) return null;
+  if (confirm === undefined || release === undefined) return null;
   return {
     get: (...args) => get.apply(effects, args),
     reserve: (...args) => reserve.apply(effects, args),
     confirm: (...args) => confirm.apply(effects, args),
+    release: (...args) => release.apply(effects, args),
   };
 }
 
@@ -216,11 +221,20 @@ function ledgerOf(effects: Effects): Pick<EffectLedger, "get" | "reserve" | "con
  *   shadow, the effect runs under `<key>:live` instead, so a shadow row never
  *   stands for a real write and the write happens exactly once after the
  *   repository goes live.
- * - `shadow`: `fn` runs (the guard holds its forge writes back and logs them),
- *   then the effect is recorded as confirmed with `{ shadow: true }` and the
- *   caller's `head`, and nothing else: no forge id, no result. A repeat in
- *   shadow answers `confirmed`, as it would live.
+ * - `shadow`: `effects.once` too (the guard holds the forge writes of `fn`
+ *   back and logs them), but the effect is recorded as confirmed with
+ *   `{ shadow: true }` and the caller's `head`, and nothing else: no forge id,
+ *   no result. A repeat in shadow answers `confirmed`, as it would live.
  * - `off`: {@link WriteRefusedError}; `fn` does not run.
+ *
+ * The mode may change at any moment. A shadow row is written only when it is
+ * known that nothing was sent: a marked stand-in came back, or the mode was
+ * `shadow` both before and after `fn`. When the mode changed while `fn` ran
+ * and the result carries no mark, the outcome is unknown: the effect stays
+ * `attempted` and a {@link TransientError} asks for a retry. An `attempted`
+ * effect is settled in either mode by `options.probe` (a read of the forge)
+ * and, without a probe, is answered as `attempted` and left alone. So a flip
+ * in the middle of a write neither loses it nor sends it twice.
  *
  * Telling a shadow row from a real one needs the ledger's `get`. With a
  * store that has only `once`/`has`/`record`, shadow records NOTHING: a row
@@ -233,19 +247,46 @@ export async function onceWhenLive<T>(
   options?: OnceOptions<T>,
 ): Promise<GuardedOnceResult<T>> {
   const { threadKey, kind, key } = effect;
-  const mode = writeModeOf(target.host, target.repo);
+  const modeNow = (): WriteMode => writeModeOf(target.host, target.repo);
+  const mode = modeNow();
   if (mode === "off") throw new WriteRefusedError(kind, target.repo.slug, "writes are off");
   const ledger = ledgerOf(target.effects);
-  if (mode === "live") {
-    const row = ledger === null ? null : await ledger.get(threadKey, kind, key);
-    const shadowRow = row?.detail?.[SHADOW_EFFECT_FLAG] === true;
-    const liveKey = shadowRow ? `${key}${LIVE_KEY_SUFFIX}` : key;
-    return target.effects.once(threadKey, kind, liveKey, fn, options);
+  const row = mode === "live" && ledger !== null ? await ledger.get(threadKey, kind, key) : null;
+  const shadowRow = row?.detail?.[SHADOW_EFFECT_FLAG] === true;
+  const usedKey = shadowRow ? `${key}${LIVE_KEY_SUFFIX}` : key;
+
+  let heldBack = false;
+  const send = async (): Promise<T> => {
+    const before = modeNow();
+    const inShadow = (): boolean => before === "shadow" && modeNow() === "shadow";
+    let value: T;
+    try {
+      value = await fn();
+    } catch (error) {
+      // Nothing can have been sent, so the failed attempt does not have to be settled.
+      if (inShadow()) await ledger?.release(threadKey, kind, usedKey, true);
+      throw error;
+    }
+    if (isShadowed(value) || inShadow()) {
+      heldBack = true;
+      throw new EffectNotSentError("the write was held back by shadow mode");
+    }
+    if (before !== "live" || modeNow() !== "live") {
+      throw new TransientError(`the write mode changed during ${kind}; settling later`);
+    }
+    return value;
+  };
+  try {
+    return await target.effects.once(threadKey, kind, usedKey, send, options);
+  } catch (error) {
+    if (!heldBack || !(error instanceof EffectNotSentError)) throw error;
   }
-  if (await target.effects.has(threadKey, kind, key)) return { ran: false, state: "confirmed" };
-  await fn();
   if (ledger !== null) {
     const taken = await ledger.reserve(threadKey, kind, key, options?.head);
+    // Another worker attempted it for real in the meantime: not ours to overwrite.
+    if (!taken.reserved && taken.existing.state === "attempted") {
+      return { ran: false, state: "attempted" };
+    }
     if (taken.reserved || taken.existing.state !== "confirmed") {
       await ledger.confirm(threadKey, kind, key, { [SHADOW_EFFECT_FLAG]: true });
     }
@@ -341,10 +382,11 @@ function guardedWrite(op: string, send: Method, spec: Spec, state: GuardState): 
  * `identity.gitCredentials` is a read, but on most forges the token it
  * returns could push. Outside `live` the guard therefore hands it on only
  * when the adapter marked it `access: "read"`; otherwise it answers null (no
- * credential: fetch anonymously) and logs `credential.withheld`. With this,
- * a repository in shadow or off has no write-capable git token anywhere in
- * the process, so even a `git push` that bypassed the push shell would have
- * nothing to authenticate with.
+ * credential: fetch anonymously) and logs `credential.withheld`. So no code
+ * that goes through the guarded host is handed a token that could push for a
+ * repository in shadow or off. The token can still exist inside the process:
+ * the adapter holds the forge credentials and mints one when asked; the
+ * guard only never hands it out.
  */
 function guardedFetchCredentials(send: Method, state: GuardState): Method {
   return async (...args) => {
