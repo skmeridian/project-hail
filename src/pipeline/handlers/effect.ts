@@ -147,7 +147,7 @@ export async function liveKeyOf(deps: HandlerDeps, key: EffectKey): Promise<stri
  * Records a state transition that is not itself a forge write (a terminal
  * notice stands, an approval was given), the same way in shadow and live.
  *
- * Invariant: in shadow mode the row carries `{ shadow: true }` and none of
+ * Invariant: in shadow mode, or with writes off, the row carries `{ shadow: true }` and none of
  * `detail` that names a forge object; live rows never carry the flag.
  * Idempotent. Only a row this call reserved itself is confirmed. An
  * `attempted` row belongs to a write whose outcome is unknown: `probe` (a read
@@ -164,7 +164,8 @@ export async function markDone(
   detail: JsonObject = {},
   probe?: () => Promise<EffectProbe<unknown>>,
 ): Promise<void> {
-  const shadow = writeModeOf(target.host, target.repo) === "shadow";
+  // Writes that are off reach nobody either: what is recorded then never stands for a live state.
+  const shadow = writeModeOf(target.host, target.repo) !== "live";
   const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
   let taken = await deps.effects.reserve(key.threadKey, key.kind, effectKey, key.head);
   if (!taken.reserved && taken.existing.state === "attempted") {
@@ -187,7 +188,8 @@ export async function markDone(
 
 /**
  * True when the effect or state named by `key` stands in the repository's
- * current mode: a live row always, a shadow row only while in shadow mode.
+ * current mode: a live row always, a shadow row only while nothing is sent
+ * (writes in shadow mode or off).
  */
 export async function isDone(
   deps: HandlerDeps,
@@ -197,7 +199,7 @@ export async function isDone(
   const row = await deps.effects.get(key.threadKey, key.kind, key.key);
   if (row === null || row.state !== "confirmed") return false;
   if (!isShadowRow(row)) return true;
-  if (writeModeOf(target.host, target.repo) === "shadow") return true;
+  if (writeModeOf(target.host, target.repo) !== "live") return true;
   return deps.effects.has(key.threadKey, key.kind, `${key.key}${LIVE_KEY_SUFFIX}`);
 }
 

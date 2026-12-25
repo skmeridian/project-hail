@@ -20,6 +20,7 @@ import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
+import type { HandlerDeps } from "./deps.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 
@@ -102,6 +103,21 @@ export interface GateFactSources {
   titleTrusted?(pr: PullRequest): Promise<boolean>;
   /** The operator's global stop for merges. */
   killSwitch(): Promise<boolean>;
+}
+
+/**
+ * The external-review, gate and merge dependencies of the handler bundle,
+ * which carries them as its `mergeStep` member. The verdict log is not among
+ * them: there is one, `agentStep.verdicts`.
+ */
+export type MergeStepPorts = Pick<
+  GateDeps,
+  "externalReview" | "agentReviews" | "gateFor" | "facts"
+>;
+
+/** The bundle the stage handlers take, from the one every handler is built from. */
+export function gateDepsOf(deps: HandlerDeps): GateDeps {
+  return { ...deps, ...deps.mergeStep, verdicts: deps.agentStep.verdicts };
 }
 
 /** The stage bundle plus what the gate and the merge decide from. */

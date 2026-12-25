@@ -128,13 +128,15 @@ export function readMergeFacts(
 
 /**
  * What a merge call did: the forge's answer (a rate limit with its reset
- * time), or `held-back` when it is certain that nothing was sent because the
- * write guard withheld the write.
+ * time), or, when it is certain that nothing was sent, `held-back` (shadow
+ * mode, as planned) or `mode-changed` (the write mode is no longer the
+ * planned one).
  */
 export type Sent =
   | Exclude<MergeCallOutcome, { kind: "rate-limited" }>
   | { readonly kind: "rate-limited"; readonly retryAt?: Date }
-  | { readonly kind: "held-back" };
+  | { readonly kind: "held-back" }
+  | { readonly kind: "mode-changed" };
 
 type RejectedCode = Extract<MergeCallOutcome, { kind: "rejected" }>["code"];
 
@@ -151,7 +153,7 @@ const REJECTIONS: readonly (readonly [HostErrorKind, RejectedCode])[] = [
 
 /** Pure: only an answer that proves nothing was written is a rejection; anything else is unknown. */
 function refusedBy(error: unknown): Sent {
-  if (error instanceof WriteRefusedError) return { kind: "held-back" };
+  if (error instanceof WriteRefusedError) return { kind: "mode-changed" };
   if (error instanceof RateLimited) return { kind: "rate-limited", retryAt: error.resetAt };
   if (isHostError(error, "rate_limited")) return { kind: "rate-limited" };
   for (const [kind, code] of REJECTIONS) {
@@ -165,19 +167,26 @@ function refusedBy(error: unknown): Sent {
  * Sends the one merge (or enqueue) of a plan through the guarded host and
  * says what the forge answered. Never throws for an answer it can describe.
  *
- * Invariants: the call carries the plan's expected head and the plan's commit
- * message, which holds trusted fields only; `held-back` is answered only when
- * it is certain that nothing was sent, and a write mode that changed during
- * the call makes the answer `unknown`, which is settled by reading.
+ * Invariants: the caller has marked the effect attempted under the live key,
+ * whatever the mode, because a mode that changes can turn any call into a
+ * real one. Nothing is called when the mode is no longer `planned`. The call
+ * carries the plan's expected head and the plan's commit message, which holds
+ * trusted fields only. `held-back` and `mode-changed` are answered only when
+ * it is certain that nothing was sent; a mode that changed during the call
+ * makes the answer `unknown`, which is settled by reading.
  */
-export async function sendMerge(scope: Scope, plan: MergePlan): Promise<Sent> {
+export async function sendMerge(
+  scope: Scope,
+  plan: MergePlan,
+  planned: Exclude<WriteMode, "off">,
+): Promise<Sent> {
   const { host, pr } = scope;
   const mode = (): WriteMode => writeModeOf(host, scope.repo);
-  const before = mode();
+  if (mode() !== planned) return { kind: "mode-changed" };
   const answered = (mergeCommit?: string): Sent => {
     const after = mode();
-    if (before === "shadow" && after === "shadow") return { kind: "held-back" };
-    if (before !== "live" || after !== "live") return { kind: "unknown" };
+    if (planned === "shadow" && after === "shadow") return { kind: "held-back" };
+    if (planned !== "live" || after !== "live") return { kind: "unknown" };
     return mergeCommit === undefined ? { kind: "ok" } : { kind: "ok", mergeCommit };
   };
   try {
@@ -195,7 +204,8 @@ export async function sendMerge(scope: Scope, plan: MergePlan): Promise<Sent> {
       ...(plan.commitTitle === null ? {} : { commitTitle: plan.commitTitle }),
       ...(plan.commitBody === null ? {} : { commitBody: plan.commitBody }),
     });
-    return isShadowed(merged) ? { kind: "held-back" } : answered(merged.mergeCommit);
+    if (isShadowed(merged)) return { kind: planned === "shadow" ? "held-back" : "mode-changed" };
+    return answered(merged.mergeCommit);
   } catch (error) {
     return refusedBy(error);
   }

@@ -891,29 +891,24 @@
         },
         {
           "item": "External review handler",
-          "level": "not-built",
+          "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
-          "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts",
-            "test/pipeline/handlers/externalReview.test.ts"
-          ],
-          "limits": "The default registry still holds the placeholder. The handler is written and unit-tested against in-memory fakes (`test/pipeline/handlers/externalReview.test.ts`), but no composition registers it, no reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
+          "evidence": ["test/pipeline/handlers/externalReview.test.ts"],
+          "limits": "Tested through the real job runner over in-memory stores and the fake code host. Registered, but no composition code supplies its reviewer chain, no reviewer was ever asked on a real code host, and nothing launches an agent reviewer.",
           "covers": ["job:run.external-review"]
         },
         {
           "item": "Merge gate and merge handler",
-          "level": "not-built",
+          "level": "unit",
           "wired": "no",
           "date": "2026-12-24",
           "evidence": [
-            "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts",
             "test/pipeline/handlers/gate.test.ts",
-            "test/pipeline/handlers/merge.test.ts"
+            "test/pipeline/handlers/merge.test.ts",
+            "test/pipeline/handlers/mergeRecheck.test.ts"
           ],
-          "limits": "The default registry still holds the placeholder. The gate and the merge executor are written and unit-tested against in-memory fakes, the optional rules catalogue included, but no composition registers them and no merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
+          "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. Registered, but no composition code supplies the gate and its facts, and no merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
           "covers": ["job:run.merge"]
         },
         {

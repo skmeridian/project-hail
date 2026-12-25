@@ -3,6 +3,9 @@ import { describe, it } from "node:test";
 
 import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
+import type { WriteMode } from "../../../src/forge/writeGuard.js";
+import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { isDone } from "../../../src/pipeline/handlers/effect.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { READY_EFFECT } from "../../../src/pipeline/handlers/merge.js";
 import { BRANCH_DELETE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
@@ -68,9 +71,9 @@ function betweenPlanAndWrite(s: Scene, change: () => unknown): void {
  * A scene in which `change` happens at the ownership read, the first read
  * after the last look at the pull request; consent and holds follow it.
  */
-function atTheEnd(change: (s: Scene) => unknown): Scene {
+function atTheEnd(change: (s: Scene) => unknown, config: Partial<MergeConfig> = {}): Scene {
   let planned = false;
-  const s: Scene = scene({}, (h) => ({
+  const s: Scene = scene(config, (h) => ({
     mayAct: async () => {
       if (planned) await change(s);
       return { allowed: true, epoch: h.epoch };
@@ -238,7 +241,9 @@ describe("run.merge handler: the merge executor", () => {
   it("writes switched off before the job ran, or under the plan, send nothing", async () => {
     const off = scene();
     off.h.mode = "off";
-    assert.equal((await off.merge()).job.outcome?.reason, "writes-off");
+    const stopped = await off.merge();
+    assert.equal(stopped.job.outcome?.reason, "writes-off");
+    assert.deepEqual(notices(stopped.queued), ["writes-off"]);
     const late = scene();
     betweenPlanAndWrite(late, () => (late.h.mode = "off"));
     await late.merge();
@@ -286,6 +291,20 @@ describe("run.merge handler: the merge executor", () => {
     assert.ok(s.h.events().includes("effect.would"));
   });
 
+  it("manual mode: a hold placed while the job runs keeps the pull request from being called ready", async () => {
+    const s = scene({ mode: "manual" });
+    const by = { id: "u-mona", login: "mona" };
+    // The operator's switch is read as planning ends: the hold comes after that and before the comment.
+    Object.defineProperty(s.h.world, "killSwitch", {
+      get: () => {
+        void s.h.holds.place(s.key, "comment:9", "held by command", by);
+        return false;
+      },
+    });
+    assert.equal((await s.merge()).job.outcome?.reason, "hold");
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
   it("manual mode: one comment, however often the job runs", async () => {
     const s = scene({ mode: "manual" });
     assert.equal((await s.merge()).job.outcome?.reason, "merge-marked-ready");
@@ -318,6 +337,140 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(real.detail["shadow"], undefined);
   });
 
+  describe("a write mode that flips around the call", () => {
+    /**
+     * After the attempt is on record the mode answers `modes` in turn, then
+     * the last one: first the executor's own check, then the write guard.
+     */
+    const flipping = (from: WriteMode, modes: readonly WriteMode[]): Scene => {
+      const s = scene();
+      let mode = from;
+      let left: WriteMode[] | null = null;
+      Object.defineProperty(s.h, "mode", {
+        get: () => {
+          if (left !== null) mode = left.shift() ?? mode;
+          return mode;
+        },
+        set: (value: WriteMode) => {
+          left = null;
+          mode = value;
+        },
+      });
+      const { effects } = s.h;
+      const mark = effects.markAttempted.bind(effects);
+      effects.markAttempted = async (...args) => {
+        const marked = await mark(...args);
+        if (args[1] !== MERGE_EFFECT) return marked;
+        assert.equal((await s.row())?.state, "attempted", "on record before anything can leave");
+        left ??= [...modes];
+        return marked;
+      };
+      return s;
+    };
+
+    for (const [from, to] of [
+      ["shadow", "live"],
+      ["live", "shadow"],
+      ["live", "off"],
+      ["shadow", "off"],
+    ] as const) {
+      it(`${from} to ${to} before the call: nothing is sent and the job plans again`, async () => {
+        const s = flipping(from, [to]);
+        const { job } = await s.merge();
+        assert.equal(job.state, "queued");
+        assert.equal(s.sent("prs.merge"), 0);
+        assert.equal(await s.row(), null);
+      });
+    }
+
+    it("shadow to live inside the call: the real call is on record and never sent again", async () => {
+      const s = flipping("shadow", ["shadow", "live"]);
+      s.h.host.fail("prs.merge", "transient", { times: 1 });
+      const { job, queued } = await s.merge();
+      assert.equal(s.sent("prs.merge"), 1, "the guard let it through");
+      assert.equal(job.outcome?.reason, "merge-unconfirmed");
+      assert.equal(merges(queued).length, 1);
+      const row = await s.row();
+      assert.deepEqual([row?.state, row?.detail?.["shadow"]], ["attempted", undefined]);
+      for (const mode of ["live", "shadow", "live"] as const) {
+        s.h.mode = mode;
+        await s.merge();
+      }
+      assert.equal(s.sent("prs.merge"), 1);
+    });
+
+    it("shadow to live inside the call that succeeds: recorded as a real merge", async () => {
+      const s = flipping("shadow", ["shadow", "live"]);
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      const row = await s.row();
+      assert.deepEqual([row?.state, row?.detail?.["shadow"]], ["confirmed", undefined]);
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-already-done");
+      assert.equal(s.sent("prs.merge"), 1);
+    });
+
+    it("live to shadow inside the call: held back by the guard, so planned again", async () => {
+      const s = flipping("live", ["live", "shadow"]);
+      const { job } = await s.merge();
+      assert.equal(job.state, "queued");
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal(await s.row(), null);
+    });
+
+    it("live to shadow after a call without an answer: shadow settles it by reading", async () => {
+      const s = flipping("live", ["live", "live", "shadow"]);
+      s.h.host.fail("prs.merge", "transient", { times: 1 });
+      await s.merge();
+      s.h.mode = "shadow";
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-unconfirmed");
+      assert.equal((await s.row())?.state, "attempted");
+      assert.equal(s.sent("prs.merge"), 1);
+    });
+
+    it("shadow: a lost lease sends nothing", async () => {
+      const s = scene();
+      s.h.mode = "shadow";
+      s.h.effects.markAttempted = () => Promise.resolve(false);
+      const { job } = await s.merge();
+      assert.notEqual(job.outcome?.kind, "done");
+      assert.ok(!s.h.events().includes("effect.would"));
+    });
+  });
+
+  it("stops with one notice per head when no gate is configured or writes are off", async () => {
+    const none = scene({}, () => ({ gateFor: () => null }));
+    const off = scene();
+    off.h.mode = "off";
+    const { h, pr, key } = off;
+    for (const s of [none, off]) {
+      const reason = s === none ? "gate-not-configured" : "writes-off";
+      const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
+      assert.deepEqual(notices(gate.queued), [reason]);
+      const { queued } = await s.merge();
+      assert.deepEqual(notices(queued), [reason]);
+      assert.equal(s.sent("prs.merge"), 0);
+    }
+    // Nothing can be posted while writes are off: the stop is logged once and stands until they are on.
+    const tell = async (): Promise<unknown> => {
+      const [job] = (await h.store.list({ states: ["queued"] })).filter(
+        (item) => item.kind === "run.notice",
+      );
+      assert.ok(job);
+      await h.store.supersedeQueued(key, "test", ["run.notice"]);
+      const told = await h.run(h.jobFor("run.notice", pr.ref, { ...job.payload }));
+      return told.job.outcome?.reason;
+    };
+    assert.equal(await tell(), "writes-off");
+    await off.merge();
+    assert.equal(await tell(), "writes-off");
+    assert.equal(h.events().filter((name) => name === "notice.withheld").length, 1);
+    assert.deepEqual(h.host.writes(), []);
+    const terminal = { threadKey: key, kind: TERMINAL_NOTICE_EFFECT, key: pr.headSha };
+    const target = { host: h.deps.forges.get(pr.ref.repo.forgeId), repo: pr.ref.repo };
+    assert.equal(await isDone(h.deps, target, terminal), true);
+    h.mode = "live";
+    assert.equal(await isDone(h.deps, target, terminal), false, "nobody was told");
+  });
+
   it("a write mode that turns to shadow under the plan sends nothing and records no merge", async () => {
     const s = scene();
     betweenPlanAndWrite(s, () => (s.h.mode = "shadow"));
@@ -344,6 +497,22 @@ describe("run.merge handler: the merge executor", () => {
       s.h.host.setQueueState(s.pr.ref, null);
       assert.equal((await s.merge()).job.outcome?.reason, "merged");
       assert.equal(s.sent("mergeQueue.enqueue"), 1);
+    });
+
+    it("follows an entry that is already in the queue when the code host refuses a second one", async () => {
+      const s = atTheEnd(
+        async (scene) => {
+          if (scene.sent("mergeQueue.enqueue") > 0) return;
+          await scene.h.host.need("mergeQueue").enqueue(scene.pr.ref, scene.pr.headSha);
+          scene.h.host.fail("mergeQueue.enqueue", "validation", { times: 1 });
+        },
+        { mode: "queue" },
+      );
+      s.h.host.enableMergeQueue(s.pr.ref.repo, s.pr.baseBranch);
+      const { job, queued: next } = await s.merge();
+      assert.equal(job.outcome?.reason, "merge-enqueued");
+      assert.deepEqual(notices(next), []);
+      assert.equal(merges(next).length, 1);
     });
 
     it("needs two looks to call a missing entry an eviction, then tells once and does not enqueue again", async () => {

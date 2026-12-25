@@ -19,7 +19,7 @@ import { storeMergeState, tell, tellNotice } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
 import { stepJob } from "./stages.js";
-import { consentStop } from "./stageKit.js";
+import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 const EVENT = "merge.skipped";
@@ -45,6 +45,9 @@ const MAX_READS = 3;
  *   reads run out the attempt stays on record and a person is told.
  * - The call carries the expected head. A head that moved goes back to the
  *   gate and is never a notice.
+ * - No call that could reach the code host leaves without that record under
+ *   the live key, in shadow mode too: the mode may change at any moment.
+ *   A mode that changed since the plan stops the job, which plans again.
  * - Shadow mode makes the same transitions with every record flagged and
  *   nothing sent; once the repository is live the merge is made for real
  *   under a key of its own. `dry-run` logs the plan and records nothing.
@@ -57,19 +60,20 @@ export function mergeHandler(deps: GateDeps): Handler {
     const scope = await scopeOf(deps, ctx, EVENT);
     if (isOutcome(scope)) return scope;
     const writes = writeModeOf(scope.host, scope.repo);
-    if (writes === "off") {
-      return ignore(ctx, EVENT, "writes-off", "writes are off for this repository");
-    }
     const head = ctx.job.payload["headSha"];
     if (typeof head !== "string" || head === "") {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");
     }
+    if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
     // Every fact is read in this job, and the gate (its rule predicates included) is rebuilt from them.
     const fresh = await readGateFacts(deps, scope, threadKey);
     const setup = deps.gateFor(scope.repo, fresh.rules);
-    if (setup === null) return ignore(ctx, EVENT, "gate-not-configured", "no gate is configured");
+    if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
     const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
-    const rowKey = writes === "shadow" ? head : await liveKeyOf(deps, key);
+    const liveKey = await liveKeyOf(deps, key);
+    const open = (await deps.effects.get(threadKey, MERGE_EFFECT, liveKey))?.state === "attempted";
+    // A call that may have been real is settled in either mode; otherwise shadow has a row of its own.
+    const rowKey = writes === "shadow" && !open ? head : liveKey;
     const run: MergeRun = { deps, ctx, scope, setup, threadKey, head, rowKey };
 
     const row = await deps.effects.get(threadKey, MERGE_EFFECT, rowKey);
@@ -96,12 +100,12 @@ export function mergeHandler(deps: GateDeps): Handler {
       ctx.log.event("effect.would", { effect: MERGE_EFFECT, head, strategy: plan.strategy });
       return ended("merge-dry-run", "dry run: the merge was planned and not sent");
     }
-    if (plan.mode === "manual") return markReady(run);
-    if (writes === "shadow") {
+    if (plan.mode === "manual") {
       const last = await lastLook(run, fresh);
-      return last.kind === "plan" ? shadowMerge(run, last) : last;
+      return last.kind === "plan" ? markReady(run) : last;
     }
 
+    // In shadow mode too: until the answer is in, nobody knows that the call was not a real one.
     const held = await deps.effects.reserve(threadKey, MERGE_EFFECT, rowKey, head);
     if (!held.reserved && held.existing.state !== "reserved") {
       throw new TransientError("the merge of this head is being settled by another job");
@@ -115,7 +119,8 @@ export function mergeHandler(deps: GateDeps): Handler {
     if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
       throw new LeaseLostError();
     }
-    return settle(run, last.mode, await sendMerge(scope, last));
+    const sent = await sendMerge(scope, last, writes);
+    return sent.kind === "held-back" ? shadowMerged(run, last) : settle(run, last.mode, sent);
   };
 }
 
@@ -156,16 +161,13 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   return plan;
 }
 
-/** Shadow mode: the guard logs what would be sent, and the state moves as if it had been. */
-async function shadowMerge(run: MergeRun, plan: MergePlan): Promise<StageOutcome> {
-  const { deps, ctx, scope, threadKey, head } = run;
-  const sent = await sendMerge(scope, plan);
-  if (sent.kind !== "held-back") {
-    // The mode changed under the call, so it may have been sent: the head counts as attempted.
-    await deps.effects.reserve(threadKey, MERGE_EFFECT, head, head);
-    await deps.effects.markAttempted(threadKey, MERGE_EFFECT, head, ctx.lease);
-    return settle(run, plan.mode, sent);
-  }
+/**
+ * Shadow mode held the call back: the state moves as if it had been sent.
+ * The attempt is given up first, so the row that stands is flagged.
+ */
+async function shadowMerged(run: MergeRun, plan: MergePlan): Promise<StageOutcome> {
+  const { deps, scope, threadKey, head, rowKey } = run;
+  await deps.effects.release(threadKey, MERGE_EFFECT, rowKey, true);
   const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
   await markDone(deps, scope, key);
   // No queue entry exists to follow, so a shadow enqueue ends where the queue would have: merged.
@@ -199,16 +201,19 @@ async function markReady(run: MergeRun): Promise<StageOutcome> {
   return ended("merge-marked-ready", "a person merges this pull request");
 }
 
+/** What there is to settle: every answer but the held-back call of shadow mode. */
+type Answer = Exclude<Sent, { kind: "held-back" }>;
+
 /** Works out what the call did from a fresh read, and moves the effect record accordingly. */
-async function settle(run: MergeRun, planned: MergeMode, call: Sent): Promise<StageOutcome> {
+async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<StageOutcome> {
   const { deps, ctx, threadKey, head, rowKey } = run;
   const mode = planned === "dry-run" || planned === "manual" ? "direct" : planned;
   const release = async (): Promise<void> => {
     await deps.effects.release(threadKey, MERGE_EFFECT, rowKey, true);
     await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
   };
-  if (call.kind === "held-back") {
-    // The write mode changed just before the call: nothing was sent, so plan again in that mode.
+  if (call.kind === "mode-changed") {
+    // Nothing was sent: plan again in the mode that holds now.
     await release();
     throw new TransientError("the write mode changed before the merge was sent");
   }
