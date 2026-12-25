@@ -65,7 +65,7 @@ export async function readTestFacts(
     readonly newHead: string;
     readonly files: readonly Pick<PushedFile, "path" | "status" | "addedLines" | "deletedLines">[];
     readonly insertions: ReadonlyMap<string, readonly Insertion[]>;
-    isTest(file: string): boolean;
+    readonly isTest: (file: string) => boolean;
   },
 ): Promise<TestFacts> {
   const { before, newHead, files, isTest } = change;
