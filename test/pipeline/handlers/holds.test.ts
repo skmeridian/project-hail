@@ -4,8 +4,9 @@ import { describe, it } from "node:test";
 import { HostError } from "../../../src/forge/types.js";
 import type { Actor, Comment } from "../../../src/forge/types.js";
 import type { Scope } from "../../../src/pipeline/handlers/common.js";
-import { describeHolds, holdsInForce } from "../../../src/pipeline/handlers/holds.js";
+import { asksToHold, describeHolds, holdsInForce } from "../../../src/pipeline/handlers/holds.js";
 import type { HoldsInForce } from "../../../src/pipeline/handlers/holds.js";
+import { renderNotice, tagHint } from "../../../src/pipeline/notices.js";
 import { ALICE, BOT, MONA, createHarness } from "./harness.js";
 import type { HarnessOptions } from "./harness.js";
 
@@ -168,5 +169,49 @@ describe("a hold in a comment that no job has handled", () => {
     const s = setup();
     s.h.host.fail("comments.list", "transient");
     await assert.rejects(s.look(), HostError);
+  });
+});
+
+describe("Hail's own words about a hold", () => {
+  /** Hail posts from an account that the configuration does not know as its own, and calls a maintainer. */
+  const POSTS_AS: Actor = { login: "widget-helper", id: "u-helper" };
+
+  it("ask for none, even when Hail does not know its own account", async () => {
+    const s = setup({}, HELD);
+    const { settings } = s.h;
+    assert.ok(settings);
+    const { sources } = settings.authz;
+    Object.assign(sources, { botIds: [] });
+    Object.assign(sources.users, { maintainer: [String(MONA.id), String(POSTS_AS.id)] });
+    // Its request would count: the wording alone protects.
+    const asked = s.comment(POSTS_AS, "bot:hold");
+    assert.deepEqual(await s.ids(), [`comment:${asked.id}`]);
+
+    const all: HoldsInForce = {
+      byCommand: [
+        { id: "comment:1", reason: "bot:hold" },
+        { id: "comment:2", reason: "bot:hold-merge", unsure: true },
+        { id: "description:1", reason: "bot:hold" },
+        { id: "by-hand", reason: "bot:hold" },
+      ],
+      inBody: [{ line: 3, reason: "bot:hold-merge" }],
+    };
+    const places = describeHolds(all, settings);
+    assert.equal(places.length, 4);
+    const refused = `The command ${tagHint(settings.tags.hold)} was not run: it was not authorised.`;
+    const texts = [...places, refused];
+    const notice = renderNotice(
+      {
+        ...{ kind: "gate-blocked", reason: "hold", head: "a".repeat(40) },
+        ...{ threadKey: s.h.threadKey(s.ref), what: texts.join(" "), why: refused, actions: texts },
+      },
+      { markerNamespace: null, commandTags: Object.values(settings.tags) },
+    );
+    assert.ok(notice.includes(settings.holdMarker));
+    for (const text of [...texts, notice]) {
+      assert.equal(asksToHold(text, settings), false, text);
+      s.comment(POSTS_AS, text);
+    }
+    assert.deepEqual(await s.ids(), [`comment:${asked.id}`]);
   });
 });
