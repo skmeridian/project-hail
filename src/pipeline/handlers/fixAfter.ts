@@ -11,7 +11,7 @@ import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol
 import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ClaimJudgement, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
-import { effect, markDone } from "./effect.js";
+import { effect } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
