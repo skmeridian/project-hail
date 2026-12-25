@@ -53,6 +53,15 @@ const findingId = z
   .trim()
   .regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/u, "expected an id such as F1");
 
+/**
+ * What a disposition answers: a finding id, or the id of a review thread as
+ * the code host spells it (a number, a node id, a hash).
+ */
+const answeredId = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_:/.=+-]{0,127}$/u, "expected a finding id or a thread id");
+
 const severity = z
   .string()
   .trim()
@@ -104,9 +113,9 @@ export const reviewSchema = z
   });
 
 const disposition = z.discriminatedUnion("kind", [
-  z.object({ finding: findingId, kind: z.literal("fixed"), sha: anySha, test: line.optional() }),
-  z.object({ finding: findingId, kind: z.literal("declined"), reason: text, specRef: line }),
-  z.object({ finding: findingId, kind: z.literal("deferred"), note: text, tracking: line }),
+  z.object({ finding: answeredId, kind: z.literal("fixed"), sha: anySha, test: line.optional() }),
+  z.object({ finding: answeredId, kind: z.literal("declined"), reason: text, specRef: line }),
+  z.object({ finding: answeredId, kind: z.literal("deferred"), note: text, tracking: line }),
 ]);
 
 /**

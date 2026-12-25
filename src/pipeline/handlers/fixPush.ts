@@ -11,11 +11,12 @@ import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import { decideRetry } from "../stepBudget.js";
-import type { ParsedResult } from "../types.js";
+import type { Finding, ParsedResult } from "../types.js";
 import { judgeClaims } from "./fixAfter.js";
 import type { JudgedClaim } from "./fixAfter.js";
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
+import { markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -26,6 +27,8 @@ import { stepJob } from "./stages.js";
 
 /** The step name under which unusable fix results are counted per head. */
 export const FIX_STEP = "fix";
+/** The record that a fix was pushed (in shadow mode: would have been), keyed by the head it produced. */
+export const FIX_PUSH_EFFECT = "fix-push";
 
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
 export interface Pushed {
@@ -36,7 +39,8 @@ export interface Pushed {
   /**
    * `pushed`: commits left the host. `shadow`: a dry run passed every check
    * and nothing left. `answered`: the fixer changed nothing and answered
-   * every finding by declining or deferring it, which is a finished round.
+   * every finding by deferring it or by a decline the host accepted, which
+   * is a finished round.
    */
   readonly mode: "pushed" | "shadow" | "answered";
 }
@@ -51,6 +55,18 @@ export interface FixScene {
   readonly pull: PullRequest;
   readonly findings: readonly StoredFinding[];
   readonly specLines: readonly string[];
+  /** The ids of the unresolved review threads: a disposition may answer one of these too. */
+  readonly threadIds: readonly string[];
+}
+
+/** What a disposition may name: the findings, which need an answer, and the open threads, which may have one. */
+export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Finding[] {
+  const ids = new Set(scene.findings.map((finding) => finding.id));
+  const threads = scene.threadIds.filter((id) => !ids.has(id));
+  return [
+    ...scene.findings,
+    ...threads.map((id): Finding => ({ id, severity: "MINOR", title: "", body: "" })),
+  ];
 }
 
 /**
@@ -68,9 +84,10 @@ export interface FixScene {
  *   shadow mode the same checks run as a dry run, `effect.would` is logged
  *   and the step goes on against the local head, so what follows a push is
  *   exercised as held-back effects too.
- * - A fix round is counted after the push, or when the fixer validly
- *   answered every finding without a change. A run that pushed nothing else
- *   is not a round.
+ * - A fix round is counted after the push (a dry run that passed counts the
+ *   same), or when the fixer validly answered every finding without a change.
+ *   A run that pushed nothing else is not a round.
+ * - A run with a rejected decline is never "answered".
  * - Every push outcome is answered; none is treated as success by default.
  *
  * `keep.work` says whether the work in the tree should be preserved when
@@ -111,6 +128,12 @@ export async function finishInCheckout(
   }
   const result = parsed.value;
   const judge = (): Promise<JudgedClaim[]> => judgeClaims(checkout, result, scene.specLines, fix);
+  const pushed = async (head: string, files: number): Promise<void> => {
+    // Counted only now: a run that pushed nothing is not a fix round.
+    await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+    const done = { threadKey, kind: FIX_PUSH_EFFECT, key: head, head };
+    await markDone(deps.kit, scope, done, { startHead: headSha, files });
+  };
   // An agent may be unable to commit in its sandbox: the host commits what it left in the tree.
   await checkout.commitLeftovers();
 
@@ -163,14 +186,14 @@ export async function finishInCheckout(
         target: threadKey,
         detail: { startHead: headSha, files: push.files },
       });
+      await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
       return { newHead: push.head, result, judged: await judge(), mode: "shadow" };
     }
     case "pushed": {
       keep.work = false;
       if (!live) throw new Error("a dry-run push reported that it sent commits");
-      // Counted only now: a run that pushed nothing is not a fix round.
-      await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
+      await pushed(push.head, push.files);
       return { newHead: push.head, result, judged: await judge(), mode: "pushed" };
     }
     case "nothing-to-push": {
@@ -178,11 +201,21 @@ export async function finishInCheckout(
       const answered =
         result.dispositions.length > 0 &&
         result.dispositions.every((item) => item.kind !== "fixed") &&
-        dispositionCoverage(scene.findings, result).complete;
-      if (answered) {
-        // Every finding was declined or deferred: a finished round, not a failure.
+        dispositionCoverage(answerable(scene), result).complete;
+      const judged = answered ? await judge() : [];
+      const rejected = judged.filter((claim) => claim.judgement === "rejected").length;
+      if (answered && rejected === 0) {
+        // Every finding was declined on good ground or deferred: a finished round, not a failure.
         await deps.steps.spend({ threadKey, headSha, step: FIX_RUN_STEP });
-        return { newHead: headSha, result, judged: await judge(), mode: "answered" };
+        return { newHead: headSha, result, judged, mode: "answered" };
+      }
+      if (rejected > 0) {
+        const notice = stopNotice("fix-failed", at, {
+          reason: "decline-rejected",
+          what: "The fixer declined findings without a valid ground and changed nothing.",
+          why: `${String(rejected)} decline(s) cite no maintainer instruction that is in force, so the findings of this commit are still open.`,
+        });
+        return stopWith(notice, "a decline was rejected; nothing was changed");
       }
       const notice = stopNotice("fix-failed", at, {
         reason: "no-change",

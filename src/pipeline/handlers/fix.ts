@@ -5,6 +5,7 @@
  * verifies the fixer's claims and only then answers and resolves threads.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -14,11 +15,12 @@ import type { ParsedResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
-import { readPr } from "./common.js";
+import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { markDone, SHADOW_FLAG } from "./effect.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
-import { finishInCheckout, FIX_STEP } from "./fixPush.js";
+import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
@@ -26,6 +28,8 @@ import { readConsentOrRetry } from "./post.js";
 import { FIX_RUN_STEP } from "./review.js";
 import { repairPrompt, storedFindings } from "./reviewPrompt.js";
 import {
+  DECLINE_SOURCE,
+  declinePassAt,
   enterStep,
   governRound,
   internalAt,
@@ -37,6 +41,9 @@ import {
   withoutConsent,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+
+/** The reason a shadow round ends with, in the outcome and in its terminal record. */
+const SHADOWED = "fix-shadowed";
 
 /**
  * Builds the handler for `run.fixer`.
@@ -52,6 +59,12 @@ import { stepJob } from "./stages.js";
  * - The agent never pushes. The host commits leftovers, scans the diff for
  *   secrets, applies its push policy and pushes with a head guard.
  * - Threads are answered by the host and resolved only on verified claims.
+ * - A head whose blocking findings were all declined on a trusted
+ *   instruction is recorded as passed (source `decline`), and is not handed
+ *   to a model again. A deferred finding stays open and is a human's to decide.
+ * - Shadow mode counts and records what live does. The head never moves
+ *   there, so the round ends in a recorded terminal state at that head and
+ *   the next event plans nothing.
  * - Work is preserved when a run ends without a push, except work the host
  *   refused for a secret or found in a tampered workspace.
  * - Every stop returns exactly one notice job.
@@ -92,22 +105,41 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         followUps: [stepJob(nextStageKind("fix", settings.stages), threadKey, headSha)],
       };
     }
-    const findings =
+    const shadow = writeModeOf(host, scope.repo) === "shadow";
+    const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
+    if (declinePassAt(history, headSha, shadow) !== null) {
+      skipped("already-answered");
+      return {
+        kind: "ignored",
+        reason: "already-answered",
+        summary: "every blocking finding of this head was declined on a trusted instruction",
+        followUps: [onward],
+      };
+    }
+    const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: headSha, head: headSha };
+    if (shadow) {
+      const ended = await kit.effects.get(threadKey, terminal.kind, terminal.key);
+      if (ended?.state === "confirmed" && ended.detail?.["reason"] === SHADOWED) {
+        skipped("already-shadowed");
+        return {
+          kind: "ignored",
+          reason: "already-shadowed",
+          summary: "shadow mode already ran the fix of this head",
+        };
+      }
+    }
+    const blocking =
       recorded.verdict === "changes"
-        ? storedFindings(recorded).filter(
-            (finding) => finding.severity !== "MINOR" && !isSizeFinding(finding),
-          )
+        ? storedFindings(recorded).filter((finding) => finding.severity !== "MINOR")
         : [];
+    const findings = blocking.filter((finding) => !isSizeFinding(finding));
     if (findings.length === 0) {
       skipped("nothing-to-fix");
       return {
         kind: "ignored",
         reason: "nothing-to-fix",
         summary: "no fixable finding is open at this head",
-        followUps:
-          recorded.verdict === "pass"
-            ? [stepJob(nextStageKind("internal", settings.stages), threadKey, headSha)]
-            : [],
+        followUps: recorded.verdict === "pass" ? [onward] : [],
       };
     }
     if (pull.headIsFork) {
@@ -190,6 +222,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const scene: FixScene = {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings },
       specLines: instructions.specLines,
+      threadIds: threads.map((thread) => thread.id),
     };
     const keep = { work: true };
     let ended: OutcomeWithFollowUps | Pushed;
@@ -242,7 +275,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
 
     // The round ended. What follows is outward text: consent is read once more.
     const { newHead, result, judged, mode } = ended;
-    const coverage = dispositionCoverage(findings, result);
+    const coverage = dispositionCoverage(answerable(scene), result);
     log.event("fix.claims", {
       head: newHead,
       mode,
@@ -250,11 +283,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       refuted: judged.filter((claim) => claim.judgement === "refuted").length,
       unanswered: coverage.unanswered.length,
     });
-    if (mode !== "shadow") {
-      // The round is handed back: a compare-and-set, so a repeated job counts it once at most.
-      const thread = await kit.threads.get(threadKey);
-      if (thread !== null) await kit.threads.beginCycle(threadKey, thread.cycle);
-    }
+    // The run handed back a result: a round, counted by compare-and-set and the same way in shadow.
+    const thread = await kit.threads.get(threadKey);
+    if (thread !== null) await kit.threads.beginCycle(threadKey, thread.cycle);
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
@@ -263,7 +294,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       deps,
       audience,
       result,
-      findings,
+      findings.map((finding) => finding.id),
       judged,
       settings,
       fix,
@@ -276,20 +307,53 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     );
     const tally = `${String(resolvedThreads)} thread(s) resolved`;
     if (mode === "shadow") {
-      // The remote head never moved: nothing is queued at a head that does not exist there.
+      // The remote head never moved: nothing is queued at a head that does not exist there, and the
+      // thread ends here in a recorded state, so the next event does not run the same round again.
+      await markDone(kit, scope, terminal, { reason: SHADOWED });
       return {
         kind: "done",
-        reason: "fix-shadowed",
+        reason: SHADOWED,
         summary: "shadow mode: the fix passed every check and nothing was pushed or posted",
       };
     }
     if (mode === "answered") {
-      // The head is unchanged and was reviewed: the thread moves on behind the internal review.
+      const accepted = judged.filter((claim) => claim.judgement === "accepted");
+      const open = blocking.filter(({ id }) => !accepted.some((claim) => claim.finding === id));
+      if (open.length === 0) {
+        // The gate reads this pass, so it does not send the same head back to the fixer.
+        await deps.verdicts.record({
+          threadKey,
+          headSha,
+          source: DECLINE_SOURCE,
+          verdict: "pass",
+          cycle: recorded.cycle,
+          detail: {
+            declined: accepted.map((claim) => ({
+              finding: claim.finding,
+              answer: claim.answer ?? "",
+            })),
+            ...(shadow ? { [SHADOW_FLAG]: true } : {}),
+          },
+          specLines: [...instructions.specLines],
+        });
+      } else if (settings.stages.internal === "required") {
+        const notice = stopNotice(
+          "gate-blocked",
+          at,
+          {
+            reason: "findings-open",
+            what: "The fixer answered every finding without changing the code, and some stay open.",
+            why: `${String(open.length)} blocking finding(s) were deferred or cannot be fixed by an agent; only a person can accept that.`,
+          },
+          ["Decide the open findings yourself."],
+        );
+        return stopWith(notice, `the round is finished and findings stay open; ${tally}`);
+      }
       return {
         kind: "done",
         reason: "fix-answered",
-        summary: `every finding was declined or deferred; nothing to push; ${tally}`,
-        followUps: [stepJob(nextStageKind("internal", settings.stages), threadKey, newHead)],
+        summary: `every finding was answered; nothing to push; ${tally}`,
+        followUps: [onward],
       };
     }
     return {

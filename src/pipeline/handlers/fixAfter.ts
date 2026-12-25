@@ -9,10 +9,9 @@ import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
 import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import { FINGERPRINT_LINE_WINDOW } from "../types.js";
-import type { Finding, FixClaimCheck } from "../types.js";
+import type { FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
-import { effect } from "./effect.js";
+import { effect, markDone } from "./effect.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
@@ -22,9 +21,16 @@ import type { PostResult } from "./post.js";
 export const FIX_POST_EFFECT = "fix-post";
 export const THREAD_REPLY_EFFECT = "thread-reply";
 export const THREAD_RESOLVE_EFFECT = "thread-resolve";
+/**
+ * The record that the host verified a fix claim, keyed by the claimed commit
+ * in lower case. The merge gate accepts a `Fixed in <sha>` reply only for a
+ * commit recorded here.
+ */
+export const FIX_VERIFIED_EFFECT = "fix-verified";
 
 /** The host's judgement of one disposition. */
 export interface JudgedClaim {
+  /** The finding id, or the id of the review thread the disposition answers. */
   readonly finding: string;
   readonly claimed: "fixed" | "declined" | "deferred";
   /** `verified` and `accepted` close the finding; everything else leaves it open. */
@@ -36,7 +42,18 @@ export interface JudgedClaim {
     | "deferred";
   /** Stable lowercase code for a claim that did not hold. */
   readonly reason?: string;
+  /** The claimed commit, on a verified claim only. */
+  readonly sha?: string;
+  /**
+   * The canonical answer, one line, present only where the claim stands and
+   * has everything the form names: `Fixed in <sha>. Test: <test>`,
+   * `Declined. Spec: <line>` or `Deferred to #<n>.` The merge gate counts no
+   * other reply of the bot's as an answer to a thread.
+   */
+  readonly answer?: string;
 }
+
+const flat = (text: string): string => text.replace(/\s+/gu, " ").trim().slice(0, 300);
 
 /**
  * Judges every disposition of a fix result.
@@ -55,7 +72,13 @@ export async function judgeClaims(
   const judged: JudgedClaim[] = [];
   for (const claim of result.dispositions) {
     if (claim.kind === "deferred") {
-      judged.push({ finding: claim.finding, claimed: "deferred", judgement: "deferred" });
+      const issue = /^#\d+$/u.test(claim.tracking.trim()) ? claim.tracking.trim() : null;
+      judged.push({
+        finding: claim.finding,
+        claimed: "deferred",
+        judgement: "deferred",
+        ...(issue === null ? {} : { answer: `Deferred to ${issue}.` }),
+      });
       continue;
     }
     if (claim.kind === "declined") {
@@ -67,7 +90,9 @@ export async function judgeClaims(
         finding: claim.finding,
         claimed: "declined",
         judgement: decline.kind,
-        ...(decline.kind === "rejected" ? { reason: decline.reason } : {}),
+        ...(decline.kind === "rejected"
+          ? { reason: decline.reason }
+          : { answer: `Declined. Spec: ${flat(decline.spec.text)}` }),
       });
       continue;
     }
@@ -86,58 +111,36 @@ export async function judgeClaims(
       claimed: "fixed",
       judgement: check.kind,
       ...(check.kind === "refuted" ? { reason: check.why } : {}),
+      ...(check.kind === "verified" ? { sha: claim.sha } : {}),
+      ...(check.kind === "verified" && claim.test !== undefined
+        ? { answer: `Fixed in ${claim.sha}. Test: ${flat(claim.test)}` }
+        : {}),
     });
   }
   return judged;
 }
 
-/** The part of a finding that places it in the diff. */
-type Placed = Pick<Finding, "id" | "file" | "line">;
-
 /**
- * The findings a review thread is about: those on the thread's file within
- * a few lines of it. A reply does not name a finding, and the host does not
- * take the fixer's word for which one it answers, so the link is computed
- * from positions the host already holds. A thread with no position, or a
- * finding with none, links to nothing.
- */
-export function findingsOfThread(
-  thread: Pick<ReviewThread, "path" | "line">,
-  findings: readonly Placed[],
-): string[] {
-  const { path, line } = thread;
-  if (path === null || line === null) return [];
-  return findings
-    .filter(
-      (finding) =>
-        finding.file === path &&
-        finding.line !== undefined &&
-        Math.abs(finding.line - line) <= FINGERPRINT_LINE_WINDOW,
-    )
-    .map((finding) => finding.id);
-}
-
-/**
- * The judgement one thread's reply rests on: that of the thread's own
- * findings and of no other.
+ * The claim one review thread rests on: the disposition that names the
+ * thread's own id, and no other.
  *
- * Invariant: a thread is closed only by its own findings. Every one of them
- * must be verified (or its decline accepted); a refuted claim, a rejected
- * decline or an unmeasurable claim among them says so; a deferred or
- * unanswered finding, or a thread no finding maps to, is "no claim" and the
- * thread stays open. Another finding's verified fix never counts.
+ * Invariant: a thread is its own finding. A fix of some other finding, however
+ * near in the file, never counts. When a finding of the review happens to
+ * carry the same id the disposition is ambiguous, and the thread has no claim.
  */
-export function claimForThread(
+export function claimOfThread(
+  threadId: string,
   findingIds: readonly string[],
   judged: readonly JudgedClaim[],
-): FixClaimCheck["kind"] | "accepted" | null {
-  if (findingIds.length === 0) return null;
-  const own = findingIds.map((id) => judged.find((claim) => claim.finding === id));
-  const kinds = own.map((claim) => claim?.judgement ?? "deferred");
-  if (kinds.some((kind) => kind === "refuted" || kind === "rejected")) return "refuted";
-  if (kinds.includes("infra-error")) return "infra-error";
-  if (kinds.includes("deferred")) return null;
-  return kinds.every((kind) => kind === "accepted") ? "accepted" : "verified";
+): JudgedClaim | null {
+  if (findingIds.includes(threadId)) return null;
+  return judged.find((claim) => claim.finding === threadId) ?? null;
+}
+
+/** A judged claim as `decideThreadResolution` takes it. A deferral, like silence, closes nothing. */
+function resolutionClaim(claim: JudgedClaim | null): FixClaimCheck["kind"] | "accepted" | null {
+  if (claim === null || claim.judgement === "deferred") return null;
+  return claim.judgement === "rejected" ? "refuted" : claim.judgement;
 }
 
 const MAX_REPLIES = 20;
@@ -152,6 +155,8 @@ export interface FixAudience {
   readonly newHead: string;
 }
 
+const short = (sha: string): string => sha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12);
+
 const cleanId = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").slice(0, 40);
 
 /** One host-written statement per finding: what was claimed and what the host found. */
@@ -163,32 +168,44 @@ function statement(claim: JudgedClaim): string {
 /** The effect kind and marker kind of a thread reply. */
 const REPLY_MARKER = "fix-reply";
 
+/** The host-written line that ties a reply to its round; the read-back's needle where a forge keeps no markers. */
+function checkedAt(newHead: string): string {
+  return `Checked by Hail at \`${short(newHead)}\`.`;
+}
+
 /**
- * Renders a thread reply in its canonical form: a host-written first line
- * that states what the host found for the thread's own findings, then the
- * fixer's text through the outbound guard, then (where the forge keeps
- * hidden markers) a marker naming the head and the thread.
+ * Renders a thread reply: a host-written first line, a line naming the head
+ * the host checked, the fixer's text through the outbound guard, and (where
+ * the forge keeps hidden markers) a marker naming the head and the thread.
  *
- * Invariant: what people read first is the host's judgement, never the
- * fixer's claim, and the marker is what a read-back looks for.
+ * Invariant: the first line has the canonical form (`JudgedClaim.answer`) only
+ * when the thread's own claim stands. Otherwise it starts with `**Hail:**` and
+ * says what the host found, so neither a person nor the gate can take the
+ * fixer's text for an answer.
  */
 export function renderThreadReply(
   reply: { readonly threadId: string; readonly body: string },
-  own: readonly JudgedClaim[],
+  claim: JudgedClaim | null,
   newHead: string,
   settings: Pick<AgentStepSettings, "markerNamespace" | "commandTags">,
 ): string {
+  const guard = (text: string, maxChars: number): string =>
+    guardOutbound(text, { origin: "untrusted", maxChars, commandTags: settings.commandTags }).text;
   const first =
-    own.length === 0
-      ? "**Hail:** no finding of the last review maps to this thread; the reply below is the fixer's own and the thread stays open."
-      : `**Hail:** ${own.map(statement).join("; ")}.`;
-  const text = guardOutbound(reply.body, {
-    origin: "untrusted",
-    maxChars: MAX_REPLY_CHARS,
-    commandTags: settings.commandTags,
-  }).text;
+    claim === null
+      ? "**Hail:** the fixer gave no disposition for this thread; the reply below is its own and the thread stays open."
+      : claim.answer === undefined
+        ? `**Hail:** ${statement(claim)}.`
+        : guard(claim.answer, 500);
   const marker = replyMarker(reply.threadId, newHead, settings);
-  return [first, "", text, ...(marker === null ? [] : ["", marker])].join("\n");
+  return [
+    first,
+    "",
+    checkedAt(newHead),
+    "",
+    guard(reply.body, MAX_REPLY_CHARS),
+    ...(marker === null ? [] : ["", marker]),
+  ].join("\n");
 }
 
 function replyMarker(
@@ -205,8 +222,8 @@ function replyMarker(
  * True when the thread carries this round's reply: published, written by one
  * of the bot's own account ids, and carrying the hidden marker for this head
  * and thread. The body is not compared: a forge may normalise text it
- * stores. Where the forge keeps no markers, the host-written first line
- * stands in for one.
+ * stores. Where the forge keeps no markers, the host-written line naming the
+ * head stands in for one: it differs for every round of the same thread.
  */
 function published(
   thread: ReviewThread | undefined,
@@ -231,10 +248,13 @@ function published(
  *   through the kit's `effect()` (ownership, lease, shadow mode), after the
  *   outbound guard. A reply counts as posted only when it is read back as
  *   written by the bot's own account id.
- * - A thread is resolved only when the fixer asked, the claims for THAT
- *   thread's findings held (`claimForThread`), the reply was read back as
- *   published, and the repository lets the host resolve that thread. A reply
- *   to a thread the host does not know, or one already resolved, is dropped.
+ * - A thread is resolved only when the fixer asked, the disposition naming
+ *   THAT thread held (`claimOfThread`), the reply has the canonical form, it
+ *   was read back as published, and the repository lets the host resolve that
+ *   thread. A reply to a thread the host does not know, or one already
+ *   resolved, is dropped.
+ * - Each verified commit is recorded (`FIX_VERIFIED_EFFECT`) before a reply
+ *   names it.
  * - In shadow mode nothing is sent: the reply and the resolve it would have
  *   earned are both logged as `effect.would`.
  *
@@ -244,7 +264,7 @@ export async function answerThreads(
   deps: AgentStepDeps,
   to: FixAudience,
   result: Pick<CheckedFixResult, "threadReplies">,
-  findings: readonly Placed[],
+  findingIds: readonly string[],
   judged: readonly JudgedClaim[],
   settings: AgentStepSettings,
   fix: FixSettings,
@@ -258,6 +278,11 @@ export async function answerThreads(
       .filter((thread) => !thread.resolved)
       .map((thread) => [thread.id, thread]),
   );
+  for (const claim of judged) {
+    if (claim.sha === undefined) continue;
+    const key = claim.sha.toLowerCase();
+    await markDone(deps.kit, scope, { threadKey, kind: FIX_VERIFIED_EFFECT, key, head: newHead });
+  }
   let resolved = 0;
   for (const reply of result.threadReplies.slice(0, MAX_REPLIES)) {
     const thread = open.get(reply.threadId);
@@ -265,10 +290,9 @@ export async function answerThreads(
       ctx.log.event("fix.reply.dropped", { reason: "unknown-or-resolved-thread" });
       continue;
     }
-    const ids = findingsOfThread(thread, findings);
-    const own = judged.filter((claim) => ids.includes(claim.finding));
-    const text = renderThreadReply(reply, own, newHead, settings);
-    const needle = replyMarker(thread.id, newHead, settings) ?? text.split("\n", 1)[0] ?? text;
+    const claim = claimOfThread(thread.id, findingIds, judged);
+    const text = renderThreadReply(reply, claim, newHead, settings);
+    const needle = replyMarker(thread.id, newHead, settings) ?? checkedAt(newHead);
     const readBack = async (): Promise<boolean | null> => {
       try {
         const threads = await host.threads.list(pr);
@@ -294,13 +318,18 @@ export async function answerThreads(
     const shadow = replied.status === "shadowed";
     const decision = decideThreadResolution({
       requested: reply.resolves,
-      claim: claimForThread(ids, judged),
+      claim: resolutionClaim(claim),
       replyPublished: shadow ? true : await readBack(),
     });
     const canResolve = host.threads.setResolved !== undefined;
-    if (!decision.resolve || !fix.mayResolveThread(thread) || !canResolve) {
+    const canonical = claim?.answer !== undefined;
+    if (!decision.resolve || !canonical || !fix.mayResolveThread(thread) || !canResolve) {
       ctx.log.event("fix.thread.left-open", {
-        reason: decision.resolve ? "not-resolvable-by-host" : decision.reason,
+        reason: !decision.resolve
+          ? decision.reason
+          : canonical
+            ? "not-resolvable-by-host"
+            : "reply-not-canonical",
       });
       continue;
     }
@@ -322,8 +351,6 @@ export async function answerThreads(
   }
   return resolved;
 }
-
-const short = (sha: string): string => sha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12);
 
 /** The first line of a fix summary; also how a posted summary is found again. */
 export function fixHeading(newHead: string, pushed = true): string {

@@ -76,7 +76,10 @@ export interface FixCheckout extends Checkout {
   push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
   /** Saves every unpushed and uncommitted change as a patch tied to the thread and the starting head. */
   preserve(reason: string): Promise<PreserveOutcome>;
-  /** Measures a `fixed` claim against the pushed branch. The agent's word is not an input. */
+  /**
+   * Measures a `fixed` claim against the pushed branch, or after a dry run
+   * against the local head. The agent's word is not an input.
+   */
   observeClaim(claim: {
     readonly sha: string;
     readonly test?: string;
