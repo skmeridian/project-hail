@@ -200,6 +200,23 @@ test("a head that moved while the checks ran is not pushed over", async () => {
   }
 });
 
+test("a repository that changes hands after the last checks: put back by name, before the queue and the push", async () => {
+  let w: World | undefined;
+  const run = fix([PASSED], {}, (made) => {
+    w = made;
+    const active = made.harness.holds.active.bind(made.harness.holds);
+    made.harness.holds.active = (threadKey) => {
+      // The last read before the push: everything else has been asked by now.
+      if (made.fixCheckouts.calls.includes("runChecks")) made.harness.epoch += 1;
+      return active(threadKey);
+    };
+  });
+  await assert.rejects(run, /the repository's ownership changed during the job/u);
+  assert.ok(w !== undefined);
+  assert.deepEqual(w.fixCheckouts.calls.slice(-2), ["runChecks", "preserve"]);
+  assert.deepEqual(w.posted(), []);
+});
+
 test("consent withdrawn while the checks ran stops the push and the next round", async () => {
   for (const checks of [PASSED, FAILED]) {
     const { w, outcome, pushes } = await fix([checks], {}, (w) => {

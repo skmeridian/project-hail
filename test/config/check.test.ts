@@ -74,7 +74,20 @@ describe("checkConfig", () => {
   });
 
   it("never echoes the value of a secret-like setting", () => {
-    const check = checkConfig(example("full.yaml"));
+    const check = checkConfig(
+      example("full.yaml").replace(
+        /^secrets:$/mu,
+        [
+          "observability:",
+          "  metrics:",
+          "    exporter: otlp",
+          "    endpoint: https://collector.example.test/v1/metrics",
+          "    headers: { authorization: '${secret:collector_token}' }",
+          "secrets:",
+          "  collector_token: env:HAIL_COLLECTOR_TOKEN",
+        ].join("\n"),
+      ),
+    );
     assert.equal(valueOf(check.installation, "forges.main.webhook.secret"), HIDDEN);
     assert.equal(valueOf(check.installation, "forges.main.auth.private_key"), HIDDEN);
     assert.equal(valueOf(check.installation, "forges.main.operator_token"), HIDDEN);

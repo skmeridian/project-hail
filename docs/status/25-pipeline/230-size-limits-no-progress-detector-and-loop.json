@@ -1,0 +1,20 @@
+{
+  "item": "Size limits, no-progress detector and loop governor",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/pipeline/limits/measure.test.ts",
+    "test/pipeline/limits/measurePullRequest.test.ts",
+    "test/pipeline/limits/size.test.ts",
+    "test/cli/compose/changeSource.test.ts",
+    "test/workspace/changeFacts.test.ts",
+    "test/pipeline/limits/progress.test.ts",
+    "test/pipeline/limits/governor.test.ts",
+    "test/pipeline/limits/storeGovernor.test.ts",
+    "test/cli/compose/governor.dbtest.ts",
+    "test/core/workLog.dbtest.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Tested on invented figures and in-memory stores, and as composed (`composeLoopGovernor`) over Postgres and real `git` with a fake code host. `hail worker` composes it; one end-to-end test ends a pull request above a size limit in one notice, before any agent starts. `measurePullRequest` was tested with real `git` against a local repository and a fake code host; no pull request on a real code host has been measured or stopped. Nothing feeds `fix.max_growth`, so it cannot trip. `fix.max_changed_lines_per_round` is not the governor's: the push policy refuses a fix above its `max`, whatever its `action` says and whatever was granted. A change that cannot be measured never lets a round start. The `limits` configuration section loads and maps onto them."
+}

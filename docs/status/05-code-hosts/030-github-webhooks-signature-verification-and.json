@@ -1,0 +1,13 @@
+{
+  "item": "GitHub: webhooks (signature verification and event mapping)",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "src/forge/github/README.md",
+    "test/forge/github/signature.test.ts",
+    "test/forge/github/webhook.test.ts",
+    "test/cli/serve.test.ts"
+  ],
+  "limits": "Invented payloads. No real delivery has ever been received."
+}

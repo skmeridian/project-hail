@@ -12,6 +12,7 @@ import { storeGovernor } from "../../pipeline/limits/storeGovernor.js";
 import type { ThreadLimits } from "../../pipeline/limits/storeGovernor.js";
 import { sizeReader } from "../../pipeline/limits/storedSize.js";
 import type { BaseTip, SizeReaderDeps } from "../../pipeline/limits/storedSize.js";
+import { shadowStateOf } from "../../pipeline/stores/index.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import type { Exec } from "../../workspace/exec.js";
@@ -170,6 +171,7 @@ export async function composeLoopGovernor(
     verdicts: stores.verdicts,
     steps: stores.steps,
     effects,
+    isShadow: shadowStateOf(forges),
     conflicts: stores.conflicts,
     optIns: stores.optIns,
     workLog: new PgWorkLog(input.db),

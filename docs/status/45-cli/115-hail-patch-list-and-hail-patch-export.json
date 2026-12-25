@@ -1,0 +1,9 @@
+{
+  "item": "`hail patch list` and `hail patch export`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/patch.dbtest.ts", "docs/cleanup.md"],
+  "limits": "Works against Postgres 17 in tests: lists the stored patches of runs that ended without a push and writes one to a new file. Nothing applies a patch or offers it to a later run.",
+  "covers": ["command:patch list", "command:patch export"]
+}

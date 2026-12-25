@@ -46,7 +46,7 @@ describe("hail config check, for an external review that can never pass", () => 
         .length;
     };
     assert.equal(warned({}), 1);
-    assert.equal(warned({ commit_pattern: "Reviewed commit: ([0-9a-f]{7,40})" }), 0);
+    assert.equal(warned({ commit_pattern: "^Reviewed commit: ([0-9a-f]{7,40})" }), 0);
     assert.equal(warned({ allow_time_bound_approval: true }), 1, "time binds nothing yet");
     assert.equal(warned({}, "advisory"), 0);
   });
@@ -61,6 +61,12 @@ describe("hail config check, for an external review that can never pass", () => 
     refused("(Reviewed) commit: ([0-9a-f]{7,40})", /exactly one capture group/u);
     refused("([0-9a-f]{7,40})", /without any words around it/u);
     refused("(?:commit)?\\s*([0-9a-f]{7,40})", /without any words around it/u);
+    const anchored = /must match from the start of a line/u;
+    refused("Reviewed commit: ([0-9a-f]{7,40})", anchored);
+    refused("^Reviewed commit: ([0-9a-f]{7,40})|Reviewed commit:", anchored);
+    refused("^.*Reviewed commit: ([0-9a-f]{7,40})", anchored);
+    refused("^(?:.*)Reviewed commit: ([0-9a-f]{7,40})", anchored);
+    refused("^[^x]*Reviewed commit: ([0-9a-f]{7,40})", anchored);
     refused("(", /valid regular expression/u);
     refused(`${"a".repeat(500)}([0-9a-f]+)`, /at most 500/u);
   });
