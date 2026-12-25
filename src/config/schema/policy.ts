@@ -162,6 +162,20 @@ const checkSource = z
     "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
   );
 
+/**
+ * The comment that asks a reviewer. A bare mention is refused: some services
+ * take it as a request to change code, not to review it, so the comment must
+ * say what is wanted. `{head}` and punctuation are not a command.
+ */
+const summonComment = z
+  .string()
+  .min(1)
+  .refine((comment) => {
+    const words = comment.replaceAll("{head}", " ").split(/\s+/u);
+    const command = words.some((word) => !word.startsWith("@") && /[\p{L}\p{N}]/u.test(word));
+    return command || !words.some((word) => word.startsWith("@"));
+  }, "only mentions an account and names no command: some services take a bare mention as a request to change code. Add the maker's review command after it");
+
 const requests = {
   /** Requests per head before the host stops with one notice. */
   max_summons_per_head: positiveInt.default(3),
@@ -192,7 +206,7 @@ export const reviewer = z.discriminatedUnion("type", [
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
     /** The comment that asks for a review. `{head}` is replaced by the commit id. */
-    summon_comment: z.string().min(1).optional(),
+    summon_comment: summonComment.optional(),
     /** `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction. */
     summon_marker: z.enum(["hidden", "none"]).default("hidden"),
     ...reviewerPolicy,
