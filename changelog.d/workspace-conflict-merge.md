@@ -1,0 +1,1 @@
+Added: Host git can lay out a merge that conflicts and conclude it once the files are resolved. It refuses a resolution that leaves a conflict marker or changes a file that did not conflict, regenerates conflicted lockfiles with a configured command, and makes the merge commit itself. The push policy judges the resolution like a fix. No handler uses it yet.
