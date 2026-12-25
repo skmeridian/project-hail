@@ -31,6 +31,10 @@ export interface RetentionDays {
   readonly resource: number | null;
   /** Processed object versions (`processed_event`). */
   readonly processedEvent: number | null;
+  /** Remembered security scans (`scan_result`). A deleted one is only scanned again. */
+  readonly scanResult: number | null;
+  /** Commits a fix made in shadow mode (`shadow_commit`): content of the repository. */
+  readonly shadowCommit: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -42,6 +46,8 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   audit: 365,
   resource: 30,
   processedEvent: 30,
+  scanResult: 30,
+  shadowCommit: 7,
 };
 
 /**
@@ -58,6 +64,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
   return [
     { table: "delivery", timeColumn: "received_at", keepDays: days.delivery },
     { table: "processed_event", timeColumn: "recorded_at", keepDays: days.processedEvent },
+    { table: "scan_result", timeColumn: "scanned_at", keepDays: days.scanResult },
     {
       table: "agent_run",
       timeColumn: "finished_at",
@@ -71,7 +78,10 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       keepDays: days.job,
     },
     { table: "effect", timeColumn: "created_at", keepDays: days.effect },
-    { table: "runtime_config_audit", timeColumn: "changed_at", keepDays: days.audit },
+    { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
+    // As long as effects: an open pull request must not lose the time it has used.
+    { table: "work_log", timeColumn: "ended_at", keepDays: days.effect },
+    { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
     {
       table: "resource",
       timeColumn: "released_at",
@@ -103,16 +113,18 @@ export interface RetentionResult {
    * - `done`: everything eligible is gone (or counted).
    * - `more`: the batch bound was reached; the next pass continues.
    * - `off`: the rule keeps everything.
-   * - `skipped`: the table or column does not exist in this database.
-   * - `failed`: the database refused; see `error`.
+   * - `skipped`: the table does not exist in this database.
+   * - `failed`: the database refused, or the rule names a column that does
+   *   not exist, so nothing would ever be deleted; see `error` and `code`.
    */
   readonly status: "done" | "more" | "off" | "skipped" | "failed";
   readonly error?: string;
+  /** For `skipped` and `failed`: the SQLSTATE, or the error's class. Safe to log; `error` may not be. */
+  readonly code?: string;
 }
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 const UNDEFINED_TABLE = "42P01";
-const UNDEFINED_COLUMN = "42703";
 const DAY_MS = 24 * 60 * 60_000;
 
 function sqlState(error: unknown): string | undefined {
@@ -190,12 +202,12 @@ export async function runRetention(
         result = await prune(db, { ...rule, keepDays: rule.keepDays }, options);
       } catch (error) {
         const code = sqlState(error);
-        const missing = code === UNDEFINED_TABLE || code === UNDEFINED_COLUMN;
         result = {
           table: rule.table,
           rows: 0,
-          status: missing ? "skipped" : "failed",
+          status: code === UNDEFINED_TABLE ? "skipped" : "failed",
           error: error instanceof Error ? error.message : String(error),
+          code: code ?? (error instanceof Error ? error.name : "unknown"),
         };
       }
     }
@@ -205,6 +217,7 @@ export async function runRetention(
       rows: result.rows,
       status: result.status,
       dryRun: options.dryRun === true,
+      ...(result.code === undefined ? {} : { code: result.code }),
     });
   }
   return results;

@@ -1,7 +1,10 @@
 import type { JobKind } from "../../../src/core/types.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKit.js";
-import { stageFactories } from "../../../src/pipeline/handlers/stageRegistry.js";
+import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
+import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
+import { scanHandler } from "../../../src/pipeline/handlers/scan.js";
 import type {
   GateAdvisory,
   GateDeps,
@@ -63,23 +66,25 @@ export interface StageHarness extends Harness {
   template: (notice: Notice) => Notice;
   /** What the host recorded for `agent` reviewers, in any head. */
   reviewsByAgents: readonly AgentReviewRecord[];
+  /** What a scan job finds. `world` holds what is stored, which is all the gate reads. */
+  scanFinds: { secrets: ScanInput["outcome"]; vulnerabilities: ScanInput["outcome"] };
+  /** What the scans depend on: another base or an aged result is another one. */
+  scanRequest: string | undefined;
+  /** The job each scan ran for, in order. */
+  scanJobs: Parameters<GateFactSources["runScans"]>[1][];
+  /** The commit a scan found when it checked the head out. Null: the pull request's head. */
+  scannedHead: string | null;
   /** Names of the logged events, in order. */
   events(): string[];
 }
 
 /** Every stage handler, each built from the stage bundle when the job runs. */
 function lazy(stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> {
-  const kinds: JobKind[] = ["run.external-review", "run.merge"];
-  return Object.fromEntries(
-    kinds.map((kind) => [
-      kind,
-      (): ReturnType<HandlerFactory> => {
-        const factory = stageFactories(stage())[kind];
-        if (factory === undefined) throw new Error(`no stage handler for ${kind}`);
-        return factory(stage());
-      },
-    ]),
-  );
+  return {
+    "run.external-review": () => externalReviewHandler(stage()),
+    "run.scan": () => scanHandler(stage()),
+    "run.merge": () => gateHandler(stage(), mergeHandler(stage())),
+  };
 }
 
 /** Builds the stage harness. Extra members of the stage bundle come from `extra`. */
@@ -119,21 +124,45 @@ export function createStageHarness(
     advisories: () => [],
     template: (notice) => notice,
     reviewsByAgents: [],
+    scanFinds: { secrets: "clean", vulnerabilities: "clean" },
+    scanRequest: "base-1",
+    scanJobs: [],
+    scannedHead: null,
     events: () => base.log.events.map((entry) => entry.name),
     stage: undefined as unknown as GateDeps,
   };
   const harness: StageHarness = Object.assign(base, added);
+  const scansOf = (
+    head: string,
+    secrets: ScanInput["outcome"],
+    vulnerabilities: ScanInput["outcome"],
+  ) => ({
+    secrets: { head, outcome: secrets },
+    vulnerabilities: { head, outcome: vulnerabilities },
+    ...(harness.scanRequest === undefined ? {} : { request: harness.scanRequest }),
+  });
   const facts: GateFactSources = {
     checks: (pr) =>
       Promise.resolve({
         head: harness.world.checksHead ?? pr.headSha,
         verdict: harness.world.checks,
       }),
-    scans: (pr) =>
-      Promise.resolve({
-        secrets: { head: pr.headSha, outcome: harness.world.secrets },
-        vulnerabilities: { head: pr.headSha, outcome: harness.world.vulnerabilities },
-      }),
+    scans: (pr) => {
+      const { secrets, vulnerabilities } = harness.world;
+      return Promise.resolve(scansOf(pr.headSha, secrets, vulnerabilities));
+    },
+    runScans: (pr, job) => {
+      harness.scanJobs.push(job);
+      const { world, scanFinds } = harness;
+      for (const scan of ["secrets", "vulnerabilities"] as const) {
+        const found = scanFinds[scan];
+        if (world[scan] === "pending" && (found === "clean" || found === "blocked")) {
+          world[scan] = found;
+        }
+      }
+      const head = harness.scannedHead ?? pr.headSha;
+      return Promise.resolve(scansOf(head, scanFinds.secrets, scanFinds.vulnerabilities));
+    },
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),

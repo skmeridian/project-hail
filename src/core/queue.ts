@@ -4,7 +4,7 @@ import type { Db, Queryable } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, clipError, fenceParams, isJobId, requeueLimitOutcome } from "./jobRow.js";
 import { REASON_ATTEMPTS_EXHAUSTED, REASON_CLAIMS_ABANDONED, exhaustedOutcome } from "./jobRow.js";
-import { REASON_QUEUED_TWIN, parseOutcome } from "./jobRow.js";
+import { REASON_QUEUED_TWIN, REASON_REQUEUE_LIMIT, parseOutcome } from "./jobRow.js";
 import { rowToClaimed, rowToJob, supersededOutcome, terminalState, twinOutcome } from "./jobRow.js";
 import type { JobRow } from "./jobRow.js";
 import { fencedWrite } from "./ownershipFence.js";
@@ -16,13 +16,12 @@ import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued } from "./queueSql.js"
 import { isEnqueueReplay, kindArray, releasing, upsertJob, upsertJobs } from "./queueSql.js";
 import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes.js";
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
-import type { ExhaustedReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
-import type { RequeueResult } from "./storeTypes.js";
+import type { ClaimStopReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
 import { JOB_KINDS } from "./types.js";
 import type { ClaimOptions, ClaimedJob, EnqueueResult, IngestResult } from "./types.js";
 import type { Job, JobFilter, JobKind, JobState, Lease, NewDelivery, NewJob } from "./types.js";
 import type { Outcome, PayloadMergers, QueueStats, ReapResult, RequeueOptions } from "./types.js";
-import type { FailOptions, IngestAdmission, SupersedeGuard } from "./types.js";
+import type { FailOptions, IngestAdmission, RequeueResult, SupersedeGuard } from "./types.js";
 
 /** How often one claim call tries again after another claimer won the same thread. */
 const MAX_CLAIM_RACES = 12;
@@ -44,9 +43,10 @@ export interface PgJobStoreOptions extends JobStoreOptions, FencedStoreOptions {
    */
   readonly fence: WriteFence;
   /**
-   * Builds the notice job(s) for a job that a claim stops for good. Required:
-   * a job stopped at the claim cap never reached a handler, so nothing else
-   * will tell a human; without a notice job it would stop silently.
+   * Builds the notice job(s) for a job that this store stops for good: at a
+   * claim, or at one deferral too many. Required: no handler and no worker
+   * decided that stop, so nothing else will tell a human; without a notice
+   * job it would stop silently.
    */
   readonly onExhausted: OnExhausted;
   /** Source of lease tokens and enqueue ids; must be unique and unguessable. Injected so tests can be deterministic. */
@@ -228,7 +228,7 @@ export class PgJobStore implements JobStoreExt {
    * counted itself, both in `attempts` and in the step's claim budget, so a
    * row is used up when either count is past its bound.
    */
-  private usedUp(row: JobRow): ExhaustedReason | null {
+  private usedUp(row: JobRow): ClaimStopReason | null {
     if (row.attempts > this.maxAttempts) return REASON_ATTEMPTS_EXHAUSTED;
     if ((row.claims ?? 0) > this.maxAbandonedClaims) return REASON_CLAIMS_ABANDONED;
     return null;
@@ -240,7 +240,7 @@ export class PgJobStore implements JobStoreExt {
    * replay changes nothing. If this process dies first, the claim is reaped
    * and the next claim stops the job: the handler never runs either way.
    */
-  private async stop(claimed: ClaimedJob, reason: ExhaustedReason): Promise<void> {
+  private async stop(claimed: ClaimedJob, reason: ClaimStopReason): Promise<void> {
     const fence = fenceParams(claimed.lease);
     if (fence === null) return;
     const limit = reason === REASON_ATTEMPTS_EXHAUSTED ? this.maxAttempts : this.maxAbandonedClaims;
@@ -344,16 +344,16 @@ export class PgJobStore implements JobStoreExt {
           this.db,
           releasing(`UPDATE job
            SET state = 'queued', error = $4, available_at = now() + make_interval(secs => $5),
-               updated_at = now()
+               wait_reason = $6, updated_at = now()
            WHERE ${FENCE}`),
-          [...(fenceParams(lease) ?? NO_ROW), error, delay],
+          [...(fenceParams(lease) ?? NO_ROW), error, delay, options.reason ?? null],
         ),
       ),
     );
   }
 
-  async requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<boolean> {
-    return (await this.requeueBounded(lease, options)) !== "lease-lost";
+  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<RequeueResult> {
+    return this.requeueBounded(lease, options);
   }
 
   /**
@@ -361,7 +361,7 @@ export class PgJobStore implements JobStoreExt {
    * again after a lost connection, the second run matches nothing and cannot
    * know which branch the first one took, so it reads the row this lease
    * released: a job the first run ended as failed is reported as
-   * `exhausted`, never as `requeued`, or its stop would go unannounced.
+   * `exhausted`, never as `requeued`.
    */
   async requeueBounded(lease: Lease, options: RequeueOptions): Promise<RequeueResult> {
     const fence = fenceParams(lease);
@@ -373,7 +373,8 @@ export class PgJobStore implements JobStoreExt {
           this.db,
           releasing(`UPDATE job
            SET state = 'queued', attempts = GREATEST(attempts - 1, 0), requeues = requeues + 1,
-               error = $4, available_at = $5::timestamptz, updated_at = now()
+               error = $4, wait_reason = $4, available_at = $5::timestamptz,
+               updated_at = now()
            WHERE ${FENCE} AND requeues < $6`),
           [...fence, reason, options.availableAt, this.maxRequeues],
         ),
@@ -382,8 +383,7 @@ export class PgJobStore implements JobStoreExt {
       if (requeued === "twin") return "superseded";
       // Either the lease is gone or the bound is reached; only the second
       // still matches the fence, and then the job stops here.
-      const outcome = requeueLimitOutcome(options.reason, this.maxRequeues);
-      if (await this.end(lease, "failed", outcome, outcome.summary)) return "exhausted";
+      if (await this.stopDeferred(fence, options.reason)) return "exhausted";
       if (attempt === 1) return "lease-lost";
       const released = await this.releasedBy(fence);
       if (released === null) return "lease-lost";
@@ -392,6 +392,38 @@ export class PgJobStore implements JobStoreExt {
         return released.outcome?.reason === REASON_QUEUED_TWIN ? "superseded" : "lease-lost";
       }
       return "requeued";
+    });
+  }
+
+  /**
+   * Ends a claimed job that was deferred too often and enqueues its notice
+   * jobs, in one transaction. The notice is built from the row as it is now,
+   * so it follows a thread that was renamed while the job ran. Like the stop
+   * at a claim it does not ask for the repository: the ending is a fact, and
+   * whoever owns the repository posts the notice. @returns false when the
+   * fence did not match.
+   */
+  private stopDeferred(
+    fence: readonly [string, string, string],
+    lastReason: string,
+  ): Promise<boolean> {
+    const outcome = requeueLimitOutcome(lastReason, this.maxRequeues);
+    return this.db.transaction(async (tx) => {
+      const held = await tx.query<JobRow>(
+        `SELECT ${JOB_COLUMNS} FROM job WHERE ${FENCE} FOR UPDATE`,
+        fence,
+      );
+      const row = held.rows[0];
+      const job = row === undefined ? null : rowToJob(row);
+      if (job === null) return false;
+      await countReleased(tx, END_SQL, [
+        ...fence,
+        "failed",
+        JSON.stringify(outcome),
+        outcome.summary,
+      ]);
+      await upsertJobs(tx, this.onExhausted(job, REASON_REQUEUE_LIMIT), this.merges, this.newToken);
+      return true;
     });
   }
 
@@ -616,7 +648,8 @@ const NO_ROW = ["0", "", ""] as const;
 
 const END_SQL = releasing(`
   UPDATE job
-  SET state = $4, outcome = $5::jsonb, error = $6, finished_at = now(), updated_at = now()
+  SET state = $4, outcome = $5::jsonb, wait_reason = $5::jsonb ->> 'waitedFor', error = $6,
+      finished_at = now(), updated_at = now()
   WHERE ${FENCE}`);
 
 /** Ends a job that a claim found used up; the claim's own count is taken back off `attempts`. */

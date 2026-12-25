@@ -1,6 +1,6 @@
 # Merging
 
-Project Hail (HAIL: Human AI Loop) treats the merge as its most guarded side effect. This page describes how a merge is decided, planned, carried out and verified. Hail is pre-alpha: what is described here is the pure decision logic in [`src/pipeline/merge`](../src/pipeline/merge). The handler that performs the writes is not built yet; it will supply the `MergeExecutorDeps` interface that module exports.
+Project Hail (HAIL: Human AI Loop) treats the merge as its most guarded side effect. This page describes how a merge is decided, planned, carried out and verified. Hail is pre-alpha: the decisions described here are pure functions in [`src/pipeline/merge`](../src/pipeline/merge), and the handler that performs the writes is [`src/pipeline/handlers/merge.ts`](../src/pipeline/handlers/merge.ts). It is tested against in-memory fakes only; no worker registers it yet, and no merge was ever requested from a real code host.
 
 Agents never merge. The host does, from facts it has just read, and only for the commit that was reviewed.
 
@@ -52,11 +52,15 @@ An input the gate could not read is a wait, never a pass; a read that failed for
 | 0   | settled           | The pull request is not already merged or closed.                             | Stop silently, before anything else is looked at.                     |
 | 1   | gate              | The gate passed, and for exactly the expected head.                           | The gate's own stop; stop silently when the pass is for another head. |
 | 2   | pull request      | It is still open at the expected head.                                        | Stop silently (already merged, closed, a new head).                   |
-| 3   | kill switch       | The operator has not stopped all merging.                                     | Refuse.                                                               |
+| 3   | kill switch       | The operator has not stopped all merging.                                     | Wait until it is lifted, with one notice.                             |
 | 4   | window            | Now is inside a merge window and outside every freeze.                        | Wait until merging opens, with one notice.                            |
 | 5   | strategy and mode | The repository allows the configured strategy and offers the configured mode. | Refuse (a configuration problem).                                     |
 | 6   | queue             | In queue mode: the queue has not already rejected this head.                  | Refuse.                                                               |
 | 7   | already requested | The queue entry or auto-merge this plan would create does not exist yet.      | Stop silently.                                                        |
+
+**The kill switch.** `hail kill-switch on` stops every merge by every worker on the same database; `hail kill-switch off` allows merging again and `hail kill-switch status` says how it stands. Each change is stored with who made it and when. The switch is read from Postgres at every merge decision. While it is on, a pull request that is ready waits, with one notice; switching it off wakes the waiting merges, and each of them also looks again every 15 minutes. **Whoever can write to the database can use the switch:** the command asks for no other permission, and the name it stores is the one the person gave. A stored value that Hail does not understand counts as on, and when the switch cannot be read nothing is merged: the merge is tried again with growing pauses, and after `jobs.max_attempts` tries it ends with one notice. It also takes out of a merge queue what Hail put there, at once. What a person queued, or armed for auto-merge, can still merge on the code host. The worker does not merge yet, so nothing asks for the switch today.
+
+There is **one switch per database** (per schema, with `--schema`), and on purpose. Instances that share a database share its job queue, and any of them may own a repository a minute from now. A stop that held for one instance would end when another took over, and could not be set for an instance that has died. So neither `on` nor `off` asks who owns a repository. `off` wakes the waiting merges of every instance, and each of these jobs still checks ownership and consent before it does anything. To stop merging for some repositories only, give them a database or schema of their own, or set `merge.mode: manual` for them.
 
 The gate comes first on purpose: without consent Hail does nothing on a pull request, and posting a notice is doing something.
 
@@ -66,14 +70,14 @@ The gate is built with `gateForMerge(mergeConfig)`, so it knows whether this mer
 
 ### What a refusal leads to
 
-| Stop     | Meaning                                                              | Notice                                      |
-| -------- | -------------------------------------------------------------------- | ------------------------------------------- |
-| `skip`   | Nothing to do.                                                       | Never.                                      |
-| `route`  | Another job takes over (review, conflict resolution, branch update). | No.                                         |
-| `retry`  | A transient condition (a rate limit, a result for another head).     | No.                                         |
-| `wait`   | Look again at a stated time.                                         | Only for a closed merge window or a freeze. |
-| `park`   | Wait for an event.                                                   | When a person can unblock it.               |
-| `refuse` | A person must act.                                                   | Always.                                     |
+| Stop     | Meaning                                                              | Notice                                                  |
+| -------- | -------------------------------------------------------------------- | ------------------------------------------------------- |
+| `skip`   | Nothing to do.                                                       | Never.                                                  |
+| `route`  | Another job takes over (review, conflict resolution, branch update). | No.                                                     |
+| `retry`  | A transient condition (a rate limit, a result for another head).     | No.                                                     |
+| `wait`   | Look again at a stated time.                                         | For a closed merge window, a freeze or the kill switch. |
+| `park`   | Wait for an event.                                                   | When a person can unblock it.                           |
+| `refuse` | A person must act.                                                   | Always.                                                 |
 
 A notice is posted once per reason and head. Notices are built from fixed text, counts and codes; pull request text (for example the reason written in a hold marker) is never repeated in them.
 
@@ -108,14 +112,16 @@ For `squash` and `merge`, the title and body come from operator-written template
 - The message is built from trusted fields only. The pull request title is used only when its last editor is trusted; otherwise `{title}` becomes `Merge pull request #<n>`.
 - Every substituted value is forced onto a single line, so no field can add a trailer or a paragraph.
 - An unknown placeholder or a malformed trailer is a refusal, not text passed through.
+- No code-host adapter sends this message yet: until one does, the code host writes its own default message.
 
 ### Deleting the branch
 
-With `merge.delete_branch`, the head branch is deleted after a confirmed merge, unless:
+With `merge.delete_branch`, the head branch is deleted after a confirmed merge. Directly before the deletion the pull request and the opt-in are read again: only a pull request that is merged at the expected commit loses its branch, and what cannot be read is kept. The branch is also kept when:
 
 - another open pull request targets it, **or whether one does could not be read**;
 - it belongs to a fork;
-- it is the base branch or matches `merge.protected_branches`.
+- it is the base branch or matches `merge.protected_branches`;
+- it no longer points at the merged commit, because somebody pushed after the merge.
 
 Keeping a branch never blocks the merge.
 
@@ -137,27 +143,29 @@ Two rules keep this safe:
 The merge is idempotent and verified.
 
 1. **One effect per thread and head.** The effect key is `(thread, head, merge)`. The record moves from reserved to attempted (immediately before the call) to confirmed.
+   This holds in shadow mode too: the mode can change at any moment, so the attempt is on record before the call, whatever the mode. When the mode is no longer the planned one, nothing is sent and the job plans again.
 2. **The call names the expected head.** Where the code host has no such guard, the adapter re-reads the head immediately before merging.
-3. **The pull request is read again after the call,** and that read decides what happened (`interpretMergeResult`):
+3. **The last look.** After the merge is planned and before the call, the head, checks, review threads, people's reviews and the external verdict are read again and judged by the same predicate list. Then come the repository's owner, consent, and the holds in force, in that order. Whatever cannot be read there means no merge: the job is retried, or the gate decides again.
+4. **The pull request is read again after the call,** and that read decides what happened (`interpretMergeResult`):
 
-| The call said               | The re-read shows              | Result                                                                |
-| --------------------------- | ------------------------------ | --------------------------------------------------------------------- |
-| anything                    | merged at the expected head    | Merged. Confirm the effect.                                           |
-| anything                    | merged at another head         | Not a success. A person is told.                                      |
-| success                     | still open                     | Unconfirmed: read again later; after the last read, a person is told. |
-| no usable answer            | still open                     | Unconfirmed: read again later, **do not call again**.                 |
-| no usable answer            | still open after the last read | Not applied. Release the effect and decide again from fresh facts.    |
-| success or no usable answer | unreadable                     | Unconfirmed.                                                          |
-| rejected: head mismatch     | open                           | The head moved; stop silently.                                        |
-| rejected: conflict          | open                           | Route to conflict resolution.                                         |
-| rejected: other             | open                           | A person is told.                                                     |
-| rate limited                | any                            | Retry later without spending an attempt.                              |
+| The call said               | The re-read shows              | Result                                                                                                                                                                    |
+| --------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| anything                    | merged at the expected head    | Merged. Confirm the effect.                                                                                                                                               |
+| anything                    | merged at another head         | Not a success. A person is told.                                                                                                                                          |
+| success                     | still open                     | Unconfirmed: read again later; after the last read, a person is told.                                                                                                     |
+| no usable answer            | still open                     | Unconfirmed: read again later, **do not call again**.                                                                                                                     |
+| no usable answer            | still open after the last read | Still unknown: keep the attempt on record, **never call again** for this head, and tell a person once. A retry command is answered with exactly that and changes nothing. |
+| success or no usable answer | unreadable                     | Unconfirmed.                                                                                                                                                              |
+| rejected: head mismatch     | open                           | The head moved; stop silently.                                                                                                                                            |
+| rejected: conflict          | open                           | Route to conflict resolution.                                                                                                                                             |
+| rejected: other             | open                           | A person is told.                                                                                                                                                         |
+| rate limited                | any                            | Retry later without spending an attempt.                                                                                                                                  |
 
 A call that errored after the request was sent has an **unknown** outcome, not a failed one. It is settled by reading. A job that finds the effect in the attempted state (after a crash, a retry or a duplicate) confirms by reading and never sends a second call for the same head.
 
 For `auto-merge` and `queue`, the re-read looks for the armed flag or the queue entry instead of a merged state.
 
-After a confirmed merge: branch deletion if planned, the cleanup job, and the configured follow-ups. Hail does not revert automatically.
+After a confirmed merge the waits of the pull request are dropped and the branch is deleted where that is safe. Hail does not revert automatically.
 
 ## The merge queue
 
@@ -166,6 +174,7 @@ In `queue` mode Hail tracks the entry it created (`nextQueueStep`):
 | Observation                                          | Step                                                           |
 | ---------------------------------------------------- | -------------------------------------------------------------- |
 | Still queued                                         | Keep waiting.                                                  |
+| A hold is in force                                   | Dequeue; back to the gate, which posts the notice of the hold. |
 | Merged                                               | Done.                                                          |
 | No longer in the queue, pull request open, same head | Evicted: record the failure, post one notice.                  |
 | Marked unmergeable, or the entry is for another head | Evicted: dequeue, record the failure, post one notice.         |
@@ -174,6 +183,14 @@ In `queue` mode Hail tracks the entry it created (`nextQueueStep`):
 | Unreadable                                           | Nothing changes; look again.                                   |
 
 - **An eviction is a fact bound to the head.** Hail will not enqueue that same commit again by itself: a pull request the queue keeps rejecting is not fed back in a loop. A new head, or a person asking for a retry, clears it.
+- **A hold takes the pull request out of the queue,** whether it was placed by command or written into the description. Hail looks as soon as the comment or the edit arrives, and at every regular look. **Holds that cannot be read count as a hold:** Hail reads them again for a while (below) and then takes the pull request out, without a notice of a hold, because nobody placed one. When the hold is lifted, or the holds can be read again, the gate decides again and the same commit may be queued again. The code host may finish a merge in the moment before Hail asks; that merge stands. Hail takes out only entries it made: it does not touch one a person made.
+- **A stop takes Hail's entry out.** When consent is withdrawn, the author is no longer allowed, the repository goes to shadow mode or the kill switch is switched on, Hail takes its own entry out of the queue. This is the only thing it writes after a stop ([ADR 0010](decisions/0010-leaving-the-merge-queue-after-a-stop.md)). A label, a comment and the kill switch act at once, a changed configuration at the next look, within five minutes.
+- **What cannot be read counts as a stop or a hold, after a while.** Hail reads again first, so that one fault does not empty the queue: twice within seconds when the code host refuses (forbidden, not found), for two minutes after any other error, and until the reset after a rate limit, five minutes at most. Then the entry comes out, and the gate queues the commit again later.
+- **Only its own.** Before it takes an entry out, for a hold or for a stop, Hail compares the entry with its own record: the account that queued it, and the entry's id, or the commit and the time it was queued. An entry that is somebody else's, or not certain, stays. When the pull request is on hold then, one notice says that it is in the queue by somebody else's hand.
+- **A held pull request that does not leave the queue** within two minutes gets one notice that says how to take it out by hand. Hail keeps trying every minute.
+- **An entry that cannot be read** is looked at every five minutes. After half an hour one notice says so, and Hail keeps looking. When it can be read again, the clock starts over.
+- **When the removal after a stop does not succeed** within two minutes, one notice asks a person to take the pull request out. After withdrawn consent and in shadow mode Hail posts nothing, so there only the operator sees it: the metric `hail_merge_queue_not_left_total` and the log event `merge.queue_left.warn`.
+- **To switch a repository off,** set `mode: shadow` first, wait until the entries are gone, then set `mode: off`. An instance does nothing at all for a repository that is off. When a worker starts and Hail's records still show entries of a repository that is off or no longer listed, it logs `merge.queue_left_behind.warn` with the repository and the pull request numbers. Then a person must take them out.
 - **Hail dequeues before it pushes.** It never pushes to a branch whose pull request sits in the queue; when it cannot tell whether it does, it does not push.
 
 ## Merge windows and freezes

@@ -16,6 +16,7 @@ import type { ReviewThread } from "../../../src/forge/types.js";
 import type {
   FixCheckout,
   FixPushOutcome,
+  FailingCheck,
   FixSettings,
   PreserveOutcome,
 } from "../../../src/pipeline/handlers/fixPorts.js";
@@ -28,6 +29,8 @@ import type {
   RoleSettings,
   TrustedInstructions,
   StepLedger,
+  UnpushedCheckout,
+  UnpushedCheckoutRequest,
 } from "../../../src/pipeline/handlers/ports.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
@@ -44,6 +47,7 @@ import type {
 import { EMPTY_ALLOW_LIST } from "../../../src/security/allowList.js";
 import { decidePush } from "../../../src/security/gate.js";
 import { scanDiff } from "../../../src/security/scan.js";
+import { SecretValueRegistry } from "../../../src/secrets/registry.js";
 import { FakeBreakerStore } from "../../fakes/breakerStore.js";
 
 export const REVIEWER_TEMPLATE =
@@ -264,8 +268,45 @@ export class FakeCheckouts {
 const VERIFIED: FixClaimObservation = {
   shaOnBranch: true,
   testExists: true,
-  run: { kind: "passed", testsRun: 3 },
+  run: { kind: "passed", testsRun: 3, failedBefore: true },
 };
+
+/** The commits of shadow mode, by id. A commit that is not here is gone. */
+export class FakeUnpushedCheckouts {
+  readonly acquired: UnpushedCheckoutRequest[] = [];
+  readonly commits = new Map<string, Pick<UnpushedCheckout, "files" | "diff">>();
+  released = 0;
+  private readonly fixes: FakeFixCheckouts;
+
+  constructor(fixes: FakeFixCheckouts) {
+    this.fixes = fixes;
+  }
+
+  /** A fix checkout at a known commit; the commits it makes are the fix fake's. */
+  async acquireFix(request: UnpushedCheckoutRequest) {
+    const found = this.commits.get(request.commitSha);
+    this.acquired.push(request);
+    return found === undefined ? null : { ...(await this.fixes.acquire(request)), ...found };
+  }
+
+  acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null> {
+    this.acquired.push(request);
+    const found = this.commits.get(request.commitSha);
+    let held = found !== undefined;
+    return Promise.resolve(
+      found === undefined
+        ? null
+        : {
+            ...{ cwd: "unpushed-checkout", scratchDir: "unpushed-scratch", ...found },
+            release: () => {
+              if (held) this.released += 1;
+              held = false;
+              return Promise.resolve();
+            },
+          },
+    );
+  }
+}
 
 /** A checkout whose host git is a script. Every call is recorded in order. */
 export class FakeFixCheckouts {
@@ -277,6 +318,7 @@ export class FakeFixCheckouts {
   /** What `push` answers; a function is called at push time. */
   pushOutcome: FixPushOutcome | (() => FixPushOutcome) = { kind: "pushed", head: "", files: 1 };
   observation: FixClaimObservation | Error = VERIFIED;
+  keepOutcome: "kept" | "too-large" = "kept";
   preserveOutcome: PreserveOutcome | Error = { kind: "saved", id: "patch-1", bytes: 120 };
   /** Called when the host pushes, so a test can move the forge's head as a real push would. */
   onPushed: (head: string) => void = () => undefined;
@@ -310,7 +352,11 @@ export class FakeFixCheckouts {
             typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
           return Promise.resolve(
             scripted.kind === "pushed"
-              ? { kind: "would-push" as const, head: "f".repeat(40), files: scripted.files }
+              ? {
+                  kind: "would-push" as const,
+                  head: scripted.head === "" ? "f".repeat(40) : scripted.head,
+                  files: scripted.files,
+                }
               : scripted,
           );
         }
@@ -324,6 +370,7 @@ export class FakeFixCheckouts {
         if (outcome.kind === "pushed") this.onPushed(outcome.head);
         return Promise.resolve(outcome);
       },
+      keepCommit: () => note("keepCommit", this.keepOutcome),
       preserve: () => note("preserve", this.preserveOutcome),
       observeClaim: () => note("observeClaim", this.observation),
     });
@@ -350,6 +397,10 @@ export interface AgentFakes {
   settings: AgentRepoSettings | null;
   /** What `ports.fixSettingsFor` returns. */
   fixSettings: FixSettings | null;
+  /** The required checks that fail, as `fixSettings.failingChecks` answers. */
+  failingChecks: readonly FailingCheck[];
+  /** The credentials the installation knows by value. */
+  knownSecrets: SecretValueRegistry;
   /** What `ports.instructionsFor` returns. */
   instructions: TrustedInstructions;
   readonly agents: ScriptedAgents;
@@ -358,6 +409,7 @@ export interface AgentFakes {
   readonly budget: SwitchBudget;
   readonly breakers: FakeBreakerStore;
   readonly checkouts: FakeCheckouts;
+  readonly unpushedCheckouts: FakeUnpushedCheckouts;
   readonly fixCheckouts: FakeFixCheckouts;
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
@@ -395,6 +447,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const breakers = new FakeBreakerStore(now);
   const checkouts = new FakeCheckouts();
   const fixCheckouts = new FakeFixCheckouts();
+  const unpushedCheckouts = new FakeUnpushedCheckouts(fixCheckouts);
   const runs: AgentFakes["runs"] = { started: [], finished: new Map() };
   const exhaustions: string[] = [];
   let nonces = 0;
@@ -409,9 +462,13 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     fixSettings: {
       fix: role("fix", "workspace-write", FIXER_TEMPLATE),
       scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
+      failingChecks: () => Promise.resolve(fakes.failingChecks),
+      checkLog: { maxBytes: 32_768, locateSecrets: (text) => fakes.knownSecrets.spans(text) },
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
     },
+    failingChecks: [],
+    knownSecrets: new SecretValueRegistry(),
     instructions: { specLines: [] },
     agents,
     verdicts,
@@ -419,6 +476,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     budget,
     breakers,
     checkouts,
+    unpushedCheckouts,
     fixCheckouts,
     runs,
     exhaustions,
@@ -468,6 +526,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       },
       agents,
       checkouts,
+      unpushedCheckouts,
       fixCheckouts,
       hostName: "test-host",
       newNonce: () => {

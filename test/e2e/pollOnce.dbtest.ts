@@ -70,7 +70,9 @@ describe("hail poll --once, end to end", () => {
     const read = init.method === "GET" || (query !== "" && !query.includes("mutation"));
     requests.push({ line: `${init.method} ${pathname}`, read });
     const listing = url.includes("/repos/octo-org/widgets/pulls?");
-    const answer = query === "" ? (listing ? pulls : []) : { data: graphql(query) };
+    const repository = pathname === "/repos/octo-org/widgets";
+    const rest = repository ? { id: 11, full_name: "octo-org/widgets" } : listing ? pulls : [];
+    const answer = query === "" ? rest : { data: graphql(query) };
     return Promise.resolve({
       status,
       headers: { forEach: (callback) => void callback("application/json", "content-type") },
@@ -116,6 +118,8 @@ describe("hail poll --once, end to end", () => {
       [],
     );
     assert.match(result.text, /"deferred":0/u);
+    const stored = await scratch.db.query("SELECT cursor->>'repoId' AS id FROM poll_cursor");
+    assert.deepEqual(stored.rows, [{ id: "11" }]);
     assert.ok(!result.text.includes(CREDENTIAL));
     assert.ok(!result.text.includes(testDatabaseUrl()));
   });
@@ -170,6 +174,27 @@ describe("hail poll --once, end to end", () => {
     );
     await optIn(true);
     assert.equal(await rereads(), 1);
+  });
+
+  it("takes back a job whose worker went silent, and leaves a live one alone", async () => {
+    await scratch.db.query("DELETE FROM job");
+    const claimed = (pr: number, silent: string) =>
+      scratch.db.query(
+        `INSERT INTO job (kind, thread_key, dedupe_key, state, attempts, claimed_by, lease_token, claimed_at, heartbeat_at)
+         VALUES ('run.fixer', $1, $1, 'claimed', 1, 'host-b:7:g1', $1, now() - interval '1 hour', now() - $2::text::interval)`,
+        [`octo-org/widgets#${String(pr)}`, silent],
+      );
+    await claimed(30, "6 minutes");
+    await claimed(31, "4 minutes");
+    const result = await poll();
+    assert.equal(result.code, 0, result.text);
+    const { rows } = await scratch.db.query(
+      "SELECT thread_key, state FROM job WHERE kind = 'run.fixer' ORDER BY id",
+    );
+    assert.deepEqual(rows, [
+      { thread_key: "octo-org/widgets#30", state: "queued" },
+      { thread_key: "octo-org/widgets#31", state: "claimed" },
+    ]);
   });
 
   it("exits 1 when a repository could not be read", async () => {

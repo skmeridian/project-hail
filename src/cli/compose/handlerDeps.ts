@@ -8,7 +8,7 @@ import { threadKeyFor } from "../../forge/types.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
-import { ownAccountIds, toAuthzOptions } from "./access.js";
+import { ownAccountIds, externalReviewerIds, toAuthzOptions } from "./access.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
 import { toReviewStages } from "./review.js";
@@ -42,10 +42,11 @@ export interface HandlerDepsInput {
   readonly clock: Clock;
   readonly log: Logger;
   readonly metrics: HandlerDeps["metrics"];
-  /** Bounds every loop. It counts for itself, from the stores; see `unavailableGovernor`. */
+  /** Bounds every loop. It counts for itself, from the stores; see `composeLoopGovernor`. */
   readonly loopGovernor: HandlerDeps["loopGovernor"];
   /** What the review and fix handlers run agents with; see `unavailableAgentStep`. */
   readonly agentStep: HandlerDeps["agentStep"];
+  readonly mergeStep: HandlerDeps["mergeStep"];
 }
 
 function listed(config: HailConfig, repo: RepoRef): RepoConfig | undefined {
@@ -115,6 +116,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         mayOptIn: (actor) => trusted.has(actor.id),
       },
       authz: authz.command,
+      externalReviewerIds: externalReviewerIds(config, settings),
       rateLimits: authz.rateLimits,
       denialNotice: authz.denialNotice,
       tags: {
@@ -124,7 +126,9 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         retry: settings.commands.retry,
         approve: settings.commands.approve,
       },
+      holdMarker: settings.commands.hold,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
+      mentions: settings.mentions,
     };
   };
 
@@ -157,7 +161,9 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     },
     mayAct: async (repo) => {
       const decision = await ownershipOf(input, repo);
-      return decision.allowed ? { allowed: true, epoch: decision.epoch } : { allowed: false };
+      if (decision.allowed) return { allowed: true, epoch: decision.epoch };
+      // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
+      return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
     },
     settingsFor,
     stages: (repo) => {
@@ -168,6 +174,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     },
     loopGovernor: input.loopGovernor,
     agentStep: input.agentStep,
+    mergeStep: input.mergeStep,
     self: (forgeId) => ({ accountIds: ownAccountIds(config.forges[forgeId]) }),
     clock,
     log,

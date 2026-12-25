@@ -32,13 +32,19 @@ stages:
     internal review: required: it runs, and a merge needs its pass
     external review: required: it runs, and a merge needs its pass
     fixer: on
+    secret scan: on: a merge needs a clean scan of every commit
+    vulnerability scan: off: no source is configured, so nothing is scanned
     merge: Hail merges
   octo-org/gears
     internal review: off: never runs
     external review: off: never runs
     fixer: on
+    secret scan: on: a merge needs a clean scan of every commit
+    vulnerability scan: off: no source is configured, so nothing is scanned
     merge: a person merges; Hail says when the pull request is ready
 ```
+
+The two scan lines say what the [security gate](security-gate.md) asks of a merge. A scan that is off is recorded as not scanned, never as clean.
 
 ## Examples
 
@@ -88,8 +94,21 @@ Then only your checks and the person who merges look at the work. Hail holds on 
 
 Name your required checks (`checks.required`), because nothing else catches a mistake before the person does.
 
+## What happens in each situation
+
+The handlers follow these rules today, as library code. A test runs every mix of the two reviews, the fixer and the merge modes `manual`, `direct` and `queue` through them, and checks that each ends at the merge step or in exactly one notice.
+
+| Situation                              | Fixer on                                                                                                                                                           | Fixer off                                               |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| A `required` review asks for changes   | The fixer runs. After its push, the first review that is on starts again.                                                                                          | One notice: the findings wait for a person.             |
+| An `advisory` review asks for changes  | The fixer gets the internal findings once, for the severities in `review.blocking_severities`. External ones are only recorded.                                    | The findings are posted, and the pull request moves on. |
+| A required check fails                 | The fixer gets the check's name, its link and [the useful part of its log](checks.md#the-log-of-a-failed-check). With both reviews off, this is what starts a fix. | One notice: a required check failed.                    |
+| Everything passes, and Hail merges     | The merge step. Without a required review: one notice, unless `merge.allow_unreviewed` is set.                                                                     | The same.                                               |
+| Everything passes, and a person merges | The merge step says that the pull request is ready.                                                                                                                | The same.                                               |
+
+Rounds, budgets, holds and the opt-in limit the fixer in the same way whether or not a review runs.
+
 ## Not finished yet
 
-- **With both reviews off, nothing hands work to the fixer.** The fix handler reads the findings of the reviews and nothing else. A failing check, a person's review and the `bot:fix` command do not reach it as work yet. A failing required check is sent back and forth between the gate and the fixer.
-- **With the fixer off, the handler ends without a notice** when a review has findings, instead of handing them to a person.
-- The merge gate decides, but nothing carries out its pass yet.
+- The merge step exists as library code. No command runs it yet.
+- A person's review and the text after `bot:fix` do not reach the fixer as work. When nothing is open, the command gets an answer that says so. The fixer is shown the open review threads, but only the comments of configured external reviewers and of accounts that may use `bot:fix`; see [authorization.md](authorization.md#whose-review-comments-the-fixer-reads). A person's request for changes blocks the merge with a notice.

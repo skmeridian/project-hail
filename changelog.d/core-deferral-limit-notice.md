@@ -1,0 +1,1 @@
+Fixed: a job that keeps being deferred (paused agents, rate limits) stops at `jobs.max_deferrals` and no longer at a second, hidden limit of 48, and reaching the limit posts its one notice. Before, such a job ended silently while the log said it was queued again.

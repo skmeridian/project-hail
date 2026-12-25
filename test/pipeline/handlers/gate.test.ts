@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job, JobKind } from "../../../src/core/types.js";
+import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { composeGate } from "../../../src/policy/compose.js";
@@ -24,6 +25,10 @@ import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
 const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind).sort();
+/** A queued job as the harness takes it: enqueued again, it is the same job. */
+const again = ({ kind, dedupeKey, payload }: Job, threadKey: string): NewJob => ({
+  ...{ kind, threadKey, dedupeKey, payload },
+});
 const notices = (queued: readonly Job[]): Job[] => queued.filter((j) => j.kind === "run.notice");
 
 interface Scene {
@@ -33,7 +38,12 @@ interface Scene {
   run(): Promise<RunReport>;
 }
 
-/** Registers a merge executor that only ends its job, as composition would register the real one. */
+/** Registers the gate alone, without a merge executor. */
+const gateOnly = (stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> => ({
+  "run.merge": () => (ctx) => gateHandler(stage())(ctx),
+});
+
+/** Registers a merge executor that only ends its job. */
 const withExecutor = (stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> => ({
   "run.merge": () => (ctx) =>
     gateHandler(stage(), () => Promise.resolve({ kind: "done", reason: "stub", summary: "" }))(ctx),
@@ -69,7 +79,7 @@ const internalRequired = (h: StageHarness): void => {
 
 describe("run.merge handler: the gate", () => {
   it("pass: without a merge executor the gate decides and queues nothing nobody would handle", async () => {
-    const s = scene();
+    const s = scene(undefined, gateOnly);
     const { job, queued } = await s.run();
     assert.equal(job.outcome?.kind, "done");
     assert.equal(job.outcome?.reason, "gate-pass");
@@ -173,22 +183,58 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["notice"], "limit-reached");
   });
 
-  it("route: a park by the loop governor waits with an expiry and tells people once", async () => {
+  it("route: a park at a limit tells people when it begins, once, and is not parked again", async () => {
     const s = scene(internalRequired);
-    const until = new Date(s.h.clock.now().getTime() + 3_600_000);
     s.h.governor = () => ({
-      action: "park",
-      reason: "max-total-rounds",
-      detail: "Ten rounds ran.",
-      until,
+      ...{ action: "park", reason: "max-review-rounds", detail: "Limit reached." },
+      until: new Date(s.h.clock.now().getTime() + 60_000),
     });
-    const { job, queued } = await s.run();
-    assert.equal(job.state, "done");
-    const [wait, ...more] = await s.h.waits.list(s.key);
-    assert.deepEqual([wait?.expiresAt, more.length], [until, 0]);
+    const [notice, ...more] = (await s.run()).queued;
+    assert.ok(notice);
+    assert.deepEqual([notice.kind, more.length], ["run.notice", 0]);
+    assert.equal(notice.payload["notice"], "limit-parked");
+    assert.equal((await s.h.waits.list(s.key)).length, 1);
+    await s.h.run(again(notice, s.key));
+    s.h.clock.advance(61_000);
+    assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+    const [end, ...others] = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual([end?.kind, others.length], ["run.notice", 0]);
+    assert.ok(end);
+    assert.equal((await s.h.run(again(end, s.key))).job.outcome?.reason, "already");
+    assert.deepEqual(await s.h.waits.list(s.key), []);
+    assert.equal(s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).length, 1, "one notice");
+  });
+
+  it("route: a conflict asks the loop governor with the tip of the base branch", async () => {
+    const s = scene();
+    s.h.host.setMergeability(s.pr.ref, {
+      conflicts: "conflicting",
+      behindBase: false,
+      hostVerdict: "blocked",
+    });
+    const asked: LoopQuestion[] = [];
+    s.h.governor = (question) => {
+      asked.push(question);
+      return {
+        action: "stop",
+        reason: "limit-update-max-rounds-per-pr",
+        detail: "Limit reached.",
+      };
+    };
+    const { queued } = await s.run();
     assert.deepEqual(kinds(queued), ["run.notice"]);
-    assert.equal(queued[0]?.payload["notice"], "limit-parked");
-    assert.equal(queued[0]?.payload["reason"], "max-total-rounds");
+    const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.baseBranch);
+    assert.ok(tip !== null);
+    assert.deepEqual(asked, [
+      {
+        threadKey: s.key,
+        headSha: s.pr.headSha,
+        step: "update",
+        planning: true,
+        baseSha: tip,
+        conflict: true,
+      },
+    ]);
   });
 
   it("route: a required stage that is switched off is a notice, never a loop", async () => {
@@ -278,6 +324,31 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(await s.h.waits.list(s.key), []);
   });
 
+  it("refuse: a hold marker in the description counts, whoever wrote it", async () => {
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { body: '<!-- bot:hold-merge reason="later" -->' });
+    const { queued } = await s.run();
+    assert.equal(notices(queued)[0]?.payload["reason"], "hold");
+  });
+
+  it("refuse: the plain configured tag on a line of the description never merges", async () => {
+    for (const [tag, body] of [
+      ["bot:hold-merge", "Adds a widget.\n\nbot:hold-merge"],
+      ["loop:wait", "Adds a widget.\r\n\r\n* LOOP:WAIT \r\n"],
+      ["bot:hold-merge", "Adds a widget.\n\n**bot:hold-merge**: waiting for the release"],
+    ] as const) {
+      const s = scene();
+      assert.ok(s.h.settings !== null);
+      s.h.settings = { ...s.h.settings, holdMarker: tag };
+      s.h.host.editPr(s.pr.ref, { body }, { login: "mallory", id: "u-mallory" });
+      const { queued } = await s.run();
+      assert.deepEqual(kinds(queued), ["run.notice"]);
+      const [notice] = notices(queued);
+      assert.equal(notice?.payload["reason"], "hold");
+      assert.match(JSON.stringify(notice?.payload), new RegExp(`\`${tag}\` on line 3`, "u"));
+    }
+  });
+
   it("refuse: a hold in the hold store is exactly one notice, and an unreadable store is not a pass", async () => {
     const s = scene();
     await s.h.holds.place(s.key, "h1", "release freeze", { id: "u-mona", login: "mona" });
@@ -330,6 +401,22 @@ describe("run.merge handler: the gate", () => {
     assert.equal(job.outcome?.kind, "ignored");
     assert.deepEqual(queued, []);
     assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  const scansOf = (s: Scene) =>
+    s.h.log.events.filter((entry) => entry.name === "gate.scan").map((entry) => entry.fields);
+
+  it("scans: a scan that is off passes, and the record says not-scanned, never clean", async () => {
+    const s = scene((h) => (h.world.vulnerabilities = "not-scanned"));
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "gate-pass");
+    assert.deepEqual(
+      scansOf(s).map((fields) => [fields["head"], fields["scan"], fields["outcome"]]),
+      [
+        [s.pr.headSha, "secrets", "clean"],
+        [s.pr.headSha, "vulnerabilities", "not-scanned"],
+      ],
+    );
   });
 
   it("evaluates predicates supplied through the composition seam like its own", async () => {

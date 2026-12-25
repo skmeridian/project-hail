@@ -4,7 +4,12 @@ import { defangTags } from "../util/tags.js";
 import type { Blocker, Notice, NoticeKind } from "./types.js";
 
 /** Notice kinds that only inform. Every other kind is a stop and must say what a human can do. */
-export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = ["budget-warning", "merged"];
+export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
+  "budget-warning",
+  "limit-warning",
+  "merged",
+  "resumed",
+];
 
 /**
  * Notice kinds that are kept once per step. Each failed job is a stop of its
@@ -93,7 +98,16 @@ export interface NoticeRenderOptions {
   readonly markerNamespace: string | null;
   /** Longest `what`, `why` or action posted, in characters. Defaults to {@link MAX_NOTICE_FIELD_CHARS}. */
   readonly maxFieldChars?: number;
+  /**
+   * Mentions to add, already in the code host's own syntax. From the
+   * operator's configuration only, never from a pull request: they are the
+   * one text that is not defanged.
+   */
+  readonly mentions?: readonly string[];
 }
+
+/** How the line that mentions people opens. No field of a notice can open a line of its own. */
+export const MENTION_LEAD = "Needs an answer from: ";
 
 /** Default cap for one field of a notice. A notice is read at a glance or not at all. */
 export const MAX_NOTICE_FIELD_CHARS = 1_000;
@@ -107,6 +121,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "external-review-stalled": "External review stalled",
   "budget-warning": "Budget warning",
   "budget-exhausted": "Budget exhausted",
+  "limit-warning": "Over a size limit that only warns",
   "limit-reached": "Stopped at a limit",
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",
@@ -114,6 +129,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
   merged: "Merged",
+  resumed: "Work resumed",
 };
 
 /**
@@ -151,7 +167,10 @@ export function renderNotice(notice: Notice, options: NoticeRenderOptions): stri
   if (notice.actions.length > 0) {
     lines.push("", "What you can do:", ...notice.actions.map((action) => `- ${guard(action)}`));
   }
-  const body = defangTags(lines.join("\n"), options.commandTags);
+  const guarded = defangTags(lines.join("\n"), options.commandTags);
+  const mentions = options.mentions ?? [];
+  const body =
+    mentions.length === 0 ? guarded : `${guarded}\n\n${MENTION_LEAD}${mentions.join(", ")}`;
   if (options.markerNamespace === null) return body;
   const marker = formatMarker(options.markerNamespace, "notice", {
     kind: notice.kind,

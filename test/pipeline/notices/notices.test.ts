@@ -38,6 +38,7 @@ const ALL_KINDS: NoticeKind[] = [
   "external-review-stalled",
   "budget-warning",
   "budget-exhausted",
+  "limit-warning",
   "limit-reached",
   "limit-parked",
   "runner-unavailable",
@@ -45,6 +46,7 @@ const ALL_KINDS: NoticeKind[] = [
   "job-failed",
   "wait-expired",
   "merged",
+  "resumed",
 ];
 
 describe("buildNotice", () => {

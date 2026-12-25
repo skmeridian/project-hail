@@ -1,0 +1,1 @@
+Added: `mentions`, an optional setting per repository that names the people and teams to mention when Hail stops and needs an answer. Off by default; `hail config check` says where a code host cannot mention a team.

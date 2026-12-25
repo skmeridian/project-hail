@@ -30,6 +30,8 @@ export interface FailOptions {
   readonly retry: boolean;
   /** Delay before the retry becomes claimable. Ignored when `retry` is false. */
   readonly delaySeconds?: number;
+  /** Stable code of what a retried job waits for, as in {@link RequeueOptions}. Absent for an ordinary retry. */
+  readonly reason?: string;
   /** Typed outcome stored for a terminal failure. Defaults to `{kind: "failed"}` with the error as summary. */
   readonly outcome?: Outcome;
   /**
@@ -56,6 +58,18 @@ export interface RequeueOptions {
   /** Stable lowercase reason code for logs, such as `rate-limited` or `runners-paused`. */
   readonly reason: string;
 }
+
+/**
+ * How a "not now" re-queue ended.
+ *
+ * - `requeued`: back in the queue, attempt refunded.
+ * - `exhausted`: the job was deferred too many times and was ended as failed
+ *   (reason `requeue-limit`) instead. The store enqueued its notice job in
+ *   the same transaction, so the caller tells nobody a second time.
+ * - `superseded`: a queued twin already carries the work; this row ended quietly.
+ * - `lease-lost`: nothing was written; the caller stops.
+ */
+export type RequeueResult = "requeued" | "exhausted" | "superseded" | "lease-lost";
 
 /** What {@link JobStore.reap} and {@link JobStore.reapDeadHolders} did. */
 export interface ReapResult {
@@ -185,9 +199,10 @@ export interface JobStore {
   /**
    * Puts the job back in the queue and refunds the attempt. Used for "not now"
    * conditions (rate limit, paused runners) that must not consume the retry budget.
-   * @returns false when the lease is lost.
+   * A store may bound how often one job is deferred; past the bound the job ends as
+   * failed instead. @returns what happened to the row, so a stop is never reported as a re-queue.
    */
-  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<boolean>;
+  requeueWithoutAttempt(lease: Lease, options: RequeueOptions): Promise<RequeueResult>;
 
   /**
    * Marks a claimed job as superseded so its holder loses the lease on the

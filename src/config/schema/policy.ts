@@ -13,6 +13,8 @@ import {
   tag,
   text,
 } from "./primitives.js";
+import { fillHead } from "../../util/headPlaceholder.js";
+import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
  * `require`: never the same agent. `prefer`: another agent when one can run
@@ -88,6 +90,19 @@ export const markers = z
   })
   .prefault({});
 
+/**
+ * Who is mentioned when Hail stops and needs an answer. Nobody by default.
+ * Names are written without the `@`; which form fits depends on the
+ * repository's code host (`src/util/mentions.ts`).
+ */
+export const mentions = z
+  .strictObject({
+    people: z.array(text).max(10).default([]),
+    /** Teams, or groups on GitLab. Only where the code host has a way to mention one. */
+    teams: z.array(text).max(10).default([]),
+  })
+  .prefault({});
+
 /** Severities a finding may carry. Mirrors `Severity` in the pipeline contract. */
 export const SEVERITIES = ["BLOCKER", "MAJOR", "MINOR"] as const;
 
@@ -141,8 +156,12 @@ export const fix = z
     verify_checks: z.boolean().default(true),
     /** Paths a fixer commit may never touch; a commit that does is not pushed. */
     protected_paths: globs.default([]),
-    /** Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides. */
-    test_paths: globs.default([]),
+    /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
+    test_paths: globs.default([...DEFAULT_TEST_PATHS]),
+    /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
+    harness_paths: globs.default([...DEFAULT_HARNESS_PATHS]),
+    /** Lets the fixer do what normally needs a human: change `harness_paths`, or what an existing test expects. */
+    allow: z.array(z.enum(["harness-changes", "test-changes"])).default([]),
     /** Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. */
     max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })
@@ -170,10 +189,43 @@ const summonComment = z
   .string()
   .min(1)
   .refine((comment) => {
-    const words = comment.replaceAll("{head}", " ").split(/\s+/u);
+    const words = fillHead(comment, " ").split(/\s+/u);
     const command = words.some((word) => !word.startsWith("@") && /[\p{L}\p{N}]/u.test(word));
     return command || !words.some((word) => word.startsWith("@"));
   }, "only mentions an account and names no command: some services take a bare mention as a request to change code. Add the maker's review command after it");
+
+const BARE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+/** Whether the source is valid; `pattern` reports one that is not. */
+function compiles(source: string): boolean {
+  try {
+    new RegExp(source, "u");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How many capture groups a valid regular expression has. */
+const groupsIn = (source: string): number =>
+  (new RegExp(`${source}|`, "u").exec("")?.length ?? 1) - 1;
+
+/**
+ * Where a reviewer names the commit it reviewed. The capture group is what is
+ * compared with the head, so there is exactly one. The pattern must hold some
+ * of the reviewer's own wording: one that matches a bare commit id would take
+ * any link or number in an answer for the reviewed commit.
+ */
+const commitPattern = pattern
+  .refine((source) => source.length <= 500, "must be at most 500 characters")
+  .refine(
+    (source) => !compiles(source) || groupsIn(source) === 1,
+    "must have exactly one capture group, around the commit id; write other groups as (?:...)",
+  )
+  .refine(
+    (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as Reviewed commit:\\s*([0-9a-f]{7,40})",
+  );
 
 const reviewerPolicy = {
   /** Requests per head before the host stops with one notice. */
@@ -184,6 +236,7 @@ const reviewerPolicy = {
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
   /** Accept an approval that names no commit when it came after the head was pushed. Weaker, so opt-in. */
+  /** Accepted, and without effect until an adapter reports when a pull request last came to its head. */
   allow_time_bound_approval: z.boolean().default(false),
 };
 
@@ -197,7 +250,13 @@ export const reviewer = z.discriminatedUnion("type", [
     type: z.literal("comment-pattern"),
     /** The reviewer's accounts, by stable id. A verdict is trusted by account identity, never by login. */
     accounts: z.array(account).min(1),
-    approve_pattern: pattern,
+    /** Wording that means "no findings". Omitted: this reviewer can raise findings but never approve. */
+    approve_pattern: pattern.optional(),
+    /**
+     * The reviewer's own words around the commit it reviewed, with the commit as the one capture
+     * group. Omitted: a written approval names no commit, and a finding always stands.
+     */
+    commit_pattern: commitPattern.optional(),
     changes_pattern: pattern.optional(),
     decline_pattern: pattern.optional(),
     /** The comment that asks for a review. `{head}` is replaced by the commit id. */

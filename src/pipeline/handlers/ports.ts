@@ -17,7 +17,7 @@ import type {
   UsageAmount,
   VerdictLog,
 } from "../../core/types.js";
-import type { CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
+import type { ChangedFile, CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
 import type {
   CapabilityProfile,
   RoleAssignment,
@@ -31,7 +31,7 @@ import type { PromptOverlay } from "../prompts.js";
 import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
-import type { FixCheckoutPort, FixSettings } from "./fixPorts.js";
+import type { FixCheckout, FixCheckoutPort, FixSettings } from "./fixPorts.js";
 
 /** The stage policy of a repository, with what happens to the findings of an advisory internal review. */
 export interface ReviewStagePolicy extends StagePolicy {
@@ -58,7 +58,8 @@ export interface RoleSettings {
  * repository has no agent configuration, and nothing is run.
  */
 export interface AgentRepoSettings {
-  readonly review: RoleSettings;
+  /** The internal review's role, or null when the repository has none (`review.internal: off`). */
+  readonly review: RoleSettings | null;
   /** `review.advisory_findings`: what happens to the findings of an advisory internal review. */
   readonly advisoryFindings: "fix" | "post-only";
   /**
@@ -103,6 +104,8 @@ export interface CheckoutRequest {
   readonly jobId: string;
   readonly profile: CapabilityProfile;
   readonly signal: AbortSignal;
+  /** Called when host work in the checkout, such as a claimed test, shows progress. */
+  readonly onActivity?: () => void;
 }
 
 /**
@@ -122,6 +125,32 @@ export interface Checkout {
 /** The only way a handler gets a checkout. Throws a classified error when the head is not the requested commit. */
 export interface CheckoutPort {
   acquire(request: CheckoutRequest): Promise<Checkout>;
+}
+
+/** A checkout of a commit that only shadow mode made, with its change against the base branch. */
+export interface UnpushedCheckout extends Checkout {
+  readonly files: readonly ChangedFile[];
+  readonly diff: string;
+}
+
+/** The only way a handler gets at a commit of shadow mode. */
+export interface UnpushedCheckoutPort {
+  /**
+   * Checks out `commitSha`, which was built on `headSha`. Null: the stored
+   * commit is gone or damaged, and nothing was created that is left behind.
+   */
+  acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null>;
+  /**
+   * The same, for a further fix round. A commit made in it is checked and
+   * kept like the first one, against the head on the code host; nothing in
+   * this checkout can be sent.
+   */
+  acquireFix(request: UnpushedCheckoutRequest): Promise<(UnpushedCheckout & FixCheckout) | null>;
+}
+
+/** Names the stored commit beside the head of the pull request it was built on. */
+export interface UnpushedCheckoutRequest extends CheckoutRequest {
+  readonly commitSha: string;
 }
 
 /** A run request with its mandatory result nonce, as the agent executor reads it. */
@@ -162,7 +191,7 @@ export interface TrustedInstructions {
 export interface AgentStepPorts {
   /** The agent settings of a repository, or null when it has none (nothing is run). */
   settingsFor(repo: RepoRef): AgentRepoSettings | null;
-  /** The fix step's settings, or null when the repository has no fixer (nothing is run). */
+  /** The fix step's settings, or null when the repository has no fixer: nothing is run, and open findings go to a person. */
   fixSettingsFor(repo: RepoRef): FixSettings | null;
   /** Reads what may instruct the agent for this pull request. Text of the pull request itself is never among it unless trusted. */
   instructionsFor(pull: PullRequest): Promise<TrustedInstructions>;
@@ -185,6 +214,8 @@ export interface AgentStepPorts {
   readonly runs: Pick<AgentRunStore, "start" | "finish">;
   readonly agents: AgentPort;
   readonly checkouts: CheckoutPort;
+  /** Checkouts of the commits shadow mode keeps. */
+  readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Checkouts for write-profile runs, which the host commits in and pushes from. */
   readonly fixCheckouts: FixCheckoutPort;
   /** This host's name, for the agent-run row. */

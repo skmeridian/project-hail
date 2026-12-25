@@ -37,7 +37,7 @@ How the lease behaves:
 - An instance takes the lease when nobody holds it, extends it while it works, and releases it on a clean stop. Extending is an idempotent `hail tick` task; no in-process timer holds it.
 - **Another instance gets the repository only after the lease has expired.** A crashed instance therefore blocks its repositories for at most one lease length; a clean stop frees them at once.
 - Extending and releasing are checked against the instance id. An instance whose lease was taken over learns it on its next attempt and must stop.
-- Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it. The stores for thread state, waits, effects, holds, retry budgets, preserved work, verdicts, consent, limit grants and step budgets require it, and so does the job queue for writes made without a job lease (`src/core/README.md` lists them).
+- Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it. The stores for thread state, waits, effects, holds, retry budgets, preserved work, verdicts, consent, limit grants, step budgets and budget reservations require it, and so does the job queue for writes made without a job lease (`src/core/README.md` lists them).
 - Expiry is judged by the database clock, so hosts whose clocks disagree still agree on who holds a lease.
 - Before work for a repository, and again before each side effect, the instance reads the lease and asks `mayActOn`. The answer is yes only when the repository is listed, routed to this instance, not `off`, and the lease names this instance. No lease, another instance's lease, or a lease that could not be read all mean no.
 
@@ -53,7 +53,35 @@ The guard covers every way out, not only the code-host API. A `git push` runs it
 
 Credentials are held back as well, so that no code Hail runs through the guard is given a token that could push. This is a rule about what is handed out, not about what exists: the forge adapter still holds the credentials it was configured with and could mint a write token, so for a stronger guarantee give the instance credentials that cannot write. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when the forge minted it without write access. The GitHub adapter can ask for a token limited to reading repository contents (its `fetchTokens` option), but nothing in Hail configures that yet, so for now a private GitHub repository cannot be cloned in shadow mode either. The other forge adapters cannot do that yet, so **a private repository on GitLab, Gitea, Bitbucket or Azure DevOps cannot be cloned in shadow mode**: Hail withholds the token (logged as `credential.withheld`) and the clone is attempted anonymously.
 
-What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
+What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A request to an external reviewer is the exception: [it was not sent, so it is never late](#shadow-mode-beside-another-live-bot). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
+
+### Shadow mode beside another live bot
+
+The other bot does its work, and Hail watches the same pull requests. When both use the same external reviewer, the other bot asks and Hail reads the answer:
+
+| What happens                                                     | What Hail does                                                                        |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| The reviewer answered before Hail looked                         | Uses the answer                                                                       |
+| The reviewer answers while Hail waits                            | Uses the answer when it looks again                                                   |
+| The answer names another commit, or comes from another account   | It does not count                                                                     |
+| The reviewer refuses the other bot, for example at a usage limit | Goes on waiting. It was not Hail's request and does not use up Hail's own limits      |
+| An approval, and then findings for the same commit               | The findings count                                                                    |
+| Nobody asks, or nobody answers, for a day                        | Records one notice and goes on listening. A later answer for this commit still counts |
+
+**Problems in a comment that names no commit count** until the reviewer approves the current commit, also when the comment is about an older one. In live mode the same holds before Hail's first request for a commit.
+
+Hail cannot know who asked. Its record says that Hail did not, and that somebody else did or nobody. With several reviewers, `any` takes an answer of any of them; `all` and `quorum` need as many as they do live.
+
+### The loop after a fix in shadow mode
+
+A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps the commit in its database ([how long](cleanup.md#commits-of-shadow-mode)) and goes on from there: the internal review reads the stored commit, the next fix starts from it, and so on.
+
+- The verdict is recorded under a source of its own, `internal-unpushed`. No rule that lets a pull request go on reads that source: not the merge gate, not after the repository goes live, and not when the same commit is later pushed by somebody.
+- Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit.
+- Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
+- If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
+- When the review asks for nothing more, the loop ends in one recorded line, `shadow.loop-ended`, with the commit and the stage a live run would go to next. The required checks, an external review and the merge gate are not asked: they cannot see a commit that was not pushed. **The line is never a pass for them.**
+- A stored commit that is gone or damaged ends the loop in one notice. No fix is repeated.
 
 ## Moving a repository to Hail
 

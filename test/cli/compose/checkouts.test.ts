@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import type { NewPreservedWork, PreservedWorkEntry } from "../../../src/core/artifacts.js";
+import type { ShadowCommit } from "../../../src/core/shadowCommits.js";
 import type { ForgeRegistry, PullRequest } from "../../../src/forge/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
@@ -34,6 +35,7 @@ describe("composeCheckouts", () => {
   let host: FakeCodeHost;
   let tracker: MemoryTracker;
   let saved: NewPreservedWork[];
+  let kept: ShadowCommit[];
   let exec: RecordingExec;
   let branchNo = 0;
 
@@ -52,6 +54,7 @@ describe("composeCheckouts", () => {
     Object.assign(host.repo, { cloneUrl: () => origin.url });
     tracker = new MemoryTracker();
     saved = [];
+    kept = [];
     exec = new RecordingExec();
   });
   after(async () => {
@@ -74,6 +77,14 @@ describe("composeCheckouts", () => {
           return Promise.resolve({ ...rest, ...taken, bytes: patch.length, sha256: "" });
         },
       },
+      shadowCommits: {
+        save: (_thread, commit) => {
+          kept.push(commit);
+          return Promise.resolve();
+        },
+        read: (_thread, sha) =>
+          Promise.resolve(kept.find((commit) => commit.headSha === sha) ?? null),
+      },
       clock: systemClock,
       log: new MemoryLogger(),
       hostname: "host-a",
@@ -87,10 +98,12 @@ describe("composeCheckouts", () => {
   };
 
   /** A pull request on a branch of its own, and the request for a checkout of its head. */
-  const requestFor = async (): Promise<CheckoutRequest & { readonly branch: string }> => {
+  const requestFor = async (
+    more: Record<string, string> = {},
+  ): Promise<CheckoutRequest & { readonly branch: string }> => {
     const branch = `topic-${String((branchNo += 1))}`;
     await origin.branch(branch, "main");
-    const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n` }, "work");
+    const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n`, ...more }, "work");
     const pull: PullRequest = host.addPr({
       slug: "octo-org/widgets",
       headBranch: branch,
@@ -119,6 +132,77 @@ describe("composeCheckouts", () => {
     assert.deepEqual(tracker.active(), [], "both directories are gone from the ledger");
   };
 
+  it("keeps the commit a dry run accepted, and no other", async () => {
+    mode = "shadow";
+    const ports = await compose();
+    const request = await requestFor();
+    await withFix(ports, request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "src", "a.txt"), "fixed\n");
+      await checkout.commitLeftovers();
+      await assert.rejects(checkout.keepCommit(), /no dry run/u);
+      const outcome = await checkout.push("dry-run");
+      assert.equal(outcome.kind, "would-push");
+      assert.equal(await checkout.keepCommit(), "kept");
+      const [only] = kept;
+      assert.deepEqual(
+        [only?.headSha, only?.parentSha, only?.remoteSha],
+        [outcome.head, request.headSha, request.headSha],
+      );
+    });
+    await withFix(ports, request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "hail.config.yaml"), "a: 1\n");
+      await checkout.commitLeftovers();
+      assert.equal((await checkout.push("dry-run")).kind, "refused");
+      await assert.rejects(checkout.keepCommit(), /no dry run/u);
+    });
+    assert.equal(kept.length, 1);
+    assert.equal(await remoteHead(request.branch), request.headSha);
+  });
+
+  it("checks out a kept commit with its own change, and no commit that is not whole", async () => {
+    mode = "shadow";
+    const ports = await compose();
+    const request = await requestFor();
+    let fixed = "";
+    await withFix(ports, request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "src", "fix.txt"), "fixed\n");
+      await checkout.commitLeftovers();
+      assert.equal((await checkout.push("dry-run")).kind, "would-push");
+      fixed = await checkout.head();
+      await checkout.keepCommit();
+    });
+    // The base moves on: its commits are not part of the change.
+    await origin.commit("main", { "src/base.txt": "later\n" }, "base work");
+    const review = { ...request, profile: "read-only" as const, commitSha: fixed };
+    const opened = await ports.unpushedCheckouts.acquire(review);
+    assert.ok(opened !== null);
+    assert.equal(await readFile(path.join(opened.cwd, "src", "fix.txt"), "utf8"), "fixed\n");
+    const at = { cwd: opened.cwd };
+    assert.equal(await root.git.text(["rev-parse", "HEAD"], at), fixed);
+    assert.equal(await root.git.text(["status", "--porcelain"], at), "");
+    assert.deepEqual(
+      opened.files.map((file) => [file.path, file.status]),
+      [
+        ["src/a.txt", "added"],
+        ["src/fix.txt", "added"],
+      ],
+    );
+    assert.match(opened.diff, /\+fixed/u);
+    assert.doesNotMatch(opened.diff, /later/u);
+    await opened.release();
+    assert.deepEqual(tracker.active(), []);
+
+    const [good] = kept;
+    assert.ok(good);
+    const other = { ...review, commitSha: "d".repeat(40) };
+    assert.equal(await ports.unpushedCheckouts.acquire(other), null, "gone");
+    kept = [{ ...good, bundle: good.bundle.slice(0, -40) }];
+    assert.equal(await ports.unpushedCheckouts.acquire(review), null, "damaged");
+    kept = [{ ...good, remoteSha: "d".repeat(40) }];
+    assert.equal(await ports.unpushedCheckouts.acquire(review), null, "built on another head");
+    assert.deepEqual(tracker.active(), []);
+  });
+
   it("gives a review checkout at the exact head and refuses one that moved", async () => {
     const ports = await compose();
     const request = await requestFor();
@@ -142,7 +226,7 @@ describe("composeCheckouts", () => {
     const ran: string[] = [];
     const ports = await compose((claim) => {
       ran.push(claim.test ?? "");
-      return Promise.resolve({ kind: "passed", testsRun: 1 });
+      return Promise.resolve({ kind: "passed", testsRun: 1, failedBefore: true });
     });
     const request = await requestFor();
     await withFix(ports, request, async (checkout) => {
@@ -167,13 +251,16 @@ describe("composeCheckouts", () => {
       assert.equal(outcome.head, head, "the head is known before the push");
       assert.equal(await remoteHead(request.branch), outcome.head);
 
-      const good = await checkout.observeClaim({ sha: sha.slice(0, 10), test: "test/a.test.ts" });
+      const named = { test: "test/a.test.ts", testName: "one" };
+      const good = await checkout.observeClaim({ sha: sha.slice(0, 10), ...named });
       assert.deepEqual(good, {
         shaOnBranch: true,
         testExists: true,
-        run: { kind: "passed", testsRun: 1 },
+        run: { kind: "passed", testsRun: 1, failedBefore: true },
       });
-      const missing = await checkout.observeClaim({ sha, test: "test/none.test.ts" });
+      const unnamed = await checkout.observeClaim({ sha, test: named.test });
+      assert.deepEqual(unnamed.run, { kind: "not-run" }, "a file alone names no test");
+      const missing = await checkout.observeClaim({ ...named, sha, test: "test/none.test.ts" });
       assert.equal(missing.testExists, false);
       const outside = await checkout.observeClaim({ sha, test: "../outside" });
       assert.equal(outside.testExists, null, "not a repository path: nothing is looked up");
@@ -243,6 +330,19 @@ describe("composeCheckouts", () => {
       await commitFiles(root.git, checkout.cwd, { "src/e.txt": "e\n" }, "commit");
       const moved = await origin.commit(request.branch, { "src/a.txt": "theirs\n" }, "theirs");
       assert.deepEqual(await checkout.push("send"), { kind: "head-moved", remoteHead: moved });
+    });
+  });
+
+  it("names a refused test helper and the test that imports it", async () => {
+    const ports = await compose();
+    const seed = { "src/stub.js": "0;\n", "test/stub.test.js": 'import "../src/stub.js";\n' };
+    await withFix(ports, await requestFor(seed), async (checkout) => {
+      await commitFiles(root.git, checkout.cwd, { "src/stub.js": "1;\n" }, "commit");
+      const helper = { path: "src/stub.js", basis: "only-tests", importedBy: "test/stub.test.js" };
+      assert.deepEqual(await checkout.push("dry-run"), {
+        kind: "refused",
+        violations: [{ rule: "test-helper-changed", action: "needs-human", helper }],
+      });
     });
   });
 

@@ -48,7 +48,7 @@ const never = (): never => {
 
 describe("core contracts", () => {
   it("lists the stable job kinds and derives the long lane from needs", () => {
-    assert.equal(JOB_KINDS.length, 21);
+    assert.equal(JOB_KINDS.length, 23);
     assert.equal(new Set(JOB_KINDS).size, JOB_KINDS.length);
     assert.deepEqual([...LONG_KINDS].sort(), [
       "run.fixer",
@@ -126,7 +126,7 @@ describe("core contracts", () => {
       heartbeat: () => Promise.resolve(true),
       finish: () => Promise.resolve(true),
       fail: () => Promise.resolve(true),
-      requeueWithoutAttempt: () => Promise.resolve(true),
+      requeueWithoutAttempt: () => Promise.resolve("requeued"),
       supersede: () => Promise.resolve(false),
       supersedeQueued: () => Promise.resolve(0),
       reap: () => Promise.resolve({ requeued: [], superseded: [] }),

@@ -46,6 +46,13 @@ export interface MergeOptions {
   /** Mandatory. The merge happens only if the head is still this commit. */
   readonly expectedHead: Sha;
   readonly deleteBranch?: boolean;
+  /**
+   * Title and body of the commit a squash or merge writes, built by the host
+   * from trusted fields only. An adapter that does not support them leaves
+   * the forge's own default message in place.
+   */
+  readonly commitTitle?: string;
+  readonly commitBody?: string;
 }
 
 /** Pull request reads and writes. Every read throws `HostError` rather than guess. */
@@ -132,10 +139,56 @@ export interface ReviewThreads {
   setResolved?(pr: PrRef, threadId: string, resolved: boolean): Promise<void>;
 }
 
+/** A check the code host itself requires before a merge into a branch. */
+export interface RequiredCheck {
+  /** The exact name the host waits for. */
+  readonly name: string;
+  /**
+   * The producer the host accepts, when it names one. It covers a more
+   * specific `CheckRun.sourceId` that starts with this id and a colon: a host
+   * may require "this app" where a result names the app and its workflow.
+   * Absent: the host accepts the check from any producer.
+   */
+  readonly sourceId?: string;
+}
+
+/** A kind of rules that could not be read. Host-written words, safe to show. */
+export interface UnreadRules {
+  /** What it is, such as `rulesets`. */
+  readonly rules: string;
+  /** The read permission the account needs for it, in the forge's own terms. */
+  readonly permission: string;
+}
+
+/** What a code host answered when asked which checks a branch requires. */
+export interface RequiredChecks {
+  /** Everything that could be read. */
+  readonly checks: readonly RequiredCheck[];
+  /**
+   * Null when the list is complete. Otherwise the kinds of rules that could
+   * not be read, and whether the account Hail merges as may bypass them.
+   * False only when the host said that it may not; null when the host does
+   * not say, which a caller must treat like true.
+   *
+   * Invariant: a missing permission or an unusable answer is stated here; it
+   * is never an empty list.
+   */
+  readonly unread: {
+    readonly parts: readonly UnreadRules[];
+    readonly mayBypass: boolean | null;
+  } | null;
+}
+
 /** Check results. */
 export interface Checks {
   /** The current result per check name at a commit; superseded attempts are the adapter's problem. */
   atCommit(repo: RepoRef, sha: Sha): Promise<CheckRun[]>;
+  /**
+   * The checks the host requires before a merge into `branch`, reported or
+   * not. Optional: absent where `capabilities.requiredChecks` is false.
+   * Throws `rate_limited` and `transient`; anything lasting is in `unread`.
+   */
+  requiredFor?(repo: RepoRef, branch: string): Promise<RequiredChecks>;
 }
 
 /** Issues. Needed only by the planned issue-to-pull-request builder. */
