@@ -1,0 +1,14 @@
+{
+  "item": "`aider` adapter (aider)",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "docs/runners.md",
+    "test/runners/adapters/bundled.test.ts",
+    "test/runners/adapters/streams.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "Experimental. Flags from the documentation only. Plain-text output: failures are read from stderr only. `subscription` mode is refused for untrusted pull requests. Enforcement is prompt-only.",
+  "covers": ["adapter:aider"]
+}

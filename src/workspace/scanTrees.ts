@@ -125,6 +125,24 @@ export function withTrustedManifestSettings(text: string, trusted: string | null
   }
 }
 
+/**
+ * Every entry of a commit's tree, whatever its kind.
+ *
+ * Invariant: all of them or an error, never a part.
+ */
+export async function listTree(
+  git: GitRunner,
+  local: Pick<GitRunOptions, "cwd" | "gitDir" | "signal">,
+  sha: string,
+): Promise<TreeEntry[]> {
+  const { stdout } = await git.run(["ls-tree", "-r", "-z", "--full-tree", sha], local);
+  return splitOutput(stdout, "nul").map((line) => {
+    const [, mode = "", sha1 = "", file = ""] = /^(\d+) \S+ (\S+)\t(.*)$/su.exec(line) ?? [];
+    if (file === "") throw new ScanTreeError("git listed an entry that cannot be read");
+    return { mode, sha: sha1, path: file };
+  });
+}
+
 /** Where git runs for {@link writeScanTree}, and where the tree goes. */
 export interface ScanTreeOptions {
   readonly git: GitRunner;
@@ -160,17 +178,8 @@ export async function writeScanTree(
     env: { GIT_INDEX_FILE: path.join(options.hostTempDir, `${path.basename(directory)}.index`) },
     ...(signal === undefined ? {} : { signal }),
   };
-  const list = async (sha: string): Promise<TreeEntry[]> =>
-    splitOutput(
-      (await git.run(["ls-tree", "-r", "-z", "--full-tree", sha], local)).stdout,
-      "nul",
-    ).map((line) => {
-      const [, mode = "", sha1 = "", file = ""] = /^(\d+) \S+ (\S+)\t(.*)$/su.exec(line) ?? [];
-      if (file === "") throw new ScanTreeError("git listed an entry that cannot be read");
-      return { mode, sha: sha1, path: file };
-    });
-  const base = await list(trusted);
-  const entries = planScanTree(await list(commit), base, options.kinds);
+  const base = await listTree(git, local, trusted);
+  const entries = planScanTree(await listTree(git, local, commit), base, options.kinds);
   await git.run(["read-tree", "--empty"], local);
   await git.run(["update-index", "-z", "--index-info"], {
     ...local,

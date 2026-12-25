@@ -1,0 +1,15 @@
+{
+  "item": "Worker engine (claim loop in loop, once and drain modes; job runner; retry decisions; tick runner)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/core/worker.test.ts",
+    "test/core/workerLoop.test.ts",
+    "test/core/workerJob.test.ts",
+    "test/core/tick.test.ts",
+    "test/core/retry.test.ts",
+    "test/e2e/shadowOnce.dbtest.ts"
+  ],
+  "limits": "Once mode runs over `PgJobStore` in the end-to-end test; loop and drain modes only against the in-memory job store."
+}

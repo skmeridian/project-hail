@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job, JsonObject } from "../../../src/core/types.js";
+import { HostError, RateLimited } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { DEQUEUE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
+import type { QueueEntryChange } from "../../fakes/fakeCodeHost.js";
 import { MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -124,41 +126,71 @@ describe("a hold on a pull request in the merge queue", () => {
     assert.equal(row?.detail?.["state"], "requested");
   });
 
-  it("holds that cannot be read count as a hold after a few reads, and nobody is told of one", async () => {
+  const UNREAD = [
+    ["an error that will stay", () => new HostError("forbidden", "no access", 403), [2, 2]],
+    ["a fault", () => new HostError("transient", "bad gateway", 502), [2, 2, 4, 8, 16, 32, 56]],
+    ["a failing store", () => new Error("connection refused"), [2, 2, 4, 8, 16, 32, 56]],
+  ] as const;
+  for (const [what, error, waits] of UNREAD) {
+    it(`holds unread because of ${what} count as a hold after a while, and nobody is told of one`, async () => {
+      const s = scene();
+      await s.merge();
+      const active = s.h.holds.active.bind(s.h.holds);
+      s.h.holds.active = () => Promise.reject(error());
+      for (const seconds of waits) {
+        // Each look is a new job, as when an edit replaces the planned one: the wait goes on.
+        const { job, queued } = await s.merge();
+        assert.equal(job.outcome?.reason, "hold-unreadable");
+        assert.notEqual(await s.queue(), null, "still there while it is read again");
+        const next = merges(queued)[0]?.availableAt.getTime() ?? Infinity;
+        assert.equal(next - s.h.clock.now().getTime(), seconds * 1_000);
+        s.h.clock.advance(seconds * 1_000);
+      }
+      const last = await s.merge();
+      assert.equal(last.job.outcome?.reason, "hold-unreadable");
+      assert.equal(await s.queue(), null);
+      const gate = await s.merge(false);
+      for (const { queued } of [last, gate]) {
+        assert.ok(queued.every((next) => next.kind !== "run.notice"));
+      }
+      s.h.holds.active = active;
+      assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
+      assert.equal(s.sent("mergeQueue.enqueue"), 2);
+    });
+  }
+
+  it("a holds store that answers again in time leaves the entry, and the next fault has its own wait", async () => {
     const s = scene();
     await s.merge();
     const active = s.h.holds.active.bind(s.h.holds);
-    s.h.holds.active = () => Promise.reject(new Error("connection refused"));
-    let payload: JsonObject = {};
-    for (const read of [1, 2]) {
-      const { job, queued } = await s.merge(true, payload);
-      assert.equal(job.outcome?.reason, "hold-unreadable");
-      assert.notEqual(await s.queue(), null, "still there while it is read again");
-      const [next] = merges(queued);
-      assert.equal(next?.payload["unreadHolds"], read);
-      const wait = (next?.availableAt.getTime() ?? Infinity) - s.h.clock.now().getTime();
-      assert.ok(wait <= 5_000, "within seconds");
-      payload = next?.payload ?? {};
+    for (let fault = 0; fault < 2; fault += 1) {
+      s.h.holds.active = () => Promise.reject(new Error("connection refused"));
+      assert.equal((await s.merge()).job.outcome?.reason, "hold-unreadable");
+      s.h.clock.advance(100_000);
+      assert.equal((await s.merge()).job.outcome?.reason, "hold-unreadable");
+      s.h.holds.active = active;
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-queued");
+      assert.notEqual(await s.queue(), null);
     }
-    const last = await s.merge(true, payload);
-    assert.equal(last.job.outcome?.reason, "hold-unreadable");
-    assert.equal(await s.queue(), null);
-    const gate = await s.merge(false);
-    for (const { queued } of [last, gate]) {
-      assert.ok(queued.every((next) => next.kind !== "run.notice"));
-    }
-    s.h.holds.active = active;
-    assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
-    assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
-    assert.equal(s.sent("mergeQueue.enqueue"), 2);
   });
 
-  it("a holds store that answers again in time leaves the entry where it is", async () => {
-    const s = scene();
-    await s.merge();
-    assert.equal((await s.merge(true, { unreadHolds: 2 })).job.outcome?.reason, "merge-queued");
-    assert.notEqual(await s.queue(), null);
-  });
+  for (const by of [{ login: "bob", id: "u-bob" }, undefined]) {
+    it(`a new head that ${by === undefined ? "the same account" : "a person"} queued stays`, async () => {
+      const s = scene();
+      await s.merge();
+      // Hail queued one head, somebody pushed another, which the code host drops, and queued that.
+      s.h.host.setQueueState(s.pr.ref, null);
+      const next = s.h.host.pushHead(s.pr.ref);
+      await s.h.host.need("mergeQueue").enqueue(s.pr.ref, next);
+      if (by !== undefined) s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: by });
+      s.h.host.editPr(s.pr.ref, { body: HELD });
+      const { job } = await s.merge();
+      assert.equal(job.outcome?.reason, "head-moved");
+      assert.equal(s.sent("mergeQueue.dequeue"), 0);
+      assert.notEqual(await s.queue(), null);
+    });
+  }
 
   it("a removal the code host refuses is tried again soon", async () => {
     const s = scene();
@@ -174,6 +206,136 @@ describe("a hold on a pull request in the merge queue", () => {
     assert.equal(await s.queue(), null);
   });
 
+  const FOREIGN: Readonly<Record<string, QueueEntryChange>> = {
+    "another account's entry": { enqueuedBy: { login: "bob", id: "u-bob" } },
+    "an entry nobody is named for": { enqueuedBy: undefined },
+    "a later entry of the same head by the same account": { id: "entry-other" },
+  };
+  for (const [what, change] of Object.entries(FOREIGN)) {
+    it(`leaves ${what} in the queue and says so once`, async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.editQueueEntry(s.pr.ref, change);
+      s.h.host.editPr(s.pr.ref, { body: HELD });
+      const told: unknown[] = [];
+      let more: JsonObject = {};
+      for (let i = 0; i < 3; i += 1) {
+        const { queued } = await s.merge(true, more);
+        more = merges(queued)[0]?.payload ?? assert.fail("the entry is still followed");
+        const notices = queued.filter((next) => next.kind === "run.notice");
+        told.push(...notices.map((next) => next.payload["reason"]));
+      }
+      assert.deepEqual(told, ["held-in-queue"]);
+      assert.equal(s.sent("mergeQueue.dequeue"), 0);
+      assert.notEqual(await s.queue(), null);
+      // Once that entry is gone too, the gate takes over with the notice of the hold.
+      s.h.host.setQueueState(s.pr.ref, null);
+      assert.equal((await s.merge()).job.outcome?.reason, "hold");
+    });
+  }
+
+  it("does not take out an entry that appears between the look and the request", async () => {
+    const s = scene();
+    await s.merge();
+    s.h.host.editPr(s.pr.ref, { body: HELD });
+    const reserve = s.h.effects.reserve.bind(s.h.effects);
+    s.h.effects.reserve = (...args) => {
+      s.h.host.editQueueEntry(s.pr.ref, {
+        id: "entry-other",
+        enqueuedBy: { login: "bob", id: "u-bob" },
+      });
+      return reserve(...args);
+    };
+    await s.merge();
+    assert.equal(s.sent("mergeQueue.dequeue"), 0);
+    assert.notEqual(await s.queue(), null);
+  });
+
+  it("a rate limit is waited for until its reset, and the entry stays", async () => {
+    const s = scene();
+    await s.merge();
+    const reset = new Date(s.h.clock.now().getTime() + 90_000);
+    const active = s.h.holds.active.bind(s.h.holds);
+    s.h.holds.active = () => Promise.reject(new RateLimited("rate limit", "secondary", reset));
+    for (let i = 0; i < 5; i += 1) {
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, "hold-unreadable");
+      assert.deepEqual(merges(queued)[0]?.availableAt, reset);
+      s.h.clock.advance(10_000);
+    }
+    assert.notEqual(await s.queue(), null);
+    s.h.holds.active = active;
+    assert.equal((await s.merge()).job.outcome?.reason, "merge-queued");
+  });
+
+  it("a rate limit that lasts longer than five minutes counts as a hold", async () => {
+    const s = scene();
+    await s.merge();
+    const start = s.h.clock.now().getTime();
+    const reset = new Date(start + 3_600_000);
+    s.h.holds.active = () => Promise.reject(new RateLimited("rate limit", "primary", reset));
+    const first = await s.merge();
+    const [next] = merges(first.queued);
+    assert.equal(next?.availableAt.getTime(), start + 5 * 60_000, "not an hour");
+    s.h.clock.advance(5 * 60_000);
+    const { job } = await s.merge();
+    assert.equal(job.outcome?.reason, "hold-unreadable");
+    assert.equal(await s.queue(), null);
+  });
+
+  const told = (jobs: readonly Job[]): unknown[] =>
+    jobs.filter((job) => job.kind === "run.notice").map((job) => job.payload["reason"]);
+
+  it("a held pull request that does not leave the queue is told of after two minutes, and tried on", async () => {
+    for (const hold of [HELD, "unreadable"]) {
+      const s = scene();
+      await s.merge();
+      if (hold === HELD) s.h.host.editPr(s.pr.ref, { body: hold });
+      else {
+        s.h.holds.active = () => Promise.reject(new HostError("forbidden", "no access"));
+        for (let i = 0; i < 2; i += 1) {
+          await s.merge();
+          s.h.clock.advance(2_000);
+        }
+      }
+      s.h.host.fail("mergeQueue.dequeue", "forbidden");
+      const reasons: unknown[][] = [];
+      for (let minute = 0; minute < 4; minute += 1) {
+        const { queued } = await s.merge();
+        reasons.push(told(queued));
+        assert.equal(merges(queued).length, 1, "Hail keeps trying");
+        s.h.clock.advance(60_000);
+      }
+      assert.deepEqual(reasons, [[], [], ["held-not-left"], ["held-not-left"]]);
+      assert.equal(
+        s.h.metrics.filter((line) => line.startsWith("hail_merge_queue_not_left_total")).length,
+        4,
+      );
+    }
+  });
+
+  const BROKEN = ["mergeQueue.entry", "checks.atCommit"] as const;
+  for (const op of BROKEN) {
+    it(`an entry is followed on while ${op} fails, with one notice after half an hour`, async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.fail(op, "transient");
+      for (let look = 0; look < 6; look += 1) {
+        const { job, queued } = await s.merge();
+        assert.equal(job.state, "done", "a failed job would run out of attempts");
+        assert.equal(merges(queued).length, 1);
+        assert.deepEqual(told(queued), []);
+        s.h.clock.advance(5 * 60_000);
+      }
+      assert.deepEqual(told((await s.merge()).queued), ["queue-entry-unreadable"]);
+      // Readable again: the clock starts over.
+      s.h.host.clearFailures();
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-queued");
+      s.h.host.fail(op, "transient");
+      assert.deepEqual(told((await s.merge()).queued), []);
+    });
+  }
+
   it("does not call a merge that was faster a hold", async () => {
     const s = scene();
     await s.merge();
@@ -187,6 +349,20 @@ describe("a hold on a pull request in the merge queue", () => {
     };
     assert.equal((await s.merge()).job.outcome?.reason, "merge-queue-unknown");
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
+  });
+
+  it("is looked at now also when the edit brings other work with it", async () => {
+    const s = scene();
+    await s.merge();
+    s.h.host.editPr(s.pr.ref, { body: HELD });
+    s.h.host.pushHead(s.pr.ref);
+    const { queued } = await s.h.run(s.h.jobFor("pr.edited", s.pr.ref));
+    const looks = merges(queued).filter((job) => job.payload["execute"] === true);
+    assert.deepEqual(
+      looks.map((job) => job.payload["headSha"]),
+      [s.pr.headSha],
+    );
+    assert.ok(queued.length > looks.length, "and the new head gets its own step");
   });
 
   it("is looked at now, not at the next planned look: after a comment and after an edit", async () => {

@@ -1,5 +1,6 @@
 import { clampToBound } from "../../util/limitBounds.js";
 import type { LoopVerdict } from "../handlers/deps.js";
+import { warningText } from "./loopNotice.js";
 import type { LoopDecision } from "./loopTypes.js";
 
 /**
@@ -30,7 +31,17 @@ export function toLoopVerdict(
 ): LoopVerdict {
   if (decision.kind === "continue") {
     const { lineAllowance } = decision;
-    return { action: "continue", ...(lineAllowance === undefined ? {} : { lineAllowance }) };
+    const warning = warningText(
+      decision.warnings.flatMap(({ finding }) =>
+        // A file that was too long before and did not grow is not this change's doing.
+        finding === undefined || finding.preexisting === true ? [] : [finding],
+      ),
+    );
+    return {
+      action: "continue",
+      ...(lineAllowance === undefined ? {} : { lineAllowance }),
+      ...(warning === undefined ? {} : { warning }),
+    };
   }
   const reason = decision.notice.reason;
   const { what, why, actions } = decision.notice;
