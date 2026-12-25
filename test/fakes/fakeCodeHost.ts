@@ -5,7 +5,12 @@ import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
 import { withoutUndefined } from "../../src/forge/github/json.js";
-import type { MergeQueue, MergeQueueEntry, Mergeability } from "../../src/forge/types.js";
+import type {
+  MergeQueue,
+  MergeQueueEntry,
+  Mergeability,
+  QueueRemoval,
+} from "../../src/forge/types.js";
 import type { NormalisedEvent, PipelineRun, PrRef, PrSize } from "../../src/forge/types.js";
 import type { PullRequest, PullRequests, RateBudget, RepoGraph } from "../../src/forge/types.js";
 import type {
@@ -255,7 +260,7 @@ export class FakeCodeHost implements CodeHost {
     return copy(review);
   }
 
-  /** Adds a review thread, unresolved unless stated. */
+  /** Adds a review thread, unresolved and never edited unless stated. */
   addThread(
     pr: PrRef,
     seed: Partial<Omit<ReviewThread, "id" | "author">> & { author?: string | Actor } = {},
@@ -268,7 +273,9 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(seed.author ?? "bob"),
       body: seed.body ?? "Please rename this.",
       createdAt: seed.createdAt ?? this.world.now(),
-      replies: [...(seed.replies ?? [])],
+      replies: (seed.replies ?? []).map((reply) => ({ edited: false, ...reply })),
+      edited: seed.edited ?? false,
+      ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),
@@ -412,6 +419,11 @@ export class FakeCodeHost implements CodeHost {
     const record = this.world.pr(pr);
     if (record.queue === null) throw new Error("the pull request is not in the queue");
     record.queue = withoutUndefined<MergeQueueEntry>({ ...record.queue, ...change });
+  }
+
+  /** Sets what `mergeQueue.lastRemoval` answers. */
+  setQueueRemoval(pr: PrRef, removal: QueueRemoval | null): void {
+    this.world.pr(pr).queueRemoval = removal;
   }
 
   /** Sets what `identity.rateBudget` reports. */

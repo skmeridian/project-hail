@@ -38,15 +38,25 @@ export function requireServed(config: HailConfig): string[] {
   return served;
 }
 
-/** Secrets and the logger that redacts them, before anything is connected. */
-interface LogBase {
-  readonly url: string;
-  readonly secrets: ComposedSecrets;
+/** Secrets and a logger that never shows one. Nothing is connected yet. */
+export interface LoggingBase {
   readonly log: Logger;
+  readonly secrets: ComposedSecrets;
+  /** Opens the database and checks its schema. The caller closes it. */
+  openDb(): Promise<Db>;
 }
 
-/** The database URL and every declared secret are registered for redaction before the first log line. */
-function openLog(config: HailConfig, runtime: HostRuntime): LogBase {
+/**
+ * Builds what every composed process starts from. It holds no code-host
+ * credential: `hail serve` stands on this alone.
+ *
+ * @throws {ComposeError} when the database URL is not set.
+ */
+export function composeLogging(
+  config: HailConfig,
+  runtime: HostRuntime,
+  options: { readonly schema?: string } = {},
+): LoggingBase {
   const { clock } = runtime;
   const url = runtime.env[ENV_DATABASE_URL];
   if (url === undefined || url.trim() === "") {
@@ -64,29 +74,26 @@ function openLog(config: HailConfig, runtime: HostRuntime): LogBase {
     sinks: [{ write: (line) => runtime.logLine(secrets.registry.scrub(line)) }],
     ...(instanceId === undefined ? {} : { base: { instance_id: instanceId } }),
   });
-  return { url, secrets, log };
-}
-
-/** Opens the database and checks its schema. Leaves no connection open when it refuses. */
-async function openDatabase(
-  { url, log }: LogBase,
-  runtime: HostRuntime,
-  options: { readonly schema?: string },
-): Promise<Db> {
-  const db = runtime.connectDb({
-    connectionString: url,
-    ...(options.schema === undefined ? {} : { schema: options.schema }),
-    onIdleError: (err) => {
-      log.event("db.idle-error", { error: err.name });
+  return {
+    log,
+    secrets,
+    openDb: async () => {
+      const db = runtime.connectDb({
+        connectionString: url,
+        ...(options.schema === undefined ? {} : { schema: options.schema }),
+        onIdleError: (err) => {
+          log.event("db.idle-error", { error: err.name });
+        },
+      });
+      await assertSchemaCurrent(db, runtime);
+      return db;
     },
-  });
-  await assertSchemaCurrent(db, runtime);
-  return db;
+  };
 }
 
 /**
- * Builds the logger and the schema-checked database, for a command that
- * never calls a code host and so needs none of its credentials.
+ * The logger and the schema-checked database, for a command that never calls
+ * a code host and so needs none of its credentials. The caller closes the database.
  *
  * @throws {ComposeError} with a message that names settings and never a value.
  */
@@ -95,8 +102,8 @@ export async function composeStore(
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
 ): Promise<Pick<ProcessBase, "log" | "db">> {
-  const base = openLog(config, runtime);
-  return { log: base.log, db: await openDatabase(base, runtime, options) };
+  const logging = composeLogging(config, runtime, options);
+  return { log: logging.log, db: await logging.openDb() };
 }
 
 /**
@@ -115,11 +122,13 @@ export async function composeBase(
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
 ): Promise<ProcessBase> {
-  const base = openLog(config, runtime);
-  const { secrets, log } = base;
-  const { fetch, clock } = runtime;
-  const forges = await composeForges(config, { secrets, fetch, clock, log });
-  const db = await openDatabase(base, runtime, options);
+  const logging = composeLogging(config, runtime, options);
+  const { log, secrets } = logging;
+  const forges = await composeForges(config, {
+    ...{ secrets, log },
+    ...{ fetch: runtime.fetch, clock: runtime.clock },
+  });
+  const db = await logging.openDb();
   return {
     ...{ log, forges, db },
     secrets: secrets.registry,

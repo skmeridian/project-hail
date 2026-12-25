@@ -92,10 +92,17 @@ describe("what limits and earlier-work checks read about a pull request", () => 
       .map((rule) => rule.table);
     // Nothing decides from a run that has ended: usage is counted from `usage_ledger`.
     // A commit of shadow mode holds repository content; its reader takes a missing one for gone.
+    // The newest decision of shadow mode has a rule of its own; one of an earlier head goes by age.
     // A preserved patch is only for a person to look at. The audit is a record of its own.
-    assert.deepEqual(byAge, ["agent_run", "shadow_commit", "preserved_work", "audit"]);
+    assert.deepEqual(byAge, [
+      "agent_run",
+      "shadow_decision",
+      "shadow_commit",
+      "preserved_work",
+      "audit",
+    ]);
     const kept = rules.filter((rule) => rule.pullRequest !== undefined).map(({ table }) => table);
-    assert.deepEqual(kept.sort(), [...TABLES].sort());
+    assert.deepEqual([...kept, "shadow_decision"].sort(), [...TABLES].sort());
   });
 
   it("stays while the pull request is open or lately closed, and goes long after it closed", async () => {

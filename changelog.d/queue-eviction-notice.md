@@ -1,0 +1,1 @@
+Changed: when a merge queue drops a pull request, the notice names the checks that failed in the queue with the first failed test and error, or says that they could not be read (library code, GitHub only).

@@ -69,7 +69,11 @@ test("the stored commit is reviewed from its own checkout and diff, and nothing 
     [COMMIT, UNPUSHED_SOURCE, "changes", true, remote],
   );
   assert.deepEqual(w.posted(), []);
-  assert.deepEqual(w.effects.all(), [], "not even a held-back comment: nobody can see the commit");
+  assert.deepEqual(
+    w.effects.all().map(({ kind, detail }) => [kind, detail]),
+    [["shadow-scan", { outcome: "clean", shadow: true }]],
+    "not even a held-back comment: nobody can see the commit",
+  );
   assert.deepEqual([w.unpushedCheckouts.released, w.checkouts.acquired.length], [1, 0]);
 
   // The round is spent at the commit; the size is asked about at the head on the code host.
@@ -134,7 +138,7 @@ test("the verdict counts for nothing when the same commit is later the head, in 
   for (const mode of ["shadow", "live"] as const) {
     const w = shadowWorld();
     w.agents.script(verdict("pass"), verdict("pass"));
-    assert.equal((await run(w)).reason, "shadow-loop-ended");
+    assert.equal((await run(w)).reason, "shadow-to-gate");
     w.host.pushHead(w.pr, COMMIT);
     w.harness.mode = mode;
     assert.equal(await reviewAtHead(w.verdicts, THREAD, COMMIT, mode === "shadow"), null);
