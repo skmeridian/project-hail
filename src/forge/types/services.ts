@@ -141,8 +141,10 @@ export interface ReviewThreads {
 
 /** A check the code host itself requires before a merge into a branch. */
 export interface RequiredCheck {
-  /** The exact name the host waits for. */
+  /** The name the host waits for, taken literally unless `pattern` is set. */
   readonly name: string;
+  /** `name` is a pattern (`*` any run of characters, `?` one): at least one check must match, and all that do must pass. */
+  readonly pattern?: true;
   /**
    * The producer the host accepts, when it names one. It covers a more
    * specific `CheckRun.sourceId` that starts with this id and a colon: a host

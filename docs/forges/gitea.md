@@ -95,12 +95,18 @@ Points that follow from the payload documentation:
 | `mergeHeadGuard`  | `emulated`     | See [Merge](#merge).                                                                                                                                              |
 | `mergeQueue`      | no             | Gitea's reference lists merge-queue routes; Forgejo's does not. Not implemented.                                                                                  |
 | `checks`          | yes            | Commit statuses.                                                                                                                                                  |
-| `requiredChecks`  | no             | Not implemented yet. The branch response documents `status_check_contexts`, which can be patterns.                                                                |
+| `requiredChecks`  | yes            | The branch states its protection, status contexts included. See [Required checks](#required-checks).                                                              |
 | `approvals`       | `commit-bound` | A review carries `commit_id`.                                                                                                                                     |
 | `webhookAuth`     | `hmac-sha256`  | See above.                                                                                                                                                        |
 | `editHistory`     | no             | No documented route reports who last edited a body. The `editHistory` member is still present, for label provenance only; its `lastEditors` throws `unsupported`. |
 | `reviewerRequest` | yes            | `requested_reviewers`.                                                                                                                                            |
 | `branchSync`      | yes            | `POST …/pulls/{index}/update?style=merge`.                                                                                                                        |
+
+### Required checks
+
+The branch response documents the protection in effect, so reading the repository is enough; the `branch_protections` routes are not used. Each entry of `status_check_contexts` can be a pattern: at least one status must match it, and every status that matches must pass. When status checks are on and no context is named, the forge wants every status to pass, which Hail reads as the pattern `*`.
+
+A pattern with `[ ]`, `{ }` or a backslash is more than Hail's patterns can say. The list then counts as not read, never as empty; see [Checks](../checks.md#which-checks-are-required). The reference does not describe how a pattern is matched. That was read from the forge's source and is _unverified_ against a running instance.
 
 ## Endpoints
 
@@ -126,6 +132,7 @@ All paths are relative to `<base_url>/api/v1/repos/{owner}/{repo}` unless they s
 | Default branch          | `GET` on the repository                                                                                       | `default_branch`.                                                                                                                                                                                                       |
 | Immutable repository id | `GET` on the repository                                                                                       | `id`. The instance owns the repository under it.                                                                                                                                                                        |
 | Branch head             | `GET /branches/{branch}`                                                                                      | `commit.id`.                                                                                                                                                                                                            |
+| Required checks         | `GET /branches/{branch}`                                                                                      | `protected`, `enable_status_check`, `status_check_contexts`. After a refusal also `GET /repos/{owner}/{repo}` (`permissions.admin`).                                                                                    |
 | Identity                | `GET /user`                                                                                                   |                                                                                                                                                                                                                         |
 
 ### Writes

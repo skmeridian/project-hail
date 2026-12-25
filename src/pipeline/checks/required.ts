@@ -69,13 +69,27 @@ export function resolveRequired(input: RequiredInput): Read<RequiredSet> {
   const add = (spec: RequiredSpec): void => {
     entries.set(requirementKey(spec), spec);
   };
-  // The forge names exact checks: its entries are never read as patterns.
+  // The forge names exact checks: an entry is read as a pattern only when the forge says that it is one.
   const fromForge = new Set<string>();
+  const addForge = (spec: RequiredSpec): void => {
+    fromForge.add(requirementKey(spec));
+    add(spec);
+  };
   for (const spec of forgeRequired === null ? [] : forgeRequired.value) {
-    const bound = entry(spec.name, spec.sourceId);
-    const required = spec.byHost === true ? { ...bound, byHost: true as const } : bound;
-    fromForge.add(requirementKey(required));
-    add(required);
+    const { sourceId, byHost } = spec;
+    const named = (name: string): RequiredSpec => ({
+      ...entry(name, sourceId),
+      ...(byHost === true ? { byHost } : {}),
+    });
+    const matched =
+      byHost === true && spec.pattern === true
+        ? reported.filter(
+            (c) => matchesGlob(spec.name, c.name) && acceptsProducer(spec, c.sourceId),
+          )
+        : [];
+    // A pattern that nothing matches stays as written, so it is seen as missing.
+    if (matched.length === 0) addForge(named(spec.name));
+    for (const c of matched) addForge(named(c.name));
   }
   for (const spec of config.required) {
     if (!isGlob(spec.name)) {

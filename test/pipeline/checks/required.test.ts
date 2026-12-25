@@ -161,3 +161,17 @@ describe("resolveRequired", () => {
     assert.deepEqual(names(null, { required: ["build"] }), ["build"]);
   });
 });
+
+describe("a pattern of the code host itself", () => {
+  const ci = { name: "ci/*", byHost: true, pattern: true } as const;
+  const seen = (...all: string[]) => all.map((name) => ({ name, sourceId: "user:7" }));
+
+  it("requires every identified result that matches, and stays when nothing does", () => {
+    assert.deepEqual(names(ok([ci]), {}, seen("ci/a", "ci/b", "docs")), ["ci/a", "ci/b"]);
+    assert.deepEqual(names(ok([ci]), {}, seen("docs")), ["ci/*"]);
+  });
+
+  it("cannot be switched off by an ignored name", () => {
+    assert.deepEqual(names(ok([ci]), { ignore: ["*"] }, seen("ci/a")), ["ci/a"]);
+  });
+});
