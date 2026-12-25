@@ -28,6 +28,7 @@ import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
+import { askedFor } from "./fixAnswer.js";
 import { GATE_WAIT_EFFECT } from "./gate.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
@@ -209,7 +210,9 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     }
     case "fix": {
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
-      return planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed);
+      const planned = await planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed);
+      // Only the fixer knows whether anything is open; it answers the comment when nothing is.
+      return planned.map((job) => (job.kind === "run.fixer" ? askedFor(job, comment.id) : job));
     }
     case "retry":
       return tryAgain(a);
