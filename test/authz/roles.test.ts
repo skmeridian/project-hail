@@ -222,7 +222,8 @@ describe("readRoleFacts", () => {
     assert.equal(lookup.calls.length, 2);
 
     lookup.failTransiently();
-    for (const _ of [1, 2]) await assert.rejects(async () => once?.permissionOf(REPO, bob));
+    await assert.rejects(async () => once?.permissionOf(REPO, bob));
+    await assert.rejects(async () => once?.permissionOf(REPO, bob));
     assert.equal(lookup.calls.length, 3);
     // The same login with another id is another account.
     lookup.failWith = null;
@@ -230,7 +231,7 @@ describe("readRoleFacts", () => {
 
     assert.equal(askedOnce(undefined), undefined);
     const noTeams = askedOnce({ permissionOf: () => Promise.resolve("read" as const) });
-    assert.equal(noTeams?.isTeamMember, undefined);
+    assert.equal(typeof noTeams?.isTeamMember, "undefined");
   });
 
   it("opens no action to read access, however the levels are mapped", () => {

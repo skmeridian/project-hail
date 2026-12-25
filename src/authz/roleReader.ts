@@ -27,7 +27,7 @@ export function askedOnce(lookup: PermissionLookup | undefined): PermissionLooku
     known.set(name, answer);
     return answer;
   };
-  const { isTeamMember } = lookup;
+  const isTeamMember = lookup.isTeamMember?.bind(lookup);
   return {
     permissionOf: (repo, account) =>
       once(["permission", repo.forgeId, repo.slug, account.id, account.login], () =>
@@ -38,7 +38,7 @@ export function askedOnce(lookup: PermissionLookup | undefined): PermissionLooku
       : {
           isTeamMember: (repo, team, account) =>
             once(["team", repo.forgeId, repo.slug, team, account.id, account.login], () =>
-              isTeamMember.call(lookup, repo, team, account),
+              isTeamMember(repo, team, account),
             ),
         }),
   };

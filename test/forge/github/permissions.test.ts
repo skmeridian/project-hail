@@ -94,6 +94,6 @@ describe("github permission lookup", () => {
     const guarded = guardWrites(host, () => "off", { log: new MemoryLogger() });
     assert.equal(await guarded.permissionLookup?.permissionOf(repo, carol), "maintain");
     // Teams need an organisation permission Hail does not ask for.
-    assert.equal(guarded.permissionLookup?.isTeamMember, undefined);
+    assert.equal(typeof guarded.permissionLookup?.isTeamMember, "undefined");
   });
 });
