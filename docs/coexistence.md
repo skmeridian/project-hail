@@ -5,7 +5,7 @@ How Hail shares a code host with another bot, how two Hail instances are kept of
 **Status.** Hail is pre-alpha and none of this runs end to end yet. On `main` today:
 
 - The configuration keys ([`routing.owned_repos`](configuration.md#routing), a repository's `mode`, a forge's `foreign_bots`) are parsed and validated.
-- The ownership lease exists as a library: the contract, a Postgres store with its migration (`migrations/113_repo_ownership.sql`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
+- The ownership lease exists as a library: the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
 - The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
 
 ## Three layers, each fails closed
@@ -33,10 +33,11 @@ Two instances may run against the same database on purpose (two hosts for capaci
 
 How the lease behaves:
 
-- One row per repository holds the instance that owns it and when that ends. The key is the forge's base URL plus the repository's immutable id (or its path where the forge reports no id), so two instances that give the same forge different names in their configuration still contend for the same row, and a rename does not free the repository.
+- One row per repository holds the instance that owns it and when that ends. The key is the forge's base URL plus the repository's immutable id, so two instances that give the same forge different names in their configuration still contend for the same row, and a rename does not free the repository. A repository whose immutable id is not known is refused: its path is no substitute, because a path can change hands.
 - An instance takes the lease when nobody holds it, extends it while it works, and releases it on a clean stop. Extending is an idempotent `hail tick` task; no in-process timer holds it.
 - **Another instance gets the repository only after the lease has expired.** A crashed instance therefore blocks its repositories for at most one lease length; a clean stop frees them at once.
 - Extending and releasing are checked against the instance id. An instance whose lease was taken over learns it on its next attempt and must stop.
+- Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it; **the stores do not use the fence yet**.
 - Expiry is judged by the database clock, so hosts whose clocks disagree still agree on who holds a lease.
 - Before work for a repository, and again before each side effect, the instance reads the lease and asks `mayActOn`. The answer is yes only when the repository is listed, routed to this instance, not `off`, and the lease names this instance. No lease, another instance's lease, or a lease that could not be read all mean no.
 
