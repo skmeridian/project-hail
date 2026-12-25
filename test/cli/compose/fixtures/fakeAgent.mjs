@@ -36,7 +36,9 @@ if (mode === "hang") {
 } else if (mode?.startsWith("fix")) {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
   const startHead = git("rev-parse", "HEAD");
-  writeFileSync(file, "const widget = 2;\n");
+  // One more than it was, so every round has something to commit.
+  const count = Number(/\d+/u.exec(seen.file ?? "")?.[0] ?? 1) + 1;
+  writeFileSync(file, `const widget = ${String(count)};\n`);
   if (mode === "fix-script") writeFileSync("package.json", '{"scripts":{"test":"true"}}\n');
   const test = "test/widget.test.mjs";
   if (mode === "fix-tested") {

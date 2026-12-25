@@ -368,6 +368,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
         assertShadow(request.pull.ref.repo);
         return composed.unpushedCheckouts.acquire(request);
       },
+      acquireFix: async (request) => {
+        assertShadow(request.pull.ref.repo);
+        return composed.unpushedCheckouts.acquireFix(request);
+      },
     },
     fixCheckouts,
     hostName: hostname,

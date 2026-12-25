@@ -728,7 +728,7 @@
             "test/workspace/commitBundle.test.ts",
             "test/cli/compose/agentStep.dbtest.ts"
           ],
-          "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. The internal review reads it back, tested the same way. No command runs the retention that removes old ones."
+          "limits": "`composeAgentStep` stores the commit of a shadow fix, tested with Postgres and real git. The internal review and a further fix start from it, tested the same way. No command runs the retention that removes old ones."
         },
         {
           "item": "Ingest deduplication by object version (processed events)",

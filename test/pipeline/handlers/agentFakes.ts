@@ -275,6 +275,18 @@ export class FakeUnpushedCheckouts {
   readonly acquired: UnpushedCheckoutRequest[] = [];
   readonly commits = new Map<string, Pick<UnpushedCheckout, "files" | "diff">>();
   released = 0;
+  private readonly fixes: FakeFixCheckouts;
+
+  constructor(fixes: FakeFixCheckouts) {
+    this.fixes = fixes;
+  }
+
+  /** A fix checkout at a known commit; the commits it makes are the fix fake's. */
+  async acquireFix(request: UnpushedCheckoutRequest) {
+    const found = this.commits.get(request.commitSha);
+    this.acquired.push(request);
+    return found === undefined ? null : { ...(await this.fixes.acquire(request)), ...found };
+  }
 
   acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null> {
     this.acquired.push(request);
@@ -339,7 +351,11 @@ export class FakeFixCheckouts {
             typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
           return Promise.resolve(
             scripted.kind === "pushed"
-              ? { kind: "would-push" as const, head: "f".repeat(40), files: scripted.files }
+              ? {
+                  kind: "would-push" as const,
+                  head: scripted.head === "" ? "f".repeat(40) : scripted.head,
+                  files: scripted.files,
+                }
               : scripted,
           );
         }
@@ -427,8 +443,8 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const budget = new SwitchBudget(now);
   const breakers = new FakeBreakerStore(now);
   const checkouts = new FakeCheckouts();
-  const unpushedCheckouts = new FakeUnpushedCheckouts();
   const fixCheckouts = new FakeFixCheckouts();
+  const unpushedCheckouts = new FakeUnpushedCheckouts(fixCheckouts);
   const runs: AgentFakes["runs"] = { started: [], finished: new Map() };
   const exhaustions: string[] = [];
   let nonces = 0;
