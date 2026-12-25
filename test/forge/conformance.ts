@@ -483,7 +483,8 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         const event = host.webhooks.parse(delivery.rawBody, delivery.headers);
         assert.ok(event !== null, "a comment on a pull request is an event");
         assert.equal(event.kind, "comment");
-        assert.deepEqual(event.repo, repo);
+        // The immutable id is extra: some adapters report it.
+        assert.deepEqual({ forgeId: event.repo.forgeId, slug: event.repo.slug }, repo);
         assert.equal(event.payload.pr, open.number);
         assert.equal(event.payload.commentId, first.id, "the id a read of the comment has");
         // Without the id the event is ignored as `author-unidentified`.
