@@ -117,13 +117,11 @@ function writesOf(
 
 /** The flag each store wrote. What it makes of the empty answer afterwards does not matter here. */
 async function flagsOf(options: StateStoreOptions, writes: JobWriteMode) {
+  const { db, shadowFlags } = recordingDb();
   const flags: Record<string, readonly boolean[]> = {};
-  for (const name of Object.keys(writesOf(recordingDb().db, options, writes))) {
-    const { db, shadowFlags } = recordingDb();
-    await writesOf(db, options, writes)
-      [name]?.()
-      .catch(() => undefined);
-    flags[name] = shadowFlags;
+  for (const [name, write] of Object.entries(writesOf(db, options, writes))) {
+    await write().catch(() => undefined);
+    flags[name] = shadowFlags.splice(0);
   }
   return flags;
 }
