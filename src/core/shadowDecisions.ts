@@ -1,0 +1,145 @@
+import { isDeepStrictEqual } from "node:util";
+
+import type { Db } from "./db.js";
+import { writeState } from "./stateRows.js";
+import type { StateStoreOptions } from "./stateRows.js";
+
+/**
+ * What a live run would have done.
+ *
+ * - `would-merge`: every condition holds and none was missing.
+ * - `would-merge-if`: every condition that could be judged holds, and
+ *   `onlyIf` names what is not known. Never to be read as a pass.
+ * - `would-not-merge`: `because` names what does not hold.
+ * - `undecided`: a fact could not be read; `because` names it.
+ */
+export type ShadowOutcome = "would-merge" | "would-merge-if" | "would-not-merge" | "undecided";
+
+/** One condition of a decision, in codes of the host. */
+export interface ShadowReason {
+  readonly condition: string;
+  readonly reason: string;
+  /** Who would be asked, for an external review: reviewer names of the configuration. */
+  readonly names?: readonly string[];
+}
+
+/** The notice a live run would have posted, in the host's own wording. It was not posted. */
+export interface ShadowNotice {
+  readonly posted: false;
+  readonly kind: string;
+  readonly reason: string;
+  readonly what: string;
+  readonly why: string;
+  readonly actions: readonly string[];
+}
+
+/** A review the decision used, and the commit it is about. */
+export interface ShadowReviewUsed {
+  readonly source: string;
+  readonly commit: string;
+  readonly verdict: string;
+}
+
+/** What Hail would have done with a pull request at one head. */
+export interface ShadowDecision {
+  readonly threadKey: string;
+  /** The head on the code host. */
+  readonly headSha: string;
+  /** The commit that was judged: `headSha`, or a stored fix built on it. */
+  readonly commitSha: string;
+  readonly outcome: ShadowOutcome;
+  readonly because: readonly ShadowReason[];
+  readonly onlyIf: readonly ShadowReason[];
+  readonly review: ShadowReviewUsed | null;
+  /** The external verdict that was used. Null: none was. */
+  readonly external: ShadowReviewUsed | null;
+  /** Open threads that do not count, because the fix answered them and a live run would have resolved them. */
+  readonly resolvedByFix: number;
+  readonly notice: ShadowNotice | null;
+}
+
+/** A stored decision, with its history in short. */
+export interface StoredShadowDecision extends ShadowDecision {
+  readonly firstAt: Date;
+  readonly decidedAt: Date;
+  /** How many different decisions were made at this head, this one included. */
+  readonly decisions: number;
+}
+
+/** The decisions of shadow mode. Written for people; no rule of the pipeline reads them. */
+export interface ShadowDecisionStore {
+  /**
+   * Stores a decision in place of an earlier one at the same head.
+   *
+   * @returns false when the same decision already stands, or the repository
+   * is not in shadow mode; then nothing was written.
+   */
+  record(decision: ShadowDecision, at: Date): Promise<boolean>;
+  /** The decision at a head, or null. */
+  read(threadKey: string, headSha: string): Promise<StoredShadowDecision | null>;
+}
+
+type Detail = Omit<ShadowDecision, "threadKey" | "headSha" | "commitSha" | "outcome">;
+
+interface Row {
+  readonly commit_sha: string;
+  readonly outcome: ShadowOutcome;
+  readonly detail: Detail;
+  readonly first_at: Date;
+  readonly decided_at: Date;
+  readonly decisions: number;
+}
+
+const COLUMNS = "commit_sha, outcome, detail, first_at, decided_at, decisions";
+
+/** Shadow decisions on Postgres. Requires `migrations/200_shadow_decision.sql`. */
+export class PgShadowDecisionStore implements ShadowDecisionStore {
+  constructor(
+    private readonly db: Db,
+    private readonly options: StateStoreOptions,
+  ) {}
+
+  record(decision: ShadowDecision, at: Date): Promise<boolean> {
+    const { threadKey, headSha, commitSha, outcome, ...detail } = decision;
+    // As the database hands it back, so that an equal decision compares equal.
+    const stored = JSON.parse(JSON.stringify(detail)) as Detail;
+    return writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
+      if (!shadow) return false;
+      const { rows } = await tx.query<Row>(
+        `SELECT ${COLUMNS} FROM shadow_decision WHERE thread_key = $1 AND head_sha = $2`,
+        [threadKey, headSha],
+      );
+      const known = rows[0];
+      const same =
+        known?.commit_sha === commitSha &&
+        known.outcome === outcome &&
+        isDeepStrictEqual(known.detail, stored);
+      if (same) return false;
+      await tx.query(
+        `INSERT INTO shadow_decision
+           (thread_key, head_sha, commit_sha, outcome, detail, first_at, decided_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6)
+         ON CONFLICT (thread_key, head_sha) DO UPDATE
+           SET commit_sha = EXCLUDED.commit_sha, outcome = EXCLUDED.outcome,
+               detail = EXCLUDED.detail, decided_at = EXCLUDED.decided_at,
+               decisions = shadow_decision.decisions + 1`,
+        [threadKey, headSha, commitSha, outcome, JSON.stringify(stored), at],
+      );
+      return true;
+    });
+  }
+
+  async read(threadKey: string, headSha: string): Promise<StoredShadowDecision | null> {
+    const { rows } = await this.db.query<Row>(
+      `SELECT ${COLUMNS} FROM shadow_decision WHERE thread_key = $1 AND head_sha = $2`,
+      [threadKey, headSha],
+    );
+    const row = rows[0];
+    if (row === undefined) return null;
+    return {
+      ...{ threadKey, headSha, commitSha: row.commit_sha, outcome: row.outcome },
+      ...row.detail,
+      ...{ firstAt: row.first_at, decidedAt: row.decided_at, decisions: row.decisions },
+    };
+  }
+}
