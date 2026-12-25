@@ -22,8 +22,10 @@ before(async () => {
   await applyMigration(database.pool, "100_resource.sql");
   await database.pool.query(`
     CREATE TABLE job (
-      id bigserial PRIMARY KEY, kind text NOT NULL, state text NOT NULL,
+      id bigserial PRIMARY KEY, kind text NOT NULL, state text NOT NULL, thread_key text NOT NULL DEFAULT 't',
       attempts integer NOT NULL DEFAULT 0, finished_at timestamptz);
+    CREATE TABLE thread (
+      thread_key text PRIMARY KEY, former_keys text[] NOT NULL DEFAULT '{}', closed_at timestamptz);
     CREATE TABLE delivery (
       delivery_guid text PRIMARY KEY, received_at timestamptz NOT NULL);
     CREATE TABLE agent_run (

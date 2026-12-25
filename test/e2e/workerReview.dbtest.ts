@@ -577,7 +577,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       summon_comment: "@review-helper review {head}",
       approve_pattern: "^No issues found",
       changes_pattern: "^Found [0-9]+ issues?",
-      commit_pattern: "Reviewed commit:\\s*([0-9a-f]{7,40})",
+      commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,40})",
       silence: "30m",
     };
     /** Configures the reviewer and lets the internal review pass; both are undone afterwards. */

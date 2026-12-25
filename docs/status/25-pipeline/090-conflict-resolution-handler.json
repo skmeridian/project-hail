@@ -1,0 +1,9 @@
+{
+  "item": "Conflict resolution handler",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/pipeline/handlers/registry.ts", "test/pipeline/handlers/registry.test.ts"],
+  "limits": "Placeholder: fails as unhandled. The limit per conflicting file is ready in the loop governor; the handler must name the files, record each attempt before the model starts and confirm it after the push (`ConflictTries`).",
+  "covers": ["job:run.resolve-conflict"]
+}

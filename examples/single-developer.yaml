@@ -59,7 +59,6 @@ defaults:
   merge:
     # Hail marks the pull request ready; you merge it.
     mode: manual
-    ready_label: ready-to-merge
 
 repos:
   octo-org/widgets:

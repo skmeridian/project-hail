@@ -378,6 +378,20 @@ describe("storeGovernor", () => {
     }
   });
 
+  it("counts the round after one that a crash left without a record", async () => {
+    const s = await setup();
+    for (const head of ["h1", "h2", "h3"]) {
+      await s.review(head, found("a"));
+      await s.fix(head);
+      await s.fix(head);
+      await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
+        claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: "deferred" }],
+      });
+    }
+    await s.review("h4", found("a"));
+    assert.equal(await s.may("fix", "h4"), "park no-progress-repeated-finding");
+  });
+
   it("a row nobody can read counts for nothing", async () => {
     const s = await setup();
     for (const head of ["h1", "h2", "h3"]) {
