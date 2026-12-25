@@ -1,0 +1,1 @@
+Added: When a model took part in resolving a conflict with the base branch, `checks.commands` run on the merge commit before it is pushed, as they do for a fix. A command that fails or cannot run ends in one notice, and nothing is pushed. A merge the host makes alone is not checked before the push.

@@ -19,7 +19,7 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import type { CheckRun, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
@@ -28,7 +28,9 @@ import type { StoredFinding } from "./reviewPrompt.js";
 import {
   heldStop,
   nextStageKind,
+  notCheckedText,
   ownershipLost,
+  REPAIR_CHECKS,
   stopNotice,
   stopWith,
   withoutConsent,
@@ -52,13 +54,6 @@ const JUDGED_BY: ReadonlySet<string> = new Set([
   "test-disabled",
   "test-expectation-changed",
 ]);
-
-/** Why the checks could not be carried out, for the notice. */
-const NOT_CHECKED: Readonly<Record<Extract<CheckRun, { kind: "unknown" }>["why"], string>> = {
-  "not-started": "could not be started",
-  stopped: "did not finish within its limits",
-  "setup-failed": "is a setup command and failed",
-};
 
 /** A path as inline code: untrusted, so nothing in it can end the code or the line. */
 const shownPath = (path: string): string =>
@@ -310,9 +305,9 @@ export async function finishInCheckout(
       {
         reason: "checks-not-run",
         what: "The fix could not be checked, so it was not pushed.",
-        why: `The configured command "${checks.name}" ${NOT_CHECKED[checks.why]}. The fix could not be checked, so it was not pushed; this says nothing about the fix itself.`,
+        why: `${notCheckedText(checks)} The fix could not be checked, so it was not pushed; this says nothing about the fix itself.`,
       },
-      ["Repair the command (checks.setup, checks.commands) or the host it runs on."],
+      [REPAIR_CHECKS],
     );
     return stopWith(notice, "the checks could not be run; nothing was pushed");
   }

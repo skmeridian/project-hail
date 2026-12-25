@@ -14,14 +14,21 @@ import type { AgentStepDeps, RoleSettings, StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { renderResolvePrompt } from "./resolvePrompt.js";
 import { repairPrompt } from "./reviewPrompt.js";
-import { governRound, refusalStop, withoutConsent } from "./shared.js";
+import {
+  governRound,
+  notCheckedText,
+  refusalStop,
+  REPAIR_CHECKS,
+  withoutConsent,
+} from "./shared.js";
 import { openStage } from "./stageKit.js";
-import type { LaidOutConflict, SyncCheckout, UnresolvedReason } from "./syncPorts.js";
+import type { LaidOutConflict, SyncCheckout, SyncSettings, UnresolvedReason } from "./syncPorts.js";
 import {
   alreadyShadowed,
   barred,
   headChanged,
   idle,
+  noLongerWanted,
   pullsText,
   pushMerge,
   stop,
@@ -187,15 +194,10 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
         repoConfigTrusted: consent.authorTrusted,
       });
       if ("outcome" in answer) return answer.outcome;
-      const done = answer.failed === null ? await checkout.conclude() : answer.failed;
-      if ("why" in done || done.kind === "unresolved") {
-        const failure =
-          "why" in done
-            ? done
-            : {
-                reason: done.reasons[0] ?? "no-result",
-                why: done.reasons.map((reason) => WHY[reason]).join(" "),
-              };
+      const done = answer.failed ?? (await concludeAndCheck(told, settings, checkout));
+      if ("outcome" in done) return done.outcome;
+      if ("why" in done) {
+        const failure = { reason: done.reason, why: done.why };
         ctx.log.event("resolve.failed", { head: headSha, base: baseSha, reason: failure.reason });
         await markDone(kit, target, ended, { ...failure, ...(about === "" ? {} : { about }) });
         return stop(told, failure.reason, failure.why);
@@ -212,6 +214,40 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
 interface Failure {
   readonly reason: string;
   readonly why: string;
+}
+
+/**
+ * Makes the merge commit from what the agent left, and runs the configured
+ * checks on it, as on a fix. `outcome`: the update is no longer wanted.
+ *
+ * Invariant: a commit a model had a part in is pushed only when the checks
+ * passed or none is configured. A failed check is no pass, and neither is one
+ * that could not run.
+ */
+async function concludeAndCheck(
+  update: Update,
+  settings: SyncSettings,
+  checkout: SyncCheckout,
+): Promise<Failure | { readonly head: string } | { readonly outcome: OutcomeWithFollowUps }> {
+  const done = await checkout.conclude();
+  if (done.kind === "unresolved") {
+    const why = done.reasons.map((reason) => WHY[reason]).join(" ");
+    return { reason: done.reasons[0] ?? "no-result", why };
+  }
+  const { head } = done;
+  const outcome = await noLongerWanted(update, settings);
+  if (outcome !== null) return { outcome };
+  const checks = await checkout.runChecks(head);
+  if (checks.kind === "failed") {
+    const why = `The configured command "${checks.name}" failed on the merge the agent made.`;
+    return { reason: "check-failed", why };
+  }
+  if (checks.kind === "unknown") {
+    // The notice job carries this sentence and no actions, so the way out is said here.
+    const why = `${notCheckedText(checks)} This says nothing about the merge itself. ${REPAIR_CHECKS}`;
+    return { reason: "checks-not-run", why };
+  }
+  return { head };
 }
 
 /**

@@ -5,7 +5,7 @@
 import type { RepoRef } from "../../forge/types.js";
 import type { ConflictTries } from "../limits/conflictTries.js";
 import type { SyncPolicy } from "../merge/types.js";
-import type { FixPushOutcome } from "./fixPorts.js";
+import type { CheckRun, FixPushOutcome } from "./fixPorts.js";
 
 import type { CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -73,9 +73,12 @@ export interface SyncCheckout {
    * was changed. Commits an agent made itself are not used.
    */
   conclude(): Promise<ConcludedMerge>;
+  /** Runs the configured checks on the merge commit `conclude` made, as `FixCheckout.runChecks` does. */
+  runChecks(commit: string): Promise<CheckRun>;
   /**
    * Pushes the merge commit without force, guarded by the starting head. The
    * push policy judges only what the commit changes beyond git's own merge.
+   * After `conclude` nothing but the commit it made is pushed.
    * `dry-run` and `send` mean what they mean in `FixCheckout.push`.
    */
   push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;

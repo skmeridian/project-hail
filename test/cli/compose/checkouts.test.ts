@@ -10,12 +10,15 @@ import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
 import type { CheckoutPorts, RunClaimedTest } from "../../../src/cli/compose/checkouts.js";
+import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
 import type { FixCheckout } from "../../../src/pipeline/handlers/fixPorts.js";
 import type { SyncCheckout } from "../../../src/pipeline/handlers/syncPorts.js";
 import type { CheckoutRequest } from "../../../src/pipeline/handlers/ports.js";
+import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
 import { HeadMovedError } from "../../../src/workspace/types.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import {
   commitFiles,
@@ -38,6 +41,7 @@ describe("composeCheckouts", () => {
   let saved: NewPreservedWork[];
   let kept: ShadowCommit[];
   let exec: RecordingExec;
+  let checks: readonly HostCommand[];
   let branchNo = 0;
 
   before(async () => {
@@ -57,6 +61,7 @@ describe("composeCheckouts", () => {
     saved = [];
     kept = [];
     exec = new RecordingExec();
+    checks = [];
   });
   after(async () => {
     assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
@@ -94,6 +99,11 @@ describe("composeCheckouts", () => {
       pushPolicyFor: () => TEST_POLICY,
       maxPatchBytes: 100_000,
       exec,
+      fixChecks: {
+        ...{ processHost: createNodeProcessHost(), tracker: new MemoryResourceTracker() },
+        platform: process.platform,
+        settingsFor: () => ({ setup: [], commands: checks, maxOutputChars: 1_000 }),
+      },
       ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
     });
   };
@@ -406,6 +416,32 @@ describe("composeCheckouts", () => {
         });
         assert.equal(await remoteHead(request.branch), done.head);
       });
+    });
+
+    it("checks the merge an agent settled, and pushes no other commit than that one", async () => {
+      const request = await requestFor();
+      await moveBase({ "src/a.txt": "one more line of the base\n" });
+      const run = ["-e", 'process.exit(require("fs").existsSync("src/late.txt") ? 1 : 0)'];
+      checks = [{ name: "reads", run: [process.execPath, ...run], timeoutMs: 60_000 }];
+      await updating(request, async (checkout) => {
+        await checkout.mergeBase();
+        await checkout.openConflict();
+        await writeFile(path.join(checkout.cwd, "src", "a.txt"), "both lines\n", "utf8");
+        const done = await checkout.conclude();
+        assert.ok(done.kind === "merged");
+        // Only in the working directory: it is not part of the commit.
+        await writeFile(path.join(checkout.cwd, "src", "late.txt"), "late\n", "utf8");
+        assert.deepEqual(await checkout.runChecks(done.head), { kind: "passed" });
+        // Another commit with the same two parents.
+        const at = { cwd: checkout.cwd, identity: TEST_IDENTITY };
+        await root.git.run(["add", "--all"], at);
+        await root.git.run(["commit", "--amend", "--no-edit", "--quiet"], at);
+        assert.deepEqual(await checkout.push("send"), {
+          kind: "refused",
+          violations: [{ rule: "commit-changed", action: "refuse" }],
+        });
+      });
+      assert.equal(await remoteHead(request.branch), request.headSha);
     });
 
     it("pushes nothing after a conflict, without a merge, or when somebody pushed first", async () => {

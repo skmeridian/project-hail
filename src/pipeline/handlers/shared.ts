@@ -16,6 +16,7 @@ import { isOutcome, noticeJob, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 export { ownershipLost } from "./common.js";
 import type { ConflictTry, HandlerDeps, LoopQuestion, RepeatedConflict } from "./deps.js";
+import type { CheckRun } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -24,6 +25,22 @@ import { firstStage, stageAfter } from "./stages.js";
 import type { FirstStep } from "./stages.js";
 
 export { INTERNAL_SOURCE };
+
+type Unchecked = Extract<CheckRun, { kind: "unknown" }>;
+
+const NOT_CHECKED: Readonly<Record<Unchecked["why"], string>> = {
+  "not-started": "could not be started",
+  stopped: "did not finish within its limits",
+  "setup-failed": "is a setup command and failed",
+};
+
+/** Why the checks could not be carried out, for a notice. */
+export const notCheckedText = ({ name, why }: Unchecked): string =>
+  `The configured command "${name}" ${NOT_CHECKED[why]}.`;
+
+/** What a person can do about checks that could not be carried out. */
+export const REPAIR_CHECKS =
+  "Repair the command (checks.setup, checks.commands) or the host it runs on.";
 
 /**
  * The category of a finding about the size of the change. The host computes

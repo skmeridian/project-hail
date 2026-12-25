@@ -447,6 +447,8 @@ export class FakeSync implements SyncStepPorts {
     },
   };
   concluded: ConcludedMerge = { kind: "merged", head: "f".repeat(40) };
+  /** What the checks of the merge commit find. A function runs at check time. */
+  checks: CheckRun | (() => CheckRun) = { kind: "none" };
   /** What a sent push answers; by default it arrives as the merged head. A function runs at push time. */
   pushOutcome: FixPushOutcome | (() => FixPushOutcome) | null = null;
   /** Called after the merge, so a test can change the world before the push. */
@@ -475,6 +477,11 @@ export class FakeSync implements SyncStepPorts {
         this.calls.push("conclude");
         if (this.concluded.kind === "merged") made = this.concluded.head;
         return Promise.resolve(this.concluded);
+      },
+      runChecks: (commit) => {
+        const found = typeof this.checks === "function" ? this.checks() : this.checks;
+        if (found.kind !== "none") this.calls.push(`runChecks:${commit}`);
+        return Promise.resolve(found);
       },
       mergeBase: () => {
         this.calls.push("mergeBase");
