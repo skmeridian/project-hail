@@ -299,6 +299,48 @@ describe("command handler", () => {
     assert.deepEqual(kinds(await s.say(MONA, "bot:review")), ["run.external-review"]);
   });
 
+  it("a commanded fix with nothing open gets one answer, and its text is not repeated", async () => {
+    const s = await setup({ stages: { internal: "off", external: "off" } });
+    const fixer = async (): Promise<RunReport> => {
+      const [job] = await s.harness.store.list({ kinds: ["run.fixer"], states: ["queued"] });
+      assert.ok(job);
+      const { kind, dedupeKey, payload } = job;
+      return s.harness.run({ kind, threadKey: s.threadKey, dedupeKey, payload });
+    };
+    await s.say(MONA, "bot:fix rename the sprocket");
+    const report = await fixer();
+    assert.deepEqual(kinds(report), ["run.merge"], "the thread moves on as before");
+    const [answer = "", ...more] = botPosts(s);
+    assert.deepEqual(more, []);
+    assert.match(answer, /Nothing is open at commit [0-9a-f]{12} that the fixer could work on\./u);
+    assert.match(answer, /Text after `bot:fix` is not passed on to the fixer\./u);
+    assert.doesNotMatch(answer, /sprocket/u);
+
+    await s.say(MONA, "bot:fix");
+    await fixer();
+    assert.equal(botPosts(s).length, 2, "a second request gets its own answer");
+    assert.equal(s.harness.agent.agents.calls.length, 0);
+  });
+
+  it("a commanded fix before the first review is answered, and the review comes next", async () => {
+    const s = await setup();
+    const [job] = (await s.say(MONA, "bot:fix")).queued;
+    assert.ok(job);
+    const { kind, dedupeKey, payload } = job;
+    const again = { kind, threadKey: s.threadKey, dedupeKey, payload };
+    assert.deepEqual(kinds(await s.harness.run(again)), ["run.internal-review"]);
+    assert.equal(botPosts(s).length, 1);
+    assert.match(botPosts(s)[0] ?? "", /has no review yet/u);
+    await s.harness.run(again);
+    assert.equal(botPosts(s).length, 1, "a repeated job answers nothing again");
+  });
+
+  it("a fix nobody asked for answers nobody", async () => {
+    const s = await setup({ stages: { internal: "off", external: "off" } });
+    await s.harness.run(s.harness.jobFor("run.fixer", s.pr.ref));
+    assert.deepEqual(botPosts(s), []);
+  });
+
   it("asks the loop governor before a commanded fix", async () => {
     const s = await setup();
     s.harness.governor = (state) =>

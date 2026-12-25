@@ -142,11 +142,19 @@ export interface RepoSettings {
   readonly consentContext: ConsentContext;
   /** Role sources, the permission matrix and the edited-comment rule. */
   readonly authz: CommandPolicy;
+  /**
+   * Account ids of every external reviewer configured for the repository, at
+   * whatever stage strength. What they write in a review thread reaches the
+   * fixer, as quoted data. It gives them no role and no command.
+   */
+  readonly externalReviewerIds: readonly string[];
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
   readonly markerNamespace: string | null;
+  /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
+  readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
 }
 
 /**

@@ -1,0 +1,3 @@
+Security: The fixer no longer sees review comments by accounts that are not trusted. Each comment, replies included, is judged by its own author's account id: only an account that may use `bot:fix`, or one of an external reviewer listed for the repository, gets its text to the fixer. Of any other thread the fixer is told only its id, file and line.
+
+Changed: **Behaviour change:** Hail never resolves a review thread that an untrusted account opened, or one with a reply by an account whose role could not be read or may not use `bot:fix`. A reply by an account known to have no role is withheld and holds nothing. The notice about open threads names their files and lines.
