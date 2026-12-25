@@ -44,6 +44,7 @@ import { claimSettingsFor } from "./claimTests.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
+import { toLockfileRules } from "./lockfiles.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { failingChecksAt } from "./requiredChecks.js";
@@ -306,16 +307,17 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     );
   };
 
+  const inspect = (pid: number) => createProcessControl({ killer }).inspect(pid);
   const executor = createAgentExecutor({
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
     hostScratchRoot: path.join(layout.hostRoot, "runs"),
-    inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
+    inspectProcess: inspect,
   });
   /** How the operator's commands are run, for the checks and for claims. */
   const commands = {
     ...{ processHost: host, tracker, platform: input.platform },
-    inspect: (pid: number) => createProcessControl({ killer }).inspect(pid),
+    inspect,
   };
   const composed = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
@@ -323,6 +325,16 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     artifacts: createArtifactStore(db, { fence: input.fence }),
     shadowCommits: stores.shadowCommits,
     maxPatchBytes: DEFAULT_MAX_PATCH_BYTES,
+    lockfilesFor: (repo) => {
+      const found = repoOf(repo);
+      return found === null ? [] : toLockfileRules(found);
+    },
+    rebuild: {
+      ...{ processHost: host, tracker, inspect, platform: input.platform },
+      programs: Object.values(config.repos).flatMap(({ sync }) =>
+        sync.lockfiles.flatMap(({ regenerate }) => regenerate.slice(0, 1)),
+      ),
+    },
     ...(input.shared === undefined
       ? {}
       : { shared: { ...input.shared, policy: { mode: "ephemeral" as const } } }),

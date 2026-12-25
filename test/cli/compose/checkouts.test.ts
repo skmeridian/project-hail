@@ -390,7 +390,6 @@ describe("composeCheckouts", () => {
       const baseSha = await moveBase({ "src/a.txt": "another line of the base\n" });
       await updating(request, async (checkout) => {
         assert.deepEqual(await checkout.mergeBase(), { kind: "conflict", baseSha });
-        assert.equal(checkout.regenerates, false);
         const conflict = await checkout.openConflict();
         assert.deepEqual(
           conflict.files.map(({ path: file }) => file),

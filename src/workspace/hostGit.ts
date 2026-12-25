@@ -34,6 +34,7 @@ import type {
   ConflictedFile,
   HostGit,
   LockfileRegeneration,
+  RegenerateLockfile,
   MergeOptions,
   MergeOutcome,
   MergePrediction,
@@ -73,7 +74,22 @@ export interface GitHostOptions {
   readonly pushPolicy: PushPolicy;
 }
 
-const lower = (text: string): string => text.toLowerCase();
+/** What the rebuild of one lockfile is asked for with; null when its rule has no command. */
+function rebuildJob(
+  workspace: Workspace,
+  lockfile: string,
+  theirs: string,
+  { command, timeoutMs }: LockfileRegeneration,
+): Parameters<RegenerateLockfile>[0] | null {
+  if (command === undefined) return null;
+  return {
+    workspace,
+    lockfile,
+    command,
+    theirs,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  };
+}
 
 /** The host's own git operations on a workspace: merge, predict, inspect, push. */
 export class GitHost implements HostGit {
@@ -374,7 +390,13 @@ export class GitHost implements HostGit {
     const forkPoint = await git.text(["merge-base", "HEAD", theirs], local);
     const names = async (to: string): Promise<string[]> =>
       splitOutput(
-        (await git.run(["diff", "--name-only", "--no-renames", "-z", forkPoint, to], local)).stdout,
+        // Without deletions: what both sides deleted needs no rebuild.
+        (
+          await git.run(
+            ["diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", forkPoint, to],
+            local,
+          )
+        ).stdout,
         "nul",
       );
     const incoming = new Set(await names(theirs));
@@ -402,28 +424,27 @@ export class GitHost implements HostGit {
       });
     }
 
-    const ruleFor = (file: string) => this.lockfileRule(file);
-    const realConflicts = conflicted.filter((file) => ruleFor(file) === undefined);
-    // A lockfile both sides changed is rebuilt even when its text merged cleanly.
-    const toRegenerate = [...new Set([...conflicted, ...bothSides])].filter(
-      (file) => ruleFor(file) !== undefined,
-    );
-    if (realConflicts.length > 0 || (toRegenerate.length > 0 && options.regenerate === undefined)) {
-      if (conflicted.length > 0) {
-        await abort();
-        return {
-          kind: "conflict",
-          theirs,
-          conflictedPaths: conflicted,
-          lockfilesOnly: realConflicts.length === 0,
-        };
-      }
-      // Clean text merge and nobody to regenerate: keep the merge as git made it.
-      toRegenerate.length = 0;
+    const { regenerate } = options;
+    const commandFor = (file: string) =>
+      regenerate === undefined ? undefined : this.lockfileRule(file)?.command;
+    const realConflicts = conflicted.filter((file) => this.lockfileRule(file) === undefined);
+    if (conflicted.some((file) => commandFor(file) === undefined)) {
+      await abort();
+      return {
+        kind: "conflict",
+        theirs,
+        conflictedPaths: conflicted,
+        lockfilesOnly: realConflicts.length === 0,
+      };
     }
+    // A lockfile both sides changed is rebuilt even when its text merged
+    // cleanly. With nobody to rebuild it, the merge stays as git made it.
+    const toRegenerate = [...new Set([...conflicted, ...bothSides])].filter(
+      (file) => commandFor(file) !== undefined,
+    );
     for (const file of toRegenerate) {
-      const rule = ruleFor(file);
-      if (rule === undefined || options.regenerate === undefined) continue;
+      const rule = this.lockfileRule(file);
+      if (rule === undefined || regenerate === undefined) continue;
       if (conflicted.includes(file)) {
         // A conflicted file holds conflict markers. Start the rebuild from
         // the incoming side's version instead (in a merge, `--theirs` is
@@ -439,11 +460,12 @@ export class GitHost implements HostGit {
           return { kind: "conflict", theirs, conflictedPaths: conflicted, lockfilesOnly: false };
         }
       }
-      const ok = await options.regenerate({ workspace, lockfile: file, command: rule.command });
-      if (!ok) {
+      const job = rebuildJob(workspace, file, theirs, rule);
+      if (job === null || !(await regenerate(job))) {
         await abort();
         log.event("workspace.lockfile.regenerate-failed", { thread: workspace.threadKey });
-        return { kind: "conflict", theirs, conflictedPaths: conflicted, lockfilesOnly: true };
+        const conflictedPaths = conflicted.includes(file) ? conflicted : [...conflicted, file];
+        return { kind: "conflict", theirs, conflictedPaths, lockfilesOnly: true };
       }
       await git.run(["add", "--", file], local);
     }
@@ -461,8 +483,16 @@ export class GitHost implements HostGit {
     await this.sync(workspace, signal);
     const local = at(workspace, signal);
     const ours = await this.options.git.text(["rev-parse", "--verify", "HEAD^{commit}"], local);
-    const { tree, conflictedPaths } = await this.autoMerge(workspace, ours, theirs, signal);
-    if (conflictedPaths === null) throw new Error("the two commits merge without a conflict");
+    const { tree, conflictedPaths: conflicts } = await this.autoMerge(
+      ...[workspace, ours, theirs, signal],
+    );
+    const conflictedPaths = conflicts ?? [];
+    const merge = { tree, ours, theirs, conflictedPaths };
+    const lockfiles = await this.lockfilesToRebuild(workspace, merge, signal);
+    // A lockfile that both sides changed and that could not be rebuilt is one, even if its text merges.
+    if (conflicts === null && lockfiles.length === 0) {
+      throw new Error("the two commits merge without a conflict");
+    }
     await this.rebuildIndex(workspace, ours, signal);
     await this.options.git.run(["read-tree", "--reset", "-u", tree], local);
     const told = await this.options.git.run(
@@ -470,8 +500,6 @@ export class GitHost implements HostGit {
       { ...local, okExitCodes: [0, 1] },
     );
     const files: ConflictedFile[] = [];
-    const merge = { tree, ours, theirs, conflictedPaths };
-    const lockfiles = await this.lockfilesToRebuild(workspace, merge, signal);
     const originOf = await this.conflictOrigins(workspace, merge, signal);
     for (const file of conflictedPaths) {
       if (lockfiles.includes(file)) continue;
@@ -480,7 +508,8 @@ export class GitHost implements HostGit {
     }
     // The tree and the paths come first, then an empty line, then what git has to say.
     const messages = told.stdout.replace(/^[\s\S]*?\r?\n\r?\n/u, "").trim();
-    return { files, lockfiles, messages };
+    const regenerates = lockfiles.every((file) => this.lockfileRule(file)?.command !== undefined);
+    return { files, lockfiles, regenerates, messages };
   }
 
   async concludeMerge(
@@ -513,8 +542,8 @@ export class GitHost implements HostGit {
           okExitCodes: [0, 1],
         },
       );
-      const job = { workspace, lockfile: file, command: rule.command };
-      const ok = taken.exitCode === 0 && (await options.regenerate?.(job)) === true;
+      const job = taken.exitCode === 0 ? rebuildJob(workspace, file, theirs, rule) : null;
+      const ok = job !== null && (await options.regenerate?.(job)) === true;
       if (ok) regenerated.push(file);
       else reasons.add("lockfile");
     }
@@ -559,8 +588,7 @@ export class GitHost implements HostGit {
   }
 
   private lockfileRule(file: string): LockfileRegeneration | undefined {
-    const name = lower(file.slice(file.lastIndexOf("/") + 1));
-    return this.options.lockfiles.find((rule) => name === lower(rule.lockfile));
+    return this.options.lockfiles.find((rule) => pathMatcher([rule.lockfile])(file));
   }
 
   /** The lockfiles of a conflicted merge that a command must rebuild; see {@link OpenConflict}. */
@@ -571,16 +599,20 @@ export class GitHost implements HostGit {
   ): Promise<string[]> {
     if (this.options.lockfiles.length === 0) return [];
     const local = at(workspace, signal);
-    /** What `side` changed since the two parted. */
+    /** What `side` changed since the two parted, without what it deleted. */
     const changedBy = async (side: string, other: string): Promise<string[]> => {
-      const range = ["--no-renames", "--name-only", "-z", `${other}...${side}`];
+      const range = ["--no-renames", "--name-only", "--diff-filter=d", "-z", `${other}...${side}`];
       return splitOutput((await this.options.git.run(["diff", ...range], local)).stdout, "nul");
     };
     const inBase = new Set(await changedBy(theirs, ours));
     const both = (await changedBy(ours, theirs)).filter((file) => inBase.has(file));
-    return [...new Set([...conflictedPaths, ...both])].filter(
-      (file) => this.lockfileRule(file) !== undefined,
-    );
+    return [
+      ...conflictedPaths.filter((file) => this.lockfileRule(file) !== undefined),
+      // Merged by git: worth a rebuild where there is a command, and no reason to ask a person.
+      ...both.filter(
+        (file) => !conflictedPaths.includes(file) && this.lockfileRule(file)?.command !== undefined,
+      ),
+    ];
   }
 
   /**

@@ -41,7 +41,8 @@ const WHY: Readonly<Record<UnresolvedReason, string>> = {
   "outside-conflict": "The agent changed files that did not conflict.",
   "not-text":
     "A conflicted file is not text (binary, a link or a submodule), so there are no two sides to combine.",
-  lockfile: "A lockfile that both sides changed could not be regenerated.",
+  lockfile:
+    "A lockfile that both sides changed could not be regenerated, or this pull request changes the package manager's settings, which a person has to check first.",
 };
 
 /**
@@ -123,6 +124,9 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
       ...{ jobId: ctx.job.id, signal: ctx.signal },
+      onActivity: () => {
+        ctx.activity();
+      },
     });
     if ("movedTo" in checkout) return headChanged(update, headSha, checkout.movedTo);
     try {
@@ -164,7 +168,7 @@ export function createResolveConflictHandler(kit: HandlerDeps): StepHandler {
       const conflictFiles = await nameFiles(update, conflict);
       const others = collisionText(conflictFiles);
       const known = others === null ? update : { ...update, about: others };
-      const impossible = beyondAnAgent(conflict, checkout.regenerates);
+      const impossible = beyondAnAgent(conflict);
       if (impossible !== null) return stop(known, impossible.reason, impossible.why);
       const asking = { ...question, conflict: true, conflictFiles };
       const governed = await governRound(deps, asking, ctx.log);
@@ -257,8 +261,8 @@ function collisionText(files: readonly ConflictFile[]): string | null {
 }
 
 /** Why no model can settle this conflict; null when one may try. Asked before anything is spent. */
-function beyondAnAgent(conflict: LaidOutConflict, regenerates: boolean): Failure | null {
-  if (conflict.lockfiles.length > 0 && (!regenerates || conflict.files.length === 0)) {
+function beyondAnAgent(conflict: LaidOutConflict): Failure | null {
+  if (conflict.lockfiles.length > 0 && (!conflict.regenerates || conflict.files.length === 0)) {
     return { reason: "lockfile", why: WHY.lockfile };
   }
   if (conflict.files.some(({ text }) => text === null)) {

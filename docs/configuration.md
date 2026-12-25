@@ -888,11 +888,75 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                |
-| -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                    |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                            |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role.                                                                                    |
-| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                           |
-| `backoff`            | `10m`        | The delay between those attempts.                                                                                                      |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). |
+| Key                  | Default      | Meaning                                                                                                                                                                                   |
+| -------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                                                                       |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                                                               |
+| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role.                                                                                                                                       |
+| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                                                                              |
+| `backoff`            | `10m`        | The delay between those attempts.                                                                                                                                                         |
+| `lockfiles`          | `[]`         | Lockfiles rebuilt by a command, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). See [below](#lockfiles-rebuilt-by-a-command). |
+
+#### Lockfiles rebuilt by a command
+
+When a merge of the base branch conflicts in a lockfile, or both sides changed one, the host rebuilds it with the command you configure. The first entry whose `path` matches is used; a `path` without a `/` matches the name in any directory. Without an entry, a conflict in a file that Hail knows as a lockfile is left to a person, and no model is asked about it.
+
+```yaml
+sync:
+  lockfiles:
+    # npm
+    - path: package-lock.json
+      regenerate: [npm, install, --package-lock-only, --ignore-scripts, --no-audit, --no-fund]
+    # pnpm
+    - path: pnpm-lock.yaml
+      regenerate:
+        [pnpm, install, --lockfile-only, --ignore-scripts, --ignore-pnpmfile, --no-frozen-lockfile]
+    # Yarn 2 and later
+    - path: yarn.lock
+      regenerate: [yarn, install, --mode=update-lockfile, --no-immutable]
+```
+
+Yarn 1 has no option that only writes the lockfile. `[yarn, install, --ignore-scripts, --non-interactive]` installs into the throwaway tree and works when `node_modules` is in `.gitignore`.
+
+How it runs:
+
+- **The command is yours.** It is an argument list, started without a shell, and nothing from the pull request becomes part of it. The program must be installed for the worker: write its name, or its full path. It is looked up once, when the worker starts, in the full directories of the worker's `PATH`, never in a checkout. A path relative to the repository is not accepted, and neither is any program while `PATH` holds a directory below the work roots. A program that is not found is logged as `lockfile.program-missing`, and its lockfile is left to a person.
+- **In a clean copy of the merged files,** in the directory of the lockfile. There is no `.git`, and nothing that git ignores. The lockfile starts as the base branch's version, or as git merged it when its lines did not conflict.
+- **With the agents' environment allowlist and an empty home directory.** It gets no code-host credential, no agent key and no registry login, so a lockfile that needs a private registry cannot be rebuilt this way.
+- **It may use the network.** Hail does not block it, and a package manager needs its registry to resolve versions. The names it asks for come from the pull request's manifests, and so can the addresses: a manifest may name a URL as a dependency. If that matters, limit what the worker's host can reach.
+- **Under `timeout`.** The whole process tree is ended with it, and the copy is removed.
+- **Only that lockfile is taken back.** When the command changes, adds or deletes any other file that git would track, nothing is used.
+- **Not when the pull request changes the package manager's settings.** A setting that chooses a program, a plugin, a hook or a registry must be the base branch's. Otherwise nothing is started and a person is asked. See [below](#which-settings-are-compared).
+
+Whenever it does not work out, a person is asked, with one notice.
+
+Choose a command that runs no code from the repository. The options above switch off package scripts. They do not cover everything: a tool can run code to learn what a package depends on, such as the build backend of a Python package named by its path or address. The command has the rights of the worker's account. With `--ignore-pnpmfile` the lockfile is built without your pnpm hooks; if the repository relies on them, leave the option out and trust the hooks of the base branch.
+
+##### Which settings are compared
+
+Hail compares the merged files with the base branch, in every directory. When it cannot read a file with certainty, or a settings file is a symbolic link, it asks a person.
+
+| Tool                | Any change asks a person                                                                                                     | Only these parts ask a person                                                                                                                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pnpm                | `.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `package.json5`                                                                  | `pnpm-workspace.yaml`: everything but `packages`, `catalog`, `catalogs`, `overrides` and `patchedDependencies`, and every file the settings name. With `include`, always. `pnpm-lock.yaml`: the versions of pnpm and of its config dependencies |
+| npm, Yarn, Corepack | `.npmrc`, `.yarnrc`, `.yarn/`, `yarn.config.cjs`, `.corepack.env`, `.env` and `.env.*`                                       | `.yarnrc.yml`: as `pnpm-workspace.yaml`, so also the file `yarnPath` names                                                                                                                                                                      |
+| All of these, Bun   | `bunfig.toml`                                                                                                                | `package.json` and `package.yaml`: `packageManager`, `packageManagerMigration`, `devEngines`, `engines.runtime`, `dependenciesMeta`, `trustedDependencies`, the scripts an install runs, and `pnpm` without its dependency data                 |
+| uv, Poetry          | `uv.toml`, `poetry.toml`, `.python-version`, `.python-versions`, `setup.py`                                                  | `pyproject.toml`: everything outside `[project]`, `[dependency-groups]` and the dependency tables of Poetry                                                                                                                                     |
+| Cargo               | `.cargo/config.toml`, `.cargo/config`, `rust-toolchain.toml`, `rust-toolchain`                                               |                                                                                                                                                                                                                                                 |
+| Go                  |                                                                                                                              | `go.mod` and `go.work`: the `go` and `toolchain` lines                                                                                                                                                                                          |
+| NuGet               | `NuGet.config`                                                                                                               |                                                                                                                                                                                                                                                 |
+| Composer            |                                                                                                                              | `composer.json`: `config`, `repositories` and `scripts`                                                                                                                                                                                         |
+| Bundler, Gradle     | `Gemfile`, `gems.rb`, `*.gemspec`, `.bundle/`, `*.gradle`, `*.gradle.kts`, `gradle/wrapper/`, `gradlew`, `gradle.properties` |                                                                                                                                                                                                                                                 |
+
+What this means in practice:
+
+- **pnpm fetches and runs another version of itself** when `packageManager` or `devEngines` names one, and so does Corepack. A version bump in a pull request therefore goes to a person.
+- **A setting that is new in pnpm or Yarn asks a person too,** because everything but the named dependency data is compared.
+- **The manifests of Bundler and Gradle are programs.** Their lockfiles are rebuilt only while the pull request leaves those manifests as they are in the base branch.
+
+The limits:
+
+- **A tool that is not in the table is not covered at all.** Hail does not know its settings, so a pull request can change them and the command uses them. Configure a command for such a tool only if you trust everyone who can open a pull request Hail works on.
+- Other files that covered settings load are covered only for `pnpm-workspace.yaml` and `.yarnrc.yml`, and only the files named there. What a hook of the base branch imports, or what a Cargo configuration includes, is not followed.
+- Version managers that choose a program by a file in the repository, such as asdf, mise or Volta, are not covered. Give the full path of the real program instead of their shim.
+- Dependencies are data. A pull request can add a package from any address its manifest can name.
