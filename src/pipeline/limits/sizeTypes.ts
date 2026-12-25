@@ -122,6 +122,8 @@ export const DEFAULT_SIZE_LIMITS: SizeLimitsConfig = {
 export interface DiffStatFile {
   /** Repository path after the change. Untrusted text: compared and reported, never interpreted. */
   readonly path: string;
+  /** Where a renamed file was before, when the source pairs renames. */
+  readonly oldPath?: string;
   /** Lines added and removed; null for binary content. */
   readonly addedLines: number | null;
   readonly deletedLines: number | null;
@@ -167,6 +169,21 @@ export interface SizeFacts {
     readonly changedLinesByFixes: number;
   };
 }
+
+/**
+ * A change that could not be measured. It is never taken for a small one:
+ * the governor stops when `totals` alone are past a hard ceiling, and
+ * otherwise lets no round start until the change can be measured.
+ */
+export interface UnmeasuredSize {
+  readonly unmeasured:
+    "file-list-truncated" | "file-list-unreadable" | "checkout-unreadable" | "sources-disagree";
+  /** The forge's own totals, nothing left out. Null: not known. */
+  readonly totals: { readonly changedLines: number | null; readonly files: number | null };
+}
+
+/** The measured change, or why there is no measurement. */
+export type SizeReading = SizeFacts | UnmeasuredSize;
 
 /** The size limits, by configuration path. */
 export type SizeLimitId =
