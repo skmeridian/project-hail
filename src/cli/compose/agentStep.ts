@@ -20,7 +20,7 @@ import type { FixCheckoutPort, FixSettings } from "../../pipeline/handlers/fixPo
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
-import { assessBody, DEFAULT_BODY_MARKERS, isSelf } from "../../pipeline/trust.js";
+import { isSelf } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
 import { pauseFor, readBreakers } from "../../runners/breakers.js";
 import { createAgentExecutor } from "../../runners/process/executor.js";
@@ -38,6 +38,7 @@ import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
 import { toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
 import type { MeasuringInput } from "./governor.js";
@@ -156,20 +157,7 @@ export function instructionsOf(
   pull: PullRequest,
   stored: StoredBodyState | null = null,
 ): TrustedInstructions {
-  const { body, author, bodyLastEditor } = pull;
-  const { specLines, ignoredSpecLines } = assessBody(
-    {
-      ...{ body, author, stored },
-      lastEditor: bodyLastEditor ?? null,
-      editHistoryKnown: bodyLastEditor !== undefined,
-    },
-    toTrustPolicy(config, repo),
-    {
-      ...DEFAULT_BODY_MARKERS,
-      hold: repo.commands.hold,
-      requireEvidence: repo.commands.require_evidence,
-    },
-  );
+  const { specLines, ignoredSpecLines } = trustOfBody(config, repo, pull, stored);
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
