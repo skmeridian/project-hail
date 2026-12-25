@@ -214,6 +214,7 @@ export async function composeWorker(
   const { agentStep, loopGovernor } = await composeSteps({
     ...{ config, runtime, forges, db, log, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
+    ...(window === undefined ? {} : { anotherFixRoundFits: () => window.fits("run.fixer", now()) }),
   }).catch(closeAndThrow);
   const { root: workRoot, host_root: hostRoot } = config.workspace;
   const scans = await composeScans({
