@@ -617,7 +617,9 @@ export class GitHost implements HostGit {
   /**
    * Where a conflicted file comes from: its name before a rename, by git's own
    * rename detection from the fork point to each side, and the newest commit
-   * on the base branch's own line that touched it.
+   * on the base branch's own line that touched it. That commit only helps to
+   * name a pull request, so a search that fails leaves it out; a cancelled job
+   * still ends.
    */
   private async conflictOrigins(
     workspace: Workspace,
@@ -647,10 +649,13 @@ export class GitHost implements HostGit {
       const names = new Set([file, before]);
       for (const [to, from] of byThem) if (from === before) names.add(to);
       const paths = [...names].map((name) => `:(top,literal)${name}`);
-      const newest = await git.text(
-        ["log", "-1", "--first-parent", "--format=%H", `${fork}..${theirs}`, "--", ...paths],
-        local,
-      );
+      const range = `${fork}..${theirs}`;
+      const newest = await git
+        .text(["log", "-1", "--first-parent", "--format=%H", range, "--", ...paths], local)
+        .catch((error: unknown) => {
+          if (signal?.aborted === true) throw error;
+          return "";
+        });
       return {
         ...(renamedFrom === undefined ? {} : { renamedFrom }),
         ...(newest === "" ? {} : { broughtBy: newest }),
