@@ -38,7 +38,10 @@ export interface SecurityGateInput {
   readonly riskyChanges: SecurityReadable<{
     readonly head: string;
     readonly changes: readonly RiskyChange[];
-    /** A human (not the bot, not an agent) approved exactly this head. */
+    /**
+     * A person who may approve a merge approved exactly this head. The host takes it from the
+     * policy module's `humanApprovalsAtHead`: anybody else's approval counts for nothing.
+     */
     readonly humanApprovedHead: boolean;
   }>;
 }

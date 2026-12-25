@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { trustOfBody } from "../../../src/cli/compose/bodyTrust.js";
 import {
+  asksForApproval,
   bodyTrustOf,
   checksInputOf,
   composeGateStep,
@@ -53,6 +54,28 @@ function step(config: HailConfig) {
     runtimeConfig,
   });
 }
+
+describe("asksForApproval", () => {
+  it("is true for everything that can ask for a human approval, and only then", () => {
+    const asks = (repo: Raw = {}, patch: Raw = {}) => {
+      const config = configured(repo, patch);
+      const answer = asksForApproval(config, repoOf(config));
+      assert.equal(step(config).facts.asksForApproval?.(REPO), answer);
+      return answer;
+    };
+    const risky = (action: string) => ({
+      security: { risky_changes: [{ id: "ci", paths: [".github/**"], action }] },
+    });
+    assert.equal(asks(), false);
+    assert.equal(asks({ rules: { "linked-issue": "required", "human-approvals": "off" } }), false);
+    assert.equal(asks(risky("finding")), false);
+    assert.equal(asks({ rules: { "human-approvals": "required" } }), true);
+    assert.equal(asks({ rules: { "dependency-added-needs-approval": "advisory" } }), true);
+    assert.equal(asks({ approval: { human_approvals: 1 } }), true);
+    assert.equal(asks(risky("require-approval")), true);
+    assert.equal(asks({}, { policy: { plugins: ["./policy.js"] } }), true);
+  });
+});
 
 describe("uncomposedConditions", () => {
   it("names required approvals by people, which nothing counts yet", () => {

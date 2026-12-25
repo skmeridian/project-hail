@@ -22,6 +22,7 @@ import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
+import { RULES } from "../../policy/rules/index.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
@@ -67,6 +68,25 @@ export function uncomposedConditions(config: HailConfig, repo: RepoConfig): stri
       ? ["security.risky_changes"]
       : []),
   ];
+}
+
+/**
+ * Whether anything configured for a repository can ask for a human approval:
+ * a plugin, which can bring rules of its own, a rule of the catalogue that
+ * reads approvals, the approval count, or a risky change. Pure.
+ */
+export function asksForApproval(config: HailConfig, repo: RepoConfig): boolean {
+  const byRule = RULES.some(({ id, needs }) => {
+    const rule = repo.rules[id];
+    const mode = typeof rule === "string" ? rule : rule?.mode;
+    return needs.includes("approval") && mode !== undefined && mode !== "off";
+  });
+  return (
+    byRule ||
+    config.policy.plugins.length > 0 ||
+    repo.approval.human_approvals > 0 ||
+    repo.security.risky_changes.some((rule) => rule.action === "require-approval")
+  );
 }
 
 /** Blocks while the configuration asks for a condition nobody evaluates. */
@@ -190,6 +210,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       return { stopped, statuses };
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
+    asksForApproval: (repo) => asksForApproval(config, listed(repo)),
     trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
     killSwitch: () => killSwitchOn(input.runtimeConfig),
   };
