@@ -188,6 +188,35 @@ Tracing is optional and off by default. When it is on, each job is one trace: th
 - Span attributes and error messages pass through the same sanitiser as log fields.
 - `tracestate` is not propagated, and there is no ratio sampler yet: new traces are either all recorded or none.
 
+## The log of an agent run
+
+A worker writes a log for every agent run, line by line while the agent works. Read it to see whether a run is hung or busy, and why it ended. The path is in the database (`agent_run.transcript_path`):
+
+`<workspace.host_root>/transcripts/<pull request>/<start time>-<role>-<id>.log`
+
+**What it holds.** Every line starts with the time.
+
+| Line                  | Meaning                                                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `# hail transcript`   | The run, pull request, runner, role, model, effort, head commit, workspace and a hash of the prompt. Never the prompt itself                                             |
+| `say`, `think`        | What the agent said, shortened                                                                                                                                           |
+| `tool`, `tool-result` | A tool call when it starts, and when it ends with how long it took. The output is shortened                                                                              |
+| `usage`               | Tokens, as the agent reports them                                                                                                                                        |
+| `stdout`, `stderr`    | Output Hail does not understand                                                                                                                                          |
+| `answer`              | The final answer                                                                                                                                                         |
+| `still-open`          | The tool call the agent was still waiting for when the run ended                                                                                                         |
+| `# end`               | How the run ended: `ended=` with `exited`, `time-limit`, `silent`, `silent-after-answer`, `loop`, `stopped` or `not-started`, the exit code, the duration and the tokens |
+
+A log without an `# end` line belongs to a run that is still going, or whose worker was killed. What was written until then stays.
+
+**It can hold content of the repository**: files the agent read, commands, findings. Secrets are redacted before a line is written, but redaction knows shapes and registered values, not every secret. Treat the directory like the source code itself.
+
+**Who can read it.** The files are created with access for the operating-system account of the worker only (on Windows the permissions of the directory apply), outside every directory an agent is given. An agent that runs without a sandbox under the same account can reach them; see [threat-model.md](threat-model.md). Nothing of a log is ever posted to the pull request.
+
+**How long it stays.** Three days, and all logs together at most 1 GB, oldest first: [`cleanup.transcripts`](configuration.md#cleanup). The log of a run that is still going is never removed. A log lives on the disk of the worker that ran the agent: when a container's disk goes, its logs go too.
+
+A log that cannot be written never stops a run. The worker then logs `agent.transcript-failed` once.
+
 ## Dashboards, alerts and other backends
 
 [`deploy/observability/`](../deploy/observability/README.md) holds an example Grafana dashboard, example Prometheus alert rules, a scrape job and an OpenTelemetry Collector configuration. They are examples: a test keeps them consistent with the metric catalogue, but none has been loaded into a real Grafana, Prometheus or collector.

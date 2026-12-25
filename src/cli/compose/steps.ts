@@ -29,7 +29,7 @@ export interface StepsInput {
   readonly db: Db;
   readonly log: Logger;
   readonly protect: (value: string) => void;
-  readonly secrets: Pick<SecretValueRegistry, "spans">;
+  readonly secrets: Pick<SecretValueRegistry, "spans" | "scrub">;
   readonly state: StateStores;
   /** The handlers' effect ledger. */
   readonly effects: EffectLedger;
