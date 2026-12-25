@@ -1,13 +1,14 @@
 import { SupersededError } from "../../core/types.js";
-import type { EffectLedger, HandlerContext } from "../../core/types.js";
-import { HostError, currentChecks } from "../../forge/types.js";
+import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types.js";
+import { currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PullRequest, Target } from "../../forge/types.js";
 import { isShadowId } from "../../forge/writeGuard.js";
 import { evaluateChain } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
+import { createSummonContext } from "../../reviewers/summonContext.js";
 import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers/types.js";
-import type { SummonContext, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
+import type { SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
 import { effect } from "./effect.js";
@@ -244,29 +245,39 @@ async function summon(
     }
     return ids;
   };
-  const context: SummonContext = {
+  const record = summonRecord(deps.effects, threadKey, key, taken, live);
+  // Built only by the reviewers' own helper, from the guarded host: a summon obeys the write mode.
+  const context = createSummonContext(host, {
     pr: ref,
     head,
     attempt,
     now: deps.clock.now(),
     markerNamespace: settings.markerNamespace ?? "hail",
-    summonRecord: summonRecord(deps.effects, threadKey, key, taken, live),
-    async postComment(body, options) {
-      const guarded = guardOutbound(body, {
+    summonRecord: record,
+    listOwnComments: async () => (await host.comments.list(prTarget)).filter(isOwn),
+    outbound: (body) =>
+      guardOutbound(body, {
         origin: "host",
         maxChars: DEFAULT_MAX_COMMENT_CHARS,
         commandTags: Object.values(settings.tags),
-      });
-      const posted = await host.comments.post(prTarget, guarded.text, options);
-      return { id: posted.id };
-    },
-    listOwnComments: async () => (await host.comments.list(prTarget)).filter(isOwn),
-    async requestReview(logins) {
-      if (host.reviews.requestReview === undefined) {
-        throw new HostError("unsupported", "this forge has no review requests");
-      }
-      await host.reviews.requestReview(ref, logins, { as: reviewer.policy.summonIdentity });
-    },
+      }).text,
+  });
+
+  /**
+   * Settles an earlier attempt whose outcome was never learned by reading the
+   * forge and the stores now: the summon arrived when its comment is on
+   * record, when the reviewer is among the requested reviewers, or when the
+   * reviewer has anything at this head (a review, a check, a recorded agent
+   * review). Only when none of that is found does the reviewer run again,
+   * and a comment-summoned reviewer then reads its own comment back first.
+   */
+  const probe = async (): Promise<EffectProbe<SummonReceipt>> => {
+    if ((await record.read())?.state === "posted") return { happened: true };
+    const pull = await host.prs.get(ref);
+    if (pull.headSha !== head) return { happened: false };
+    if (pull.requestedReviewers.some((actor) => reviewer.isMine(actor))) return { happened: true };
+    const fresh = await readActivity(deps, host, pull, threadKey);
+    return { happened: reviewer.verdictAt(fresh, head, null).kind !== "none" };
   };
 
   const result = await effect(
@@ -275,9 +286,7 @@ async function summon(
     target,
     { threadKey, kind: SUMMON_EFFECT, key, head },
     () => reviewer.summon(context),
-    // An earlier attempt may or may not have arrived. The reviewer reads its own summon back
-    // before posting, so running it again settles the outcome by that read, not by a second post.
-    () => Promise.resolve({ happened: false }),
+    probe,
   );
   if (result.status === "shadowed") return null;
   if (result.status === "not-owned") throw new SupersededError("the repository changed owner");
