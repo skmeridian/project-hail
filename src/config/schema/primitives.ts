@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { tryParseDuration } from "../../util/duration.js";
+import { looksLikeSecret } from "../../util/redact.js";
 import { isValidForgeId } from "../../util/threadKey.js";
 
 /**
@@ -172,17 +173,38 @@ export const argv = z.array(z.string().min(1)).min(1);
 /** A command tag such as `bot:fix`: one word, because a tag must open a line of prose. */
 export const tag = z.string().regex(/^[^\s`<>]+$/u, "must be one word without whitespace");
 
-/** An http(s) URL without embedded credentials. */
-export const httpUrl = z.string().refine((value) => {
+/** Query parameter names that carry a credential: `token`, `access_token`, `api-key`, `sig`, `X-Amz-Signature` and the like. */
+const CREDENTIAL_PARAM =
+  /token|secret|passw|pwd|signature|credential|auth(?!or)|api[-_.]?key|(?:^|[-_.])(?:key|sig|code)(?:$|[-_.])/iu;
+
+/**
+ * True when the text is an http(s) URL that carries no credential: no user
+ * or password, no query parameter named like a credential, and no query
+ * value or fragment shaped like one. A URL in configuration is printed and
+ * logged, so a secret must go by reference (a header from `${secret:NAME}`).
+ */
+export function isCredentialFreeHttpUrl(value: string): boolean {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return false;
   }
-  const scheme = url.protocol === "https:" || url.protocol === "http:";
-  return scheme && url.username === "" && url.password === "";
-}, "must be an http(s) URL without credentials");
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  if (url.username !== "" || url.password !== "") return false;
+  for (const [name, parameter] of url.searchParams) {
+    if (CREDENTIAL_PARAM.test(name) || looksLikeSecret(parameter)) return false;
+  }
+  return !looksLikeSecret(url.hash.slice(1));
+}
+
+/** An http(s) URL without embedded credentials; see {@link isCredentialFreeHttpUrl}. */
+export const httpUrl = z
+  .string()
+  .refine(
+    isCredentialFreeHttpUrl,
+    "must be an http(s) URL without credentials: no user or password, and no token, key or signature in the query string; pass a secret by reference instead",
+  );
 
 /** A regular expression source, compiled with the `u` flag by its user. */
 export const pattern = z
