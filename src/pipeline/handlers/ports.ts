@@ -28,7 +28,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { PromptOverlay } from "../prompts.js";
-import type { Severity } from "../types.js";
+import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { FixCheckoutPort, FixSettings } from "./fixPorts.js";
@@ -143,6 +143,8 @@ export interface StepLedger {
 export interface TrustedInstructions {
   /** `Spec:` lines taken from a body whose last editor is trusted; empty otherwise. */
   readonly specLines: readonly string[];
+  /** `Spec:` lines that do not count. The handlers log it, and a review says so in its summary. */
+  readonly ignoredSpecLines?: IgnoredSpecLines;
   readonly overlay?: PromptOverlay;
 }
 

@@ -2,7 +2,7 @@ import { commandAuthors } from "../forge/types.js";
 import type { Actor, Comment } from "../forge/types.js";
 import { INSTRUCTION_PREFIX, mentionsTag, scanProse } from "../util/tags.js";
 
-import type { BodyTrust } from "./types.js";
+import type { BodyTrust, IgnoredSpecLines } from "./types.js";
 
 /**
  * An account as the forge reports it: a login and, where the forge has one,
@@ -193,6 +193,17 @@ function union(first: readonly string[], second: readonly string[]): string[] {
   return [...new Set([...first, ...second])].slice(0, MAX_BODY_ITEMS);
 }
 
+/** The texts of the `Spec:` lines in a body, whoever wrote them. */
+function specLinesOf(body: string, prefix: string): string[] {
+  if (prefix === "") return [];
+  return instructionLines(body)
+    .map((line) => line.trimStart())
+    .filter((text) => text.startsWith(prefix))
+    .map((text) => clip(text.slice(prefix.length)))
+    .filter((text) => text !== "")
+    .slice(0, MAX_BODY_ITEMS);
+}
+
 /**
  * Reads a pull request body: whether it may instruct, and what it holds or
  * requires.
@@ -204,7 +215,8 @@ function union(first: readonly string[], second: readonly string[]): string[] {
  *   source. Forges report only the last editor, so there is no per-line
  *   provenance to rely on.
  * - `Spec:` lines are taken from a trusted body only. An untrusted body
- *   yields none, whatever it contains.
+ *   yields none, whatever it contains; `ignoredSpecLines` then says how many
+ *   there are and why they do not count.
  * - The host's own edit changes nothing about trust. When the last editor is
  *   one of Hail's identities, trust and `Spec:` lines are carried over from
  *   the stored assessment and nothing is read from the text the host wrote.
@@ -231,23 +243,26 @@ export function assessBody(
     ? input.stored?.trusted === true
     : input.editHistoryKnown && isInstructionSource(owner, policy);
   const lines = markerLines(input.body);
-  let specLines: string[] = [];
-  if (hostEdit) {
-    specLines = trusted ? [...(input.stored?.specLines ?? [])] : [];
-  } else if (trusted && markers.specPrefix !== "") {
-    for (const line of instructionLines(input.body)) {
-      const text = line.trimStart();
-      if (!text.startsWith(markers.specPrefix)) continue;
-      const rest = clip(text.slice(markers.specPrefix.length));
-      if (rest !== "" && specLines.length < MAX_BODY_ITEMS) specLines.push(rest);
-    }
-  }
+  const inText = specLinesOf(input.body, markers.specPrefix);
+  const specLines = !trusted ? [] : hostEdit ? [...(input.stored?.specLines ?? [])] : inText;
+  const ignored: IgnoredSpecLines | null =
+    trusted || inText.length === 0
+      ? null
+      : {
+          count: inText.length,
+          reason: !input.editHistoryKnown
+            ? "last-editor-unknown"
+            : hostEdit
+              ? "edited-by-hail"
+              : "last-editor-not-trusted",
+        };
   const inBody = markerValues(lines, markers.hold);
   const mayLift = trusted && !hostEdit;
   return {
     trusted,
     lastEditor: input.editHistoryKnown ? (owner?.login ?? null) : null,
     specLines,
+    ...(ignored === null ? {} : { ignoredSpecLines: ignored }),
     holds: mayLift ? inBody : union(input.stored?.holds ?? [], inBody),
     requiredEvidence: markerValues(lines, markers.requireEvidence).filter((value) => value !== ""),
   };
