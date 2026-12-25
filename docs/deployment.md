@@ -38,6 +38,7 @@ What it is not yet:
 
 - **Shadow mode only.** A served repository with `mode: live` is refused at start. In shadow mode every write to the code host is logged as `effect.would` and nothing is sent.
 - **All state is in Postgres.** Jobs, threads, waits, effects, holds, retry budgets, the ownership lease, the audit log, command spend, opt-in times, limit grants, command consent, verdicts and step counts are kept in Postgres. The handler that reads commands from comments is registered, but no test has run it through the worker yet. Nothing is kept in memory between jobs.
+- **A wait that runs out is taken up by the next worker run.** A pull request can wait for an answer, for example an external reviewer's. The worker looks for waits that ran out when it starts, about once a minute while it runs, and before a `--mode drain` run ends. A host that runs `hail worker` from a schedule therefore needs no other command for this, but nothing happens between two runs.
 - **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal.
 - **GitHub only.** A served repository on another forge kind is refused at start.
 - **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
@@ -49,7 +50,7 @@ What it is not yet:
 
 The manifests under `deploy/` still show the target command lines (`--loop`, `--once`, `--drain`); they are marked as not runnable yet.
 
-Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`.
+Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue. `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected. A repository that uses only an external review needs one worker with `--capabilities agent` too: each change is measured with git before a reviewer is asked.
 
 | Capability | Jobs                                                                                       | Needs                                                                                 | Time                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |

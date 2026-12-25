@@ -36,13 +36,15 @@ Rules of normalisation:
 
 The required set for a head is:
 
-> the code host's required checks (when the adapter can read branch protection) ∪ (`checks.required` − `checks.ignore`)
+> the checks the code host requires for the base branch (when the adapter can read them) ∪ (`checks.required` − `checks.ignore`)
 
 - An entry is a check name, or a glob where `*` matches any run of characters and `?` exactly one. Nothing else is special. Names the code host reports as required are always taken literally.
-- **Every entry is bound to a producer.** A requirement is satisfied only by a result from the producer id it names. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that names no producer is never satisfied: the verdict is `missing` with reason `required-unbound` and a merge stops with a notice asking the operator to bind it. `checks.ignore` never removes a check the code host itself requires.
+- **What the code host requires is read from it, not guessed from what reported.** So a check that the host requires and that has not started yet is waited for, also when the configuration does not name it. GitHub can be asked today; for the other adapters this is a stated gap (`requiredChecks` in their capability tables).
+- **Every configured entry is bound to a producer.** A requirement is satisfied only by a result from the producer id it names. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that names no producer is never satisfied: the verdict is `missing` with reason `required-unbound` and a merge stops with a notice asking the operator to bind it. An entry of the code host follows the host's own rule: it is met by the app it names, or by any identified producer when it names none. `checks.ignore` never removes a check the code host itself requires.
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
 - With `checks.scope: all`, every reported check that is not ignored is required too, from the producer that reported it.
-- If the code host can report its required checks but the read fails, the whole set is unreadable. It is never quietly replaced by a smaller one.
+- A read of the code host's list that failed for a passing reason (a rate limit, a timeout) is repeated; until then the whole set is unreadable.
+- **A list Hail may not read is not an empty list.** When a permission is missing or an answer is unusable, the gate refuses with `required-unread`, and the log says once what was not read (`checks.required_unread`). The reason: the code host stops a merge only for an account that is bound by its rules, and Hail may be on a bypass list it cannot see. Only when the code host says that the account cannot bypass the rules does the gate go on with what it can see. GitHub says so only per ruleset, by an id that comes with the rules, so on GitHub every lasting failure refuses. The remedy is the read permission that the notice names. Naming the checks in `checks.required` does not lift the refusal, because nobody knows whether the list is complete. `checks.use_branch_protection: false` stops asking the code host at all; then only the checks you name count.
 
 ## The verdict for a head
 
@@ -79,6 +81,8 @@ The first row that applies wins. Three points deserve attention:
 - A deadline (`checks.deadline`) belongs to one head. Evaluating the same head again never moves it, so a repeated or duplicated job cannot extend a wait. A new head starts a new deadline, and a re-run asked for by Hail gets a full waiting period of its own.
 - A wait is a row in the database with an expiry, not a timer in a process. A scheduled tick sweeps expired deadlines; it is safe to run late, twice or concurrently.
 - **Stuck checks.** A code host can leave a check queued or running forever. A required check that has been unfinished for longer than `checks.stuck_after` blocks with the reason `checks-stuck`, even before the deadline. A check whose age is unknown is bounded by the deadline instead.
+
+- **A check event only wakes the gate.** Code hosts report a check for a commit, so the event goes to every pull request whose head is that commit and whose loop is under way. Many events become one look for each pull request. Nothing the event says counts: the gate reads the checks itself.
 
 ### Failures are classified by rule
 

@@ -1,3 +1,4 @@
+import type { ShadowDecisionStore } from "../../core/shadowDecisions.js";
 import type { AuditStore } from "../../authz/audit.js";
 import type { CommandPolicy } from "../../authz/command.js";
 import type { DenialNoticeMode } from "../../authz/denialNotice.js";
@@ -42,6 +43,11 @@ export interface LoopQuestion {
   readonly headSha: string;
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
+  /**
+   * The commit the round is spent at when it is one of shadow mode that the
+   * code host does not have. The change is still measured at `headSha`.
+   */
+  readonly unpushedSha?: string;
   /**
    * The asker only plans the step, and the job that runs it asks again before
    * a model is called. The router and the gate set it: they run on workers
@@ -103,6 +109,8 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
+      /** A size limit set to `warn` was passed: host-written text for the one notice this commit gets. */
+      readonly warning?: string;
       /** To a planning question only: no size is stored for this head and base tip yet. */
       readonly unmeasured?: true;
       /** To a question that names conflicting files, always. */
@@ -123,9 +131,14 @@ export type LoopVerdict =
  * was read under: a write decided under one epoch must not be sent under
  * another, because another instance took the repository over in between. A
  * refusal has no epoch, so there is no absent value two answers could agree on.
+ *
+ * `notNow` says that this installation serves the repository but does not
+ * hold its lease at the moment, or could not read it. Work for it is then
+ * put back, never dropped: whoever holds the repository does it.
  */
 export type OwnershipGrant =
-  { readonly allowed: true; readonly epoch: number } | { readonly allowed: false };
+  | { readonly allowed: true; readonly epoch: number }
+  | { readonly allowed: false; readonly notNow?: boolean };
 
 /**
  * Hail's own record of when a pull request's current opt-in began. A command
@@ -253,6 +266,8 @@ export interface HandlerDeps {
   readonly optIns: OptInStore;
   readonly limitGrants: LimitGrantStore;
   readonly audit: AuditStore;
+  /** What shadow mode would have decided, for the operator. No handler reads it. */
+  readonly shadowDecisions: ShadowDecisionStore;
   readonly commandSpend: CommandSpendStore;
   readonly commandConsent: CommandConsentStore;
   /** The live permission lookup of a forge, or undefined where the adapter has none (grants nothing). */

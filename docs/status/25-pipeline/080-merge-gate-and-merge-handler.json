@@ -1,0 +1,15 @@
+{
+  "item": "Merge gate and merge handler",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/pipeline/handlers/gate.test.ts",
+    "test/pipeline/handlers/merge.test.ts",
+    "test/pipeline/handlers/mergeRecheck.test.ts",
+    "test/cli/compose/gateStep.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "Tested through the real job runner over in-memory fakes, the optional rules catalogue included. `hail worker` composes the gate and its facts, and an end-to-end test takes a passing review to it. It reads stored scan results and waits for the `run.scan` job when there are none; the same test shows a clean head passing, and the merge step then says in shadow mode what it would merge. The merge step reads the operator's stop (`hail kill-switch`); an end-to-end test holds a ready merge with it and lets it go again, in shadow mode. A required rule, a policy plugin and a risky-change approval block with a notice that names the setting; advisory rules are not evaluated. The checks GitHub requires for the base branch (classic protection and rulesets) count together with the configured ones; that read is tested against stubs only. No merge was ever requested from a real code host. Arming auto-merge and fast-forward merges have no call in the forge contract, and no adapter uses the commit message the plan builds.",
+  "covers": ["job:run.merge"]
+}

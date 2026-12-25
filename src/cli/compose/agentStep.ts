@@ -20,7 +20,7 @@ import type { FixCheckoutPort, FixSettings } from "../../pipeline/handlers/fixPo
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
-import { assessBody, DEFAULT_BODY_MARKERS, isSelf } from "../../pipeline/trust.js";
+import { isSelf } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
 import { pauseFor, readBreakers } from "../../runners/breakers.js";
 import { createAgentExecutor } from "../../runners/process/executor.js";
@@ -38,8 +38,10 @@ import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
 import { toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
+import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
@@ -156,20 +158,7 @@ export function instructionsOf(
   pull: PullRequest,
   stored: StoredBodyState | null = null,
 ): TrustedInstructions {
-  const { body, author, bodyLastEditor } = pull;
-  const { specLines, ignoredSpecLines } = assessBody(
-    {
-      ...{ body, author, stored },
-      lastEditor: bodyLastEditor ?? null,
-      editHistoryKnown: bodyLastEditor !== undefined,
-    },
-    toTrustPolicy(config, repo),
-    {
-      ...DEFAULT_BODY_MARKERS,
-      hold: repo.commands.hold,
-      requireEvidence: repo.commands.require_evidence,
-    },
-  );
+  const { specLines, ignoredSpecLines } = trustOfBody(config, repo, pull, stored);
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
@@ -313,6 +302,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     hostScratchRoot: path.join(layout.hostRoot, "runs"),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
+  /** How the operator's commands are run, for the checks and for claims. */
+  const commands = {
+    ...{ processHost: host, tracker, platform: input.platform },
+    inspect: (pid: number) => createProcessControl({ killer }).inspect(pid),
+  };
   const composed = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
@@ -327,11 +321,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
     },
-    claimTests: {
-      ...{ processHost: host, tracker, platform: input.platform },
-      inspect: (pid) => createProcessControl({ killer }).inspect(pid),
-      settingsFor: (repo) => claimSettingsFor(config, repo),
-    },
+    claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
+    fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },
   });
   const fixCheckouts: FixCheckoutPort = {
     acquire: async (request) => {
@@ -375,6 +366,16 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       },
     },
     checkouts: composed.checkouts,
+    unpushedCheckouts: {
+      acquire: async (request) => {
+        assertShadow(request.pull.ref.repo);
+        return composed.unpushedCheckouts.acquire(request);
+      },
+      acquireFix: async (request) => {
+        assertShadow(request.pull.ref.repo);
+        return composed.unpushedCheckouts.acquireFix(request);
+      },
+    },
     fixCheckouts,
     hostName: hostname,
     newNonce: () => randomBytes(24).toString("base64url"),

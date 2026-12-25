@@ -74,6 +74,7 @@ export function gitlabCapabilities(config: GitLabConfig): ForgeCapabilities {
     mergeHeadGuard: "native",
     mergeQueue: config.mergeTrains === true,
     checks: true,
+    requiredChecks: false,
     approvals: "unbound",
     webhookAuth: config.webhook.signingToken !== undefined ? "hmac-sha256" : "token-header",
     editHistory: false,

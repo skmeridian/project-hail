@@ -2,8 +2,12 @@ import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
 import { claimTestNotes } from "./checks/claimTests.js";
+import { fixCheckNotes } from "./checks/fixChecks.js";
+import { repoOffNotes } from "./checks/repoOff.js";
+import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
 import { secretDeclarations } from "./checks/secrets.js";
+import { unboundCheckWarnings } from "./checks/unboundChecks.js";
 import { ConfigError, formatPath } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
 import { isPlainObject } from "./merge.js";
@@ -271,6 +275,8 @@ export function checkConfig(source: unknown): ConfigCheck {
     ...stageFindings.warnings,
     ...selfReviewWarnings(config),
     ...noPassWarnings(config),
+    ...unboundCheckWarnings(config),
+    ...noEffectWarnings(config),
   ];
   for (const repo of Object.values(repos)) {
     const kind = config.forges[repo.forge]?.kind;
@@ -291,7 +297,12 @@ export function checkConfig(source: unknown): ConfigCheck {
     ok: true,
     problems: [],
     warnings,
-    notes: [...stageFindings.notes, ...claimTestNotes(config)],
+    notes: [
+      ...stageFindings.notes,
+      ...fixCheckNotes(config),
+      ...claimTestNotes(config),
+      ...repoOffNotes(config),
+    ],
     stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),
     effective: Object.fromEntries(
