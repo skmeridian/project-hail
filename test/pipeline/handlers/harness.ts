@@ -6,6 +6,8 @@ import type { JobRunResult } from "../../../src/core/jobRunner.js";
 import type { Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
 import { threadKeyFor } from "../../../src/forge/types.js";
 import type { Actor, PrRef, PullRequest } from "../../../src/forge/types.js";
+import { guardWrites } from "../../../src/forge/writeGuard.js";
+import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { createConsentReader } from "../../../src/pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../../src/pipeline/handlers/deps.js";
 import type { HandlerDeps, LoopState, LoopVerdict } from "../../../src/pipeline/handlers/deps.js";
@@ -58,7 +60,12 @@ export interface HarnessOptions {
 /** The fakes behind a {@link HandlerDeps} bundle, for seeding and assertions. */
 export interface Harness {
   readonly deps: HandlerDeps;
+  /** The raw fake, for seeding and assertions. Handlers get it wrapped by the write guard. */
   readonly host: FakeCodeHost;
+  /** What the write guard does with writes: `live` (default), `shadow` or `off`. */
+  mode: WriteMode;
+  /** The ownership epoch `deps.mayAct` reports; raise it to model a takeover by another instance. */
+  epoch: number;
   readonly clock: FakeClock;
   readonly log: MemoryLogger;
   readonly store: MemoryJobStore;
@@ -109,8 +116,11 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     selfAccountIds: [BOT_ID],
     mayOptIn: (actor: { readonly id: string }) => actor.id === MONA.id,
   };
+  const guarded = guardWrites(host, () => harness.mode, { log, clock });
   const harness: Harness = {
     host,
+    mode: "live",
+    epoch: 1,
     clock,
     log,
     store,
@@ -175,7 +185,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         defaultForgeId: host.forgeId,
         get: (forgeId) => {
           if (forgeId !== host.forgeId) throw new Error(`forge ${forgeId} is not configured`);
-          return host;
+          return guarded;
         },
         ids: () => [host.forgeId],
       },
@@ -220,7 +230,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
               }),
         })(pr);
       },
-      mayAct: () => Promise.resolve(true),
+      mayAct: () => Promise.resolve({ allowed: true, epoch: harness.epoch }),
       settingsFor: () => harness.settings,
       stages: () => harness.stages,
       loopGovernor: (state) => Promise.resolve(harness.governor(state)),

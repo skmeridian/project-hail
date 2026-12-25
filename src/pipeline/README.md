@@ -21,5 +21,8 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 | `handlers/deps.ts`     | `HandlerDeps`, the one bundle of interfaces a handler may touch, plus the per-repository `RepoSettings`, the review-stage policy, the loop governor and the two small stores handlers own |
 | `handlers/registry.ts` | `HANDLER_FACTORIES`, exhaustive over the job kinds so a kind without a handler fails the type check; `registerHandlers(deps)`; `notImplemented`, which ends a job `ignored` / `unhandled` |
 | `handlers/stages.ts`   | The stage order (internal review, external review, gate) under the per-repository stage policy, and the step job builder                                                                  |
+| `handlers/common.ts`   | `scopeOf`, the first thing every handler does (ownership, then configuration, before any forge call), the notice job builder and the effect kinds handlers share                          |
+| `handlers/effect.ts`   | `effect()`, the one path for a forge write: ownership re-asked, once per key, fenced by the lease, held back and unrecorded in shadow mode                                                |
+| `handlers/post.ts`     | `postOnce` (consent re-read, then `effect()`, an unknown outcome settled by reading the bot's own comment back) and `readConsentOrRetry`                                                  |
 
 Handlers return their follow-up jobs with the outcome, so the next step is stored in the same write as the ending. `test/pipeline/handlers/harness.ts` builds the bundle from the in-memory fakes and runs one job through the real job runner.

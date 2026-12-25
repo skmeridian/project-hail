@@ -12,15 +12,16 @@ export const UNHANDLED_REASON = "unhandled";
 /**
  * The handler of a job kind nobody has implemented yet.
  *
- * Invariant: never a silent success. The job ends `ignored` with the reason
- * `unhandled` and one `handler.unhandled` log event, so a kind that is
- * queued but does nothing is visible in the job table and in the log.
+ * Invariant: never a silent success, and a stop is never silent. A `run.*`
+ * job is a step of a thread somebody is waiting on, so it FAILS with reason
+ * `unhandled` and the job runner stores the one notice job with the failure.
+ * Any other kind (an event) ends `ignored`. Both log `handler.unhandled`.
  */
 export function notImplemented(kind: JobKind): HandlerFactory {
   return () => (ctx) => {
     ctx.log.event("handler.unhandled", { kind });
     const outcome: Outcome = {
-      kind: "ignored",
+      kind: kind.startsWith("run.") ? "failed" : "ignored",
       summary: `no handler is implemented for job kind "${kind}"`,
       reason: UNHANDLED_REASON,
     };
