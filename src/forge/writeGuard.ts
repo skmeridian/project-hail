@@ -168,24 +168,30 @@ export function stricterMode(a: WriteMode, b: WriteMode): WriteMode {
 }
 
 /**
- * The mode that holds for `repo` across this instance: the stricter of the
- * host's own mode, loaded when the process started, and the one the newest
- * process recorded ({@link WriteGuardDeps.recorded}). The record is read only
- * when the host itself is live; nothing is sent otherwise.
+ * The mode the newest process recorded ({@link WriteGuardDeps.recorded});
+ * `live`, which restricts nothing, for a host that has no record to ask.
  *
- * @throws {WriteModeChangedError} transient, when the record cannot be read: neither mode may be assumed.
+ * @throws {WriteModeChangedError} transient, when the record cannot be read: no mode may be assumed.
  */
-export async function writeModeNow(host: CodeHost, repo: RepoRef): Promise<WriteMode> {
-  const own = modeNowOf(host, repo);
-  const recorded = guards.get(host)?.deps.recorded;
-  if (own !== "live" || recorded === undefined) return own;
+async function recordedOf(host: CodeHost, repo: RepoRef): Promise<WriteMode> {
   try {
-    const newest = await recorded(repo);
-    return stricterMode(modeNowOf(host, repo), newest);
+    return (await guards.get(host)?.deps.recorded?.(repo)) ?? "live";
   } catch (cause) {
     const what = `the recorded write mode of ${repo.slug} could not be read`;
     throw new WriteModeChangedError(repo.slug, what, { cause });
   }
+}
+
+/**
+ * The mode that holds for `repo` across this instance: the stricter of the
+ * host's own mode, loaded when the process started, and the recorded one. The
+ * record is read only when the host itself is live; nothing is sent otherwise.
+ *
+ * @throws {WriteModeChangedError} transient, when the record cannot be read.
+ */
+export async function writeModeNow(host: CodeHost, repo: RepoRef): Promise<WriteMode> {
+  const own = modeNowOf(host, repo);
+  return own === "live" ? stricterMode(own, await recordedOf(host, repo)) : own;
 }
 
 /** A host with the write mode of one repository fixed for the length of a job. */
@@ -202,25 +208,24 @@ export interface PinnedWrites {
 }
 
 /**
- * Reads the mode of `repo` once and pins it, or pins `atLeast` when that is
- * stricter: a job that starts after the repository became stricter
- * ({@link writeModeNow}) runs in that mode from its first step, and what it
- * holds back is logged and recorded as in any shadow run.
+ * Reads the host's own mode of `repo` once and pins it, or pins `recorded`
+ * when that is stricter.
  *
  * Invariant: whoever holds the result acts in one mode only. What was
  * decided or recorded as held back can never be followed by a write that is
- * really sent, nor the other way round. Reads are not affected, and neither
+ * really sent, nor the other way round. Any later change of the host's own
+ * mode ends it, in either direction. Reads are not affected, and neither
  * are other repositories. A host that is not guarded stays unguarded and
  * answers `off`.
  */
 export function pinWriteMode(
   host: CodeHost,
   repo: RepoRef,
-  atLeast: WriteMode = "live",
+  recorded: WriteMode = "live",
 ): PinnedWrites {
-  const mode = stricterMode(writeModeOf(host, repo), atLeast);
-  const now = (): WriteMode => stricterMode(modeNowOf(host, repo), atLeast);
-  const changed = (): boolean => now() !== mode;
+  const own = writeModeOf(host, repo);
+  const mode = stricterMode(own, recorded);
+  const changed = (): boolean => modeNowOf(host, repo) !== own;
   const state = guards.get(host);
   if (state === undefined) return { host, mode, changed };
   const pinnedRepo = repoKey(repo);
@@ -229,10 +234,27 @@ export function pinWriteMode(
     if (changed()) throw new WriteModeChangedError(repo.slug);
     return mode;
   };
-  const own = state.unpinned ?? state.decide;
-  const unpinned: WriteDecider = (other) => (repoKey(other) === pinnedRepo ? now() : own(other));
+  const base = state.unpinned ?? state.decide;
+  const unpinned: WriteDecider = (other) =>
+    repoKey(other) === pinnedRepo ? stricterMode(base(other), recorded) : base(other);
   const pinned = wrap(state.raw, { ...state, decide, unpinned, sent: { count: 0 } });
   return { host: pinned, mode, changed };
+}
+
+/**
+ * {@link pinWriteMode} for a job that starts now: in the stricter of the
+ * host's own mode and the one the newest process recorded. A job that starts
+ * after the repository became stricter therefore runs in that mode from its
+ * first step, and what it holds back is logged and recorded as in any shadow
+ * run.
+ *
+ * @throws {WriteModeChangedError} transient, when the record cannot be read.
+ */
+export async function pinWriteModeNow(host: CodeHost, repo: RepoRef): Promise<PinnedWrites> {
+  const own = pinWriteMode(host, repo);
+  if (own.mode !== "live") return own;
+  const recorded = await recordedOf(host, repo);
+  return recorded === "live" ? own : pinWriteMode(host, repo, recorded);
 }
 
 /**

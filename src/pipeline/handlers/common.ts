@@ -1,7 +1,7 @@
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
-import { WriteModeChangedError, pinWriteMode, writeModeNow } from "../../forge/writeGuard.js";
+import { WriteModeChangedError, pinWriteModeNow } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import type { NoticeKind } from "../types.js";
 
@@ -110,8 +110,7 @@ export async function scopeOf(
   if (!grant.allowed) {
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
-  const forge = deps.forges.get(repo.forgeId);
-  const { host, mode, changed } = pinWriteMode(forge, repo, await writeModeNow(forge, repo));
+  const { host, mode, changed } = await pinWriteModeNow(deps.forges.get(repo.forgeId), repo);
   return { host, writes: mode, modeChanged: changed, repo, pr, settings, epoch: grant.epoch };
 }
 

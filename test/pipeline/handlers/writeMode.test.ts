@@ -15,8 +15,9 @@ const RESERVED: readonly (readonly [RegExp, string])[] = [
   [/\bwriteModeOf\b/u, ""],
   [/\bassertWritable\b/u, ""],
   [/\bsendWhenLive\b/u, ""],
-  [/\bpinWriteMode\b/u, "common.ts"],
-  [/\bwriteModeNow\b/u, "common.ts"],
+  [/\bpinWriteMode\b/u, ""],
+  [/\bwriteModeNow\b/u, ""],
+  [/\bpinWriteModeNow\b/u, "common.ts"],
   [/\bforges\s*\.\s*get\b/u, "common.ts"],
   [/\bonceWhenLive\b/u, "effect.ts"],
 ];

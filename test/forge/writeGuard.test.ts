@@ -12,6 +12,7 @@ import {
   isShadowed,
   onceWhenLive,
   pinWriteMode,
+  pinWriteModeNow,
   sendWhenLive,
   writeModeOf,
 } from "../../src/forge/writeGuard.js";
@@ -505,6 +506,29 @@ describe("the recorded write mode", () => {
       assert.deepEqual([...new Set(reasons)], [reason]);
     });
   }
+
+  it("pinWriteModeNow pins the stricter of the own and the recorded mode", async () => {
+    for (const [own, recorded, pinned] of [
+      ["live", "live", "live"],
+      ["live", "shadow", "shadow"],
+      ["live", "off", "off"],
+      ["shadow", "live", "shadow"],
+      ["off", "shadow", "off"],
+    ] as const) {
+      const p = recording(own, () => Promise.resolve(recorded));
+      const job = await pinWriteModeNow(p.host, p.world.repo);
+      assert.deepEqual([job.mode, job.changed()], [pinned, false], `${own}, ${recorded}`);
+      assert.equal(writeModeOf(job.host, p.world.repo), pinned);
+    }
+  });
+
+  it("an unreadable record stops a live job as transient and not one that sends nothing", async () => {
+    const lost = (): Promise<never> => Promise.reject(new Error("connection lost"));
+    const live = recording("live", lost);
+    await assert.rejects(pinWriteModeNow(live.host, live.world.repo), WriteModeChangedError);
+    const shadow = recording("shadow", lost);
+    assert.equal((await pinWriteModeNow(shadow.host, shadow.world.repo)).mode, "shadow");
+  });
 
   it("frees the effect of a refused write, so it is done once the repository is live", async () => {
     const p = recording("live", () => Promise.resolve("off"));
