@@ -128,10 +128,15 @@ describe("a check event at a commit", () => {
     const none = await checkEvent(strange, "a".repeat(40));
     assert.equal(none.job.outcome?.reason, "repo-not-configured");
     const foreign = createHarness({
-      overrides: { mayAct: () => Promise.resolve({ allowed: false, reason: "not-owner" }) },
+      overrides: { mayAct: () => Promise.resolve({ allowed: false, notNow: false }) },
     });
     const refused = await checkEvent(foreign, "a".repeat(40));
     assert.equal(refused.job.outcome?.reason, "not-owned");
+    const moved = createHarness({
+      overrides: { mayAct: () => Promise.resolve({ allowed: false, notNow: true }) },
+    });
+    const later = await checkEvent(moved, "a".repeat(40));
+    assert.equal(later.job.state, "queued", "another instance holds it now: the event is kept");
     const empty = await checkEvent(createHarness(), "");
     assert.equal(empty.job.outcome?.reason, "no-thread");
   });
@@ -156,7 +161,7 @@ describe("a comment while the external review is awaited", () => {
   const scene = async (): Promise<{
     h: Harness;
     key: string;
-    say(author: Actor, hints?: Record<string, string>): Promise<RunReport>;
+    say: (author: Actor, hints?: Record<string, string>) => Promise<RunReport>;
   }> => {
     const h = createHarness();
     const { pr, key } = await parked(h, ["comment", "review"], "run.external-review");

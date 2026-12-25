@@ -3,7 +3,7 @@ import type { HandlerContext, Job, JobKind, NewJob } from "../../core/types.js";
 import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
 import type { Comment } from "../../forge/types.js";
 
-import { ignore, ownership } from "./common.js";
+import { ignore, ownership, ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import type { HandlerFactory } from "./registry.js";
@@ -61,10 +61,12 @@ export const checksHandler: HandlerFactory = (deps) => {
       log.event("repo.unconfigured.warn", { forge: repo.forgeId, repo: repo.slug });
       return skip("repo-not-configured", "the repository is not configured");
     }
-    if (!(await ownership(deps, repo)).allowed) {
+    const grant = await ownership(deps, repo);
+    if (!grant.allowed) {
+      if (grant.notNow === true) throw ownershipLost();
       return skip("not-owned", "this installation may not act on the repository");
     }
-    let told = 0;
+    const followUps: NewJob[] = [];
     for (const { threadKey } of await deps.threads.list({
       repo: repo.slug,
       headSha,
@@ -73,14 +75,14 @@ export const checksHandler: HandlerFactory = (deps) => {
       // The same path can exist on two code hosts.
       const of = prRefFromThreadKey(threadKey, defaultForgeId);
       if (of?.repo.forgeId !== repo.forgeId || !(await inTheLoop(deps, threadKey))) continue;
-      await deps.jobs.enqueue(checksJob(threadKey, headSha));
-      told += 1;
+      followUps.push(checksJob(threadKey, headSha));
     }
-    log.event(CHECKS_EVENT, { head: headSha, threads: told });
+    log.event(CHECKS_EVENT, { head: headSha, threads: followUps.length });
     return {
       kind: "done",
       reason: "checks-reported",
-      summary: `handed to ${String(told)} pull request(s) at this commit`,
+      summary: `handed to ${String(followUps.length)} pull request(s) at this commit`,
+      followUps,
     };
   };
 };

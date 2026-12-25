@@ -494,11 +494,12 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       await worker.close();
     }
     // The event about the repository, then the one about the pull request, each under the lease.
-    assert.deepEqual(await once(), { claimed: 2, failed: 0 });
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
     const handed = (await jobs()).filter((job) => job.kind === "check_suite");
     assert.deepEqual(handed.map((job) => [job.threadKey, job.state, job.outcome?.reason]).sort(), [
-      ["octo-org/widgets", "done", "checks-reported"],
       ["octo-org/widgets#12", "done", "job"],
+      ["octo-org/widgets", "done", "checks-reported"],
     ]);
   });
 
