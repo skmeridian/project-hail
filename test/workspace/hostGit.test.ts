@@ -3,6 +3,8 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { LeaseLostError } from "../../src/core/types.js";
+import { withSendCheck } from "../../src/util/sendCheck.js";
 import { applyPreservedWork, captureWork } from "../../src/workspace/capture.js";
 import type { Exec } from "../../src/workspace/exec.js";
 import { NodeExec } from "../../src/workspace/exec.js";
@@ -707,6 +709,28 @@ describe("GitHost", () => {
         "test-expectation-changed:test/widget.test.txt",
       ]);
       assert.equal(await remoteSha(topic.name), topic.sha);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("a job lost right before the push sends nothing and judges nothing", async () => {
+    const topic = await freshBranch({ "src/topic.txt": "v1\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      await commitFiles(root.git, ws.path, { "src/fix.txt": "agent\n" }, "agent fix");
+      let theirs = "";
+      const lost = async (): Promise<void> => {
+        // The new holder of the job is faster and has pushed already.
+        theirs = await origin.commit(topic.name, { "src/fix.txt": "theirs\n" }, "their fix");
+        throw new LeaseLostError();
+      };
+      await assert.rejects(
+        withSendCheck(lost, () => rig.host.push(ws, { auth, host: liveHost })),
+        LeaseLostError,
+      );
+      assert.equal(await remoteSha(topic.name), theirs);
     } finally {
       await lease.release();
     }

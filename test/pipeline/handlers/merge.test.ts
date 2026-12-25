@@ -448,6 +448,22 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(s.sent("prs.merge"), 1);
     });
 
+    it("live: a job lost after the attempt is on record sends nothing and settles nothing", async () => {
+      const s = scene();
+      const { store, effects } = s.h;
+      const mark = effects.markAttempted.bind(effects);
+      effects.markAttempted = async (...args) => {
+        const marked = await mark(...args);
+        if (args[1] === MERGE_EFFECT) store.heartbeat = () => Promise.resolve(false);
+        return marked;
+      };
+      await s.merge();
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal((await s.row())?.state, "attempted", "the next holder settles it by reading");
+      assert.ok(s.h.events().includes("job.lease-lost"), s.h.events().join(" "));
+      assert.ok(!s.h.events().some((name) => name.startsWith("merge.")), s.h.events().join(" "));
+    });
+
     it("shadow: a lost lease sends nothing", async () => {
       const s = scene();
       s.h.mode = "shadow";
