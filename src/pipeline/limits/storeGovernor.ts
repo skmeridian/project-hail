@@ -10,7 +10,7 @@ import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { LoopState, LoopStep } from "./loopTypes.js";
 import { ROUND_STEPS } from "./roundSteps.js";
-import type { SizeFacts } from "./sizeTypes.js";
+import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
 /** The limits of the repository a thread belongs to. */
@@ -30,8 +30,8 @@ export interface StoreGovernorDeps {
   readonly grants: Pick<LimitGrantLog, "list" | "use">;
   /** Per head, the findings the fixer claimed to have fixed in answer to the review of that head. */
   fixClaims(threadKey: string): Promise<Readonly<Record<string, readonly FindingFingerprint[]>>>;
-  /** The measured change at the head, or null when it cannot be measured. */
-  measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeFacts | null>;
+  /** The measured change at the head, or why there is none: see `measurePullRequest`. */
+  measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
   readonly log: Pick<Logger, "event">;
 }
@@ -153,7 +153,7 @@ export function storeGovernor(
       deps.log.event("limit.warned", { threadKey, head: headSha, limit: key });
     }
     if (decision.kind === "unmeasured") {
-      throw new TransientError("the size of the change is unknown");
+      throw new TransientError(`the size of the change is unknown (${decision.reason})`);
     }
     if (decision.kind !== "continue") {
       const { limit, reached } = decision;
