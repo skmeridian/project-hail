@@ -7,6 +7,7 @@
 // Modes: `review` answers with one finding; `exhausted` reports a used-up
 // allowance; `hang` prints nothing until it is killed.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:net";
 
 const [mode, record] = process.argv.slice(2);
 let prompt = "";
@@ -24,12 +25,13 @@ const seen = {
 appendFileSync(record, `${JSON.stringify(seen)}\n`);
 
 if (mode === "hang") {
-  setInterval(() => undefined, 1000);
+  // A child that never answers: something must keep its event loop alive.
+  createServer().listen(0, "127.0.0.1");
 } else if (mode === "exhausted") {
   console.error("usage limit reached");
   process.exitCode = 1;
 } else {
-  const nonce = /^HAIL-RESULT-BEGIN ([A-Za-z0-9_-]{16,64})\s*$/mu.exec(prompt)?.[1] ?? "none";
+  const nonce = /HAIL-RESULT-BEGIN ([A-Za-z0-9_-]{16,64})\s*$/mu.exec(prompt)?.[1] ?? "none";
   const head = /\b[0-9a-f]{40}\b/u.exec(prompt)?.[0] ?? "";
   const result = {
     verdict: "changes",

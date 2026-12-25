@@ -12,6 +12,7 @@ import { composeAgentStep } from "../../../src/cli/compose/agentStep.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { RunnersPausedError } from "../../../src/core/types.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
+import type { SqlParam } from "../../../src/core/db.js";
 import type { WriteFence } from "../../../src/core/ownershipFence.js";
 import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { AgentStepPorts } from "../../../src/pipeline/handlers/ports.js";
@@ -47,6 +48,7 @@ describe("composeAgentStep: the review role", () => {
   let roots: { readonly workRoot: string; readonly hostRoot: string };
   let record: string;
   let runNo = 0;
+  let branchNo = 0;
 
   before(async () => {
     testDb = await openTestDb();
@@ -122,7 +124,6 @@ describe("composeAgentStep: the review role", () => {
             : [{ scope: "thread", window: "per_pr", unit: "tokens", limit: options.budget }],
       },
     });
-    Object.assign(w.host.repo, { cloneUrl: () => origin.url });
     const { forges } = w.deps;
     const fence = options.fence ?? unfenced("this test has no ownership lease");
     const { db } = testDb;
@@ -131,7 +132,9 @@ describe("composeAgentStep: the review role", () => {
       configDir: root.dir,
       files: { readText: (file) => readFile(file, "utf8") },
       stores: createStateStores(db, forges, fence),
-      tracker: new PgResourceStore(db),
+      tracker: new PgResourceStore({
+        query: (text, values) => db.query(text, values as readonly SqlParam[]),
+      }),
       clock: systemClock,
       log: new MemoryLogger(),
       hostname: "host-a",
@@ -149,12 +152,10 @@ describe("composeAgentStep: the review role", () => {
 
   /** A world whose pull request head is a real commit in the origin. */
   const realWorld = async (): Promise<World> => {
-    const w = world();
-    const branch = `topic-${String(runNo)}`;
+    const branch = `topic-${String((branchNo += 1))}`;
     await origin.branch(branch, "main");
     const head = await origin.commit(branch, { "src/widget.ts": "const widget = 1;\n" }, "work");
-    w.host.editPr(w.pr, { headBranch: branch, headSha: head });
-    return w;
+    return world({ head: { branch, sha: head, cloneUrl: origin.url } });
   };
   const review = (w: World, ports: AgentStepPorts) =>
     createReviewHandler({ ...w.deps, agentStep: ports })(w.context(KIND));
@@ -245,7 +246,7 @@ describe("composeAgentStep: the review role", () => {
   it("starts nothing when the budget is too small or the ownership fence refuses", async () => {
     const small = await realWorld();
     const stopped = await review(small, await compose(small, ["review"], { budget: 10 }));
-    assert.equal(stopped.kind, "blocked");
+    assert.match(stopped.reason ?? "", /budget/u);
 
     const w = await realWorld();
     const fence: WriteFence = () => Promise.reject(new Error("not the owner"));

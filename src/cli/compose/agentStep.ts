@@ -191,6 +191,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
   const breakers = createBreakerStore(db, () => clock.now());
   const longestRunMs = Math.max(
+    0,
     ...runners.registry.ids().map((id) => runners.limitsOf(id).timeoutMs),
   );
   // A reservation outlives the longest run it can be for.
