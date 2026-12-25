@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { warnUncheckedFixes } from "../../src/cli/compose/startChecks.js";
 import { checkConfig } from "../../src/config/check.js";
+import { parseConfig } from "../../src/config/parse.js";
 import { minimal } from "./fixtures.js";
 
 /** What is said about the checks before a push, as `<kind> <setting>: <message>`. */
@@ -23,6 +25,28 @@ test("no commands is a warning: fixes are pushed without any test", () => {
   assert.deepEqual(more, []);
   assert.match(empty ?? "", /^warnings \S+checks\.commands: is empty, .*without any test/u);
   assert.match(empty ?? "", /set fix\.verify_checks to false to accept this/u);
+});
+
+test("config check and the start of a worker name the same repositories", () => {
+  const repos = {
+    "octo-org/bare": {},
+    "octo-org/tested": { checks: { commands } },
+    "octo-org/accepted": { fix: { verify_checks: false } },
+    "octo-org/reviewed": { fix: { enabled: false } },
+    "octo-org/stopped": { mode: "off" },
+    "octo-org/foreign": {},
+  };
+  const owned = Object.keys(repos).filter((slug) => slug !== "octo-org/foreign");
+  const raw = { ...minimal(), repos, routing: { owned_repos: owned } };
+  const warned = checkConfig(raw).warnings.filter(({ path }) => path.endsWith("checks.commands"));
+  assert.deepEqual(
+    warned.map(({ path }) => path),
+    ['repos["octo-org/bare"].checks.commands'],
+  );
+  const lines: string[] = [];
+  const capabilities = new Set(["workspace", "agent"] as const);
+  warnUncheckedFixes(parseConfig(raw), { capabilities, warn: (text) => lines.push(text) });
+  assert.match(lines.join(""), /UNCHECKED for octo-org\/bare: /u);
 });
 
 test("verify_checks false accepts it: a note and no warning, with and without commands", () => {
