@@ -12,6 +12,20 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-24: Contracts, third revision (review 4)
+
+### Current state
+
+- An independent review found contract gaps; this revision closes the ones in `src/core/types`, `src/forge/types`, `src/pipeline/types` and `src/reviewers`. Interfaces and pure helpers only, plus the fakes and the GitLab adapter that had to follow.
+- Breaking, to adopt in any open work: `Reviews.approve(pr, body, { expectedHead })` (mandatory); `ThreadStore.setHead(threadKey, headSha, expectedPrevious)` returns `boolean`; `WaitStore.resume(threadKey, trigger, head)`; `JobStore.reapDeadHolders(hostWorkerIds, liveWorkerIds)` matches ids exactly; `CodeHost.ciReruns.rerun` replaces `CodeHost.ci.rerun`; `HostError("head_moved")` has retry class `replan`, and `decideAfterError` returns the new `replan` disposition for it (exhaustive switches over `RetryClass` and `ErrorDisposition` need the new case).
+- Additive: `HoldStore`; `reap(staleSeconds, idleSeconds?)`; `rateLimited()` and `retryAtOf()` for `Readable`; `checkReviewerChain`; `RepoRef.id`, `Thread.repoId`, `ensure(..., repoId?)`; `foldRepoSlug`, `SLUG_CASE`; `webhookAuthenticatesBody`, `checkWebhookAuth`; `Hint<T>` and `HINT_FIELDS`.
+
+### Next steps
+
+- Store implementations: `HoldStore` (table plus the handler that records a hold from a trusted body marker), the compare-and-set `setHead`, head-bound `resume`, atomic `takeExpired`, activity-based `reap`.
+- Adapters: fold slugs with `foldRepoSlug` and set `RepoRef.id`; startup must call `checkWebhookAuth` and `checkReviewerChain`.
+- The worker must handle the `replan` disposition by finishing the job with a re-plan follow-up in the same transaction.
+
 ## 2026-12-24: Contracts, second revision
 
 ### Current state

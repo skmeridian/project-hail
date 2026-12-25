@@ -1,6 +1,6 @@
 import { isHostError } from "../forge/types.js";
 
-import { isBotIdentity, loginListed, resolveRole } from "./roles.js";
+import { idListed, isBotIdentity, resolveRole } from "./roles.js";
 import type {
   PermissionLookup,
   Readable,
@@ -26,8 +26,8 @@ async function attempt<T>(read: () => Promise<T>): Promise<Readable<T>> {
  * Invariants: every failed read becomes an unreadable fact (which grants
  * nothing) instead of an exception or a guess; a source that is configured
  * but has no lookup behind it is reported unreadable, not skipped; nothing is
- * read for a blocked login or a bot identity, whose role is `none` whatever
- * the forge says.
+ * read for an account without an id, a blocked account or a bot identity,
+ * whose role is `none` whatever the forge says.
  */
 export async function readRoleFacts(
   lookup: PermissionLookup | undefined,
@@ -36,9 +36,7 @@ export async function readRoleFacts(
 ): Promise<RoleFacts> {
   const { actor, repo } = subject;
   const settled =
-    actor.login === "" ||
-    isBotIdentity(actor, sources) ||
-    loginListed(actor.login, sources.blocked, sources.caseSensitiveLogins);
+    actor.id === "" || isBotIdentity(actor, sources) || idListed(actor.id, sources.blocked);
   if (settled) return { forgePermission: null, teams: [] };
 
   const missing: Readable<never> = { ok: false, why: "unreadable", detail: "no permission lookup" };
@@ -47,7 +45,7 @@ export async function readRoleFacts(
       ? null
       : lookup === undefined
         ? missing
-        : await attempt(() => lookup.permissionOf(repo, actor.login));
+        : await attempt(() => lookup.permissionOf(repo, actor));
 
   const teams: TeamMembershipRead[] = [];
   for (const team of new Set(sources.teams.map((grant) => grant.team))) {
@@ -55,9 +53,7 @@ export async function readRoleFacts(
     teams.push({
       team,
       member:
-        isTeamMember === undefined
-          ? missing
-          : await attempt(() => isTeamMember(repo, team, actor.login)),
+        isTeamMember === undefined ? missing : await attempt(() => isTeamMember(repo, team, actor)),
     });
   }
   return { forgePermission, teams };

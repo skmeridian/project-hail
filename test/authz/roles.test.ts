@@ -17,6 +17,7 @@ import {
   bob,
   carol,
   hailBot,
+  hailOperator,
   mallory,
   ok,
 } from "./support.js";
@@ -55,12 +56,21 @@ describe("resolveRole", () => {
     });
   });
 
-  it("matches logins case-insensitively unless configured otherwise, and never an empty login", () => {
-    assert.equal(resolveRole({ login: "Alice" }, SOURCES, NO_FACTS).role, "maintainer");
-    const strict: RoleSources = { ...SOURCES, caseSensitiveLogins: true };
-    assert.equal(resolveRole({ login: "Alice" }, strict, NO_FACTS).role, "none");
+  it("keys on the account id, never the login", () => {
+    // Renamed account: same id, new login. It keeps its role.
+    assert.equal(
+      resolveRole({ id: alice.id, login: "alice-renamed" }, SOURCES, NO_FACTS).role,
+      "maintainer",
+    );
+    // The old login registered again by someone else: new id. It inherits nothing.
+    assert.equal(resolveRole({ id: "u-777", login: "alice" }, SOURCES, NO_FACTS).role, "none");
+    // A login that happens to equal a listed id is not that account.
+    assert.equal(resolveRole({ id: "u-778", login: alice.id }, SOURCES, NO_FACTS).role, "none");
+    // Ids are opaque: no case folding.
+    assert.equal(resolveRole({ id: "U-101", login: "alice" }, SOURCES, NO_FACTS).role, "none");
+    // No id, no role, even when the empty id is listed.
     const blank: RoleSources = { ...SOURCES, users: { ...SOURCES.users, maintainer: [""] } };
-    assert.equal(resolveRole({ login: "" }, blank, facts("admin", true)).role, "none");
+    assert.equal(resolveRole({ id: "", login: "alice" }, blank, facts("admin", true)).role, "none");
   });
 
   it("maps every forge permission level", () => {
@@ -114,7 +124,7 @@ describe("resolveRole", () => {
   });
 
   it("gives a blocked login and a bot identity no role whatever else is true", () => {
-    const blocked: RoleSources = { ...LIVE_SOURCES, blocked: ["ALICE"] };
+    const blocked: RoleSources = { ...LIVE_SOURCES, blocked: [alice.id] };
     assert.deepEqual(resolveRole(alice, blocked, facts("admin", true)), {
       role: "none",
       source: "blocked",
@@ -122,19 +132,22 @@ describe("resolveRole", () => {
     });
     const listedBot: RoleSources = {
       ...LIVE_SOURCES,
-      users: { ...LIVE_SOURCES.users, maintainer: ["alice", "hail-bot[bot]", "hail-operator"] },
+      users: { ...LIVE_SOURCES.users, maintainer: [alice.id, hailBot.id, hailOperator.id] },
     };
     assert.equal(resolveRole(hailBot, listedBot, facts("admin", true)).source, "bot");
-    assert.equal(resolveRole({ login: "Hail-Operator" }, listedBot, NO_FACTS).role, "none");
-    assert.equal(isBotIdentity({ login: "alice", isBot: false }, listedBot), false);
+    assert.equal(resolveRole(hailOperator, listedBot, NO_FACTS).source, "bot");
+    // A listed bot stays a bot after a rename; a new account taking its login is not one.
+    assert.equal(isBotIdentity({ id: hailOperator.id, login: "renamed" }, listedBot), true);
+    assert.equal(isBotIdentity({ id: "u-779", login: "hail-operator" }, listedBot), false);
+    assert.equal(isBotIdentity({ ...alice, isBot: false }, listedBot), false);
   });
 });
 
 describe("readRoleFacts", () => {
   it("reads the permission and each configured team once", async () => {
     const lookup = new FakePermissionLookup();
-    lookup.setPermission("mallory", "write");
-    lookup.setTeamMember("widget-maintainers", "mallory", true);
+    lookup.setPermission(mallory.id, "write");
+    lookup.setTeamMember("widget-maintainers", mallory.id, true);
     const sources: RoleSources = {
       ...LIVE_SOURCES,
       teams: [...LIVE_SOURCES.teams, { team: "widget-maintainers", role: "contributor" }],
@@ -154,17 +167,37 @@ describe("readRoleFacts", () => {
       await readRoleFacts(lookup, LIVE_SOURCES, { actor: hailBot, repo: REPO }),
       NO_FACTS,
     );
-    const blocked: RoleSources = { ...LIVE_SOURCES, blocked: ["mallory"] };
+    const blocked: RoleSources = { ...LIVE_SOURCES, blocked: [mallory.id] };
     assert.deepEqual(
       await readRoleFacts(lookup, blocked, { actor: mallory, repo: REPO }),
+      NO_FACTS,
+    );
+    assert.deepEqual(
+      await readRoleFacts(lookup, LIVE_SOURCES, {
+        actor: { id: "", login: "mallory" },
+        repo: REPO,
+      }),
       NO_FACTS,
     );
     assert.deepEqual(lookup.calls, []);
   });
 
+  it("asks the forge about the account id, so a re-registered login reads as a stranger", async () => {
+    const lookup = new FakePermissionLookup();
+    lookup.setPermission(mallory.id, "admin");
+    const impostor = { id: "u-780", login: mallory.login };
+    const read = await readRole(lookup, LIVE_SOURCES, { actor: impostor, repo: REPO });
+    assert.equal(read.resolution.role, "none");
+    const renamed = { id: mallory.id, login: "mallory-renamed" };
+    assert.equal(
+      (await readRole(lookup, LIVE_SOURCES, { actor: renamed, repo: REPO })).resolution.role,
+      "maintainer",
+    );
+  });
+
   it("turns a failed read into an unreadable fact", async () => {
     const lookup = new FakePermissionLookup();
-    lookup.setPermission("mallory", "admin");
+    lookup.setPermission(mallory.id, "admin");
     lookup.failTransiently();
     const { resolution } = await readRole(lookup, LIVE_SOURCES, { actor: mallory, repo: REPO });
     assert.deepEqual(resolution, {
@@ -196,10 +229,10 @@ describe("readRoleFacts", () => {
 
   it("sees a role revoked between two reads", async () => {
     const lookup = new FakePermissionLookup();
-    lookup.setPermission("mallory", "admin");
+    lookup.setPermission(mallory.id, "admin");
     const subject = { actor: mallory, repo: REPO };
     assert.equal((await readRole(lookup, LIVE_SOURCES, subject)).resolution.role, "maintainer");
-    lookup.setPermission("mallory", "read");
+    lookup.setPermission(mallory.id, "read");
     assert.equal((await readRole(lookup, LIVE_SOURCES, subject)).resolution.role, "none");
   });
 });

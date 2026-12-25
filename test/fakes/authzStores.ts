@@ -1,34 +1,42 @@
 import type { AuditEntry, AuditFilter, AuditRow, AuditStore } from "../../src/authz/audit.js";
-import type { CounterStore } from "../../src/authz/rateLimit.js";
+import { decideSpend } from "../../src/authz/rateLimit.js";
+import type { CommandSpendStore, RateDecision, SpendRequest } from "../../src/authz/rateLimit.js";
 
-/** In-memory `CounterStore`. `failWith` makes every call throw, for the fail-closed path. */
-export class MemoryCounterStore implements CounterStore {
+/**
+ * In-memory `CommandSpendStore`. It applies the same `decideSpend` as the
+ * Postgres store. `failWith` makes every call throw, for the fail-closed path.
+ */
+export class MemoryCommandSpendStore implements CommandSpendStore {
   failWith: Error | null = null;
-  private readonly rows = new Map<string, { count: number; expiresAt: number }>();
+  private rows: { spendId: string; actorKey: string; prKey: string; at: Date }[] = [];
 
-  increment(key: string, windowStart: Date, expiresAt: Date): Promise<number> {
+  spend(request: SpendRequest): Promise<RateDecision> {
     if (this.failWith !== null) return Promise.reject(this.failWith);
-    const id = `${key}@${String(windowStart.getTime())}`;
-    const count = (this.rows.get(id)?.count ?? 0) + 1;
-    this.rows.set(id, { count, expiresAt: expiresAt.getTime() });
-    return Promise.resolve(count);
-  }
-
-  prune(now: Date, limit: number): Promise<number> {
-    let removed = 0;
-    for (const [id, row] of this.rows) {
-      if (removed >= limit) break;
-      if (row.expiresAt < now.getTime()) {
-        this.rows.delete(id);
-        removed += 1;
-      }
+    const decision = decideSpend(request, {
+      alreadySpent: this.rows.some((row) => row.spendId === request.spendId),
+      actorTimes: this.rows.filter((row) => row.actorKey === request.actorKey).map((row) => row.at),
+      prTimes: this.rows.filter((row) => row.prKey === request.prKey).map((row) => row.at),
+    });
+    if (decision.allowed && !decision.replay) {
+      this.rows.push({
+        spendId: request.spendId,
+        actorKey: request.actorKey,
+        prKey: request.prKey,
+        at: request.at,
+      });
     }
-    return Promise.resolve(removed);
+    return Promise.resolve(decision);
   }
 
-  /** Number of live counter rows. */
+  prune(before: Date, limit: number): Promise<number> {
+    const doomed = this.rows.filter((row) => row.at.getTime() < before.getTime()).slice(0, limit);
+    this.rows = this.rows.filter((row) => !doomed.includes(row));
+    return Promise.resolve(doomed.length);
+  }
+
+  /** Number of spend records. */
   get size(): number {
-    return this.rows.size;
+    return this.rows.length;
   }
 }
 
@@ -46,6 +54,7 @@ export class MemoryAuditStore implements AuditStore {
       id: String(this.nextId++),
       at: this.now(),
       actor: entry.actor,
+      actorId: entry.actorId ?? null,
       actorKind: entry.actorKind,
       role: entry.role ?? null,
       action: entry.action,

@@ -9,7 +9,39 @@
  *
  * A slug is the forge's own repository path and may have more than two
  * segments (`group/sub/project`, `org/project/repo`).
+ *
+ * Case: a key is compared byte for byte, so the slug in it must be in one
+ * canonical spelling. On a forge that compares repository paths without
+ * regard to case (every forge supported today), the canonical spelling is
+ * lower case: fold with {@link foldRepoSlug} before formatting a key. The
+ * forge id and the number are never folded; forge ids are configuration keys
+ * and are case-sensitive.
+ *
+ * Renames: the slug changes when a repository is renamed or transferred. The
+ * key then changes too. Continuity is the thread store's job, through the
+ * forge's immutable repository id, not something the key can express.
  */
+
+/** How a forge compares repository paths: without regard to case, or exactly. */
+export type SlugCase = "insensitive" | "sensitive";
+
+/**
+ * Returns the canonical spelling of a slug under a forge's case rule: lower
+ * case for `insensitive`, unchanged for `sensitive`.
+ *
+ * Invariant: two slugs the forge treats as the same repository fold to the
+ * same string, so they cannot become two threads with separate verdicts.
+ * Folding uses the locale-independent lower-casing, so the result does not
+ * depend on the host's locale.
+ */
+export function foldRepoSlug(slug: string, rule: SlugCase): string {
+  return rule === "insensitive" ? slug.toLowerCase() : slug;
+}
+
+/** True when two slugs name the same repository under a forge's case rule. */
+export function sameRepoSlug(a: string, b: string, rule: SlugCase): boolean {
+  return foldRepoSlug(a, rule) === foldRepoSlug(b, rule);
+}
 
 /** A parsed thread key. */
 export interface ThreadRef {

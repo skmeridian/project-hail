@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Command tags: a tag inside text that renders as code is no longer read as a command. A closing code fence indented four or more columns does not close the block, an indented line is never a command, and tags inside list-item fences, multi-line inline code, continued quotes and HTML comments are ignored. **Behaviour change:** a tag indented four or more columns (or by a tab) used to count and no longer does.
+- Trust: command reading and `Spec:` line reading now use the same scanner as command tags, so a tag or a `Spec:` line inside an HTML comment, an indented code block, a multi-line code span or a fenced block in a list is never an instruction. **Behaviour change:** a `Spec:` line indented four or more columns no longer counts. Hold and evidence markers are still read from every line outside a fenced block or a quote.
 - Container health check: the time limit is now a total deadline for the whole probe, so a peer that keeps sending bytes cannot hold the check open.
 - Azure Functions ingest wrapper: a body sent without a declared length is read in chunks and cut off at the size cap instead of being buffered whole first.
 
@@ -29,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Contracts, third revision. **Breaking for implementers and callers:** `Reviews.approve` requires `expectedHead`; `ThreadStore.setHead` is compare-and-set (takes the expected previous head, returns whether it applied); `WaitStore.resume` takes the current head and drops waits decided on another; `JobStore.reapDeadHolders` takes the host's exact worker ids instead of a prefix; `CiPipelines.rerun` moved to the separate write capability `CodeHost.ciReruns`; a `head_moved` error now classifies as `replan` (a new retry class and error disposition) instead of fatal.
+- Contracts, third revision, additive: `HoldStore` (durable merge holds), `JobStore.reap` can also reap on work inactivity, `Readable` keeps a rate limit's reset time, `checkReviewerChain` validates a quorum, `RepoRef.id` and thread re-keying on rename, slug case folding per code host, `webhookAuthenticatesBody` and `checkWebhookAuth`, and payload `author`/`body` marked as hints with a test that keeps decision code from reading them.
 - Contracts: a check result that names no commit is no longer counted as current for a head; the default job payload merge removes a field the newer payload sets to `null`, and `mergePayloadDroppingHeadBound` drops head-bound fields when the head changes; `fixRounds` counts fixer runs per head instead of distinct heads.
 
 [Unreleased]: https://github.com/skmeridian/project-hail/commits/main

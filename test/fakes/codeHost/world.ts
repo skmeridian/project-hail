@@ -36,7 +36,8 @@ export type FakeOp =
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
-  | `ci.${"list" | "failedLog" | "rerun"}`
+  | `ci.${"list" | "failedLog"}`
+  | "ciReruns.rerun"
   | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue"}`
   | `editHistory.${"lastEditors" | "labelAddedAt"}`;
 
@@ -58,7 +59,7 @@ export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
   "issues.create",
   "issues.update",
   "branchSync.updateFromBase",
-  "ci.rerun",
+  "ciReruns.rerun",
   "mergeQueue.enqueue",
   "mergeQueue.dequeue",
 ]);

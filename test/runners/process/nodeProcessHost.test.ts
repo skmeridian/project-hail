@@ -3,8 +3,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 
-import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
+import {
+  JOB_REFUSED_ERROR,
+  createNodeProcessHost,
+} from "../../../src/runners/process/nodeProcessHost.js";
+import { createCwdReader } from "../../../src/runners/process/strays.js";
 import { createTreeKiller } from "../../../src/runners/process/tree.js";
+import type { TreeKiller } from "../../../src/runners/process/tree.js";
+import { JOB_LAUNCHER_SCRIPT } from "../../../src/runners/process/windowsJob.js";
 import { CHILD_SCRIPT, assertAllGone, childSpec, minimalEnv, tempDir, watch } from "./support.js";
 
 const windows = process.platform === "win32";
@@ -274,6 +280,124 @@ describe("node process host", () => {
     assert.equal(await host.killTree(root), true);
     await child.exited;
     await assertAllGone((pid) => host.isAlive(pid), [root, grandchild]);
+  });
+});
+
+describe("node process host stop order", () => {
+  /** The real killer, recording the order of its calls; the first listing waits to be released. */
+  function recording(): { killer: TreeKiller; order: string[] } {
+    const order: string[] = [];
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return {
+      order,
+      killer: {
+        ...killer,
+        list: async () => {
+          order.push("list");
+          if (order.filter((step) => step === "list").length === 1) await held;
+          return killer.list();
+        },
+        killTree: (pid) => {
+          order.push("kill");
+          release();
+          return killer.killTree(pid);
+        },
+      },
+    };
+  }
+
+  it("kills at once when no look is asked for", async () => {
+    const { killer: spy, order } = recording();
+    const quick = createNodeProcessHost({ killer: spy, trackIntervalMs: 0, lookBeforeKillMs: 0 });
+    const child = quick.spawn(childSpec("sleep"));
+    const pid = note(child.pid);
+    await watch(child).line(/^ready$/u);
+    await child.kill();
+    assert.equal(order[0], "kill", "nothing is enumerated before the kill");
+    await assertAllGone((p) => host.isAlive(p), [pid]);
+  });
+
+  it("never lets a slow look at the process table hold the kill back", async () => {
+    const { killer: spy, order } = recording();
+    const bounded = createNodeProcessHost({
+      killer: spy,
+      trackIntervalMs: 0,
+      lookBeforeKillMs: 50,
+    });
+    const child = bounded.spawn(childSpec("sleep"));
+    const pid = note(child.pid);
+    await watch(child).line(/^ready$/u);
+    await child.kill();
+    assert.deepEqual(order.slice(0, 2), ["list", "kill"], "the look was started, then abandoned");
+    assert.equal((await child.exited).killReason, "aborted");
+    await assertAllGone((p) => host.isAlive(p), [pid]);
+  });
+
+  it("has no working-directory sweep on Windows at all", () => {
+    const exec = (): Promise<never> => Promise.reject(new Error("must not be called"));
+    assert.equal(createCwdReader("win32", exec), null);
+    assert.notEqual(createCwdReader("linux", exec), null);
+  });
+
+  it("passes a child's imitation of the launcher notice through as ordinary output", async () => {
+    let told = 0;
+    const strict = createNodeProcessHost({ killer, onJobUnavailable: () => told++ });
+    const child = strict.spawn(childSpec("claim"));
+    note(child.pid);
+    const seen = watch(child);
+    const exit = await child.exited;
+    assert.equal(exit.launchError, undefined);
+    assert.equal(exit.exitCode, 0);
+    assert.deepEqual(seen.stdout, ["claimed"]);
+    assert.deepEqual(
+      seen.stderr.map((line) => line.trim()),
+      ["hail-job: unavailable", "hail-job: unavailable"],
+      "the nonce is not in the child's environment, and its lines reach the caller",
+    );
+    assert.equal(told, 0);
+  });
+});
+
+describe("node process host without a job object", { skip: !windows }, () => {
+  // A launcher that cannot create its job: the function it calls was never declared.
+  const broken = JOB_LAUNCHER_SCRIPT.replace("CreateJobObjectW = ", "NoSuchJobFunctionW = ");
+
+  it("does not start the command", async () => {
+    assert.notEqual(broken, JOB_LAUNCHER_SCRIPT);
+    let told = 0;
+    const strict = createNodeProcessHost({
+      killer,
+      windowsJobScript: broken,
+      onJobUnavailable: () => told++,
+    });
+    const child = strict.spawn(childSpec("echo"));
+    note(child.pid);
+    const seen = watch(child);
+    const exit = await child.exited;
+    assert.equal(exit.launchError, JOB_REFUSED_ERROR);
+    assert.equal(exit.exitCode, null);
+    assert.deepEqual(seen.stdout, [], "the command never ran");
+    assert.deepEqual(seen.stderr, [], "the notice is the host's, not the caller's");
+    assert.equal(told, 1);
+  });
+
+  it("runs the command anyway only in best-effort mode", async () => {
+    let told = 0;
+    const lenient = createNodeProcessHost({
+      killer,
+      windowsJob: "best-effort",
+      windowsJobScript: broken,
+      onJobUnavailable: () => told++,
+    });
+    const child = lenient.spawn(childSpec("echo"));
+    note(child.pid);
+    const exit = await child.exited;
+    assert.equal(exit.launchError, undefined);
+    assert.equal(exit.exitCode, 0);
+    assert.equal(told, 1);
   });
 });
 

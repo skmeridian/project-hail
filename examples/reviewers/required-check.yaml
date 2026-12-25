@@ -1,0 +1,16 @@
+# ILLUSTRATION ONLY. Invented check and source names.
+# Verify the exact check name and the source your code host reports before use.
+#
+# A named check at the head commit acts as a reviewer: success approves,
+# failure is a finding, a check that never reports is never a pass.
+kind: status-check
+id: required-check
+check: "static-analysis"
+# Bind to the system that produces the check, so a status with the same name
+# from another source is ignored.
+source: "analysis-service"
+# Only success passes. Add "skipped" or "neutral" here only if you mean it.
+accept: [success]
+policy:
+  # Minutes to wait for the check to finish before the host stops with a notice.
+  silence_minutes: 60

@@ -64,7 +64,7 @@ Where a code host cannot send webhooks, a planned polling ingest run by `hail ti
 
 ## Keys
 
-- **Thread key** identifies one pull request: `<slug>#<n>` on the installation's default code host and `<slug>#<n>@<forgeId>` on any other. Slugs are the code host's own path and may have several segments (`group/sub/project`). `src/util/threadKey.ts` formats and parses them; `threadKeyFor` in `src/forge/types.ts` is the only place the default-forge rule is applied.
+- **Thread key** identifies one pull request: `<slug>#<n>` on the installation's default code host and `<slug>#<n>@<forgeId>` on any other. Slugs are the code host's own path and may have several segments (`group/sub/project`). A key is compared byte for byte, so the slug in it is in one canonical spelling: on a code host that compares repository paths without regard to case (every one supported today, `SLUG_CASE` in `src/forge/types.ts`) the adapter folds the slug to lower case with `foldRepoSlug` first. A repository rename changes the slug and so the key; where the code host has an immutable repository id the adapter carries it (`RepoRef.id`) and the thread store re-keys the existing thread instead of starting a second one. `src/util/threadKey.ts` formats and parses them; `threadKeyFor` in `src/forge/types.ts` is the only place the default-forge rule is applied.
 - **Dedupe key** is `<threadKey>:<kind>[:<discriminator>]`. The discriminator says what a newer event may replace. A state-shaped event carries no event id, so the newest replaces the one still queued: a new head of a pull request has no discriminator at all (`octo-org/widgets#7:pr.synchronize`), and a push is keyed by the ref it moved (`octo-org/widgets:push:refs/heads/main`), so the newest push to one ref wins and pushes to different refs do not replace each other. A discrete event (a comment, a review) includes its id and is never replaced.
 - **The job's `threadKey` column** is the concurrency key. It is stored at insert and is never derived by splitting a dedupe key. Repository-level jobs use the repository key.
 
@@ -72,17 +72,18 @@ Where a code host cannot send webhooks, a planned polling ingest run by `hail ti
 
 All state lives in Postgres. Local disk is cache and scratch only. Every store is an interface in `src/core/types.ts`. The resource, usage, breaker and artifact stores have Postgres implementations and in-memory fakes; the job, thread, effect, wait and verdict stores do not yet.
 
-| Store                | Holds                                                               | Key rule                                                                                  |
-| -------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `JobStore`           | Deliveries and jobs                                                 | One claimed job per thread; one queued job per dedupe key; every write presents the lease |
-| `ThreadStore`        | Round counter, phase, last head per pull request                    | Round changes are compare-and-set; phase is a cache, never the authority for a guard      |
-| `EffectStore`        | Which side effects happened                                         | `once(threadKey, kind, key, fn)` runs `fn` at most once across all workers                |
-| `WaitStore`          | Parked threads and what resumes them                                | A wait is a row, not a sleeping process or a timer                                        |
-| `VerdictStore`       | Accepted verdicts, each bound to a commit                           | Only parsed, validated results are recorded                                               |
-| `RuntimeConfigStore` | The few settings that change at run time (pauses, kill switch)      | Every change writes an audit row: who, when, old value, new value                         |
-| `AgentRunStore`      | One row per agent run (host, process, heartbeat, result path)       | The row is written before the process exists                                              |
-| `ResourceTracker`    | Every workspace, temporary directory, process, transcript or branch | Register before create, release in `finally`                                              |
-| `BreakerStore`       | Open pauses on runners and wider scopes                             | A breaker stops agent work only; ingest and short jobs keep flowing                       |
+| Store                | Holds                                                               | Key rule                                                                                                           |
+| -------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `JobStore`           | Deliveries and jobs                                                 | One claimed job per thread; one queued job per dedupe key; every write presents the lease                          |
+| `ThreadStore`        | Round counter, phase, last head per pull request                    | Round and head changes are compare-and-set; phase is a cache, never the authority for a guard                      |
+| `EffectStore`        | Which side effects happened                                         | `once(threadKey, kind, key, fn)` runs `fn` at most once across all workers; the table, not a marker, is the record |
+| `WaitStore`          | Parked threads and what resumes them                                | A wait is a row, not a sleeping process or a timer; it resumes only at the head it was decided on                  |
+| `HoldStore`          | Merge holds: who placed each, who lifted it                         | A hold outlives the marker that asked for it; only a trusted actor lifts it                                        |
+| `VerdictStore`       | Accepted verdicts, each bound to a commit                           | Only parsed, validated results are recorded                                                                        |
+| `RuntimeConfigStore` | The few settings that change at run time (pauses, kill switch)      | Every change writes an audit row: who, when, old value, new value                                                  |
+| `AgentRunStore`      | One row per agent run (host, process, heartbeat, result path)       | The row is written before the process exists                                                                       |
+| `ResourceTracker`    | Every workspace, temporary directory, process, transcript or branch | Register before create, release in `finally`                                                                       |
+| `BreakerStore`       | Open pauses on runners and wider scopes                             | A breaker stops agent work only; ingest and short jobs keep flowing                                                |
 
 Comments, labels and hidden markers on the pull request are inputs and a human-visible mirror. They are not where state is kept.
 

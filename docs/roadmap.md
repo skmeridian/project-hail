@@ -62,16 +62,16 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 ### Agents
 
-| Item                                                                                       | Status      | On `main`                                                                      |
-| ------------------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------ |
-| Process host: cross-platform spawn, process-tree kill, watchdogs, transcripts              | In progress | Implemented. Nothing starts a run                                              |
-| Declarative adapters for agent command-line tools                                          | In progress | The interpreter and bundled specs; none verified against a live CLI            |
-| Per-runner authentication: signed-in subscription or API key                               | In progress | Environment planning for both modes                                            |
-| Direct runner for OpenAI-compatible and Anthropic model APIs, including self-hosted models | In progress | Single-shot and tool-loop modes; exercised only against scripted responses     |
-| Structured result protocol, validated per role, with one bounded repair turn               | In progress | Extraction, schemas, claim checks; the repair turn in the direct runner        |
-| Runner assignment per role, rotation and circuit breakers                                  | In progress | Decisions and the breaker store                                                |
-| External reviewer adapters (comment pattern, native review, status check)                  | In progress | Comment pattern and chain evaluation. No native-review or status-check adapter |
-| Prompt templates                                                                           | In progress | Reviewer, fixer and resolver templates and the renderer                        |
+| Item                                                                                       | Status      | On `main`                                                                                       |
+| ------------------------------------------------------------------------------------------ | ----------- | ----------------------------------------------------------------------------------------------- |
+| Process host: cross-platform spawn, process-tree kill, watchdogs, transcripts              | In progress | Implemented. Nothing starts a run                                                               |
+| Declarative adapters for agent command-line tools                                          | In progress | The interpreter and bundled specs; none verified against a live CLI                             |
+| Per-runner authentication: signed-in subscription or API key                               | In progress | Environment planning for both modes                                                             |
+| Direct runner for OpenAI-compatible and Anthropic model APIs, including self-hosted models | In progress | Single-shot and tool-loop modes; exercised only against scripted responses                      |
+| Structured result protocol, validated per role, with one bounded repair turn               | In progress | Extraction, schemas, claim checks; the repair turn in the direct runner                         |
+| Runner assignment per role, rotation and circuit breakers                                  | In progress | Decisions and the breaker store                                                                 |
+| External reviewer adapters (comment pattern, native review, status check)                  | In progress | All three adapters, an agent reviewer, the registry and chain evaluation. No handler calls them |
+| Prompt templates                                                                           | In progress | Reviewer, fixer and resolver templates and the renderer                                         |
 
 ### The loop
 

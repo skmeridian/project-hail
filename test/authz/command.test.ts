@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { authorizeCommand } from "../../src/authz/command.js";
-import type { CommandPolicy, CommandRequest } from "../../src/authz/command.js";
+import type { CommandComment, CommandPolicy, CommandRequest } from "../../src/authz/command.js";
 import { DEFAULT_PERMISSION_MATRIX } from "../../src/authz/matrix.js";
 import { readRoleFacts } from "../../src/authz/roleReader.js";
-import type { DenyReason } from "../../src/authz/types.js";
+import { editStateOf } from "../../src/authz/types.js";
+import type { Account, DenyReason, EditState } from "../../src/authz/types.js";
 import { FakePermissionLookup } from "../fakes/permissionLookup.js";
 
 import {
@@ -18,6 +19,7 @@ import {
   bob,
   carol,
   hailBot,
+  hailOperator,
   mallory,
   ok,
 } from "./support.js";
@@ -33,14 +35,22 @@ const OPTED_IN_AT = "2026-03-01T10:00:00Z";
 const AFTER = "2026-03-01T11:00:00Z";
 const LATER = "2026-03-01T12:00:00Z";
 
+const NEVER: EditState = { kind: "never-edited" };
+const UNKNOWN: EditState = { kind: "unknown" };
+const editedBy = (editor: Account): EditState => ({ kind: "edited", editor });
+
+function note(author: Account, body = "bot:fix", edit: EditState = NEVER): CommandComment {
+  return { id: "c-1", author, body, createdAt: AFTER, edit };
+}
+
 /** A maintainer's unedited `bot:fix`, posted after the opt-in: the one request that is allowed. */
 function request(change: Partial<CommandRequest> = {}): CommandRequest {
   return {
     action: "command.fix",
     tag: "bot:fix",
-    comment: { author: alice, body: "bot:fix", createdAt: AFTER },
+    comment: note(alice),
     authorFacts: NO_FACTS,
-    lastEditor: ok(null),
+    editorFacts: null,
     optIn: ok({ at: OPTED_IN_AT }),
     policy: POLICY,
     ...change,
@@ -59,17 +69,17 @@ describe("authorizeCommand", () => {
       action: "command.fix",
       role: "maintainer",
     });
-    assert.equal(
-      reasonOf({ comment: { author: carol, body: "bot:fix", createdAt: AFTER } }),
-      "allowed",
-    );
+    assert.equal(reasonOf({ comment: note(carol, "bot:fix") }), "allowed");
   });
 
   it("denies an outsider and a contributor: their comment causes no work", () => {
-    for (const author of [mallory, bob, { login: "" }]) {
-      const decision = authorizeCommand(
-        request({ comment: { author, body: "bot:fix", createdAt: AFTER } }),
-      );
+    for (const author of [
+      mallory,
+      bob,
+      { id: "", login: "alice" },
+      { id: "u-777", login: "alice" },
+    ]) {
+      const decision = authorizeCommand(request({ comment: note(author) }));
       assert.equal(decision.allowed, false, author.login);
       assert.equal(!decision.allowed && decision.reason, "role-too-low");
     }
@@ -86,86 +96,116 @@ describe("authorizeCommand", () => {
       "",
     ];
     for (const body of bodies) {
-      assert.equal(
-        reasonOf({ comment: { author: alice, body, createdAt: AFTER } }),
-        "not-a-command",
-        JSON.stringify(body),
-      );
+      assert.equal(reasonOf({ comment: note(alice, body) }), "not-a-command", JSON.stringify(body));
     }
-    assert.equal(
-      reasonOf({ comment: { author: alice, body: "thanks\r\nbot:fix\r\n", createdAt: AFTER } }),
-      "allowed",
-    );
-    assert.equal(
-      reasonOf({ comment: { author: alice, body: "bot:fix", createdAt: AFTER, minimized: true } }),
-      "not-a-command",
-    );
+    assert.equal(reasonOf({ comment: note(alice, "thanks\r\nbot:fix\r\n") }), "allowed");
+    assert.equal(reasonOf({ comment: { ...note(alice), minimized: true } }), "not-a-command");
   });
 
   it("ignores a command written by a bot, Hail itself or a listed identity", () => {
     const sources = {
       ...SOURCES,
-      users: { ...SOURCES.users, maintainer: ["alice", "hail-bot[bot]", "hail-operator", "dana"] },
+      users: { ...SOURCES.users, maintainer: [alice.id, hailBot.id, hailOperator.id, "u-104"] },
     };
     const policy = { ...POLICY, sources };
-    for (const author of [hailBot, { login: "hail-operator" }, { login: "dana", isBot: true }]) {
-      assert.equal(
-        reasonOf({ policy, comment: { author, body: "bot:fix", createdAt: AFTER } }),
-        "bot-actor",
-        author.login,
-      );
+    for (const author of [hailBot, hailOperator, { id: "u-104", login: "dana", isBot: true }]) {
+      assert.equal(reasonOf({ policy, comment: note(author) }), "bot-actor", author.login);
     }
   });
 
   it("ignores an edited command by default, whoever edited it", () => {
-    const edited = { author: alice, body: "bot:fix", createdAt: AFTER, updatedAt: LATER };
-    assert.equal(reasonOf({ comment: edited }), "edited");
-    assert.equal(
-      reasonOf({ comment: edited, lastEditor: ok({ actor: alice, facts: NO_FACTS }) }),
-      "edited",
-    );
+    assert.equal(reasonOf({ comment: note(alice, "bot:fix", editedBy(alice)) }), "edited");
     // A maintainer's command later edited by a non-maintainer.
-    assert.equal(
-      reasonOf({ comment: edited, lastEditor: ok({ actor: mallory, facts: NO_FACTS }) }),
-      "edited",
+    assert.equal(reasonOf({ comment: note(alice, "bot:fix", editedBy(mallory)) }), "edited");
+  });
+
+  it("refuses a comment whose edit history is unknown, under every policy", () => {
+    for (const policy of [POLICY, TRUSTED_EDITOR]) {
+      assert.equal(
+        reasonOf({ policy, comment: note(alice, "bot:fix", UNKNOWN) }),
+        "editor-unreadable",
+      );
+      // A state this code does not know is not "never edited" either.
+      assert.equal(
+        reasonOf({ policy, comment: note(alice, "bot:fix", { kind: "maybe" } as never) }),
+        "editor-unreadable",
+      );
+    }
+  });
+
+  it("derives the edit state fail closed", () => {
+    const editor = { id: "u-101", login: "alice" };
+    const table: [Parameters<typeof editStateOf>[0], EditState["kind"]][] = [
+      [{ createdAt: AFTER, updatedAt: AFTER, lastEditor: null }, "never-edited"],
+      [{ createdAt: AFTER, updatedAt: AFTER }, "never-edited"],
+      [{ createdAt: AFTER, updatedAt: "2026-03-01T11:00:00.000Z" }, "never-edited"],
+      // No update time: the forge did not say, so it may have been edited.
+      [{ createdAt: AFTER }, "unknown"],
+      [{ createdAt: AFTER, lastEditor: null }, "unknown"],
+      // Edited, and the editor is missing or null: edited by an unknown party.
+      [{ createdAt: AFTER, updatedAt: LATER }, "unknown"],
+      [{ createdAt: AFTER, updatedAt: LATER, lastEditor: null }, "unknown"],
+      // An editor without an account id cannot be identified.
+      [{ createdAt: AFTER, updatedAt: LATER, lastEditor: { login: "alice" } }, "unknown"],
+      [{ createdAt: AFTER, updatedAt: LATER, lastEditor: { login: "alice", id: "" } }, "unknown"],
+      [{ createdAt: AFTER, updatedAt: "later" }, "unknown"],
+      [{ createdAt: "soon", updatedAt: "soon" }, "unknown"],
+      [{ createdAt: AFTER, updatedAt: LATER, lastEditor: editor }, "edited"],
+      // A named editor wins over timestamps that show no edit.
+      [{ createdAt: AFTER, updatedAt: AFTER, lastEditor: editor }, "edited"],
+    ];
+    for (const [comment, kind] of table) {
+      assert.equal(editStateOf(comment).kind, kind, JSON.stringify(comment));
+    }
+    assert.deepEqual(
+      editStateOf({ createdAt: AFTER, lastEditor: { id: "u-9", login: "x", isBot: true } }),
+      { kind: "edited", editor: { id: "u-9", login: "x", isBot: true } },
     );
-    // The forge names another editor even though the timestamps do not show an edit.
-    assert.equal(reasonOf({ lastEditor: ok({ actor: mallory, facts: NO_FACTS }) }), "edited");
-    // An update stamp equal to the creation stamp is not an edit.
-    assert.equal(
-      reasonOf({ comment: { author: alice, body: "bot:fix", createdAt: AFTER, updatedAt: AFTER } }),
-      "allowed",
-    );
+    // End to end: a comment the forge gave no update time for is not a command.
+    const state = editStateOf({ createdAt: AFTER });
+    assert.equal(reasonOf({ comment: note(alice, "bot:fix", state) }), "editor-unreadable");
   });
 
   it("under trusted-editor, requires the last editor to hold the role too", () => {
-    const edited = { author: alice, body: "bot:fix", createdAt: AFTER, updatedAt: LATER };
-    const by = (actor: { login: string; isBot?: boolean }): DenyReason | "allowed" =>
+    const by = (editor: Account, editorFacts = NO_FACTS): DenyReason | "allowed" =>
       reasonOf({
         policy: TRUSTED_EDITOR,
-        comment: edited,
-        lastEditor: ok({ actor, facts: NO_FACTS }),
+        comment: note(alice, "bot:fix", editedBy(editor)),
+        editorFacts,
       });
     assert.equal(by(alice), "allowed");
-    assert.equal(by({ login: "ALICE" }), "allowed");
+    assert.equal(by({ id: alice.id, login: "alice-renamed" }), "allowed");
     assert.equal(by(carol), "allowed");
     assert.equal(by(mallory), "editor-not-authorized");
     assert.equal(by(bob), "editor-not-authorized");
     assert.equal(by(hailBot), "editor-not-authorized");
+    // Same login as the author, different account: not the author.
+    assert.equal(by({ id: "u-777", login: "alice" }), "editor-not-authorized");
+    assert.equal(by({ id: "", login: "alice" }), "editor-not-authorized");
+    // Another account edited it and that account's facts were not read.
     assert.equal(
-      reasonOf({ policy: TRUSTED_EDITOR, comment: edited, lastEditor: UNREADABLE }),
+      reasonOf({
+        policy: TRUSTED_EDITOR,
+        comment: note(alice, "bot:fix", editedBy(carol)),
+        editorFacts: null,
+      }),
       "editor-unreadable",
     );
+    // A self-edit needs no second read.
     assert.equal(
-      reasonOf({ policy: TRUSTED_EDITOR, comment: edited, lastEditor: ok(null) }),
-      "editor-unreadable",
+      reasonOf({
+        policy: TRUSTED_EDITOR,
+        comment: note(alice, "bot:fix", editedBy(alice)),
+        editorFacts: null,
+      }),
+      "allowed",
     );
     // An outsider's comment edited into a command by a maintainer is still the outsider's.
     assert.equal(
       reasonOf({
         policy: TRUSTED_EDITOR,
-        comment: { ...edited, author: mallory },
-        lastEditor: ok({ actor: alice, facts: NO_FACTS }),
+        comment: note(mallory, "bot:fix", editedBy(alice)),
+        editorFacts: NO_FACTS,
       }),
       "role-too-low",
     );
@@ -173,8 +213,8 @@ describe("authorizeCommand", () => {
     assert.equal(
       reasonOf({
         policy: { ...TRUSTED_EDITOR, sources: LIVE_SOURCES },
-        comment: edited,
-        lastEditor: ok({ actor: mallory, facts: { forgePermission: UNREADABLE, teams: [] } }),
+        comment: note(alice, "bot:fix", editedBy(mallory)),
+        editorFacts: { forgePermission: UNREADABLE, teams: [] },
       }),
       "editor-unreadable",
     );
@@ -186,25 +226,16 @@ describe("authorizeCommand", () => {
     assert.equal(reasonOf({ optIn: ok({ at: LATER }) }), "before-opt-in");
     assert.equal(reasonOf({ optIn: ok({ at: AFTER }) }), "before-opt-in");
     assert.equal(reasonOf({ optIn: ok({ at: "yesterday" }) }), "bad-timestamp");
-    assert.equal(
-      reasonOf({ comment: { author: alice, body: "bot:fix", createdAt: "soon" } }),
-      "bad-timestamp",
-    );
-    assert.equal(
-      reasonOf({
-        comment: { author: alice, body: "bot:fix", createdAt: AFTER, updatedAt: "later" },
-      }),
-      "bad-timestamp",
-    );
+    assert.equal(reasonOf({ comment: { ...note(alice), createdAt: "soon" } }), "bad-timestamp");
   });
 
   it("lets the command that starts consent come before any opt-in, but only from a maintainer", () => {
-    const on = (author: { login: string }): DenyReason | "allowed" =>
+    const on = (author: Account): DenyReason | "allowed" =>
       reasonOf({
         action: "consent.on",
         tag: "bot:on",
         optIn: ok(null),
-        comment: { author, body: "bot:on", createdAt: AFTER },
+        comment: note(author, "bot:on"),
       });
     assert.equal(on(alice), "allowed");
     assert.equal(on(bob), "role-too-low");
@@ -214,7 +245,7 @@ describe("authorizeCommand", () => {
         action: "consent.off",
         tag: "bot:off",
         optIn: ok(null),
-        comment: { author: alice, body: "bot:off", createdAt: AFTER },
+        comment: note(alice, "bot:off"),
       }),
       "not-opted-in",
     );
@@ -222,7 +253,7 @@ describe("authorizeCommand", () => {
 
   it("says role-unreadable when the author's role rests on a source that could not be read", () => {
     const policy = { ...POLICY, sources: LIVE_SOURCES };
-    const comment = { author: mallory, body: "bot:fix", createdAt: AFTER };
+    const comment = note(mallory, "bot:fix");
     assert.equal(
       reasonOf({ policy, comment, authorFacts: { forgePermission: UNREADABLE, teams: [] } }),
       "role-unreadable",
@@ -235,21 +266,21 @@ describe("authorizeCommand", () => {
 
   it("denies when the role was revoked between the comment and the act", async () => {
     const lookup = new FakePermissionLookup();
-    lookup.setPermission("mallory", "admin");
+    lookup.setPermission(mallory.id, "admin");
     const policy = { ...POLICY, sources: LIVE_SOURCES };
-    const comment = { author: mallory, body: "bot:fix", createdAt: AFTER };
+    const comment = note(mallory, "bot:fix");
     const subject = { actor: mallory, repo: REPO };
 
     const atCommentTime = await readRoleFacts(lookup, LIVE_SOURCES, subject);
     assert.equal(reasonOf({ policy, comment, authorFacts: atCommentTime }), "allowed");
 
-    lookup.setPermission("mallory", "read");
+    lookup.setPermission(mallory.id, "read");
     const atActTime = await readRoleFacts(lookup, LIVE_SOURCES, subject);
     assert.equal(reasonOf({ policy, comment, authorFacts: atActTime }), "role-too-low");
   });
 
   it("applies the matrix per action", () => {
-    const cases: [CommandRequest["action"], string, { login: string }, DenyReason | "allowed"][] = [
+    const cases: [CommandRequest["action"], string, Account, DenyReason | "allowed"][] = [
       ["command.review", "bot:review", alice, "allowed"],
       ["command.review", "bot:review", bob, "role-too-low"],
       ["retry", "bot:retry", alice, "allowed"],
@@ -258,7 +289,7 @@ describe("authorizeCommand", () => {
     ];
     for (const [action, tag, author, expected] of cases) {
       assert.equal(
-        reasonOf({ action, tag, comment: { author, body: tag, createdAt: AFTER } }),
+        reasonOf({ action, tag, comment: note(author, tag) }),
         expected,
         `${author.login} ${action}`,
       );

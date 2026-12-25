@@ -1,7 +1,7 @@
 import type { JsonValue, Logger } from "../core/types.js";
 import type { RepoRef } from "../forge/types.js";
 
-import type { Decision, Role } from "./types.js";
+import type { Account, Decision, Role } from "./types.js";
 
 /** Who an audit row is about: a forge account, a person at the CLI or admin API, or Hail itself. */
 export type AuditActorKind = "forge" | "operator" | "system";
@@ -11,8 +11,10 @@ export type AuditOutcome = "allowed" | "denied" | "changed";
 
 /** One audit row to append. Text fields hold names and codes, never secret values. */
 export interface AuditEntry {
-  /** A forge login, an operator name or `system`. Never an e-mail address. */
+  /** A forge login, an operator name or `system`. Never an e-mail address. For people to read. */
   readonly actor: string;
+  /** The forge's stable account id for a forge actor: what identifies the account when logins change. */
+  readonly actorId?: string | null;
   readonly actorKind: AuditActorKind;
   readonly role?: Role | null;
   /** An authorization action or a dotted operator action such as `runner.resume`. */
@@ -60,7 +62,8 @@ export interface AuditStore {
 
 /** Where an authorization decision happened. */
 export interface DecisionContext {
-  readonly actor: string;
+  /** The account the decision was about. */
+  readonly actor: Account;
   readonly repo: RepoRef;
   readonly pr: number | null;
   readonly threadKey: string | null;
@@ -68,7 +71,7 @@ export interface DecisionContext {
 
 /**
  * Records an authorization decision: one `authz.allowed` or `authz.denied`
- * log event and one audit row (actor, role, action, repository, pull
+ * log event and one audit row (actor login and account id, role, action, repository, pull
  * request, reason code).
  *
  * Invariants: a denial for `not-a-command` is not recorded at all, because
@@ -86,7 +89,8 @@ export async function recordDecision(
   if (!decision.allowed && decision.reason === "not-a-command") return false;
   const reason = decision.allowed ? null : decision.reason;
   deps.log.event(decision.allowed ? "authz.allowed" : "authz.denied", {
-    actor: context.actor,
+    actor: context.actor.login,
+    actor_id: context.actor.id,
     role: decision.role,
     action: decision.action,
     forge: context.repo.forgeId,
@@ -96,7 +100,8 @@ export async function recordDecision(
     ...(reason === null ? {} : { reason }),
   });
   await deps.audit.append({
-    actor: context.actor,
+    actor: context.actor.login,
+    actorId: context.actor.id,
     actorKind: "forge",
     role: decision.role,
     action: decision.action,
