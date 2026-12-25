@@ -34,7 +34,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "test": "node --import tsx --import ./scripts/test-deadline.mjs --test --test-timeout=120000 \"test/**/*.test.ts\"",
     "test:db": "node scripts/test-db.mjs",
     "check:supply-chain": "node scripts/check-supply-chain.mjs",
     "schema:write": "node --import tsx scripts/write-config-schema.mjs",
