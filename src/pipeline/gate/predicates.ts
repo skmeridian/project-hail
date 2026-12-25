@@ -1,6 +1,8 @@
 import type { JobKind } from "../../core/types.js";
 import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
 import { decideBaseDrift } from "../merge/drift.js";
+import { decideThreadResolution } from "../protocol/claims.js";
+import type { ThreadResolutionInput } from "../protocol/claims.js";
 
 import type { GateContext, ScanInput } from "./inputs.js";
 
@@ -286,23 +288,44 @@ const DECLINED = /^\s*declined\b[\s\S]*\bspec:\s*\S/iu;
 const DEFERRED = /^\s*deferred to\s+#\d+/iu;
 
 /**
- * True when a reply written by the bot is one of the canonical answers:
- * `Fixed in <sha>` naming a test (`Test: ...`), `Declined ... Spec: ...`, or
- * `Deferred to #<n>`. Pure; accepts `\n` and `\r\n`.
+ * The claim a reply written by the bot rests on, for `decideThreadResolution`:
+ * `Fixed in <sha>` naming a test (`Test: ...`) is `verified` when the commit
+ * is one of `verifiedFixes` and `refuted` otherwise; `Declined ... Spec:
+ * ...` and `Deferred to #<n>` are `accepted`; anything else rests on no
+ * claim (`null`). Pure; accepts `\n` and `\r\n`.
  *
- * Invariant: "Fixed in" counts only when the commit it names is one of
- * `verifiedFixes`, the commits whose fix claim the host verified. A reply
- * that merely says so, or says anything else, answers nothing.
+ * Invariant: "Fixed in" is verified only by the host's own record of the
+ * commits whose fix claim it checked, never by what the reply says.
  */
-export function isCanonicalReply(body: string, verifiedFixes: readonly string[]): boolean {
+export function replyClaim(
+  body: string,
+  verifiedFixes: readonly string[],
+): ThreadResolutionInput["claim"] {
   const fixed = FIXED_IN.exec(body);
   if (fixed !== null) {
     const named = (fixed[1] ?? "").toLowerCase();
-    return (
-      NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named))
-    );
+    const verified =
+      NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named));
+    return verified ? "verified" : "refuted";
   }
-  return DECLINED.test(body) || DEFERRED.test(body);
+  return DECLINED.test(body) || DEFERRED.test(body) ? "accepted" : null;
+}
+
+/**
+ * True when a reply written by the bot answers its thread: the same rule by
+ * which the host resolves a thread (`decideThreadResolution`), so the gate
+ * never counts a reply the host itself would not have resolved on.
+ */
+export function isCanonicalReply(
+  body: string,
+  verifiedFixes: readonly string[],
+  published = true,
+): boolean {
+  return decideThreadResolution({
+    requested: true,
+    claim: replyClaim(body, verifiedFixes),
+    replyPublished: published,
+  }).resolve;
 }
 
 /**
@@ -330,7 +353,7 @@ export const threadsResolved: Predicate = {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
       if (trustedIds.includes(id)) return true;
-      return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? []);
+      return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
     };
     const open = threads.filter((thread) => !thread.resolved).length;
     if (open > 0) {
