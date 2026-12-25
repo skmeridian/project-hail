@@ -52,7 +52,7 @@ export function polledRepos(config: HailConfig): RepoRef[] {
 type TaskBase = Pick<ProcessBase, "db" | "forges">;
 
 /** The queue of a process that runs no handler: it ingests and reaps, and any other write is refused. */
-function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
+export function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
   return new PgJobStore(db, {
     fence: ownershipWriteFence(() => null),
     onExhausted: exhaustedNotice,

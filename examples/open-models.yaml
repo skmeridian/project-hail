@@ -107,6 +107,12 @@ defaults:
       agents: [hosted-fix]
       failover: [local-fix]
       min_enforcement: tool-policy
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   octo-org/widgets: {}
