@@ -502,17 +502,34 @@ describe("a repository takes the name of a renamed one", () => {
     await db().threads.beginCycle(KEY, 0);
     await held(db());
     await optedIn(db());
+    await granted(db());
+    await spent(db());
+    await db().commandConsent.markStale(KEY);
+    await db().steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" });
+    await db().verdicts.record({
+      ...{ threadKey: KEY, headSha: HEAD, source: "internal", verdict: "pass" },
+      ...{ cycle: 1, detail: {} },
+    });
+    const parkedUnder = async (key: string): Promise<string[]> => {
+      const found: string[] = [];
+      for (const table of TABLES) {
+        const rows = await testDb.db.query(`SELECT 1 FROM ${table} WHERE thread_key = $1`, [key]);
+        if (rows.rowCount > 0) found.push(table);
+      }
+      return found;
+    };
+    const all = await parkedUnder(KEY);
+    assert.equal(all.length, 8, all.join(", "));
     await ledger(KEY, "octo-org/widgets");
 
     const other = await see(KEY, "202");
     assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);
-    assert.deepEqual(await db().holds.active(KEY), []);
-    assert.equal(await db().optIns.get(KEY), null, "consent is not inherited");
+    assert.deepEqual(await parkedUnder(KEY), ["thread"], "nothing is inherited");
     assert.deepEqual(await charged(), [{ thread_key: "id:101#1", repo: "id:101" }]);
 
     const back = await see(RENAMED, "101");
     assert.deepEqual([back.threadKey, back.repoId, back.cycle], [RENAMED, "101", 1]);
-    assert.equal((await db().holds.active(RENAMED)).length, 1);
+    assert.deepEqual(await parkedUnder(RENAMED), all);
     assert.deepEqual(await charged(), [{ thread_key: RENAMED, repo: "octo-org/sprockets" }]);
     assert.equal((await db().threads.get(KEY))?.repoId, "202");
   });
