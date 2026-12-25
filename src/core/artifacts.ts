@@ -12,9 +12,10 @@
  */
 import { createHash } from "node:crypto";
 
-import type { FencedStoreOptions } from "./ownershipFence.js";
+import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
+import { ThreadRenamedError } from "./threadNames.js";
 import type { PreservedWork } from "./types.js";
-import type { TransactionalDb } from "./usageStore.js";
+import type { Queryable, TransactionalDb } from "./usageStore.js";
 
 /** A stored patch: the public record plus what is needed to apply it safely. */
 export interface PreservedWorkEntry extends PreservedWork {
@@ -53,6 +54,8 @@ export function sha256Hex(bytes: Uint8Array): string {
  * Invariants every implementation keeps:
  * - `save` is idempotent per run: a second save for the same run changes
  *   nothing and returns the entry already stored.
+ * - A run whose repository was renamed meanwhile still names the old key. Its
+ *   patch is stored under the key its pull request has now.
  * - `take` hands an entry to exactly one run, however many ask at once.
  * - `read` returns the patch only when its digest matches; a damaged patch
  *   is reported as absent, never returned.
@@ -114,6 +117,38 @@ function toEntry(row: Record<string, unknown>): PreservedWorkEntry {
 }
 
 /**
+ * Asks the fence for a patch's thread and returns the key to store it under.
+ *
+ * A rename stops the job that was running, and that is just when its work
+ * is saved: under the old key, which the fence refuses from then on. The
+ * thread that had the key is found by it. The fence then decides, from the
+ * thread's immutable repository id, whether it is the leased repository's, so
+ * a patch never reaches the repository that took the old name.
+ */
+async function fencedKey(tx: Queryable, fence: WriteFence, threadKey: string): Promise<string> {
+  try {
+    await fence(tx, threadKey);
+    return threadKey;
+  } catch (renamed) {
+    if (!(renamed instanceof ThreadRenamedError)) throw renamed;
+    const had = await tx.query(
+      `SELECT thread_key, repo_id FROM thread
+        WHERE former_keys @> ARRAY[$1]::text[] AND repo_id IS NOT NULL FOR KEY SHARE`,
+      [threadKey],
+    );
+    for (const row of had.rows) {
+      try {
+        await fence(tx, threadKey, String(row["repo_id"]));
+        return String(row["thread_key"]);
+      } catch (error) {
+        if (!(error instanceof ThreadRenamedError)) throw error;
+      }
+    }
+    throw renamed;
+  }
+}
+
+/**
  * Builds the preserved-work store over a database connection. Requires
  * `migrations/112_artifacts.sql`. `save` and `take` run behind the ownership
  * fence; `prune` is retention by age, which any instance may do.
@@ -125,7 +160,7 @@ export function createArtifactStore(
   return {
     async save(work: NewPreservedWork): Promise<PreservedWorkEntry> {
       return db.transaction(async (tx) => {
-        await fence(tx, work.threadKey);
+        const threadKey = await fencedKey(tx, fence, work.threadKey);
         await tx.query(
           `INSERT INTO preserved_work
            (id, thread_key, head_sha, base_sha, run_id, bytes, sha256, patch, created_at)
@@ -133,7 +168,7 @@ export function createArtifactStore(
          ON CONFLICT DO NOTHING`,
           [
             work.id,
-            work.threadKey,
+            threadKey,
             work.headSha,
             work.baseSha,
             work.runId,
