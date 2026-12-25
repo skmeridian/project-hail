@@ -156,6 +156,15 @@ The permission list is read whole (or the read fails with `truncated`) and the a
 
 The lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet). It needs a credential with administrator permission on the repository; without it the read fails with `forbidden` and no role is granted from the forge permission.
 
+### Webhook events: author id and edit version
+
+- **`authorId`** is `actor.uuid` without braces, in lower case.
+- **`editVersion`** of a comment event is `comment.updated_on`, or `created_on` when there is no update time: the fields of the API's pull request comment, which is what polling uses.
+- **Verified (2026-12-24):** `created_on` and `updated_on` on the comment object and `uuid` on the account object, in the published API description. **Not verified:** the event payloads page itself could not be read on that date, so that the webhook's `comment` and `actor` are those same objects is assumed.
+- Approval events are given no version: the event has a date, but it is not established that polling reads the same instant from the participant list.
+- **Bot accounts.** `isBotAccount` compares account ids: an account that carries an id is the bot exactly when the id is the bot's UUID.
+  An event that lacks the field carries no version and is ingested without the once-only check, as before; a version that differs between the two paths costs one repeated job, never a lost one.
+
 ## What is not supported
 
 - **Labels**, and therefore `label` consent and label-based filters.

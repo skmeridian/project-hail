@@ -158,4 +158,17 @@ describe("gitea repository and identity reads", () => {
     assert.equal(identity.isBotAccount({ login: "alice" }), false);
     assert.deepEqual(await identity.rateBudget(), []);
   });
+
+  it("decides a bot account by its id once the bot's id is known", async () => {
+    const { context, transport } = stubContext({ botLogin: "hail-bot" });
+    const identity = createGiteaReads(context).identity;
+    transport.on("GET", "/api/v1/user", { json: { id: 13, login: "hail-bot" } });
+    // Before the id is known the login is all there is to compare.
+    assert.equal(identity.isBotAccount({ login: "hail-bot", id: "99" }), true);
+    await identity.whoami();
+    // Another account that took over the bot's old login is not the bot; the bot renamed still is.
+    assert.equal(identity.isBotAccount({ login: "hail-bot", id: "99" }), false);
+    assert.equal(identity.isBotAccount({ login: "renamed", id: "13" }), true);
+    assert.equal(identity.isBotAccount({ login: "hail-bot" }), true);
+  });
 });
