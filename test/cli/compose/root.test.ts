@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 
 import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compose/forges.js";
@@ -97,6 +100,30 @@ describe("composeSecrets", () => {
       `a ${ENV.HAIL_BOT_CREDENTIAL} b ${ENV.HAIL_WEBHOOK_SECRET}`,
     );
     assert.ok(!scrubbed.includes("invented-"), scrubbed);
+  });
+
+  it("reads a declared secret from a file and from a command", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "hail-secrets-"));
+    try {
+      const file = path.join(dir, "widget.txt");
+      await writeFile(file, "invented-file-value\n", { mode: 0o600 });
+      const script = "process.stdout.write('invented-command-value')";
+      const secrets = secretsFor(
+        config("shadow", {
+          secrets: {
+            bot: "env:HAIL_BOT_CREDENTIAL",
+            stored: `file:${file}`,
+            asked: { source: "exec:client", command: [process.execPath, "-e", script] },
+          },
+        }),
+      );
+      assert.equal(await secrets.read("${secret:stored}"), "invented-file-value");
+      assert.equal(await secrets.read("${secret:asked}"), "invented-command-value");
+      const both = "invented-file-value invented-command-value";
+      assert.doesNotMatch(secrets.registry.scrub(both), /invented-/u);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
