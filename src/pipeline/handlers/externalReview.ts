@@ -8,8 +8,8 @@ import { buildNotice, roundBrakeNotice } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
-import { ROUND_STEPS } from "../limits/roundSteps.js";
-import { UNANSWERED_STEP, readActivity, readChain, spendOnce } from "./externalChain.js";
+import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
+import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { DECLINE_SOURCE, INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
@@ -186,7 +186,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     ]);
     /** Asks the governor for one more `step`: null, or the outcome that ends this job instead. */
     const govern = async (step: "fix" | "external"): Promise<StageOutcome | null> => {
-      const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
+      // A fix is only planned here; its own job asks again. A request to a reviewer is made here.
+      const planning = step === "fix" ? ({ planning: true } as const) : {};
+      const loop = await deps.loopGovernor({ threadKey, headSha: head, step, ...planning });
       if (loop.action === "continue") return null;
       if (mode === "advisory") {
         const summary = `not asked again (${loop.reason}, advisory)`;
