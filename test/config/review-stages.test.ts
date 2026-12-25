@@ -217,7 +217,7 @@ describe("review stages", () => {
       const text = formatConfigCheck(checkConfig(withDefaults({ review: { external: "off" } })));
       assert.match(
         text,
-        /\nnotes \(2\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
+        /\nnotes \(3\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
       );
       const off = minimal({
         repos: {
