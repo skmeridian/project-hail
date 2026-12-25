@@ -249,9 +249,15 @@ describe("run.merge handler: the merge executor", () => {
     const unread = scene();
     Object.defineProperty(unread.h.world, "killSwitch", {
       get: () => assert.fail("no database"),
+      configurable: true,
     });
-    assert.deepEqual(notices((await unread.merge()).queued), ["kill-switch-unreadable"]);
-    for (const s of [red, unread]) assert.equal(s.sent("prs.merge"), 0);
+    const tried = await unread.merge();
+    assert.notEqual(tried.job.outcome?.kind, "done", "the worker tries again, with its own bound");
+    assert.deepEqual(notices(tried.queued), []);
+    assert.equal(unread.sent("prs.merge"), 0);
+    Object.defineProperty(unread.h.world, "killSwitch", { value: false });
+    assert.equal((await unread.merge()).job.outcome?.reason, "merged", "readable again");
+    assert.equal(red.sent("prs.merge"), 0);
   });
 
   it("writes switched off before the job ran, or under the plan, send nothing", async () => {
