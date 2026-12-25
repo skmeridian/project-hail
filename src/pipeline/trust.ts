@@ -205,6 +205,14 @@ function specLinesOf(body: string, prefix: string): string[] {
 }
 
 /**
+ * The reasons of the hold markers a pull request body holds, whoever wrote
+ * them. Pure. A bare marker counts and yields "". Untrusted text.
+ */
+export function bodyHolds(body: string, tag: string): string[] {
+  return markerValues(markerLines(body), tag);
+}
+
+/**
  * Reads a pull request body: whether it may instruct, and what it holds or
  * requires.
  *
@@ -256,7 +264,7 @@ export function assessBody(
               ? "edited-by-hail"
               : "last-editor-not-trusted",
         };
-  const inBody = markerValues(lines, markers.hold);
+  const inBody = bodyHolds(input.body, markers.hold);
   const mayLift = trusted && !hostEdit;
   return {
     trusted,

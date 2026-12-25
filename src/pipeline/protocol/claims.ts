@@ -69,8 +69,9 @@ type Refuted = Extract<FixClaimCheck, { kind: "refuted" }>;
  *   test that proves the fix exists. `detail` says which.
  * - `unproven`: there is nothing to check it with (the claim names no test,
  *   nothing is configured to run one, or the test was not shown to fail
- *   without the fix). A normal outcome: the finding
- *   stays open for a person and nobody is at fault.
+ *   without the fix). A normal outcome and nobody is at fault: the next
+ *   review of the new head decides about a finding of the internal review,
+ *   and a review thread stays open for a person.
  * - `infra-error`: the host could not tell (a run that says nothing about
  *   the code, a fact it could not determine). Never
  *   verified; the finding stays open and the fixer is neither failed nor
