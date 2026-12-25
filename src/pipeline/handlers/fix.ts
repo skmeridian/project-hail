@@ -17,6 +17,7 @@ import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { assertSameMode, readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, knownOf, markDone, SHADOW_FLAG } from "./effect.js";
+import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
@@ -34,6 +35,7 @@ import {
   governRound,
   internalAt,
   nextStageKind,
+  ownershipLost,
   refusalStop,
   stopNotice,
   stopWith,
@@ -70,6 +72,7 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   advisory ones move on.
  * - A gate that keeps sending a head the fixer finds nothing at is stopped
  *   with one notice, never answered for ever.
+ * - A person whose command finds nothing to fix gets one answer, per comment.
  * - Hail never pushes to a fork, and the round governor is asked before
  *   every round.
  * - The agent never pushes. The host commits leftovers, scans the diff for
@@ -114,17 +117,29 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       if (event !== null) log.event(event.name, event.fields);
     };
 
+    const short = headSha.slice(0, 12);
+    /** Ends a job with no work in it. A person who asked for the fix gets one answer. */
+    const idle = async (
+      sentence: string,
+      outcome: OutcomeWithFollowUps,
+    ): Promise<OutcomeWithFollowUps> => {
+      const answer = await answerFixCommand(kit, ctx, scope, at, sentence);
+      if (answer === "not-owned") throw ownershipLost();
+      if (answer !== "no-consent") return outcome;
+      return { kind: "ignored", reason: answer, summary: "consent is absent; nothing was queued" };
+    };
+
     const history = await deps.verdicts.history(threadKey);
     const recorded = internalAt(history, headSha).at(-1);
     if (recorded === undefined && settings.stages.internal !== "off") {
       // Nothing was found at this head yet: the thread goes to its first enabled stage.
       skipped("no-verdict-at-head");
-      return {
+      return idle(`Commit ${short} has no review yet, so nothing is open to fix.`, {
         kind: "ignored",
         reason: "no-verdict-at-head",
         summary: "this head has no review to answer",
         followUps: [stepJob(nextStageKind("fix", settings.stages), threadKey, headSha)],
-      };
+      });
     }
     const shadow = scope.writes === "shadow";
     const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
@@ -204,7 +219,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         }
         await markDone(kit, knownOf(scope.writes), sent);
       }
-      return {
+      const nothing = `Nothing is open at commit ${short} that the fixer could work on.`;
+      return idle(nothing, {
         kind: "ignored",
         reason,
         summary: answered
@@ -212,7 +228,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
           : "no fixable finding is open at this head",
         // Only an open size finding ends the thread here: its reviewer already told a human.
         followUps: work.internalBlockingIds.length === 0 ? [onward] : [],
-      };
+      });
     }
     if (fix === null) {
       skipped("no-fixer");
@@ -302,6 +318,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         jobId: job.id,
         profile: "workspace-write",
         signal: ctx.signal,
+        onActivity: () => {
+          ctx.activity();
+        },
       });
     } catch (error) {
       await deps.budget.release(ticket.reservationId);
