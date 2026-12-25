@@ -77,7 +77,6 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   },
   "run.resolve-conflict": notImplemented("run.resolve-conflict"),
   "run.update-branch": notImplemented("run.update-branch"),
-  "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),
   "reconcile.repo": notImplemented("reconcile.repo"),
 
   "run.notice": noticeHandler,

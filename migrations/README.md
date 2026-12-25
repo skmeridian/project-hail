@@ -18,7 +18,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `150`-`159` | State of the job handlers, by mode                           |
 | `160`-`169` | Security scan results                                        |
 | `170`-`179` | Commits of shadow mode                                       |
-| `180`-`189` | Identity of the installation                                 |
+| `180`-`189` | Identity of the installation, scheduled work, cleanup        |
 | `200`-`209` | Decisions of shadow mode                                     |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
@@ -78,6 +78,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `170_shadow_commit.sql`        | `shadow_commit`: the commits a fix made in shadow mode, as git bundles                                                                                           | `src/core/shadowCommits.ts`                             |
 | `180_installation.sql`         | `installation`: the id of the installation this database belongs to; written once                                                                                | `src/core/installation.ts`                              |
 | `181_scheduled_task.sql`       | `scheduled_task`: when each kind of scheduled work was last begun, per instance                                                                                  | `src/core/tickSchedule.ts`                              |
+| `182_drop_cleanup_job.sql`     | Removes queued jobs of the kind `run.cleanup-workspace`, which no longer exists                                                                                  | nothing                                                 |
 | `200_shadow_decision.sql`      | `shadow_decision`: what Hail would have done with a pull request in shadow mode, one row per pull request and head                                               | `src/core/shadowDecisions.ts`                           |
 
 ## Status

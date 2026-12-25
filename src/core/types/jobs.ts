@@ -25,7 +25,6 @@ export const JOB_KINDS = [
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",
-  "run.cleanup-workspace",
   "reconcile.repo",
   "run.notice",
 ] as const;
@@ -81,7 +80,6 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.merge": [],
   "run.resolve-conflict": ["workspace", "agent"],
   "run.update-branch": ["workspace"],
-  "run.cleanup-workspace": ["workspace"],
   "reconcile.repo": [],
   // Posting the one notice of a stop needs only the store and the code host.
   "run.notice": [],
