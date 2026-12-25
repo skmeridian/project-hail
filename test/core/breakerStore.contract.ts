@@ -5,14 +5,14 @@ import { beforeEach, describe, it } from "node:test";
 
 import type { ProbingBreakerStore } from "../../src/core/breakers.js";
 import { probeAttempts } from "../../src/core/breakers.js";
-import type { BreakerRecord } from "../../src/core/types.js";
+import type { BreakerRecord, NewBreaker } from "../../src/core/types.js";
 
 const at = (iso: string): Date => new Date(iso);
 /** The instant the store under test must use as "now" for `open` and `close`. */
 export const CONTRACT_NOW = at("2026-03-01T12:00:00Z");
 const LATER = at("2026-03-01T13:00:00Z");
 
-type Open = Omit<BreakerRecord, "openedAt">;
+type Open = NewBreaker & { readonly scope: "runner" | "global" };
 const breaker = (over: Partial<Open> = {}): Open => ({
   scope: "runner",
   scopeId: "hosted",
@@ -22,6 +22,14 @@ const breaker = (over: Partial<Open> = {}): Open => ({
   detail: { code: "provider-usage-exhausted" },
   ...over,
 });
+
+/** The store under test must know this pull request. */
+export const CONTRACT_THREAD = { threadKey: "octo-org/widgets#7", repo: "octo-org/widgets", pr: 7 };
+/** A pause of the repository of {@link CONTRACT_THREAD}. */
+const repoPause: NewBreaker = {
+  ...{ scope: "repo", threadKey: CONTRACT_THREAD.threadKey, scopeId: "", reason: "budget" },
+  ...{ until: null, nextProbeAt: null, detail: {} },
+};
 
 /** Registers the shared breaker tests. `make` returns an empty store whose clock reads `CONTRACT_NOW`. */
 export function breakerStoreContract(name: string, make: () => Promise<ProbingBreakerStore>): void {
@@ -50,11 +58,19 @@ export function breakerStoreContract(name: string, make: () => Promise<ProbingBr
     it("keeps scopes apart, including the global scope", async () => {
       await store.open(breaker());
       await store.open(breaker({ scope: "global", scopeId: "", reason: "budget" }));
-      await store.open(breaker({ scope: "repo", scopeId: "hosted", reason: "budget" }));
+      await store.open(repoPause);
       assert.equal((await store.listOpen(CONTRACT_NOW)).length, 3);
       assert.equal((await store.get("global", ""))?.reason, "budget");
       assert.equal((await store.get("runner", "hosted"))?.reason, "usage-exhausted");
       assert.equal(await store.get("runner", "other"), null);
+    });
+
+    it("lists the pause of a repository under the repository of the thread it names", async () => {
+      assert.equal(await store.openIfAbsent(repoPause, CONTRACT_NOW), true);
+      assert.equal(await store.openIfAbsent(repoPause, CONTRACT_NOW), false);
+      await store.open({ ...repoPause, reason: "manual" });
+      assert.equal((await store.get("repo", CONTRACT_THREAD.repo))?.reason, "manual");
+      assert.equal((await store.listOpen(CONTRACT_NOW)).length, 1);
     });
 
     it("does not list a timed breaker once its time has passed", async () => {
