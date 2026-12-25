@@ -95,6 +95,7 @@ security:
     required: true # a failed or missing scan blocks
     block_severity: high # low | moderate | high | critical
     block_preexisting: false
+    max_age: 24h # a result older than this is not used
     sources:
       - type: command
         name: deps
@@ -116,6 +117,19 @@ security:
 - If the base scan is unusable, everything on the head counts as introduced.
 - A scan that errors, times out or returns output that does not fit its mapping is never read as "no vulnerabilities". With `required: true` it blocks, and so does a configured source that produced no report. With no source configured there is nothing to check and the predicate passes.
 - A vulnerability with no stated severity blocks.
+
+### Outcomes and remembered results
+
+`judgeSecretScan` and `judgeVulnerabilities` (`src/security/outcome.ts`) turn a scan into one of four outcomes:
+
+| Outcome       | Meaning                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `clean`       | The scan saw everything and nothing blocks                                                                 |
+| `blocked`     | Something was found that blocks a merge                                                                    |
+| `unreadable`  | The scan failed or saw only part. This includes a failed scan of the base: nothing can then be called new  |
+| `not-scanned` | The scan is switched off, or it failed and `required` is `false`. It does not block, and it is never clean |
+
+`PgScanResultStore` (`src/core/scanResultsPg.ts`) remembers `clean` and `blocked`, so that a second look at the same commit does not scan again. A result counts only for the same repository id, pull request, head, base commit and scanner settings, and a vulnerability result only for `max_age`. What is stored of a finding is the rule, file, line and commit, or the package, advisory and severity.
 
 A command source names a bundled `format` or supplies a `mapping`. In a mapping, `items` is a dot-separated path in which `*` visits every element of an array or every value of an object; the other paths are relative to an item. Severity may be a word or a CVSS base score. Exit codes 0 and 1 mean "the tool ran and printed a report"; any other code is a failed scan. The bundled mappings use a richer form of the same dialect (alternatives, parent references) that is not yet exposed in configuration.
 

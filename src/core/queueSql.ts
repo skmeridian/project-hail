@@ -241,7 +241,7 @@ export const CLAIM_SQL = `
     UPDATE job
     SET state = 'claimed', claimed_by = $1, lease_token = $5, claimed_at = now(),
         heartbeat_at = now(), last_activity_at = NULL, attempts = attempts + 1,
-        updated_at = now()
+        wait_reason = NULL, updated_at = now()
     FROM candidate
     WHERE job.id = candidate.candidate_id
     RETURNING ${JOB_COLUMNS}

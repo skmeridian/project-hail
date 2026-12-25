@@ -24,19 +24,27 @@ export interface FixClaimObservation {
    * too). `not-run`: there is nothing configured to run it with.
    */
   readonly run:
-    | { readonly kind: "passed" | "failed"; readonly testsRun: number }
+    | {
+        readonly kind: "passed";
+        readonly testsRun: number;
+        /**
+         * Whether the same test, as the fixer left it, failed on the code
+         * before the fix. `false`: it passes there too, so it shows nothing.
+         * `null`: could not be told.
+         */
+        readonly failedBefore: boolean | null;
+      }
+    | { readonly kind: "failed"; readonly testsRun: number }
     | { readonly kind: "not-found" }
     | { readonly kind: "infra-error"; readonly detail: string }
     | { readonly kind: "not-run" };
-  /** Whether the same test failed on the commit before the fix. Only consulted when policy requires it. */
-  readonly failedBefore?: boolean | null;
 }
 
 /** What a repository requires of a `fixed` claim beyond a passing run. */
 export interface FixClaimPolicy {
   /** True: a `fixed` disposition that names no test is refuted, not only unproven. */
   readonly requireTest: boolean;
-  /** True: the named test must be shown to fail without the fix. */
+  /** True: a test that passes without the fix refutes the claim instead of leaving it unproven. */
   readonly requireFailFirst: boolean;
 }
 
@@ -50,16 +58,18 @@ type Refuted = Extract<FixClaimCheck, { kind: "refuted" }>;
  * agent that makes a claim never supplies its proof. All of these must hold:
  * the commit is one of the pull request's own; the claim names a test by
  * file and name; that test exists; the runner reports it as run (a filter
- * that matches nothing exits cleanly and proves nothing); and it passed.
+ * that matches nothing exits cleanly and proves nothing); it passed; and the
+ * same test failed on the code before the fix.
  *
  * How the outcomes map onto the contract:
- * - `verified`: everything above held (and fail-first, where policy asks).
+ * - `verified`: everything above held.
  * - `refuted`: the claim is false or unsupported; the finding stays open and
  *   goes back to the fixer. A claim that names no test where policy requires
  *   one, or whose test also passes without the fix, is `test-missing`: no
  *   test that proves the fix exists. `detail` says which.
  * - `unproven`: there is nothing to check it with (the claim names no test,
- *   or nothing is configured to run one). A normal outcome: the finding
+ *   nothing is configured to run one, or the test was not shown to fail
+ *   without the fix). A normal outcome: the finding
  *   stays open for a person and nobody is at fault.
  * - `infra-error`: the host could not tell (a run that says nothing about
  *   the code, a fact it could not determine). Never
@@ -112,20 +122,22 @@ export function judgeFixClaim(
   if (run.kind === "failed") {
     return refuted("test-failed", "The test fails at the claimed commit.");
   }
-  if (policy.requireFailFirst) {
-    if (observed.failedBefore === false) {
-      return refuted("test-missing", "The named test also passes without the fix.");
-    }
-    if (observed.failedBefore !== true) {
-      return unknown("Could not show that the test fails without the fix.");
-    }
+  if (run.failedBefore === false) {
+    const detail = "The named test also passes without the fix.";
+    return policy.requireFailFirst
+      ? refuted("test-missing", detail)
+      : { kind: "unproven", finding, detail };
+  }
+  if (run.failedBefore === null) {
+    const detail = "Could not show that the test fails without the fix.";
+    return policy.requireFailFirst ? unknown(detail) : { kind: "unproven", finding, detail };
   }
   return {
     kind: "verified",
     finding,
     sha: claim.sha,
     testsRun: run.testsRun,
-    ...(observed.failedBefore === true ? { failedFirst: true } : {}),
+    failedFirst: true,
   };
 }
 

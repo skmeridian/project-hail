@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
 import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
+import { mentionNameProblem } from "../../util/mentions.js";
 import type { repoSettings, root } from "../schema/root.js";
 
 type Root = z.output<typeof root>;
@@ -133,6 +134,24 @@ function checkReviewStages(settings: Settings, report: RepoIssueSink): void {
   }
 }
 
+/** Names that the repository's code host could not turn into a mention. */
+function checkMentions(
+  settings: Settings,
+  forge: Root["forges"][string] | undefined,
+  report: RepoIssueSink,
+): void {
+  if (forge === undefined) return;
+  for (const [key, target] of [
+    ["people", "person"],
+    ["teams", "team"],
+  ] as const) {
+    settings.mentions[key].forEach((name, index) => {
+      const problem = mentionNameProblem(forge.kind, target, name);
+      if (problem !== null) report(["mentions", key, index], `${problem}, on ${forge.kind}`);
+    });
+  }
+}
+
 /**
  * Rules that span several settings of one repository's resolved view. Pure;
  * it only records problems. They run on the resolved view because an
@@ -174,6 +193,7 @@ export function checkRepo(
   checkRoles(settings, config, report);
   checkReviewStages(settings, report);
   checkExternalReview(settings, config, forge, report);
+  checkMentions(settings, forge, report);
 
   if (
     settings.consent.mode === "reviewer" &&

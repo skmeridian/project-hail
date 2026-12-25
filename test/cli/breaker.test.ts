@@ -19,12 +19,11 @@ describe("hail breaker", () => {
       ["repo", "octo-org/widgets"],
       ["repo", "id:42@second"],
       ["thread", "octo-org/widgets#7"],
-      ["run", "run-1"],
       ["global", ""],
     ] as const) {
       assert.deepEqual(parseScope(scopeKey(scope, scopeId)), { scope, scopeId });
     }
-    for (const text of ["", "hosted", "runner", "runner:", ":x", "global:x", "agent:hosted"]) {
+    for (const text of ["", "hosted", "runner", "runner:", ":x", "global:x", "run:run-1"]) {
       assert.equal(parseScope(text), null, text);
     }
   });
