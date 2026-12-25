@@ -22,6 +22,7 @@ import { answerFixCommand } from "./fixAnswer.js";
 import type { FixCheckout } from "./fixPorts.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { renderFixPrompt } from "./fixPrompt.js";
+import { FIX_CLAIMS_EFFECT, fixClaimsKey, fixClaimsKeys } from "./fixClaims.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
@@ -48,13 +49,6 @@ import { stepJob } from "./stages.js";
 
 /** The reason a shadow round ends with, in the outcome and in its terminal record. */
 const SHADOWED = "fix-shadowed";
-/**
- * What the fixer claimed about each finding of a head, keyed by the head it
- * was given: `{ claims: [{ fingerprint, claimed, judged }] }`, host-computed
- * values only. The loop governor reads it to see a finding return after a
- * claimed fix. The first finished round of a head is the one recorded.
- */
-export const FIX_CLAIMS_EFFECT = "fix-claims";
 /** The record that a fix job from the gate found nothing to do at a head, keyed by that head. */
 const NO_WORK_EFFECT = "fix-no-work";
 /** The record that shadow mode finished the fix round of a head, keyed by that head. */
@@ -168,11 +162,16 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ threadKey, kind: EXTERNAL_DECLINED_EFFECT, head: headSha },
       key: `${headSha}:${id}`,
     });
+    const roundsHere = await deps.steps.read({ threadKey, headSha, step: ROUND_STEPS.fix });
+    let answeredBefore = false;
+    for (const key of fixClaimsKeys(headSha, roundsHere)) {
+      answeredBefore ||= await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT, key });
+    }
     const work = await readFixWork({
       ...{ scope, pull, history, shadow },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
-      answeredBefore: await isDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }),
+      answeredBefore,
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
       failingChecks: () => fix?.failingChecks(pull) ?? Promise.resolve([]),
     });
@@ -358,6 +357,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     };
     const keep = { work: true };
     let ended: OutcomeWithFollowUps | Pushed;
+    let round = 1;
     try {
       await ctx.heartbeat();
       const run = {
@@ -393,7 +393,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       }
       if (first.result.ok) {
         // Before anything is judged: an answer that is refused later has cost its tokens all the same.
-        await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+        round = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
       }
       ended = await finishInCheckout(deps, scene, checkout, parsed, keep, authors);
     } finally {
@@ -430,7 +430,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         judged: judgement,
       };
     });
-    await markDone(kit, scope, { ...terminal, kind: FIX_CLAIMS_EFFECT }, { claims });
+    const record = { ...terminal, kind: FIX_CLAIMS_EFFECT, key: fixClaimsKey(headSha, round) };
+    await markDone(kit, scope, record, { claims });
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
