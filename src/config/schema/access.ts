@@ -88,7 +88,9 @@ const forgePermission = z
     triage: permissionRole.default("none"),
     read: z
       .literal("none", {
-        error: "must be none: on a public repository every account has read access",
+        error:
+          "must be none: on a public repository every account has read access. List the accounts " +
+          "under authz.roles, or give them the triage or write role and set what that level grants",
       })
       .default("none"),
   })

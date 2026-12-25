@@ -169,7 +169,7 @@ describe("authz", () => {
       assertIssue(
         withDefaults({ authz: { forge_permission: { enabled: true, read } } }),
         "defaults.authz.forge_permission.read",
-        /must be none/u,
+        /must be none.*List the accounts.*triage or write role/u,
       );
     }
     const { authz } = widgets(withDefaults({ authz: { forge_permission: { read: "none" } } }));

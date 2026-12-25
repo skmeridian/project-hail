@@ -40,7 +40,7 @@ Hail never grants a role from a display name, an e-mail address or the "author a
 
 A forge permission or a membership that cannot be read grants nothing. What the forge says is asked at most once per account and job, and only when the lists do not already grant as much.
 
-**Read access never grants a role.** On a public repository every account has it, so `forge_permission.read` accepts only `none`.
+**Read access never grants a role.** On a public repository every account has it, so `forge_permission.read` accepts only `none`. To let such an account command Hail, list it, or give it the triage or write role and set what that level grants.
 
 **On GitHub** (`forge_permission.enabled`, off by default):
 
