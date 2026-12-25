@@ -15,7 +15,7 @@ export interface RetentionRule {
   readonly table: string;
   /** The timestamp a row's age is measured from. */
   readonly timeColumn: string;
-  /** Extra SQL condition restricting deletion to final rows. */
+  /** Extra SQL condition restricting deletion to final rows. `$1` is the time before which a row is old. */
   readonly where?: string;
   /** Rows older than this many days are deleted. `null` keeps everything. */
   readonly keepDays: number | null;
@@ -78,10 +78,29 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       keepDays: days.job,
     },
     { table: "effect", timeColumn: "created_at", keepDays: days.effect },
-    { table: "shadow_decision", timeColumn: "decided_at", keepDays: days.effect },
+    // An equal decision does not move `decided_at`, so the newest one of a pull request stays until
+    // that has been closed that long ($1). One at an earlier head goes by its age.
+    {
+      table: "shadow_decision",
+      timeColumn: "decided_at",
+      where: `EXISTS (SELECT 1 FROM shadow_decision n
+                      WHERE n.thread_key = shadow_decision.thread_key
+                        AND n.decided_at > shadow_decision.decided_at)
+              OR EXISTS (SELECT 1 FROM thread t
+                         WHERE t.thread_key = shadow_decision.thread_key AND t.closed_at < $1)`,
+      keepDays: days.effect,
+    },
     { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
     // As long as effects: an open pull request must not lose the time it has used.
     { table: "work_log", timeColumn: "ended_at", keepDays: days.effect },
+    // They bound the loop, so they go only once the pull request has been closed that long ($1).
+    {
+      table: "conflict_try",
+      timeColumn: "started_at",
+      where: `EXISTS (SELECT 1 FROM thread t
+                      WHERE t.thread_key = conflict_try.thread_key AND t.closed_at < $1)`,
+      keepDays: days.effect,
+    },
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
     {
       table: "resource",

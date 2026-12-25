@@ -1,0 +1,8 @@
+{
+  "item": "Gitea and Forgejo: checks at a commit",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitea.md", "test/forge/gitea/trustFields.test.ts"],
+  "limits": "The producer identity is the status creator; for the built-in CI that is expected to be the account that triggered the run."
+}

@@ -53,7 +53,24 @@ The guard covers every way out, not only the code-host API. A `git push` runs it
 
 Credentials are held back as well, so that no code Hail runs through the guard is given a token that could push. This is a rule about what is handed out, not about what exists: the forge adapter still holds the credentials it was configured with and could mint a write token, so for a stronger guarantee give the instance credentials that cannot write. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when the forge minted it without write access. The GitHub adapter can ask for a token limited to reading repository contents (its `fetchTokens` option), but nothing in Hail configures that yet, so for now a private GitHub repository cannot be cloned in shadow mode either. The other forge adapters cannot do that yet, so **a private repository on GitLab, Gitea, Bitbucket or Azure DevOps cannot be cloned in shadow mode**: Hail withholds the token (logged as `credential.withheld`) and the clone is attempted anonymously.
 
-What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
+What shadow mode does not hold back: agent runs still cost tokens (a review is needed to know what Hail would have said), and Hail still writes its own state to its database. A shadowed write is recorded in the effect ledger flagged as shadow, so a shadow run moves through the same states as a live one (it does not, for example, plan the same step again on every event). A request to an external reviewer is the exception: [it was not sent, so it is never late](#shadow-mode-beside-another-live-bot). A flagged record never stands for a real write: once the repository goes live, each effect happens once for real.
+
+### Shadow mode beside another live bot
+
+The other bot does its work, and Hail watches the same pull requests. When both use the same external reviewer, the other bot asks and Hail reads the answer:
+
+| What happens                                                     | What Hail does                                                                        |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| The reviewer answered before Hail looked                         | Uses the answer                                                                       |
+| The reviewer answers while Hail waits                            | Uses the answer when it looks again                                                   |
+| The answer names another commit, or comes from another account   | It does not count                                                                     |
+| The reviewer refuses the other bot, for example at a usage limit | Goes on waiting. It was not Hail's request and does not use up Hail's own limits      |
+| An approval, and then findings for the same commit               | The findings count                                                                    |
+| Nobody asks, or nobody answers, for a day                        | Records one notice and goes on listening. A later answer for this commit still counts |
+
+**Problems in a comment that names no commit count** until the reviewer approves the current commit, also when the comment is about an older one. In live mode the same holds before Hail's first request for a commit.
+
+Hail cannot know who asked. Its record says that Hail did not, and that somebody else did or nobody. With several reviewers, `any` takes an answer of any of them; `all` and `quorum` need as many as they do live.
 
 ### What Hail would have done
 
@@ -68,24 +85,30 @@ For every pull request Hail decides on in shadow mode there is one row per head 
 
 - A later decision at the same head replaces the earlier one. The row keeps the time of the first (`first_at`) and how many there were (`decisions`).
 - The row names the review and the external verdict it used, each with its commit, and holds the notice a live run would have posted, marked `"posted": false`.
-- It holds codes, commits, reviewer names and Hail's own text, never text of the pull request. Rows are kept as long as effects (`retention.effects`).
+- It holds codes, commits, reviewer names and Hail's own text, never text of the pull request. The newest row of a pull request is kept while the pull request is open, and for `retention.effects` after it was closed. A row about an earlier head is kept for `retention.effects`.
 - A pull request that stops before the gate has its row too: a loop limit, a budget, a reviewer who did not answer, a finding only a person can settle. It is `would-not-merge` with the notice. Where Hail itself did not get to a judgement (a job that failed for good, a review without a usable result, no agent to run, a stored commit that is gone) it is `undecided`.
-- A step that only hands the pull request on, to a review or to the fixer, is no decision and writes no row. Neither does a pull request without consent.
+- A step that only hands the pull request on, to a review or to the fixer, is no decision and writes no first row. Neither does a pull request without consent. When the gate finds either of them and an older row stands at that head, it replaces the row, so that the older answer is not read as the current one. A row about a stored fix stays while the loop goes on.
 
 `hail decisions` prints the list: one line per pull request, newest first, with what is due for a pull request whose current head has no decision yet. It reads the database only and changes nothing.
 
 ```console
 $ hail decisions --repo octo-org/widgets --since 7d
-octo-org/widgets#12  3f2a91c0b7de  would-merge      2031-03-04 07:50 UTC
-octo-org/widgets#11  91bc03aa417f  would-not-merge  hold, secrets-clean: secrets-found  2031-03-04 07:12 UTC
-octo-org/widgets#9   5d04e7721cc8  no decision yet  waits: external-pending, until 2031-03-05 07:00 UTC
-3 pull request(s), 1 would-merge, 0 would-merge-if, 1 would-not-merge, 0 undecided, 1 without a decision, 0 where nothing is due
+octo-org/widgets#12  3f2a91c0b7de  pushed head              would-merge                 2031-03-04 07:50 UTC
+octo-org/widgets#11  91bc03aa417f  pushed head              would-not-merge             hold, secrets-clean: secrets-found  2031-03-04 07:12 UTC
+octo-org/widgets#10  c07d5518e2ab  stored fix 66ab09d1f3c4  would-merge-if (not a yes)  open: checks-green: not-available-for-an-unpushed-commit  2031-03-04 07:05 UTC
+octo-org/widgets#9   5d04e7721cc8  -                        no decision yet             waits: external-pending, until 2031-03-05 07:00 UTC
+octo-org/widgets#8   e19a6b30f7d2  -                        outdated                    next is run.internal-review, due 2031-03-04 06:58 UTC; would-merge was for 0b8f4c2d91aa (pushed head)  2031-03-04 06:31 UTC
+5 pull request(s), 1 would-merge, 1 would-merge-if (not a yes), 1 would-not-merge, 0 undecided, 1 outdated, 1 without a decision, 0 where nothing is due
 ```
 
-- `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision. The two cannot be combined.
+- **An outcome is always about the current head.** The third column says what was judged there: the `pushed head`, or a `stored fix` that Hail made on top of it and did not push. Nobody can see a stored fix on the code host, so there is nothing to compare it with at that commit.
+- **`would-merge-if` is not a yes.** What follows `open:` is not answered.
+- **`outdated`** is a pull request whose only decisions are about earlier heads. It is counted apart, and `--outcome` never finds it.
+- `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision, the outdated ones included. The two cannot be combined.
 - `--since` takes days, hours or a UTC date, and counts from the decision or from the last change Hail stored about the pull request. Omitted, it is 30 days, so look further back for one that got stuck long ago. All times are UTC.
+- `--limit` is the most lines to show, 100 when omitted. When lines were left out, one line says how many. The last line counts all that match the filters, shown or not.
 - **`NOTHING IS DUE` is a fault:** no job, no wait and no decision, so nobody goes on with that pull request. Please report it. `left` is not a fault: the pull request was closed or is no longer opted in.
-- `--json` prints an array with every field of the row. `due` is null when the current head has its decision; else its `kind` is `job`, `wait`, `ended` or `nothing`.
+- `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `wait`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
 - The command ends with 0 whatever it finds, and not with 0 only when the database cannot be read or an option is wrong.
 
 ### Comparing Hail with another bot

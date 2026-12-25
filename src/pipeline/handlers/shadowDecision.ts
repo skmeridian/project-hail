@@ -33,6 +33,11 @@ export interface DecisionTarget {
 export type Judgement = Pick<ShadowDecision, "outcome"> &
   Partial<Omit<ShadowDecision, "threadKey" | "headSha" | "commitSha" | "outcome" | "notice">> & {
     readonly notice?: Notice | null;
+    /**
+     * Only takes the place of an older answer at the head, which no longer
+     * holds: `any` one, or one about the `same-commit`. Absent: always written.
+     */
+    readonly onlyReplace?: "any" | "same-commit";
   };
 
 /** A fact could not be read just now. The job is retried; until then nothing is decided. */
@@ -122,6 +127,11 @@ function unposted({ kind, reason, what, why, actions }: Notice): ShadowNotice {
 export async function recordDecision(at: DecisionTarget, judged: Judgement): Promise<void> {
   const { deps, ctx, scope, threadKey, head } = at;
   if (writeModeOf(scope.host, scope.repo) !== "shadow") return;
+  if (judged.onlyReplace !== undefined) {
+    const known = await deps.shadowDecisions.read(threadKey, head);
+    if (known === null) return;
+    if (judged.onlyReplace === "same-commit" && known.commitSha !== (at.commit ?? head)) return;
+  }
   const decision: ShadowDecision = {
     ...{ threadKey, headSha: head, commitSha: at.commit ?? head },
     outcome: judged.outcome,
@@ -162,7 +172,7 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "config-invalid": "would-not-merge",
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
-  ...{ "budget-warning": null, merged: null, resumed: null },
+  ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
 };
 
 /** Stops that only shadow mode knows. A live run would have pushed the commit and gone on. */

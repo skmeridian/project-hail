@@ -31,7 +31,7 @@ describe("hail decisions against Postgres", () => {
       connectDb,
     });
     const code = await runCli(["decisions", ...argv, "--schema", scratch.schema], context);
-    return { code, text: out() + err(), lines: out().trimEnd().split("\n") };
+    return { code, out: out(), text: out() + err(), lines: out().trimEnd().split("\n") };
   };
   const json = async (...argv: string[]) =>
     JSON.parse((await hail("--json", ...argv)).text) as Record<string, unknown>[];
@@ -76,8 +76,14 @@ describe("hail decisions against Postgres", () => {
     const { code, lines } = await hail();
     assert.equal(code, EXIT_OK);
     assert.equal(lines.length, 3);
-    assert.match(lines[0] ?? "", /^octo-org\/widgets#11 +2b2b2b2b2b2b +would-not-merge +hold /u);
-    assert.match(lines[1] ?? "", /^octo-org\/widgets#12 +2b2b2b2b2b2b +would-merge .* UTC$/u);
+    assert.match(
+      lines[0] ?? "",
+      /^octo-org\/widgets#11 +2b2b2b2b2b2b +pushed head +would-not-merge +hold /u,
+    );
+    assert.match(
+      lines[1] ?? "",
+      /^octo-org\/widgets#12 +2b2b2b2b2b2b +pushed head +would-merge .* UTC$/u,
+    );
     assert.match(lines[2] ?? "", /^2 pull request\(s\), 1 would-merge, /u);
     assert.deepEqual(await numbers("--outcome", "would-merge"), [12]);
   });
@@ -105,8 +111,15 @@ describe("hail decisions against Postgres", () => {
     });
     const { code, text } = await hail("--missing");
     assert.equal(code, EXIT_OK, "a stuck pull request is a finding, not a failed command");
-    assert.match(text, /4 without a decision, 2 where nothing is due\n$/u);
-    assert.match(text, /head is now 2b2b2b2b2b2b/u);
+    assert.match(
+      text,
+      /^5 pull request.*1 outdated, 4 without a decision, 2 where nothing is due\n$/mu,
+    );
+    assert.match(
+      text,
+      /2b2b2b2b2b2b +- +outdated +NOTHING IS DUE .*; would-not-merge was for 1a1a1a1a1a1a/u,
+    );
+    assert.deepEqual(await numbers("--outcome", "would-not-merge"), [], "not of the current head");
   });
 
   it("filters by repository in any letter case and by time", async () => {
@@ -118,6 +131,18 @@ describe("hail decisions against Postgres", () => {
     assert.deepEqual(await numbers("--repo", "Octo-Org/Gears"), [2]);
     assert.deepEqual(await numbers("--since", "7d"), [1]);
     assert.deepEqual(await numbers("--since", "2030-11-30"), [1, 2, 3]);
+  });
+
+  it("shows the newest up to the limit, counts all, and says how many were left out", async () => {
+    for (const pr of [1, 2, 3]) {
+      await decide(await thread(pr), NEW, "would-merge", `2031-03-04T1${String(pr)}:00:00Z`);
+    }
+    const { lines } = await hail("--limit", "2");
+    assert.match(lines[0] ?? "", /^octo-org\/widgets#3 /u);
+    assert.match(lines[2] ?? "", /^1 older one\(s\) not shown/u);
+    assert.match(lines[3] ?? "", /^3 pull request\(s\), 3 would-merge, /u);
+    const { out } = await hail("--limit", "2", "--json");
+    assert.equal((JSON.parse(out) as unknown[]).length, 2, "the note is not part of the JSON");
   });
 
   it("a pull request that only a live repository took up is not in the list", async () => {

@@ -88,19 +88,29 @@ describe("PgShadowDecisionStore", () => {
     assert.equal(await count(), 2);
   });
 
-  it("is removed by retention with the effects, by its last decision", async () => {
-    const old = new Date(NOW.getTime() - 181 * 86_400_000);
-    await store.record(WAITING, old);
-    await store.record({ ...WAITING, headSha: sha("c") }, old);
-    await store.record({ ...WAITING, headSha: sha("c"), outcome: "would-merge" }, NOW);
+  it("the newest row of a pull request stays while it is open; an earlier head goes by age", async () => {
+    const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000);
+    const threads = new PgThreadStore(testDb.db, { fence });
+    await threads.ensure(KEY, "octo-org/widgets", 1);
+    await store.record(WAITING, daysAgo(182));
+    await store.record({ ...WAITING, headSha: sha("c") }, daysAgo(181));
     const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter(
       ({ table }) => table === "shadow_decision",
     );
     const db = {
       query: (text: string, values?: unknown[]) => testDb.db.query(text, values as string[]),
     };
-    const [result] = await runRetention(db, rules, { now: () => NOW });
-    assert.deepEqual([result?.rows, result?.status], [1, "done"]);
-    assert.equal(await store.read(KEY, sha("a")), null);
+    const left = async (): Promise<boolean[]> => {
+      const [result] = await runRetention(db, rules, { now: () => NOW });
+      assert.equal(result?.status, "done");
+      const rows = await Promise.all([sha("a"), sha("c")].map((head) => store.read(KEY, head)));
+      return rows.map((row) => row !== null);
+    };
+    assert.deepEqual(await left(), [false, true], "still the answer of an open pull request");
+    const close = "UPDATE thread SET closed_at = $2 WHERE thread_key = $1";
+    await testDb.db.query(close, [KEY, daysAgo(179)]);
+    assert.deepEqual(await left(), [false, true], "closed not long enough ago");
+    await testDb.db.query(close, [KEY, daysAgo(181)]);
+    assert.deepEqual(await left(), [false, false]);
   });
 });

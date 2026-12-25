@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { columnsOf, countsOf, jsonOf, parseSince } from "../../src/cli/commands/decisions.js";
+import {
+  columnsOf,
+  countsOf,
+  jsonOf,
+  leftOut,
+  parseSince,
+} from "../../src/cli/commands/decisions.js";
 import { EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import type { ShadowListEntry } from "../../src/core/shadowDecisionList.js";
 import { testContext } from "./support.js";
@@ -13,7 +19,7 @@ const HEAD = "3f".repeat(20);
 function entry(over: Partial<ShadowListEntry> = {}): ShadowListEntry {
   return {
     ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12 },
-    ...{ currentHead: HEAD, due: null },
+    ...{ currentHead: HEAD, outdated: null, due: null },
     decision: {
       ...{ threadKey: "octo-org/widgets#12", headSha: HEAD, commitSha: HEAD },
       ...{ outcome: "would-merge-if", because: [], resolvedByFix: 0, notice: null },
@@ -41,6 +47,8 @@ describe("hail decisions", () => {
     const cases: [string[], RegExp][] = [
       [["--missing", "--outcome", "undecided"], /--missing .* cannot be used with --outcome/u],
       [["--since", "soon"], /--since takes days/u],
+      [["--limit", "0"], /--limit takes a number/u],
+      [["--limit", "many"], /--limit takes a number/u],
     ];
     for (const [argv, says] of cases) {
       const { context, err } = testContext();
@@ -51,10 +59,21 @@ describe("hail decisions", () => {
 
   it("names the outcome, its conditions, who would be asked, and the time in UTC", () => {
     assert.deepEqual(columnsOf(entry()), [
-      ...["octo-org/widgets#12", "3f3f3f3f3f3f", "would-merge-if"],
-      "only if checks-green: checks-pending, external-review: external-pending (second-reader)",
+      ...["octo-org/widgets#12", "3f3f3f3f3f3f", "pushed head", "would-merge-if (not a yes)"],
+      "open: checks-green: checks-pending, external-review: external-pending (second-reader)",
       "2031-03-04 07:50 UTC",
     ]);
+  });
+
+  it("tells a stored fix from the pushed head, in the line and in JSON", () => {
+    const { decision } = entry();
+    assert.ok(decision);
+    const fix = entry({ decision: { ...decision, commitSha: "c1".repeat(20) } });
+    assert.deepEqual(columnsOf(fix).slice(1, 3), ["3f3f3f3f3f3f", "stored fix c1c1c1c1c1c1"]);
+    assert.equal(jsonOf(fix)["judged"], "stored-fix");
+    assert.equal(jsonOf(entry())["judged"], "pushed-head");
+    const older = entry({ decision: null, outdated: fix.decision });
+    assert.match(columnsOf(older).join("|"), /for 3f3f3f3f3f3f \(stored fix c1c1c1c1c1c1\)/u);
   });
 
   it("says what is due when the current head has no decision, and stands out when nothing is", () => {
@@ -67,18 +86,35 @@ describe("hail decisions", () => {
     assert.match(text({ kind: "wait", reason: "external-pending", until: AT }), /waits: .* UTC/u);
     assert.match(text({ kind: "ended", reason: "no-consent" }), /left: no-consent/u);
     assert.match(text({ kind: "nothing", lastJob: "run.fixer" }), /NOTHING IS DUE .*run\.fixer/u);
-    const older = entry({ currentHead: "9a".repeat(20), due: { kind: "nothing", lastJob: null } });
-    assert.match(columnsOf(older).join("|"), /head is now 9a9a9a9a9a9a: NOTHING IS DUE/u);
   });
 
-  it("counts the outcomes, those without one, and the stuck ones", () => {
-    const stuck = entry({ decision: null, due: { kind: "nothing", lastJob: null } });
+  it("a decision at an earlier head is never shown as the outcome of the current one", () => {
+    const { decision } = entry();
+    const older = entry({
+      ...{ currentHead: "9a".repeat(20), decision: null, outdated: decision },
+      due: { kind: "nothing", lastJob: null },
+    });
+    assert.deepEqual(columnsOf(older), [
+      ...["octo-org/widgets#12", "9a9a9a9a9a9a", "-", "outdated"],
+      "NOTHING IS DUE (last job none); would-merge-if was for 3f3f3f3f3f3f (pushed head)",
+      "2031-03-04 07:50 UTC",
+    ]);
+    const json = jsonOf(older);
+    assert.deepEqual([json["head"], json["outcome"]], ["9a".repeat(20), null]);
+    assert.equal((json["outdated"] as { outcome: string }).outcome, "would-merge-if");
+    assert.equal(jsonOf(entry())["outdated"], null);
+  });
+
+  it("the last line counts all that match; a line before it says how many the limit left out", () => {
+    const list = {
+      ...{ entries: [entry()], total: 9, outdated: 2, undecidedYet: 1, stuck: 1 },
+      outcomes: { "would-merge": 3, "would-merge-if": 1, "would-not-merge": 2, undecided: 0 },
+    };
     assert.equal(
-      countsOf([entry(), stuck]),
-      "2 pull request(s), 0 would-merge, 1 would-merge-if, 0 would-not-merge, 0 undecided, 1 without a decision, 1 where nothing is due",
+      countsOf(list),
+      "9 pull request(s), 3 would-merge, 1 would-merge-if (not a yes), 2 would-not-merge, 0 undecided, 2 outdated, 1 without a decision, 1 where nothing is due",
     );
-    assert.deepEqual(jsonOf(stuck)["due"], { kind: "nothing", lastJob: null });
-    assert.equal(jsonOf(stuck)["outcome"], null);
-    assert.equal(jsonOf(entry())["due"], null);
+    assert.match(leftOut(list), /^8 older one\(s\) not shown; use --limit/u);
+    assert.equal(leftOut({ ...list, total: 1 }), "");
   });
 });

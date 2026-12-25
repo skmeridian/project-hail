@@ -1,0 +1,1 @@
+Fixed: when the fixer ran twice at the same commit, only the host's judgement of the first round was kept, so a finding that the second round deferred or declined could be left out of `no_progress.max_repeated_findings`. Every round now has a record of its own.
