@@ -1,0 +1,1 @@
+Fixed: The push of a fix, of a merged base branch or of a resolved conflict asks once more, right before the commits leave, whether this instance still owns the repository. Before, an ownership that moved while the pull request was taken out of the merge queue did not stop the push.
