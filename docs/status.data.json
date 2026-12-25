@@ -349,7 +349,7 @@
             "test/pipeline/poll/task.test.ts",
             "test/pipeline/poll/diff.test.ts"
           ],
-          "limits": "Tested against the in-memory fake code host only, never against an adapter. There is no Postgres store for the poll cursor and no `hail tick` command to run it. Push and check events are not synthesised."
+          "limits": "Tested against the in-memory fake code host only, never against an adapter. There is no Postgres store for the poll cursor and no `hail tick` command to run it. Push and check events are not synthesised. A comment that does not move the pull request's update time is found by an hourly re-read."
         },
         {
           "item": "Shared HTTP layer (transport, pagination, rate budget, conditional requests, write throttle)",
