@@ -83,6 +83,11 @@ export type LimitId =
  * authorised `extend` command and audited by whoever stores it. The governor
  * only reads grants; the handler records the use it returns.
  *
+ * A grant of `fix.max_rounds_per_pr` buys one complete round: the fix, the
+ * review that checks it, and the external review where that is required.
+ * Those reviews are bound to the head that fix pushes; no other head can use
+ * them. A grant of a per-head limit raises nothing outside its own head.
+ *
  * `amount` is in the limit's unit: rounds for round limits and `no_progress`,
  * lines or files for size limits, minutes for `max_elapsed`. Round limits and
  * `no_progress` use one unit per round; the others use the whole grant the
@@ -114,6 +119,14 @@ export interface GrantUse {
   readonly units: number;
 }
 
+/** A head the fixer pushed, the reviewed head it answered, and whether each review ran at it. */
+export interface FixedHead {
+  readonly head: string;
+  readonly from: string;
+  readonly review: boolean;
+  readonly external: boolean;
+}
+
 /** The facts the governor decides on. All are read by the handler; the governor reads nothing itself. */
 export interface LoopState {
   /** The round about to run. */
@@ -122,6 +135,13 @@ export interface LoopState {
   /** Completed rounds of this step at this head, and over the pull request's life. A new head resets only the first. */
   readonly roundsAtHead: number;
   readonly roundsForPr: number;
+  /**
+   * Rounds so far, over the pull request's life, of the reviews that check a
+   * fix. Null: that review is not part of this repository's loop.
+   */
+  readonly checks: { readonly review: number | null; readonly external: number | null };
+  /** Heads the fixer made out of a head at which a complete round was bought. */
+  readonly fixedHeads: readonly FixedHead[];
   /** Recorded reviews and fix claims, oldest first. */
   readonly history: readonly ReviewRound[];
   /** The measured change, or why it could not be measured. */

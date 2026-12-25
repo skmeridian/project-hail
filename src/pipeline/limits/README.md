@@ -33,7 +33,7 @@
 `measurePullRequest` answers with figures or with a reason why there are none (`UnmeasuredSize`): a file list the forge truncated or would not give, a checkout that could not be read, or two sources that name different files. An unmeasured change never lets a round start:
 
 - when the forge's own totals are past a hard ceiling, the governor stops;
-- when the forge lists only part of the files, the governor stops too: that is its answer for the commit, and a retry gets the same one;
+- when the forge lists only part of the files, or files the checkout does not have, the governor stops too: those are facts about the commit, and a retry finds the same;
 - otherwise `storeGovernor` throws a `TransientError`, so the job is retried and, if that never helps, ends with one failure notice.
 
 The totals are used only when the file list was what failed. Nothing is left out of them, lockfiles included.
