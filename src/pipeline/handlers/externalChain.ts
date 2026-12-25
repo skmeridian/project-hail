@@ -300,26 +300,28 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
 }
 
 /**
- * Spends the commit's small allowance of unanswered requests, which the loop
- * governor reads: once per summon that ended without a verdict, however
- * often it is looked at.
+ * Spends one count of `step` at `head` for the thing named by `key` (a round,
+ * a summon that ended without a verdict), once however often it is seen. The
+ * loop governor reads the counts.
  *
- * Invariant: a crash between the spend and its record can count one summon
- * twice, never zero times, so asking stays bounded.
+ * Invariant: spent first, noted second. A crash in between can count one
+ * thing twice, never zero times, so the loop stays bounded.
  */
-export async function spendUnanswered(
+export async function spendOnce(
   deps: StageDeps,
   target: Scope,
-  threadKey: string,
-  head: string,
-  summons: readonly string[],
+  what: {
+    readonly threadKey: string;
+    readonly head: string;
+    readonly step: string;
+    readonly key: string;
+  },
 ): Promise<void> {
-  for (const key of summons) {
-    const spent = { threadKey, kind: UNANSWERED_STEP, key, head };
-    if (await isDone(deps, target, spent)) continue;
-    await deps.agentStep.steps.spend({ threadKey, headSha: head, step: UNANSWERED_STEP });
-    await markDone(deps, target, spent);
-  }
+  const { threadKey, head, step, key } = what;
+  const spent = { threadKey, kind: step, key: `${head}:${key}`, head };
+  if (await isDone(deps, target, spent)) return;
+  await deps.agentStep.steps.spend({ threadKey, headSha: head, step });
+  await markDone(deps, target, spent);
 }
 
 /** Sends one summon through the effect ledger, or records what would be sent in shadow mode. Returns its receipt. */
