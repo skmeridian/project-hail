@@ -872,9 +872,10 @@
           "date": "2026-12-24",
           "evidence": [
             "src/pipeline/handlers/registry.ts",
-            "test/pipeline/handlers/registry.test.ts"
+            "test/pipeline/handlers/registry.test.ts",
+            "test/pipeline/handlers/gate.test.ts"
           ],
-          "limits": "Placeholder: fails as unhandled.",
+          "limits": "The default registry still holds the placeholder. The gate half is written and unit-tested against in-memory fakes, the optional rules catalogue included, but no composition registers it. The merge half is not written: a job that carries the gate's pass fails as unhandled.",
           "covers": ["job:run.merge"]
         },
         {

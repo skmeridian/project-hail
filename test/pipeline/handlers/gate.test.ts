@@ -6,8 +6,17 @@ import type { PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { executeJob } from "../../../src/pipeline/handlers/gate.js";
+import { composeGate } from "../../../src/policy/compose.js";
+import {
+  ruleAdvisories,
+  ruleNoticePolicy,
+  toRulePredicates,
+} from "../../../src/policy/rules/index.js";
+import type { RuleFacts } from "../../../src/policy/rules/index.js";
+import { applyNoticeTemplates } from "../../../src/policy/rules.js";
 import { BOT } from "./harness.js";
 import type { RunReport } from "./harness.js";
+import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
@@ -314,6 +323,88 @@ describe("run.merge handler: the gate", () => {
     assert.equal(job.outcome?.reason, "gate-pass");
     assert.equal(queued[0]?.payload["execute"], true);
     assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("bounds a wait by the head's age when that is earlier, and never moves it", async () => {
+    const s = scene();
+    const start = s.h.clock.now().getTime();
+    await s.run();
+    s.h.clock.advance(20 * MINUTE);
+    s.h.world.checks = "pending";
+    await s.run();
+    const [wait] = await s.h.waits.list(s.key);
+    assert.equal(
+      wait?.expiresAt?.getTime(),
+      start + 30 * MINUTE,
+      "counted from the first sighting",
+    );
+    s.h.clock.advance(5 * MINUTE);
+    await s.run();
+    const [again] = await s.h.waits.list(s.key);
+    assert.equal(again?.expiresAt?.getTime(), start + 30 * MINUTE);
+  });
+
+  it("moves through the same states in shadow as live, and starts its waits afresh once live", async () => {
+    const run = async (h: StageHarness): Promise<void> => {
+      h.world.secrets = "unreadable";
+      const pr = h.addOptedInPr();
+      for (const minutes of [0, 45, 15]) {
+        h.clock.advance(minutes * MINUTE);
+        await h.store.supersedeQueued(h.threadKey(pr.ref), "test", ["run.merge"]);
+        await h.run(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+      }
+    };
+    const stages = { internal: "off", external: "off" } as const;
+    const live = createStageHarness({ stages });
+    const shadow = createStageHarness({ stages });
+    shadow.mode = "shadow";
+    await run(live);
+    await run(shadow);
+    assert.deepEqual(await storeState(shadow), await storeState(live));
+    assert.deepEqual(shadow.host.writes(), []);
+
+    const s = scene((h) => {
+      h.mode = "shadow";
+      h.world.secrets = "unreadable";
+    });
+    await s.run();
+    s.h.clock.advance(300 * MINUTE);
+    s.h.mode = "live";
+    const { queued } = await s.run();
+    assert.deepEqual(notices(queued), [], "time spent in shadow is not held against the wait");
+  });
+
+  it("enforces the optional rules catalogue when composition puts it last in the gate", async () => {
+    const rules = {
+      "conventional-title": "required",
+      "linked-issue": "advisory",
+    } as const;
+    const s = scene();
+    s.h.composeRules = (facts) => {
+      const built = toRulePredicates(rules, { ...facts, botLogins: [BOT.login] } as RuleFacts);
+      const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
+      return {
+        predicates: composeGate(
+          [...UNIVERSAL_PREDICATES, ...built.required, ...built.advisory],
+          [],
+          { invariantIds },
+        ),
+        advisories: (snapshot) => ruleAdvisories(built.advisory, snapshot),
+        notice: (notice) => applyNoticeTemplates(notice, [ruleNoticePolicy()]),
+      };
+    };
+    s.h.host.editPr(s.pr.ref, { title: "misc stuff" });
+    const blocked = await s.run();
+    const [notice] = notices(blocked.queued);
+    assert.equal(notice?.payload["reason"], "rule-conventional-title");
+    assert.ok(
+      s.h.host
+        .peekComments({ kind: "pr", ...s.pr.ref })
+        .some((comment) => comment.body.includes("reason=rule-linked-issue")),
+      "the advisory rule is posted and does not block",
+    );
+    s.h.host.editPr(s.pr.ref, { title: "feat(widgets): add a widget" });
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
   });
 
   it("fails an execute job visibly when no merge executor is registered", async () => {
