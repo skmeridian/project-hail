@@ -19,6 +19,7 @@ import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
 import type { FixCheckout } from "./fixPorts.js";
+import { fixTrust, readableThreads } from "./fixThreads.js";
 import { renderFixPrompt } from "./fixPrompt.js";
 import { answerable, finishInCheckout, FIX_STEP } from "./fixPush.js";
 import type { FixScene, Pushed } from "./fixPush.js";
@@ -75,6 +76,9 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
  *   every round.
  * - The agent never pushes. The host commits leftovers, scans the diff for
  *   secrets, applies its push policy and pushes with a head guard.
+ * - Review text reaches the fixer only from an account that may use the fix
+ *   command, or as a configured external reviewer's finding. A thread with
+ *   text withheld is never resolved by the host.
  * - Threads are answered by the host and resolved only on verified claims.
  * - A head whose blocking findings were all declined on a trusted
  *   instruction is recorded as passed (source `decline`), and is not handed
@@ -264,7 +268,17 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
-    const threads = (await host.threads.list(pr)).filter((thread) => !thread.resolved);
+    const threads = await readableThreads(
+      (await host.threads.list(pr)).filter((thread) => !thread.resolved),
+      new Set(findings.map(({ id }) => id).filter((id) => !work.internalIds.includes(id))),
+      kit.self(scope.repo.forgeId).accountIds,
+      fixTrust(kit, scope),
+    );
+    const readable = threads.filter((thread) => thread.body !== null);
+    const withheld = threads.filter(
+      (thread) => thread.body === null || thread.withheldReplies > 0,
+    ).length;
+    if (withheld > 0) log.event("fix.text-withheld", { head: headSha, threads: withheld });
     const prompt = renderFixPrompt({
       pull,
       headSha,
@@ -312,7 +326,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const scene: FixScene = {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings },
       specLines: instructions.specLines,
-      threadIds: threads.map((thread) => thread.id),
+      threadIds: readable.map((thread) => thread.id),
     };
     const keep = { work: true };
     let ended: OutcomeWithFollowUps | Pushed;
@@ -398,6 +412,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       judged,
       settings,
       fix,
+      readable,
     );
     await postFixSummary(
       deps,

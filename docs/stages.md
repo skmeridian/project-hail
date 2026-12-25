@@ -106,4 +106,4 @@ Rounds, budgets, holds and the opt-in limit the fixer in the same way whether or
 
 - The merge gate decides, but nothing on `main` carries out its pass yet.
 - The fixer gets a failing check's name and link, not its log.
-- A person's review and the text after `bot:fix` do not reach the fixer as work. A person's request for changes blocks the merge with a notice.
+- A person's review and the text after `bot:fix` do not reach the fixer as work. The fixer is shown the open review threads, but only the comments of accounts that may use `bot:fix`; see [authorization.md](authorization.md#whose-review-comments-the-fixer-reads). A person's request for changes blocks the merge with a notice.

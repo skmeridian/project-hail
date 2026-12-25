@@ -23,7 +23,7 @@ import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
-import { ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
+import { accountOf, ignore, isOutcome, otherLiveJobs, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { CommandTagSet, HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
@@ -95,14 +95,6 @@ function editOf(comment: Comment): EditState {
     return { kind: "never-edited" };
   }
   return editStateOf(comment);
-}
-
-function accountOf(actor: Comment["author"]): Account {
-  return {
-    id: actor.id ?? "",
-    login: actor.login,
-    ...(actor.isBot === undefined ? {} : { isBot: actor.isBot }),
-  };
 }
 
 /** Everything one command acts with. All of it was read from the forge or the store in this job. */
