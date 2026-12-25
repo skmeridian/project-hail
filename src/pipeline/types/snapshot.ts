@@ -75,6 +75,16 @@ export interface ConsentState {
   readonly authorTrusted: boolean;
 }
 
+/** Why the `Spec:` lines of a body are not used. */
+export type SpecIgnoredReason =
+  "last-editor-unknown" | "last-editor-not-trusted" | "edited-by-hail";
+
+/** `Spec:` lines a body holds that were not used, so that Hail can say so. */
+export interface IgnoredSpecLines {
+  readonly count: number;
+  readonly reason: SpecIgnoredReason;
+}
+
 /**
  * Whether the pull request body may be read as instruction. It may only when
  * its last editor is a trusted author; otherwise the whole body is data.
@@ -85,6 +95,8 @@ export interface BodyTrust {
   readonly lastEditor: string | null;
   /** `Spec:` lines taken from a trusted body. Empty when the body is not trusted. */
   readonly specLines: readonly string[];
+  /** Set when the body holds `Spec:` lines that do not count, because the body is not trusted. */
+  readonly ignoredSpecLines?: IgnoredSpecLines;
   /** Reasons from hold markers in the body. A hold blocks merging whatever else is true. */
   readonly holds: readonly string[];
   /** Evidence the body requires before merging. */

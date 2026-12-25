@@ -5,6 +5,7 @@ import type { AdoContext } from "./context.js";
 import type { AdoPullRequestReads } from "./prReads.js";
 import { branchOfRef, repoApiPath } from "./slug.js";
 import { repositorySchema } from "./wire.js";
+import type { WireRepository } from "./wire.js";
 
 /** Repository facts and URL building for Azure Repos. */
 export class AdoRepoReads {
@@ -13,8 +14,8 @@ export class AdoRepoReads {
     private readonly prs: AdoPullRequestReads,
   ) {}
 
-  async defaultBranch(repo: RepoRef): Promise<string> {
-    const repository = await this.ctx.client.json(
+  private repository(repo: RepoRef): Promise<WireRepository> {
+    return this.ctx.client.json(
       repositorySchema,
       "repository",
       "GET",
@@ -23,7 +24,17 @@ export class AdoRepoReads {
       undefined,
       { repo },
     );
-    const ref = repository.defaultBranch ?? "";
+  }
+
+  /** The repository's GUID, in lower case: a GUID has no case of its own. */
+  async stableId(repo: RepoRef): Promise<string> {
+    const id = (await this.repository(repo)).id.trim().toLowerCase();
+    if (id === "") throw new HostError("validation", "the repository has no id");
+    return id;
+  }
+
+  async defaultBranch(repo: RepoRef): Promise<string> {
+    const ref = (await this.repository(repo)).defaultBranch ?? "";
     if (ref === "") throw new HostError("validation", "the repository has no default branch");
     return branchOfRef(ref);
   }

@@ -18,6 +18,7 @@ import type { JudgedClaim } from "./fixAfter.js";
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
+import { recordAuthors } from "./fixAuthor.js";
 import type { FixCheckout, FixSettings } from "./fixPorts.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -131,6 +132,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   and the step goes on against the local head, so what follows a push is
  *   exercised as held-back effects too.
  * - A run with a rejected decline is never "answered".
+ * - Before a push is sent, the agents that worked in the checkout are
+ *   recorded as the authors of the commit it sends.
  * - Every push outcome is answered; none is treated as success by default.
  *
  * `keep.work` says whether the work in the tree should be preserved when
@@ -142,6 +145,7 @@ export async function finishInCheckout(
   checkout: FixCheckout,
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
+  authors: readonly string[],
 ): Promise<OutcomeWithFollowUps | Pushed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
@@ -230,7 +234,12 @@ export async function finishInCheckout(
 
   // The host's push asks the write guard too; asked here first, so shadow mode is a plain dry run.
   const live = writeModeOf(host, pr.repo) === "live";
-  if (live) await leaveMergeQueue(deps, scene);
+  if (live) {
+    await leaveMergeQueue(deps, scene);
+    const head = await checkout.head();
+    // Nothing committed: the head is still somebody else's.
+    if (head !== headSha) await recordAuthors(deps, scope, threadKey, head, authors);
+  }
   const push = await checkout.push(live ? "send" : "dry-run");
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
   switch (push.kind) {
