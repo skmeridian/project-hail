@@ -13,6 +13,7 @@ import {
   tag,
   text,
 } from "./primitives.js";
+import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
  * Who is trusted. `maintainers` has no default on purpose: Hail refuses to
@@ -131,12 +132,29 @@ export const fix = z
     verify_checks: z.boolean().default(true),
     /** Paths a fixer commit may never touch; a commit that does is not pushed. */
     protected_paths: globs.default([]),
-    /** Where tests live. A fixer commit that deletes a matching file is not pushed; a human decides. */
-    test_paths: globs.default([]),
+    /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
+    test_paths: globs.default([...DEFAULT_TEST_PATHS]),
+    /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
+    harness_paths: globs.default([...DEFAULT_HARNESS_PATHS]),
+    /** Lets the fixer do what normally needs a human: change `harness_paths`, or what an existing test expects. */
+    allow: z.array(z.enum(["harness-changes", "test-changes"])).default([]),
     /** Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. */
     max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })
   .prefault({});
+
+/**
+ * Who reported a check, as the forge adapters write it (`CheckRun.sourceId`):
+ * `app:<id>`, `app:<id>:workflow:<path>` for a check of a workflow file, or
+ * `user:<id>` for a status an account posted. Always the stable id: anyone
+ * can report a check under any name.
+ */
+const checkSource = z
+  .string()
+  .regex(
+    /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u,
+    "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
+  );
 
 const reviewerPolicy = {
   /** Requests per head before the host stops with one notice. */
@@ -165,6 +183,8 @@ export const reviewer = z.discriminatedUnion("type", [
     decline_pattern: pattern.optional(),
     /** The comment that asks for a review. `{head}` is replaced by the commit id. */
     summon_comment: z.string().min(1).optional(),
+    /** `none` posts the comment with nothing added, for a reviewer that reads any text after its command as an instruction. */
+    summon_marker: z.enum(["hidden", "none"]).default("hidden"),
     ...reviewerPolicy,
   }),
   z.strictObject({
@@ -175,7 +195,10 @@ export const reviewer = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("status-check"),
+    /** The exact name of the check. */
     check: text,
+    /** Who must have reported it. The same name from any other producer is ignored. */
+    source: checkSource,
     ...reviewerPolicy,
   }),
 ]);
