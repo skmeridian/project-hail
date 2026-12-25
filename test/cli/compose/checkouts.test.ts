@@ -246,6 +246,22 @@ describe("composeCheckouts", () => {
     });
   });
 
+  it("names a refused test helper and the test that imports it", async () => {
+    const ports = await compose();
+    await withFix(ports, await requestFor(), async (checkout) => {
+      const files = {
+        "src/route.js": "export const get = 1;\n",
+        "test/route.test.js": 'import "../src/route.js";\n',
+      };
+      await commitFiles(root.git, checkout.cwd, files, "commit");
+      const at = { path: "src/route.js", importedBy: "test/route.test.js" };
+      assert.deepEqual(await checkout.push("dry-run"), {
+        kind: "refused",
+        violations: [{ rule: "test-helper-changed", action: "needs-human", ...at }],
+      });
+    });
+  });
+
   it("reports a changed host git directory as tampered", async () => {
     const ports = await compose();
     await withFix(ports, await requestFor(), async (checkout) => {
