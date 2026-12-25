@@ -56,7 +56,7 @@ export function isSecretLike(path: readonly PropertyKey[]): boolean {
 /**
  * A URL as it may be printed: scheme, host and path only. User, password,
  * query string and fragment are dropped, because any of them can carry a
- * credential. Text that is not an http(s) URL is returned unchanged.
+ * credential, and a path segment that looks like a token is replaced. Text that is not an http(s) URL is returned unchanged.
  */
 export function printableUrl(value: string): string {
   if (!/^https?:\/\//iu.test(value)) return value;
@@ -66,7 +66,31 @@ export function printableUrl(value: string): string {
   } catch {
     return value;
   }
-  return `${url.protocol}//${url.host}${url.pathname}`;
+  const path = url.pathname
+    .split("/")
+    .map((segment) => (isTokenLike(segment) ? HIDDEN_SEGMENT : segment))
+    .join("/");
+  return `${url.protocol}//${url.host}${path}`;
+}
+
+/** Printed in place of a path segment that may be a credential. */
+export const HIDDEN_SEGMENT = "(hidden)";
+
+/**
+ * True when a path segment may be a credential, as in a webhook URL whose
+ * path is the secret: a known secret shape, or one opaque run of at least 20
+ * letters, digits, `-` and `_` that mixes letters and digits. Erring towards
+ * hiding costs a readable id; erring the other way prints a secret.
+ */
+function isTokenLike(segment: string): boolean {
+  let text = segment;
+  try {
+    text = decodeURIComponent(segment);
+  } catch {
+    // Not valid percent-encoding: judge the segment as written.
+  }
+  if (looksLikeSecret(text)) return true;
+  return /^[A-Za-z0-9_-]{20,}$/u.test(text) && /[0-9]/u.test(text) && /[A-Za-z]/u.test(text);
 }
 
 function render(value: unknown): string {
