@@ -81,17 +81,78 @@ function wrappedSecrets(text: string): TextSpan[] {
   return spans;
 }
 
+const KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY-----/u;
+/** A whole line of base64, or a header line inside an old-style key block. */
+const KEY_LINE = /^(?:[A-Za-z0-9+/]+={0,2}|(?:Proc-Type|DEK-Info): .*)$/u;
+
+/** True for a line that is nothing but encoded data of the width key blocks have. */
+function isEncodedLine(line: string): boolean {
+  return (
+    /^[A-Za-z0-9+/]{60,}={0,2}$/u.test(line) &&
+    /[0-9]/u.test(line) &&
+    /[a-z]/u.test(line) &&
+    /[A-Z]/u.test(line)
+  );
+}
+
+/**
+ * What is left of a private key whose first line is missing: a log that was
+ * cut while downloading can begin in the middle of one.
+ *
+ * Found are the lines above an `END ... PRIVATE KEY` line for as long as
+ * they can belong to a key, and lines of encoded data wherever they stand,
+ * together with a shorter last one below them.
+ */
+function keyRemains(text: string): TextSpan[] {
+  const spans: TextSpan[] = [];
+  /** Where the lines that could belong to a key began, or null outside of any. */
+  let from: number | null = null;
+  let encoded = false;
+  let offset = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const start = offset + raw.indexOf(line);
+    const end = start + line.length;
+    offset += raw.length + 1;
+    const close = KEY_END.exec(line);
+    if (close !== null) {
+      // On the line itself, what stands directly before the marker belongs to the key as well.
+      const run = /[A-Za-z0-9+/=\\]*$/u.exec(line.slice(0, close.index))?.[0].length ?? 0;
+      const whole = close.index === run;
+      const first = whole && from !== null ? from : start + close.index - run;
+      spans.push({ start: first, end: start + close.index + close[0].length });
+    } else if (KEY_LINE.test(line)) {
+      from ??= start;
+      const here = isEncodedLine(line);
+      if (here || (encoded && (line.length >= 16 || line.endsWith("=")))) {
+        spans.push({ start, end });
+      }
+      encoded = here;
+      continue;
+    } else if (line === "" && from !== null) {
+      continue;
+    }
+    from = null;
+    encoded = false;
+  }
+  return spans;
+}
+
 /**
  * Removes credentials from a cleaned log: those known by value, and those
- * recognised by shape, also where line breaks split them.
+ * recognised by shape, also where line breaks split them or where the log
+ * begins in the middle of a private key.
  *
  * Shapes can miss a credential that has none and is not known to this
  * process. What is removed may take harmless text on the next line with it.
  */
 export function redactLogText(text: string, locate: SecretLocator): string {
-  const spans = [...locate(text), ...findSecrets(text), ...wrappedSecrets(text)].sort(
-    (a, b) => a.start - b.start,
-  );
+  const spans = [
+    ...locate(text),
+    ...findSecrets(text),
+    ...wrappedSecrets(text),
+    ...keyRemains(text),
+  ].sort((a, b) => a.start - b.start);
   let out = "";
   let at = 0;
   for (const span of spans) {
