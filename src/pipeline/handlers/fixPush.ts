@@ -19,7 +19,7 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import type { CheckRun, FixCheckout, FixSettings } from "./fixPorts.js";
+import type { CheckRun, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -44,6 +44,7 @@ export const FIX_PUSH_EFFECT = "fix-push";
 /** The push rules that keep the tests out of the fixer's reach. */
 const JUDGED_BY: ReadonlySet<string> = new Set([
   "harness-changed",
+  "test-helper-changed",
   "test-deleted",
   "test-disabled",
   "test-expectation-changed",
@@ -55,6 +56,32 @@ const NOT_CHECKED: Readonly<Record<Extract<CheckRun, { kind: "unknown" }>["why"]
   stopped: "did not finish within its limits",
   "setup-failed": "is a setup command and failed",
 };
+
+/** A path as inline code: untrusted, so nothing in it can end the code or the line. */
+const shownPath = (path: string): string =>
+  // eslint-disable-next-line no-control-regex -- replacing control characters is the point
+  `\`${path.replace(/[`\u0000-\u001f\u007f\u2028\u2029]/gu, "?").slice(0, 200)}\``;
+
+/** Which file was taken for a helper of the tests, why, and what a person can do. */
+function helperText(
+  violations: Extract<FixPushOutcome, { kind: "refused" }>["violations"],
+): string {
+  const helpers = violations.flatMap(({ helper }) => (helper === undefined ? [] : [helper]));
+  const [first] = helpers;
+  if (first === undefined) return "";
+  const file = shownPath(first.path);
+  const by = shownPath(first.importedBy ?? "");
+  const why = {
+    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
+    limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
+  }[first.basis];
+  const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  return (
+    ` ${why}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    " (`test-helper-changed`) with `fix.allow: [harness-changes]`."
+  );
+}
 
 /** What a pushed fix leaves for the outward writes that follow the checkout. */
 export interface Pushed {
@@ -339,7 +366,8 @@ export async function finishInCheckout(
         `The host's push policy refused the change (${cleanRules}).` +
           (rules.some((rule) => JUDGED_BY.has(rule))
             ? " A fixer may not change the tests that judge its work, so these findings are yours to settle."
-            : ""),
+            : "") +
+          helperText(push.violations),
       );
       return stopWith(notice, "the push policy refused the change");
     }
