@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { uncheckedFixRepos } from "../../config/checks/fixChecks.js";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
@@ -101,7 +102,7 @@ export async function assertRootIsolation(
 
 /**
  * Says at start which served repositories get fixes that Hail checks with
- * nothing: `fix.verify_checks` is on, but `checks.commands` is empty. The
+ * nothing ({@link uncheckedFixRepos}, which `hail config check` asks too). The
  * setting reads as a check, so the worker does not start quietly without one.
  * Says nothing on a worker that runs no fixes.
  */
@@ -110,10 +111,7 @@ export function warnUncheckedFixes(
   options: Pick<IsolationOptions, "capabilities" | "warn">,
 ): void {
   if (!JOB_NEEDS["run.fixer"].every((need) => options.capabilities.has(need))) return;
-  const unchecked = servedRepos(config).filter((slug) => {
-    const repo = config.repos[slug];
-    return repo?.fix.enabled && repo.fix.verify_checks && repo.checks.commands.length === 0;
-  });
+  const unchecked = uncheckedFixRepos(config);
   if (unchecked.length === 0) return;
   options.warn(
     `WARNING: fixes are pushed UNCHECKED for ${unchecked.join(", ")}: fix.verify_checks is on, ` +
