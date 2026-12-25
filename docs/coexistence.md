@@ -37,7 +37,7 @@ How the lease behaves:
 - An instance takes the lease when nobody holds it, extends it while it works, and releases it on a clean stop. Extending is an idempotent `hail tick` task; no in-process timer holds it.
 - **Another instance gets the repository only after the lease has expired.** A crashed instance therefore blocks its repositories for at most one lease length; a clean stop frees them at once.
 - Extending and releasing are checked against the instance id. An instance whose lease was taken over learns it on its next attempt and must stop.
-- Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it. The stores for thread state, waits, effects, holds, retry budgets, preserved work, verdicts, consent, limit grants, step budgets and budget reservations require it, and so does the job queue for writes made without a job lease (`src/core/README.md` lists them).
+- Every newly taken lease has a higher **epoch** than any before it, also after a release and also for the same instance. Work remembers the epoch it was decided under. A write to the forge is refused when the epoch has moved on, and so is the push of a fix; for a push it is read inside the send, right before the commits leave. For Hail's own database writes there is a fence that a transaction checks first and holds until it commits, so a takeover waits for it. The stores for thread state, waits, effects, holds, retry budgets, preserved work, verdicts, consent, limit grants, step budgets and budget reservations require it, and so does the job queue for writes made without a job lease (`src/core/README.md` lists them).
 - Expiry is judged by the database clock, so hosts whose clocks disagree still agree on who holds a lease.
 - Before work for a repository, and again before each side effect, the instance reads the lease and asks `mayActOn`. The answer is yes only when the repository is listed, routed to this instance, not `off`, and the lease names this instance. No lease, another instance's lease, or a lease that could not be read all mean no.
 
@@ -74,7 +74,7 @@ Hail cannot know who asked. Its record says that Hail did not, and that somebody
 
 ### What Hail would have done
 
-For every pull request Hail decides on in shadow mode there is one row per head in the table `shadow_decision`, and one `shadow.gate-decided` event each time that row changes. Compare these with what the other system or a person really did.
+For every pull request Hail decides on in shadow mode there is one row per head in the table `shadow_decision`, and one `shadow.gate-decided` event each time that row changes. `hail decisions` lists them; [how to compare](#comparing-hail-with-another-bot) is below.
 
 | `outcome`         | Meaning                                                                                                                                                              |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,15 +85,49 @@ For every pull request Hail decides on in shadow mode there is one row per head 
 
 - A later decision at the same head replaces the earlier one. The row keeps the time of the first (`first_at`) and how many there were (`decisions`).
 - The row names the review and the external verdict it used, each with its commit, and holds the notice a live run would have posted, marked `"posted": false`.
-- It holds codes, commits, reviewer names and Hail's own text, never text of the pull request. Rows are kept as long as effects (`retention.effects`).
+- It holds codes, commits, reviewer names and Hail's own text, never text of the pull request. The newest row of a pull request is kept while the pull request is open, and for `retention.effects` after it was closed. A row about an earlier head is kept for `retention.effects`.
 - A pull request that stops before the gate has its row too: a loop limit, a budget, a reviewer who did not answer, a finding only a person can settle. It is `would-not-merge` with the notice. Where Hail itself did not get to a judgement (a job that failed for good, a review without a usable result, no agent to run, a stored commit that is gone) it is `undecided`.
-- A step that only hands the pull request on, to a review or to the fixer, is no decision and writes no row. Neither does a pull request without consent.
+- A step that only hands the pull request on, to a review or to the fixer, is no decision and writes no first row. Neither does a pull request without consent. When the gate finds either of them and an older row stands at that head, it replaces the row, so that the older answer is not read as the current one. A row about a stored fix stays while the loop goes on.
 
-```sql
-SELECT thread_key, left(head_sha, 12) AS head, outcome, detail->'because' AS because,
-       detail->'onlyIf' AS only_if, decided_at
-FROM shadow_decision ORDER BY decided_at DESC;
+`hail decisions` prints the list: one line per pull request, newest first, with what is due for a pull request whose current head has no decision yet. It reads the database only and changes nothing.
+
+```console
+$ hail decisions --repo octo-org/widgets --since 7d
+octo-org/widgets#12  3f2a91c0b7de  pushed head              would-merge                 2031-03-04 07:50 UTC
+octo-org/widgets#11  91bc03aa417f  pushed head              would-not-merge             hold, secrets-clean: secrets-found  2031-03-04 07:12 UTC
+octo-org/widgets#10  c07d5518e2ab  stored fix 66ab09d1f3c4  would-merge-if (not a yes)  open: checks-green: not-available-for-an-unpushed-commit  2031-03-04 07:05 UTC
+octo-org/widgets#9   5d04e7721cc8  -                        no decision yet             waits: external-pending, until 2031-03-05 07:00 UTC
+octo-org/widgets#8   e19a6b30f7d2  -                        outdated                    next is run.internal-review, due 2031-03-04 06:58 UTC; would-merge was for 0b8f4c2d91aa (pushed head)  2031-03-04 06:31 UTC
+5 pull request(s), 1 would-merge, 1 would-merge-if (not a yes), 1 would-not-merge, 0 undecided, 1 outdated, 0 with an unknown head, 1 without a decision, 0 where nothing is due
 ```
+
+- **An outcome is always about the current head.** The third column says what was judged there: the `pushed head`, or a `stored fix` that Hail made on top of it and did not push. Nobody can see a stored fix on the code host, so there is nothing to compare it with at that commit.
+- **`would-merge-if` is not a yes.** What follows `open:` is not answered.
+- **`outdated`** is a pull request whose only decisions are about earlier heads. It is counted apart, and `--outcome` never finds it. The same holds for `head unknown`: Hail has a decision, but no current head on record to compare it with.
+- `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision, those that are `outdated` or `head unknown` included. The two cannot be combined.
+- `--since` takes days, hours or a UTC date, and counts from the decision or from the last change Hail stored about the pull request. Omitted, it is 30 days, so look further back for one that got stuck long ago. All times are UTC.
+- `--limit` is the most lines to show, 100 when omitted. When lines were left out, one line says how many. The last line counts all that match the filters, shown or not.
+- **`NOTHING IS DUE` is a fault:** no job, no wait and no decision, so nobody goes on with that pull request. Please report it. `left` is not a fault: the pull request was closed or is no longer opted in.
+- `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `wait`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
+- The command ends with 0 whatever it finds, and not with 0 only when the database cannot be read or an option is wrong.
+
+### Comparing Hail with another bot
+
+Put the lines beside what the other bot, or a person, did with the same pull request **at the same commit**. An invented example:
+
+| Pull request | Hail in shadow mode                        | The other bot   |
+| ------------ | ------------------------------------------ | --------------- |
+| `#12`        | `would-merge` at `3f2a91c0b7de`            | merged it there |
+| `#11`        | `would-not-merge`: `hold`, `secrets-found` | merged it       |
+
+`#12` agrees. For `#11`, look at these in order:
+
+1. **The commit.** A decision holds for the head it names. If the other bot merged a later one, there is nothing to compare.
+2. **The time.** Hail reads the pull request when it decides. A hold that a person lifted afterwards explains the difference.
+3. **`because` and `notice`** in `--json`: is each reason true? A true reason means that the other bot let something through; a false one is a fault of Hail or of its configuration.
+4. **`onlyIf`.** `would-merge-if` is neither a yes nor a no. After a fix that shadow mode stored it always names the checks and the external review, because nobody could run them for that commit.
+
+Shadow mode asks no reviewer: a request to one is a write, so it is held back. Hail uses an answer that somebody else asked for; without one, a required external review stays open.
 
 ### The loop after a fix in shadow mode
 
@@ -103,7 +137,12 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 - Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit.
 - Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
 - If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
-- When the review asks for nothing more, the loop ends in one recorded line, `shadow.loop-ended`, with the commit and the stage a live run would go to next. The required checks, an external review and the merge gate are not asked: they cannot see a commit that was not pushed. **The line is never a pass for them.**
+- When the review asks for nothing more, the merge gate decides at the stored commit, and the decision is the row of the pull request in the table above: `commit_sha` names the stored commit, `head_sha` the pushed head it was built on. Nothing follows it.
+  - **What cannot be known is named, never passed.** `onlyIf` lists the required checks and the external review as `not-available-for-an-unpushed-commit`, with the reviewers a live run would ask, and the vulnerability check as `not-run-for-an-unpushed-commit-yet`. So such a decision is never `would-merge`. Shadow mode asks no external reviewer about a stored commit, and a verdict about the pushed head is not carried over.
+  - **At the stored commit:** the internal review, and the secret scan of its whole change. The scan reads the change as one, not each commit of it. A credential found in the pushed commits counts as well.
+  - **Read from the pull request at that time:** consent, holds, people's reviews, threads, budgets, an instruction that waits, the kill switch. Conflicts and a base that moved are those of the pushed head.
+  - **Threads:** one that a live run would have answered and resolved itself is counted in `resolvedByFix` and does not stand in the way. Any other open thread does.
+  - A merge window or a merge queue is not looked at for a stored commit.
 - A stored commit that is gone or damaged ends the loop in one notice. No fix is repeated. A finished round whose commit is not on record is `undecided` in the table above, too.
 
 ## Moving a repository to Hail

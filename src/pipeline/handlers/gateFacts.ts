@@ -15,7 +15,7 @@ import { namedFix } from "../gate/predicates.js";
 import type { ChecksInput, GateInputs } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
-import type { BodyTrust, Notice, PrSnapshot, Readable } from "../types.js";
+import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
@@ -186,7 +186,7 @@ function noScans(head: string): ScanFacts {
   return { secrets: scan, vulnerabilities: scan, ask: null };
 }
 
-function failed<T>(read: Readable<unknown>): Readable<T> {
+function failed(read: Readable<unknown>): Unread {
   if (read.ok) throw new TypeError("a readable value is not a failed read");
   return read;
 }
@@ -265,7 +265,8 @@ export async function readGateFacts(
   ]);
   const consent = toReadableConsent(decision);
   const botId = deps.self(repo.forgeId).accountIds.find((id) => id !== "") ?? null;
-  const replyAuthors = { botId, trustedIds: deps.facts.trustedIds(repo) };
+  const selfIds = deps.self(repo.forgeId).accountIds.filter((id) => id !== "");
+  const replyAuthors = { botId, selfIds, trustedIds: deps.facts.trustedIds(repo) };
   const budget = await attempt(() => deps.facts.budget(threadKey));
   const budgetInput = { stopped: !budget.ok || budget.value.stopped };
   const budgets: Readable<readonly BudgetStatus[]> = budget.ok
@@ -273,7 +274,7 @@ export async function readGateFacts(
     : failed(budget);
 
   if (!pr.ok) {
-    const none = failed<never>(pr);
+    const none = failed(pr);
     const scans = noScans("");
     return {
       snapshot: {
@@ -295,7 +296,10 @@ export async function readGateFacts(
         budgets,
       },
       inputs: {
-        checks: { head: "", verdict: "unreadable" },
+        checks: {
+          ...{ head: "", verdict: "unreadable" },
+          hostRules: { state: "unread", cause: none },
+        },
         secrets: scans.secrets,
         vulnerabilities: scans.vulnerabilities,
         budget: budgetInput,

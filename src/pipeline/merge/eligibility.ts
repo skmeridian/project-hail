@@ -28,6 +28,9 @@ export type MergeGatePolicy = Pick<
   | "mergeabilityWaitMs"
 >;
 
+/** People need more time than machines: how long approvals of a head are waited for. */
+const APPROVALS_WAIT_MS = 14 * 24 * 60 * 60_000;
+
 /**
  * The gate settings a repository's merge policy implies.
  *
@@ -55,8 +58,10 @@ export function gateConfigForMerge(
         ? "required"
         : base.externalReview,
     allowUnreviewed: base.allowUnreviewed === true || config.allowUnreviewed === true,
+    plannedMerge: { mode: config.mode, strategy: config.strategy },
     mergeWrites: config.mode !== "manual" && config.mode !== "dry-run",
     expiryMs: {
+      "approvals-missing": APPROVALS_WAIT_MS,
       ...base.expiryMs,
       "checks-pending": config.checksWaitMs,
       "checks-missing": config.checksWaitMs,

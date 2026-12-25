@@ -6,6 +6,7 @@ import { NO_ROLE_SOURCES } from "../../../src/authz/roles.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
+import { executeJob } from "../../../src/pipeline/handlers/gate.js";
 import type { GateRuleFacts } from "../../../src/pipeline/handlers/gateFacts.js";
 import { composeGate } from "../../../src/policy/compose.js";
 import { riskyChangePredicate } from "../../../src/policy/rules.js";
@@ -85,7 +86,8 @@ function scene(rule: keyof typeof RULES, author: Actor = ALICE): Scene {
       return (await h.run(h.jobFor("run.merge", pr.ref, payload))).job.outcome?.reason;
     },
     merge: async () => {
-      await h.run(h.jobFor("run.merge", pr.ref, { ...payload, execute: true }, "execute"));
+      // The very job the gate queued when it passed, or the same one where it did not.
+      await h.run(executeJob(h.threadKey(pr.ref), pr.headSha));
       return h.host.callsTo("prs.merge").length;
     },
   };

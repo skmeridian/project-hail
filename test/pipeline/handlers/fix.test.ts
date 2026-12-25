@@ -1077,6 +1077,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     "notice.terminal",
     "thread-reply",
     "thread-resolve",
+    "thread-would-resolve",
   ]);
   assert.ok(
     rows.every((row) => row.detail?.["shadow"] === true),
@@ -1214,6 +1215,20 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
       assert.ok(w.fixCheckouts.calls.includes("preserve"));
     });
   }
+  await t.test("the repository changes hands after the dequeue: nothing is pushed", async () => {
+    const w = await queued();
+    const confirm = w.effects.confirm.bind(w.effects);
+    w.effects.confirm = async (...row) => {
+      await confirm(...row);
+      // The last thing written before the push: the answer kept for the commit that is to leave.
+      if (row[1] === "fix-answer") w.harness.epoch += 1;
+    };
+    await assert.rejects(run(w), RunnersPausedError, "queued again for whoever owns it now");
+    assert.equal(w.host.callsTo("mergeQueue.dequeue").length, 1);
+    assert.equal(pushed(w), false);
+    assert.ok(w.fixCheckouts.calls.includes("preserve"));
+    assert.deepEqual(w.posted(), []);
+  });
   await t.test("still queued although a dequeue is on record", async () => {
     const w = await queued();
     w.effects.seed(THREAD, "fix-dequeue", `${w.head()}:`, "confirmed", w.head());
