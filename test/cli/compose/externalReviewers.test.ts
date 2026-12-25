@@ -7,6 +7,7 @@ import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { ExternalReviewer, PrActivity } from "../../../src/reviewers/types.js";
+import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import {
@@ -49,7 +50,32 @@ function reviewerOf(entry: Raw): ExternalReviewer {
 const verdict = (reviewer: ExternalReviewer, parts: Partial<PrActivity>): string =>
   reviewer.verdictAt(activity(parts), HEAD, null).kind;
 
+const MINUTE = 60_000;
+
 describe("composeExternalReviewers", () => {
+  it("carries a pull request through the external step to the gate", async () => {
+    const h = createStageHarness({ stages: { internal: "off", external: "required" } });
+    h.setup = setup({ second: SERVICE }).of();
+    const pr = h.addOptedInPr();
+    const run = () => h.run(h.jobFor("run.external-review", pr.ref, { headSha: pr.headSha }));
+    assert.equal((await run()).job.outcome?.reason, "external-waiting");
+    const target = { kind: "pr", ...pr.ref } as const;
+    const [asked, ...more] = h.host.peekComments(target).map((posted) => posted.body);
+    assert.ok(asked?.startsWith(`@review-helper review ${pr.headSha}`), asked);
+    assert.deepEqual(more, []);
+    h.clock.advance(MINUTE);
+    const helper = { login: HELPER, id: "9001", isBot: true };
+    h.host.addComment(target, helper, `No issues found in ${pr.headSha}.`);
+    const { job, queued } = await run();
+    assert.equal(job.outcome?.reason, "external-approved");
+    assert.deepEqual(
+      queued.map((next) => next.kind),
+      ["run.merge"],
+    );
+    const [row] = await h.verdicts.history(h.threadKey(pr.ref));
+    assert.deepEqual([row?.source, row?.verdict, row?.headSha], ["second", "pass", pr.headSha]);
+  });
+
   it("answers null for a stage that is off, and builds nothing for it", () => {
     // Refused when it is built: this pattern is longer than a reviewer may have.
     const broken = { ...SERVICE, approve_pattern: "a".repeat(501) };
@@ -74,7 +100,7 @@ describe("composeExternalReviewers", () => {
     const built = s.of();
     assert.deepEqual(built?.chain, { mode: "quorum", quorum: 2, reviewers: ["one", "two"] });
     assert.deepEqual(built.reviewers.ids(), ["one", "two"]);
-    assert.equal(built.waitMs, 40 * 60_000);
+    assert.equal(built.waitMs, 40 * MINUTE);
     assert.equal(toMergeConfig(s.config, s.repo, new Date(at(0))).externalWaitMs, built.waitMs);
   });
 
@@ -84,11 +110,9 @@ describe("composeExternalReviewers", () => {
     assert.equal(calls.length, 1);
     assert.ok(calls[0]?.value.startsWith(`@review-helper review ${HEAD}\n`), calls[0]?.value);
     const plain = recordingContext();
-    await reviewerOf({ ...SERVICE, summon_marker: "none", summon_identity: "operator" }).summon(
-      plain.context,
-    );
+    await reviewerOf({ ...SERVICE, summon_marker: "none" }).summon(plain.context);
     assert.deepEqual(plain.calls, [
-      { kind: "comment", value: `@review-helper review ${HEAD}`, as: "operator" },
+      { kind: "comment", value: `@review-helper review ${HEAD}`, as: "bot" },
     ]);
   });
 
