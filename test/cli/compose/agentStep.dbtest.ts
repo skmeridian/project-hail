@@ -1,0 +1,275 @@
+// The whole review step as composition builds it: the real handler, the real
+// executor starting a real child process, real git over a local repository, and
+// Postgres. The code host and the job row are the in-memory fakes; the "agent"
+// is a script, and no model is called.
+import assert from "node:assert/strict";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { composeAgentStep } from "../../../src/cli/compose/agentStep.js";
+import { parseConfig } from "../../../src/config/parse.js";
+import { RunnersPausedError } from "../../../src/core/types.js";
+import { unfenced } from "../../../src/core/ownershipFence.js";
+import type { SqlParam } from "../../../src/core/db.js";
+import type { WriteFence } from "../../../src/core/ownershipFence.js";
+import { PgResourceStore } from "../../../src/core/resourcesPg.js";
+import type { AgentStepPorts } from "../../../src/pipeline/handlers/ports.js";
+import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { createStateStores } from "../../../src/pipeline/stores/index.js";
+import { minimal } from "../../config/fixtures.js";
+import { openTestDb } from "../../core/support/testDb.js";
+import type { TestDb } from "../../core/support/testDb.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { world } from "../../pipeline/handlers/support.js";
+import type { World } from "../../pipeline/handlers/support.js";
+import type { Origin, TempRoot } from "../../workspace/support/harness.js";
+import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/harness.js";
+
+const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
+const KIND = "run.internal-review";
+const PLANTED = "planted-value-nobody-may-see";
+const TABLES = "agent_run, breaker, resource, step_budget, usage_ledger, verdict";
+
+/** What the fake agent saw, one entry per process. */
+interface Seen {
+  readonly mode: string;
+  readonly pid: number;
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly file: string | null;
+}
+
+describe("composeAgentStep: the review role", () => {
+  let testDb: TestDb;
+  let root: TempRoot;
+  let origin: Origin;
+  let roots: { readonly workRoot: string; readonly hostRoot: string };
+  let record: string;
+  let runNo = 0;
+  let branchNo = 0;
+
+  before(async () => {
+    testDb = await openTestDb();
+    root = await makeTempRoot();
+    origin = await makeOrigin(root);
+    roots = { workRoot: path.join(root.dir, "work"), hostRoot: path.join(root.dir, "host") };
+    await mkdir(roots.workRoot);
+    await mkdir(roots.hostRoot);
+  });
+  beforeEach(async () => {
+    await testDb.db.query(`TRUNCATE ${TABLES}`);
+    record = path.join(root.dir, `seen-${String((runNo += 1))}.jsonl`);
+    await writeFile(record, "");
+  });
+  after(async () => {
+    await testDb.close();
+    await root.dispose();
+  });
+
+  const seen = async (): Promise<Seen[]> =>
+    (await readFile(record, "utf8"))
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as Seen);
+  const rows = async (sql: string): Promise<Record<string, unknown>[]> =>
+    (await testDb.db.query<Record<string, unknown>>(sql)).rows;
+
+  /** The composed ports for agents of the given modes, in order of preference. */
+  const compose = async (
+    w: World,
+    modes: readonly string[],
+    options: {
+      readonly fence?: WriteFence;
+      readonly budget?: number;
+      readonly timeout?: string;
+      readonly fix?: boolean;
+    } = {},
+  ): Promise<AgentStepPorts> => {
+    const agents: Record<string, unknown> = {};
+    for (const mode of modes) {
+      const adapter = path.join(root.dir, `${mode}-${String(runNo)}.json`);
+      const spec = {
+        command: process.execPath,
+        prompt: { via: "stdin" },
+        args: [[AGENT, mode, record]],
+        profiles: { "read-only": { enforcement: "sandboxed" } },
+        auth: { api_key_env: ["EXAMPLE_AGENT_KEY"], "api-key": {} },
+        output: { format: "text", final: { from: ["stdout"] } },
+        failures: [
+          { class: "usage-exhausted", pattern: "^usage limit reached", self_exited_only: true },
+        ],
+      };
+      await writeFile(adapter, JSON.stringify(spec));
+      agents[mode] = {
+        type: "cli",
+        adapter: path.basename(adapter),
+        auth: { mode: "api-key", api_key_env: ["EXAMPLE_AGENT_KEY"] },
+        timeout: options.timeout ?? "60s",
+      };
+    }
+    const base = minimal();
+    const config = parseConfig({
+      ...base,
+      agents,
+      defaults: {
+        trust: { maintainers: [{ id: "1001", login: "alice" }] },
+        roles: {
+          review: { agents: modes.slice(0, 1), failover: modes.slice(1) },
+          ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
+        },
+        fix: { enabled: options.fix === true },
+      },
+      budgets: {
+        limits:
+          options.budget === undefined
+            ? []
+            : [{ scope: "thread", window: "per_pr", unit: "tokens", limit: options.budget }],
+      },
+    });
+    const { forges } = w.deps;
+    const fence = options.fence ?? unfenced("this test has no ownership lease");
+    const { db } = testDb;
+    return composeAgentStep({
+      ...{ config, forges, db, fence, ...roots },
+      configDir: root.dir,
+      files: { readText: (file) => readFile(file, "utf8") },
+      stores: createStateStores(db, forges, fence),
+      tracker: new PgResourceStore({
+        query: (text, values) => db.query(text, values as readonly SqlParam[]),
+      }),
+      clock: systemClock,
+      log: new MemoryLogger(),
+      hostname: "host-a",
+      env: {
+        ...process.env,
+        EXAMPLE_AGENT_KEY: "the-agents-own-key",
+        HAIL_DATABASE_URL: PLANTED,
+        HAIL_APP_KEY: PLANTED,
+        GH_TOKEN: PLANTED,
+        WIDGET_SETTING: PLANTED,
+      },
+      protect: () => undefined,
+    });
+  };
+
+  /** A world whose pull request head is a real commit in the origin. */
+  const realWorld = async (): Promise<World> => {
+    const branch = `topic-${String((branchNo += 1))}`;
+    await origin.branch(branch, "main");
+    const head = await origin.commit(branch, { "src/widget.ts": "const widget = 1;\n" }, "work");
+    return world({ head: { branch, sha: head, cloneUrl: origin.url } });
+  };
+  const review = (w: World, ports: AgentStepPorts) =>
+    createReviewHandler({ ...w.deps, agentStep: ports })(w.context(KIND));
+  const assertNothingLeft = async (): Promise<void> => {
+    assert.deepEqual(
+      await rows("SELECT kind, locator FROM resource WHERE state <> 'released'"),
+      [],
+    );
+    assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
+    assert.deepEqual(await readdir(path.join(roots.hostRoot, "runs")), []);
+  };
+
+  it("runs a real child on the real head and records its verdict, usage and run", async () => {
+    const w = await realWorld();
+    const outcome = await review(w, await compose(w, ["review"]));
+    assert.equal(outcome.reason, "review-changes");
+
+    const [agent, ...more] = await seen();
+    assert.equal(more.length, 0);
+    assert.equal(agent?.file, "const widget = 1;\n", "the checkout holds the pull request's head");
+    assert.notEqual(agent.pid, process.pid);
+
+    const [verdict] = await rows("SELECT head_sha, verdict, runner FROM verdict");
+    assert.deepEqual(verdict, { head_sha: w.head(), verdict: "changes", runner: "review" });
+    const [run] = await rows("SELECT state, exit_code::int, pid::int, failure FROM agent_run");
+    assert.deepEqual(run, { state: "exited", exit_code: 0, pid: agent.pid, failure: null });
+    const [usage] = await rows("SELECT state FROM usage_ledger");
+    assert.equal(usage?.["state"], "settled");
+    assert.match(w.posted()[0] ?? "", /The widget is not closed/u);
+    await assertNothingLeft();
+  });
+
+  it("gives the agent its own key and nothing else of the host's environment", async () => {
+    const w = await realWorld();
+    await review(w, await compose(w, ["review"]));
+    const [agent] = await seen();
+    assert.ok(agent !== undefined);
+    assert.equal(agent.env["EXAMPLE_AGENT_KEY"], "the-agents-own-key");
+    assert.ok(!JSON.stringify(agent.env).includes(PLANTED));
+    for (const name of ["HAIL_DATABASE_URL", "HAIL_APP_KEY", "GH_TOKEN", "WIDGET_SETTING"]) {
+      assert.ok(!(name in agent.env), `${name} reached the agent`);
+    }
+    assert.ok(path.resolve(agent.env["HOME"] ?? "/").includes("work"), "its home is the job's own");
+    assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
+  });
+
+  it("writes nothing to the code host in shadow mode, and still records the review", async () => {
+    const w = await realWorld();
+    w.harness.mode = "shadow";
+    await review(w, await compose(w, ["review"]));
+    assert.equal((await seen()).length, 1);
+    assert.deepEqual(w.posted(), []);
+    const [verdict] = await rows("SELECT verdict, shadow FROM verdict");
+    assert.deepEqual(verdict, { verdict: "changes", shadow: true });
+    await assertNothingLeft();
+  });
+
+  it("pauses an exhausted runner, fails over, and pauses the role when none is left", async () => {
+    const w = await realWorld();
+    const ports = await compose(w, ["exhausted", "review"]);
+    assert.equal((await review(w, ports)).reason, "review-changes");
+    assert.deepEqual(
+      (await seen()).map((agent) => agent.mode),
+      ["exhausted", "review"],
+    );
+    const [breaker] = await rows("SELECT scope_id, reason, until FROM breaker");
+    assert.equal(breaker?.["scope_id"], "exhausted");
+    assert.ok(breaker["until"] instanceof Date, "the pause ends by itself: nothing probes it");
+
+    await testDb.db.query("TRUNCATE verdict, breaker");
+    const alone = await compose(w, ["exhausted"]);
+    await assert.rejects(review(w, alone), RunnersPausedError);
+    await assertNothingLeft();
+  });
+
+  it("kills a run at its agent's own limit and leaves nothing running", async () => {
+    const w = await realWorld();
+    const outcome = await review(w, await compose(w, ["hang"], { timeout: "2s" }));
+    assert.equal(outcome.reason, "review-unusable-retry");
+    const [agent] = await seen();
+    assert.ok(agent !== undefined);
+    assert.throws(() => process.kill(agent.pid, 0), /ESRCH/u);
+    const [run] = await rows("SELECT state FROM agent_run");
+    assert.equal(run?.["state"], "killed");
+    await assertNothingLeft();
+  });
+
+  it("starts nothing when the budget is too small or the ownership fence refuses", async () => {
+    const small = await realWorld();
+    const stopped = await review(small, await compose(small, ["review"], { budget: 10 }));
+    assert.match(stopped.reason ?? "", /budget/u);
+
+    const w = await realWorld();
+    const fence: WriteFence = () => Promise.reject(new Error("not the owner"));
+    await assert.rejects(review(w, await compose(w, ["review"], { fence })), /not the owner/u);
+    assert.deepEqual(await seen(), []);
+    assert.deepEqual(await rows("SELECT run_id FROM usage_ledger"), []);
+  });
+
+  it("refuses the fix role, which this build does not compose", async () => {
+    const w = await realWorld();
+    const ports = await compose(w, ["review"], { fix: true });
+    assert.throws(() => ports.fixSettingsFor(w.pr.repo), /does not compose the fix role/u);
+    const none = await compose(w, ["review"]);
+    assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
+    assert.equal(ports.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
+    const request = {
+      ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
+      ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
+    };
+    await assert.rejects(ports.fixCheckouts.acquire(request), /does not compose/u);
+  });
+});
