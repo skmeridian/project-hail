@@ -62,7 +62,7 @@ describe("the disk of a worker's own host, against Postgres and real directories
     const clock = new FakeClock(new Date());
     const log = new MemoryLogger();
     const end = workerDueWork({
-      ...{ config, db: scratch.db, clock, log, mode: "loop", host: "host-a", pid: 1 },
+      ...{ config, db: scratch.db, clock, log, mode: "loop", host: "host-a" },
       forges: { defaultForgeId: "main", get: () => assert.fail("no forge"), ids: () => [] },
       capabilities: new Set<JobNeed>(["workspace"]),
       ...over,

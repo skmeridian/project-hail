@@ -16,16 +16,14 @@ export interface WorkerDueWorkInput extends Pick<ProcessBase, "db" | "forges"> {
   readonly mode: WorkerMode;
   readonly capabilities: ReadonlySet<JobNeed>;
   readonly host: string;
-  /** This worker's process id. */
-  readonly pid: number;
 }
 
 type Round = (signal: AbortSignal) => Promise<void>;
 
 /** What only this host can do: end left-over agents, and clean its disk. In loop mode the first pass comes at the start, due or not, when `cleanup.on_worker_start` says so. */
 function hostRound(input: WorkerDueWorkInput): Round {
-  const { config, clock, log, db, host, pid, capabilities, mode } = input;
-  const tasks = [endOrphansTask({ config, db, host, pid }), cleanHostTask({ config, db, host })];
+  const { config, clock, log, db, host, capabilities, mode } = input;
+  const tasks = [endOrphansTask({ config, db, host }), cleanHostTask({ config, db, host })];
   const schedule = new PgTickSchedule(db, host);
   let evenIfNotDue = mode === "loop" && config.cleanup.on_worker_start;
   return async (signal) => {

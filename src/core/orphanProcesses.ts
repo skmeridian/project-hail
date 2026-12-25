@@ -44,8 +44,6 @@ export interface ClaimReader extends LeaseReader {
 /** What {@link endOrphanProcesses} stands on. */
 export interface OrphanDeps {
   readonly host: string;
-  /** This process's own id: its own agents are never looked at. */
-  readonly pid: number;
   readonly store: ResourceStore;
   readonly leases: ClaimReader;
   readonly runs: LostRunMarker & {
@@ -73,12 +71,12 @@ export interface OrphanReport {
  * another host, a process that is not found or is not the recorded one.
  */
 async function workerIsGone(
-  { host, pid, control }: Pick<OrphanDeps, "host" | "pid" | "control">,
+  { host, control }: Pick<OrphanDeps, "host" | "control">,
   row: ResourceRecord,
   workerId: string | undefined,
 ): Promise<boolean> {
   const workerPid = workerId === undefined ? null : pidOfWorkerId(workerId, host);
-  if (workerPid === null || workerPid === pid || row.generation === undefined) return false;
+  if (workerPid === null || row.generation === undefined) return false;
   try {
     if ((await control.inspect(workerPid)) !== null) return false;
     return (await control.inspect(Number(row.locator)))?.generation === row.generation;

@@ -223,10 +223,8 @@ export function endOrphansTask(input: {
   readonly config: HailConfig;
   readonly db: Db;
   readonly host: string;
-  /** The process id of this worker. */
-  readonly pid: number;
 }): ScheduledTask {
-  const { config, db, host, pid } = input;
+  const { config, db, host } = input;
   const { runLostAfterMs, ownerGoneGraceMs: graceMs } = toJanitorPolicy(config);
   return {
     everyMs: ORPHANS_EVERY_MS,
@@ -237,7 +235,7 @@ export function endOrphansTask(input: {
         const now = (): Date => clock.now();
         const rows = rowsOf(db);
         const { ended, failed } = await endOrphanProcesses({
-          ...{ host, pid, now, log, runLostAfterMs, graceMs, runs: runsOf(db) },
+          ...{ host, now, log, runLostAfterMs, graceMs, runs: runsOf(db) },
           store: new PgResourceStore(rows, now),
           leases: new PgLeaseReader(rows),
           control: createProcessControl({ killer: createTreeKiller() }),

@@ -64,7 +64,7 @@ describe("ending the processes of a dead worker", () => {
     clock = Date.parse("2026-01-01T00:00:00Z");
     store = new MemoryResourceStore(() => new Date(clock));
     deps = {
-      ...{ host: HOST, pid: SELF, store, control, now: () => new Date(clock) },
+      ...{ host: HOST, store, control, now: () => new Date(clock) },
       ...{ runLostAfterMs: 5 * MINUTE, graceMs: 2 * MINUTE },
       leases: {
         liveOwners: (owners) =>
