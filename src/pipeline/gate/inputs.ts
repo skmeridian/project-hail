@@ -101,7 +101,7 @@ export interface GateConfig {
   /** The same for the external reviewer chain. */
   readonly externalReview: ReviewRequirement;
   /**
-   * True: this repository may merge with both review stages `off`. Without
+   * True: this repository may merge while no review stage is `required`. Without
    * it, a merge that Hail itself would write with no review at all is
    * refused. Default false.
    */

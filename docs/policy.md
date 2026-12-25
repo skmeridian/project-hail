@@ -2,6 +2,8 @@
 
 Project Hail (HAIL: Human AI Loop) ships with a fixed set of gate predicates that protect its invariants: consent, holds, a review bound to the head commit, clean secrets. Everything beyond that is policy, and policy differs between teams. Hail does not compile any team's rules in. A deployment supplies its own rules as **policy plugins**: small JavaScript modules of pure functions.
 
+For common house rules (a title format, a linked issue, a changelog entry) there is no need to write a plugin: see the [optional rules](rules.md) a repository can switch on in configuration.
+
 **Status: pre-alpha.** The plugin library in `src/policy` exists and is tested. It is **not yet wired in**: the configuration key, the `hail policy list` command and the calls from the pipeline handlers are planned, and this page marks them as such. Do not read this page as a description of a running feature.
 
 ## What a plugin can and cannot do

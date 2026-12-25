@@ -1,3 +1,4 @@
+import { reviewStagesOf } from "../../config/reviewStages.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { BudgetWindow, PauseUntil } from "../../core/types.js";
 import type { ConsentPolicy, ForgeCapabilities } from "../../forge/types.js";
@@ -102,9 +103,9 @@ function template(text: string | undefined, fallback: string, repo: RepoConfig):
  * queue entry is stuck after the checks' wait, and the external reviewers
  * are waited on for the longest reviewer's silence times its summons.
  *
- * Whether an external review is required comes from the repository's
- * configured chain and from nothing else: a chain with a reviewer in it means
- * a merge needs that approval.
+ * Whether an external review is required comes from `reviewStagesOf`, the
+ * one source for stage requirements, and never from the length of the
+ * reviewer list: a chain whose stage is `advisory` or `off` is not required.
  *
  * @throws {Error} when a commit template uses a placeholder the merge module does not have.
  */
@@ -143,7 +144,8 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     queueStuckAfterMs: parseDuration(checks.wait_timeout),
     checksWaitMs: parseDuration(checks.wait_timeout),
     externalWaitMs: chain.length === 0 ? UNBOUNDED_REVIEWER_WAIT_MS : Math.max(...externalWaits),
-    externalReviewRequired: chain.length > 0,
+    externalReviewRequired: reviewStagesOf(repo).external === "required",
+    allowUnreviewed: merge.allow_unreviewed,
   };
 }
 

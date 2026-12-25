@@ -1,3 +1,4 @@
+import type { Queryable } from "../db.js";
 import type { JobKind } from "./jobs.js";
 import type { JsonObject, JsonValue } from "./json.js";
 
@@ -402,11 +403,12 @@ export interface ProcessedEventKey {
  * shared by webhook ingest and polling ingest. Rows live in Postgres; an
  * in-memory fake exists for tests.
  *
- * Invariant: a key is recorded only AFTER its job was durably enqueued, and
- * an event is dropped as a duplicate only when its key is recorded. So a
- * crash between the two can enqueue an event twice (harmless: the queue
- * merges queued twins and the command effect key makes a second run a
- * no-op) but can never lose one. Rows are pruned by age by the janitor; keep
+ * Invariant: a key is recorded in the SAME transaction that enqueues its
+ * job ({@link ProcessedEventStore.within}), and an event is dropped as a
+ * duplicate only when its key is recorded. So a key is committed exactly
+ * when its job is: simultaneous arrivals of one object version enqueue one
+ * job, and a failure enqueues nothing and records nothing, so the event is
+ * taken in when it comes back. Rows are pruned by age by the janitor; keep
  * them at least as long as a forge may redeliver or a poll may look back.
  */
 export interface ProcessedEventStore {
@@ -417,4 +419,9 @@ export interface ProcessedEventStore {
    * @returns true when this call created the record, false when it already existed.
    */
   record(key: ProcessedEventKey, deliveryId: string, at: Date): Promise<boolean>;
+  /**
+   * The same store writing through `tx`, so that what it records commits or
+   * rolls back with that transaction. Used inside {@link JobStore.ingest}.
+   */
+  within(tx: Queryable): ProcessedEventStore;
 }

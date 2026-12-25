@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { REVIEW_STAGE_CASES } from "../../config/reviewStageCases.js";
 import {
   DEFAULT_GATE_CONFIG,
   UNIVERSAL_PREDICATES,
@@ -751,14 +752,34 @@ describe("review stages are required, advisory or off by configuration", () => {
             : { externalVerdict: unreadable() }),
         };
         assert.equal(gate(unread, {}, config), "merge");
-        // Both off is the one combination that needs an explicit switch when Hail merges by itself.
-        const bothOff = internalReview === "off" && externalReview === "off";
-        const strict = { internalReview, externalReview };
-        assert.equal(gate(loud, {}, strict), bothOff ? "refuse:unreviewed-merge" : "merge");
-        assert.equal(gate(loud, {}, { ...strict, mergeWrites: false }), "merge");
       });
     }
   }
+
+  describe("a merge Hail writes needs a required stage or allowUnreviewed", () => {
+    assert.equal(REVIEW_STAGE_CASES.length, 90);
+    for (const c of REVIEW_STAGE_CASES) {
+      it(`${c.refused ? "refuses" : "does not refuse"}: ${c.name}`, () => {
+        // Every verdict a required stage needs is present and passing, so only the policy can refuse.
+        const facts = {
+          internalVerdict: passingSnapshot().internalVerdict,
+          externalVerdict: readable({ kind: "approved" as const, at: HEAD, by: ["reviewer-a"] }),
+        };
+        const config = {
+          internalReview: c.internal,
+          externalReview: c.external,
+          allowUnreviewed: c.allowUnreviewed,
+          mergeWrites: c.mergeWrites,
+        };
+        assert.equal(gate(facts, {}, config), c.refused ? "refuse:unreviewed-merge" : "merge");
+      });
+    }
+
+    it("refuses by default when the switches are absent", () => {
+      const config = { internalReview: "advisory", externalReview: "advisory" } as const;
+      assert.equal(gate({}, {}, config), "refuse:unreviewed-merge");
+    });
+  });
 
   it("requires the internal review by default and never infers otherwise from a missing verdict", () => {
     assert.equal(DEFAULT_GATE_CONFIG.internalReview, "required");

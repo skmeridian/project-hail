@@ -1,5 +1,6 @@
 import type { JobKind } from "../../core/types.js";
 import type { InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
@@ -150,23 +151,25 @@ export const noHumanChangesRequested: Predicate = {
 };
 
 /**
- * Both review stages are switched off only where that was asked for in as
- * many words. With the internal and the external review `off`, a merge Hail
- * would write itself has had no review at all; that needs
- * `allowUnreviewed`. A mode in which a person merges needs no such switch.
+ * A merge Hail would write itself needs a review that can block it. When no
+ * stage is `required` (both `off`, both `advisory`, or one of each) nothing
+ * reviewed the change in a way that counts, and the merge is refused unless
+ * `allowUnreviewed` says so in as many words. A mode in which a person
+ * merges needs no such switch. The rule itself is `unreviewedMergeRefused`,
+ * shared with the configuration loader, so the two cannot disagree.
  */
 export const reviewPolicy: Predicate = {
   id: "review-policy",
   inputs: [],
   check: (_snapshot, { config }) =>
-    config.internalReview === "off" &&
-    config.externalReview === "off" &&
-    config.mergeWrites !== false &&
-    config.allowUnreviewed !== true
+    unreviewedMergeRefused(
+      { internal: config.internalReview, external: config.externalReview },
+      { allowUnreviewed: config.allowUnreviewed, mergeWrites: config.mergeWrites },
+    )
       ? block(
           "review-policy",
           "unreviewed-merge",
-          "Both review stages are switched off for this repository, and merging without any review has not been allowed.",
+          "No review stage is required for this repository, and merging without a required review has not been allowed.",
           "refuse",
         )
       : "pass",
