@@ -1,0 +1,13 @@
+{
+  "item": "Example adapter file for the Grok command line (not bundled)",
+  "level": "docs",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/runners.md",
+    "examples/adapters/grok.yaml",
+    "test/runners/adapters/examples.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "Flags were read from the installed CLI's `--help` (version 1.0.116) and Grok's documentation; no session was started. Enforcement is prompt-only. The wording of a used-up allowance is not documented, so it is not recognised."
+}

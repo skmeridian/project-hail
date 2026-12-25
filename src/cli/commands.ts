@@ -25,6 +25,8 @@ export interface CliContext {
   readonly stderr: (text: string) => void;
   readonly env: ConfigEnv;
   readonly files: ConfigFiles;
+  /** Writes a new file; false when something is there already, which then stays as it is. */
+  readonly createFile: (target: string, bytes: Uint8Array) => Promise<boolean>;
   /** Opens a database pool. Lazy: nothing connects until the first statement. */
   readonly connectDb: (options: ConnectOptions) => Db;
   /** Reads the migrations shipped with this build. */
@@ -35,6 +37,7 @@ export interface CliContext {
   /** This host's name and process id, for the worker id. */
   readonly hostname: string;
   readonly pid: number;
+  readonly platform: NodeJS.Platform;
   /** Registers a listener for stop requests (interrupt, terminate). @returns a function that removes it. */
   readonly onStop: (listener: () => void) => () => void;
   /** The version string to report. */

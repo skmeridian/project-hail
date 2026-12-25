@@ -15,7 +15,7 @@ export interface RetentionRule {
   readonly table: string;
   /** The timestamp a row's age is measured from. */
   readonly timeColumn: string;
-  /** Extra SQL condition restricting deletion to final rows. */
+  /** Extra SQL condition restricting deletion to final rows. `$1` is the time before which a row is old. */
   readonly where?: string;
   /** Rows older than this many days are deleted. `null` keeps everything. */
   readonly keepDays: number | null;
@@ -33,6 +33,8 @@ export interface RetentionDays {
   readonly processedEvent: number | null;
   /** Remembered security scans (`scan_result`). A deleted one is only scanned again. */
   readonly scanResult: number | null;
+  /** Commits a fix made in shadow mode (`shadow_commit`): content of the repository. */
+  readonly shadowCommit: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -45,6 +47,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   resource: 30,
   processedEvent: 30,
   scanResult: 30,
+  shadowCommit: 7,
 };
 
 /**
@@ -75,8 +78,18 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       keepDays: days.job,
     },
     { table: "effect", timeColumn: "created_at", keepDays: days.effect },
+    { table: "shadow_decision", timeColumn: "decided_at", keepDays: days.effect },
+    { table: "shadow_commit", timeColumn: "created_at", keepDays: days.shadowCommit },
     // As long as effects: an open pull request must not lose the time it has used.
     { table: "work_log", timeColumn: "ended_at", keepDays: days.effect },
+    // They bound the loop, so they go only once the pull request has been closed that long ($1).
+    {
+      table: "conflict_try",
+      timeColumn: "started_at",
+      where: `EXISTS (SELECT 1 FROM thread t
+                      WHERE t.thread_key = conflict_try.thread_key AND t.closed_at < $1)`,
+      keepDays: days.effect,
+    },
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
     {
       table: "resource",

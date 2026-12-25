@@ -20,6 +20,8 @@ export const JOB_KINDS = [
   "run.fixer",
   "run.internal-review",
   "run.external-review",
+  "run.measure",
+  "run.scan",
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",
@@ -72,6 +74,10 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.fixer": ["workspace", "agent"],
   "run.internal-review": ["workspace", "agent"],
   "run.external-review": [],
+  // Reads the size of a change from a checkout; starts no agent.
+  "run.measure": ["workspace"],
+  // Security scans of a checkout; starts no agent.
+  "run.scan": ["workspace"],
   "run.merge": [],
   "run.resolve-conflict": ["workspace", "agent"],
   "run.update-branch": ["workspace"],

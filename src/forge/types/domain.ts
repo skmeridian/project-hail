@@ -1,4 +1,9 @@
-import { formatThreadKey, parseThreadKey } from "../../util/threadKey.js";
+import {
+  formatThreadKey,
+  isValidForgeId,
+  isValidRepoSlug,
+  parseThreadKey,
+} from "../../util/threadKey.js";
 
 /** The code-host products Hail has (or plans) an adapter for. */
 export type ForgeKind = "github" | "gitlab" | "azure-devops" | "bitbucket" | "gitea";
@@ -198,6 +203,28 @@ export interface ChangedFile {
   readonly patch?: string;
 }
 
+/** What a forge says about later changes to a text. */
+export interface EditState {
+  /** Whether the text was changed after it was posted. Undefined: the forge does not tell. */
+  readonly edited?: boolean;
+  /** The account that changed it last, when the forge names one. Its absence never means "not edited". */
+  readonly lastEditor?: Actor | null;
+}
+
+/**
+ * Whether a text was changed after it was posted: what the forge says, or
+ * else whether its two times differ. Undefined when neither tells.
+ */
+export function wasEdited(text: {
+  readonly edited?: boolean;
+  readonly createdAt?: string | null;
+  readonly updatedAt?: string | null;
+}): boolean | undefined {
+  if (text.edited !== undefined) return text.edited;
+  if (!text.createdAt || !text.updatedAt) return undefined;
+  return text.updatedAt !== text.createdAt;
+}
+
 /** A conversation comment. `body` is untrusted. */
 export interface Comment {
   readonly id: string;
@@ -247,11 +274,7 @@ export function commandAuthors(comment: Comment): readonly Actor[] | null {
   // No editor is named. Only a comment KNOWN to be unedited can be a command:
   // the forge says so, or it reports both timestamps and they agree. When it
   // reports neither, the edit state is unknown and unknown is not "unedited".
-  const unedited =
-    comment.edited === undefined
-      ? comment.updatedAt !== undefined && comment.updatedAt === comment.createdAt
-      : !comment.edited;
-  return unedited ? [comment.author] : null;
+  return wasEdited(comment) === false ? [comment.author] : null;
 }
 
 /** A submitted review. */
@@ -266,7 +289,7 @@ export interface Review {
 }
 
 /** One reply in a review thread. `published: false` means only its author can see it. */
-export interface ThreadReply {
+export interface ThreadReply extends EditState {
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;
@@ -277,7 +300,7 @@ export interface ThreadReply {
  * review threads, resolvable discussions, comment threads with a status, and
  * inline comments.
  */
-export interface ReviewThread {
+export interface ReviewThread extends EditState {
   readonly id: string;
   readonly resolved: boolean;
   /** The anchored code has since changed. Undefined: the forge does not report it. */
@@ -286,7 +309,7 @@ export interface ReviewThread {
   readonly line: number | null;
   /** Author of the first comment. */
   readonly author: Actor | null;
-  /** Body of the first comment. */
+  /** Body of the first comment. `edited` and `lastEditor` are about this text. */
   readonly body: string;
   readonly createdAt: IsoTime | null;
   readonly reviewId?: string;
@@ -405,6 +428,14 @@ export function threadKeyFor(ref: PrRef | IssueRef, defaultForgeId: string): str
  */
 export function repoKeyFor(repo: RepoRef, defaultForgeId: string): string {
   return repo.forgeId === defaultForgeId ? repo.slug : `${repo.slug}@${repo.forgeId}`;
+}
+
+/** Parses the key {@link repoKeyFor} builds, or null when it is not a valid one (a thread key is not). */
+export function repoRefFromKey(repoKey: string, defaultForgeId: string): RepoRef | null {
+  const at = repoKey.indexOf("@");
+  const slug = at < 0 ? repoKey : repoKey.slice(0, at);
+  const forgeId = at < 0 ? defaultForgeId : repoKey.slice(at + 1);
+  return isValidRepoSlug(slug) && isValidForgeId(forgeId) ? { forgeId, slug } : null;
 }
 
 /** Parses a thread key back to a pull request reference, or null when it is not a valid key. */

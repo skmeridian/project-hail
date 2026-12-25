@@ -26,9 +26,12 @@ import type { Queryable as UsageQueryable, TransactionalDb } from "../../src/cor
 import { createUsageLedger, exclusiveLedger } from "../../src/core/usageStore.js";
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
+import { PgShadowCommitStore } from "../../src/core/shadowCommits.js";
+import { PgShadowDecisionStore } from "../../src/core/shadowDecisions.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
+  PgConflictTries,
   PgLimitGrantStore,
   PgOptInStore,
   PgStepLedger,
@@ -56,6 +59,9 @@ const TABLES = [
   "command_consent",
   "verdict",
   "step_budget",
+  "shadow_commit",
+  "shadow_decision",
+  "conflict_try",
   "scan_result",
   "usage_ledger",
 ] as const;
@@ -99,12 +105,15 @@ function stores(fence: WriteFence) {
     limitGrants: new PgLimitGrantStore(strict, state),
     commandConsent: new PgCommandConsentStore(strict, state),
     steps: new PgStepLedger(strict, state),
+    conflicts: new PgConflictTries(strict, state),
     threads: new PgThreadStore(strict, { fence }),
     waits: new PgWaitStore(strict, { fence }),
     effects: new PgEffectLedger(strict, { fence }),
     holds: new PgHoldStore(strict, { fence }),
     jobs: new PgJobStore(testDb.db, { fence, onExhausted: stopNotice }),
     budget: new PgRetryBudgetStore(strict, { fence }),
+    shadowCommits: new PgShadowCommitStore(strict, { ...state, isShadow: () => true }),
+    shadowDecisions: new PgShadowDecisionStore(strict, { ...state, isShadow: () => true }),
     artifacts: createArtifactStore(rowsOf(strict), { fence }),
     usage: createBudgetLedger({
       rules: [],
@@ -124,6 +133,13 @@ interface Case {
   readonly write: (s: Stores) => Promise<unknown>;
 }
 
+const MERGED = { threadKey: KEY, headSha: HEAD, baseSha: "b1" } as const;
+const tried = (s: Stores): Promise<unknown> =>
+  s.conflicts.started({
+    ...MERGED,
+    files: [{ path: "a.ts" }],
+    conflictTry: { ordinal: 1, extension: null },
+  });
 const thread = (s: Stores): Promise<unknown> => s.threads.ensure(KEY, "octo-org/widgets", 1);
 const parked = (s: Stores): Promise<unknown> =>
   s.waits.wait(KEY, HEAD, "checks-pending", ["checks"], undefined, RESUME);
@@ -186,6 +202,7 @@ const CASES: Readonly<Record<string, Case>> = {
     },
     write: (s) => s.threads.handBackCycle(KEY, 1),
   },
+  "threads.setClosed": { seed: thread, write: (s) => s.threads.setClosed(KEY, true) },
   "threads.setPhase": { seed: thread, write: (s) => s.threads.setPhase(KEY, "fixing") },
   "threads.setHead": { seed: thread, write: (s) => s.threads.setHead(KEY, HEAD, null) },
   "waits.wait": { write: parked },
@@ -259,6 +276,37 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   "steps.spend": {
     write: (s) => s.steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" }),
+  },
+  "shadowDecisions.record": {
+    write: (s) =>
+      s.shadowDecisions.record(
+        {
+          ...{ threadKey: KEY, headSha: "a".repeat(40), commitSha: "a".repeat(40) },
+          ...{ outcome: "would-merge", because: [], onlyIf: [] },
+          ...{ review: null, external: null, resolvedByFix: 0, notice: null },
+        },
+        new Date(),
+      ),
+  },
+  "shadowCommits.save": {
+    write: (s) =>
+      s.shadowCommits.save(
+        KEY,
+        {
+          ...{ headSha: "a".repeat(40), parentSha: "b".repeat(40), remoteSha: "b".repeat(40) },
+          bundle: new Uint8Array([1]),
+        },
+        PAST,
+      ),
+  },
+  "conflicts.started": { write: tried },
+  "conflicts.settled": {
+    seed: tried,
+    write: (s) => s.conflicts.settled({ ...MERGED, madeHead: "m1" }),
+  },
+  "conflicts.returned": {
+    seed: tried,
+    write: (s) => s.conflicts.returned({ ...MERGED, conflictTry: { ordinal: 1, extension: null } }),
   },
   "artifacts.take": { seed: saved, write: (s) => s.artifacts.take("w1", "run-2", new Date()) },
 };
@@ -400,7 +448,7 @@ describe("ownership fence: queue writes that do not need it", () => {
       return next.lease;
     };
     const requeue = { availableAt: PAST, reason: "ownership-lost" };
-    assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), true);
+    assert.equal(await jobs.requeueWithoutAttempt(await again(), requeue), "requeued");
     assert.equal(await jobs.fail(await again(), { error: "later", retry: true }), true);
     assert.equal(await jobs.finish(await again(), { kind: "done", summary: "merged" }), true);
   });
@@ -627,6 +675,7 @@ describe("a repository takes the name of a renamed one", () => {
     await spent(db());
     await db().commandConsent.markStale(KEY);
     await db().steps.spend({ threadKey: KEY, headSha: HEAD, step: "fix.run" });
+    await tried(db());
     await db().verdicts.record({
       ...{ threadKey: KEY, headSha: HEAD, source: "internal", verdict: "pass" },
       ...{ cycle: 1, detail: {} },
@@ -643,7 +692,7 @@ describe("a repository takes the name of a renamed one", () => {
     };
     await ledger(KEY, "octo-org/widgets");
     const all = await parkedUnder(KEY);
-    assert.equal(all.length, 9, all.join(", "));
+    assert.equal(all.length, 10, all.join(", "));
 
     const other = await see(KEY, "202");
     assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);

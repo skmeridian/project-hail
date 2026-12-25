@@ -1,0 +1,8 @@
+{
+  "item": "Gitea and Forgejo: consent modes",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["docs/forges/gitea.md", "test/forge/gitea/trustFields.test.ts"],
+  "limits": "`label` consent depends on timeline `type` and `body` values that neither product documents; the adapter's reading is an assumption and fails closed."
+}

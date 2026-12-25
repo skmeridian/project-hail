@@ -204,7 +204,8 @@ export function mapReview(json: unknown): Review {
   });
 }
 
-function checkStatus(value: string): CheckStatus {
+/** Maps the status of a check run or workflow run. */
+export function checkStatus(value: string): CheckStatus {
   if (value === "completed") return "completed";
   if (value === "in_progress") return "in_progress";
   // queued, waiting, requested, pending: accepted but not started.
@@ -221,7 +222,8 @@ const CONCLUSIONS = [
   "action_required",
 ] as const;
 
-function conclusion(value: string | undefined): CheckConclusion {
+/** Maps the conclusion of a check run or workflow run; anything not known is `unknown`, never success. */
+export function conclusion(value: string | undefined): CheckConclusion {
   // A run that failed to start is a failure, not an unknown.
   if (value === "startup_failure") return "failure";
   // `stale`, a missing conclusion and anything new are all "unknown", which is never success.

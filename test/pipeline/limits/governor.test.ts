@@ -30,6 +30,7 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   roundsForPr: 0,
   checks: { review: 0, external: null },
   unanswered: { atHead: 0, forPr: 0 },
+  conflict: null,
   fixedHeads: [],
   history: [],
   size: { pr: lines(10) },
@@ -639,6 +640,26 @@ describe("decideLoop", () => {
     const verdict = toLoopVerdict(decideLoop(state({ roundsAtHead: 2 }), CONFIG), T0, 1000);
     assert.ok(verdict.action === "stop");
     assert.match(verdict.detail, /Push a commit.*bot:extend/u);
+  });
+
+  it("a passed limit that only warns gives one text, without files that were too long before", () => {
+    const long = (path: string, linesBefore: number, linesAfter: number) => {
+      const addedLines = Math.max(0, linesAfter - linesBefore);
+      return { path, addedLines, deletedLines: 1, linesBefore, linesAfter };
+    };
+    const text = (files: ReturnType<typeof long>[]) => {
+      const pr = measureChange(files, NONE, TREE);
+      const verdict = toLoopVerdict(decideLoop(state({ size: { pr } }), CONFIG), T0, 1000);
+      assert.ok(verdict.action === "continue");
+      return verdict.warning;
+    };
+    assert.equal(text([long("src/old.ts", 1500, 1500)]), undefined);
+    assert.equal(
+      text([long("src/a.ts", 990, 1001), long("src/old.ts", 1500, 1500)]),
+      '1001 against a limit of 1000 (limits.file.max_lines) in "src/a.ts".',
+    );
+    const many = Array.from({ length: 7 }, (_, i) => long(`src/${i}.ts`, 999, 1001));
+    assert.match(text(many) ?? "", /; and 2 more\.$/u);
   });
 
   it("maps to the handler kit's verdict, and a park always has a bounded expiry", () => {

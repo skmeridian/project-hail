@@ -1,3 +1,4 @@
+import type { ShadowDecisionStore } from "../../core/shadowDecisions.js";
 import type { AuditStore } from "../../authz/audit.js";
 import type { CommandPolicy } from "../../authz/command.js";
 import type { DenialNoticeMode } from "../../authz/denialNotice.js";
@@ -43,6 +44,11 @@ export interface LoopQuestion {
   /** The step about to be enqueued, under the governor's own name. */
   readonly step: LoopStep;
   /**
+   * The commit the round is spent at when it is one of shadow mode that the
+   * code host does not have. The change is still measured at `headSha`.
+   */
+  readonly unpushedSha?: string;
+  /**
    * The asker only plans the step, and the job that runs it asks again before
    * a model is called. The router and the gate set it: they run on workers
    * without git, so nothing is measured for them. A stored size is used, and
@@ -58,6 +64,36 @@ export interface LoopQuestion {
   readonly baseSha?: string;
   /** For `update`: whether a model would resolve a conflict. Omitted counts as yes. */
   readonly conflict?: boolean;
+  /**
+   * For a conflict: every file that conflicts now, without the lockfiles the
+   * host regenerates. Only a job with a checkout knows them, so a planning
+   * question leaves them out and is answered from the other limits. Every
+   * other question about a conflict must name at least one.
+   */
+  readonly conflictFiles?: readonly ConflictFile[];
+}
+
+/** One file that conflicts when the base branch is merged in. */
+export interface ConflictFile {
+  readonly path: string;
+  /** The name before, where git reports a rename. */
+  readonly renamedFrom?: string;
+  /** Number of the pull request that brought in the other side, where known. */
+  readonly otherPr?: number;
+}
+
+/** A file that conflicted before in this pull request. */
+export type RepeatedConflict = Pick<ConflictFile, "path" | "otherPr">;
+
+/**
+ * What the governor's `continue` for a conflict is good for: exactly one
+ * attempt. Hand it to `ConflictTries.started` as it is.
+ */
+export interface ConflictTry {
+  /** Which attempt of the pull request it is, counted from 1. */
+  readonly ordinal: number;
+  /** Comment id of the limit grant the attempt uses up, or null. */
+  readonly extension: string | null;
 }
 
 /**
@@ -73,6 +109,14 @@ export type LoopVerdict =
        * stop it. The fixer is told, and the host checks it before the push.
        */
       readonly lineAllowance?: number;
+      /** A size limit set to `warn` was passed: host-written text for the one notice this commit gets. */
+      readonly warning?: string;
+      /** To a planning question only: no size is stored for this head and base tip yet. */
+      readonly unmeasured?: true;
+      /** To a question that names conflicting files, always. */
+      readonly conflictTry?: ConflictTry;
+      /** Files that conflict again, for the pull request's normal status text. Absent when there are none. */
+      readonly repeated?: readonly RepeatedConflict[];
     }
   | { readonly action: "stop"; readonly reason: string; readonly detail: string }
   | {
@@ -87,9 +131,14 @@ export type LoopVerdict =
  * was read under: a write decided under one epoch must not be sent under
  * another, because another instance took the repository over in between. A
  * refusal has no epoch, so there is no absent value two answers could agree on.
+ *
+ * `notNow` says that this installation serves the repository but does not
+ * hold its lease at the moment, or could not read it. Work for it is then
+ * put back, never dropped: whoever holds the repository does it.
  */
 export type OwnershipGrant =
-  { readonly allowed: true; readonly epoch: number } | { readonly allowed: false };
+  | { readonly allowed: true; readonly epoch: number }
+  | { readonly allowed: false; readonly notNow?: boolean };
 
 /**
  * Hail's own record of when a pull request's current opt-in began. A command
@@ -174,6 +223,8 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
+  /** Marker tag that holds the merge when it stands in the description. */
+  readonly holdMarker: string;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
   readonly markerNamespace: string | null;
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
@@ -215,6 +266,8 @@ export interface HandlerDeps {
   readonly optIns: OptInStore;
   readonly limitGrants: LimitGrantStore;
   readonly audit: AuditStore;
+  /** What shadow mode would have decided, for the operator. No handler reads it. */
+  readonly shadowDecisions: ShadowDecisionStore;
   readonly commandSpend: CommandSpendStore;
   readonly commandConsent: CommandConsentStore;
   /** The live permission lookup of a forge, or undefined where the adapter has none (grants nothing). */

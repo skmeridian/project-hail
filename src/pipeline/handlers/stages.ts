@@ -14,16 +14,40 @@ function enabled(kind: StageKind, policy: StagePolicy): boolean {
   return true;
 }
 
+/** Where a thread starts after a change: a stage, or the measuring that comes before the external review. */
+export type FirstStep = StageKind | "run.measure";
+
 /**
- * The first stage a repository runs: internal review, else external review,
+ * The first step a repository runs: internal review, else external review,
  * else the merge gate. Pure.
  *
- * Invariant: a stage that configuration turned off is never returned, so no
- * model is called for it; and there is always an answer, because the gate
- * cannot be turned off.
+ * Invariants:
+ * - A stage that configuration turned off is never returned, so no model is
+ *   called for it; and there is always an answer, because the gate cannot be
+ *   turned off.
+ * - Without an internal review nothing before the external one has a checkout,
+ *   so the thread starts with `run.measure`, which only a worker with a
+ *   workspace claims.
  */
-export function firstStage(policy: StagePolicy): StageKind {
-  return STAGE_KINDS.find((kind) => enabled(kind, policy)) ?? "run.merge";
+export function firstStage(policy: StagePolicy): FirstStep {
+  return entryOf(STAGE_KINDS.find((kind) => enabled(kind, policy)) ?? "run.merge", policy);
+}
+
+/**
+ * The step a thread enters `stage` by: `run.measure` before an external
+ * review where the internal one is switched off, else the stage itself. Pure.
+ */
+export function entryOf<K extends JobKind>(stage: K, policy: StagePolicy): K | "run.measure" {
+  return stage === "run.external-review" && policy.internal === "off" ? "run.measure" : stage;
+}
+
+/**
+ * Leaves the measuring out where the governor answered from a stored size:
+ * the external review is a short job again. `unmeasured` is the governor's
+ * word that no size is stored for this head and base tip. Pure.
+ */
+export function skipMeasured(kind: JobKind, unmeasured: boolean | undefined): JobKind {
+  return kind === "run.measure" && unmeasured !== true ? "run.external-review" : kind;
 }
 
 /** The first enabled stage after `stage`, or null after the gate. Pure. */
@@ -43,9 +67,13 @@ export function stepJob(kind: JobKind, threadKey: string, headSha: string): NewJ
   return { kind, threadKey, dedupeKey: `${threadKey}:${kind}`, payload: { headSha } };
 }
 
+/** Ends the key of the gate's look at the end of a wait for a scan. It is hours away, and the scan wakes the gate itself. */
+export const OVERDUE_LOOK = ":scan-overdue";
+
 const LOOP_STEPS: Partial<Record<JobKind, LoopStep>> = {
   "run.internal-review": "review",
   "run.external-review": "external",
+  "run.measure": "external",
   "run.fixer": "fix",
   "run.update-branch": "update",
   "run.resolve-conflict": "update",

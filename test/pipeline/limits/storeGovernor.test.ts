@@ -16,6 +16,7 @@ import type { StoreGovernorDeps } from "../../../src/pipeline/limits/storeGovern
 import { NOT_MEASURED_YET } from "../../../src/pipeline/limits/sizeTypes.js";
 import type { SizeFacts } from "../../../src/pipeline/limits/sizeTypes.js";
 import type { FindingFingerprint } from "../../../src/pipeline/types.js";
+import { MemoryConflictTries } from "../../fakes/memoryConflictTries.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryOptInStore } from "../../fakes/handlerStores.js";
 import { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
@@ -43,6 +44,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
   const verdicts = new MemoryVerdictLog(() => clock.now());
   const steps = new MemorySteps();
   const effects = new MemoryEffectLedger(clock);
+  const conflicts = new MemoryConflictTries();
   const optIns = new MemoryOptInStore();
   const grants = new MemoryLimitGrantLog();
   const log = new MemoryLogger();
@@ -57,6 +59,8 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     verdicts,
     steps,
     effects,
+    isShadow: () => false,
+    conflicts,
     optIns,
     workLog: { spans: () => Promise.resolve([{ from: START, to: null }]) },
     grants,
@@ -65,7 +69,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     log,
     ...over,
   });
-  const spend = (step: LoopStep, headSha: string) =>
+  const spend = (step: keyof typeof ROUND_STEPS, headSha: string) =>
     steps.spend({ threadKey: THREAD, headSha, step: ROUND_STEPS[step] });
   /** What the host records for an update with no conflict and no model call, at the head it made. */
   const cleanUpdate = (made: string) =>
@@ -105,6 +109,7 @@ async function setup(over: Partial<StoreGovernorDeps> = {}) {
     return answer.action === "continue" ? "continue" : `${answer.action} ${answer.reason}`;
   };
   return {
+    conflicts,
     clock,
     steps,
     effects,
@@ -153,16 +158,19 @@ describe("storeGovernor", () => {
     assert.equal(await s.may("update", `h${updates}`), "park limit-update-max-rounds-per-pr");
   });
 
-  it("refuses every conflict resolution, because nothing bounds repeated ones yet", async () => {
+  it("plans a conflict resolution without the files, and starts none", async () => {
     const s = await setup();
-    const question = { threadKey: THREAD, headSha: "h1", step: "update" } as const;
-    for (const conflict of [{ conflict: true }, {}]) {
-      const answer = await s.ask({ ...question, ...conflict });
-      assert.ok(answer.action === "stop");
-      assert.equal(answer.reason, "conflict-resolution-unbounded");
-      assert.match(answer.detail, /by hand/u);
+    const update = { threadKey: THREAD, headSha: "h1", step: "update" } as const;
+    const question = { ...update, conflict: true } as const;
+    const planned = await s.ask({ ...question, planning: true });
+    assert.deepEqual(planned, { action: "continue" }, "nothing that allows an attempt");
+    // What is about to start a model must say on which files; leaving it out is a mistake, not a pass.
+    for (const silent of [question, { ...question, conflictFiles: [] }, update]) {
+      await assert.rejects(s.ask(silent), /name the conflicting files/u);
     }
-    assert.equal((await s.ask({ ...question, conflict: false })).action, "continue");
+    const named = await s.ask({ ...question, conflictFiles: [{ path: "a.ts" }] });
+    const conflictTry = { ordinal: 1, extension: null };
+    assert.deepEqual(named, { action: "continue", conflictTry });
   });
 
   it("clean updates by the host spend nothing while they lead to no new review", async () => {
@@ -174,7 +182,11 @@ describe("storeGovernor", () => {
 
   it("two pull requests that conflict again after every merge each stop on their own", async () => {
     const s = await setup();
-    for (let i = 0; i < MAX.update.perPr.max; i += 1) await s.spend("update", `base${i}`);
+    for (let i = 0; i < MAX.update.perPr.max; i += 1) {
+      const merge = { threadKey: THREAD, headSha: `h${i}`, baseSha: `b${i}` };
+      const conflictTry = { ordinal: i + 1, extension: null };
+      await s.conflicts.started({ ...merge, files: [{ path: `f${i}` }], conflictTry });
+    }
     assert.match(await s.may("update", "h9"), /^park/u);
     const other = {
       threadKey: "octo-org/widgets#8",
@@ -240,6 +252,36 @@ describe("storeGovernor", () => {
     const t = await setup();
     for (const name of ["a", "b", "c", "d"]) await t.review(`h-${name}`, found(name));
     assert.equal(await t.may("fix", "h-d"), "park no-progress-findings-not-decreasing");
+  });
+
+  it("counts a round on a commit of shadow mode at that commit, and its review as the internal one", async () => {
+    const asked: string[] = [];
+    const s = await setup({
+      measure: ({ headSha }) => {
+        asked.push(headSha);
+        return Promise.resolve(sized(1));
+      },
+    });
+    for (let i = 0; i < MAX.review.perHead.max; i += 1) await s.spend("review", "c1");
+    const at = { threadKey: THREAD, headSha: "h1", step: "review" as const };
+    assert.equal((await s.ask(at)).action, "continue");
+    assert.equal((await s.ask({ ...at, unpushedSha: "c1" })).action, "stop");
+    assert.deepEqual(asked, ["h1", "h1"], "only the head on the code host can be measured");
+
+    const u = await setup();
+    for (let i = 0; i < DEFAULT_LOOP_LIMITS.unanswered.perHead.max; i += 1) {
+      await u.steps.spend({ threadKey: THREAD, headSha: "c1", step: UNANSWERED_STEP });
+    }
+    const external = { threadKey: THREAD, headSha: "h1", step: "external" as const };
+    assert.equal((await u.ask(external)).action, "continue");
+    assert.equal((await u.ask({ ...external, unpushedSha: "c1" })).action, "stop");
+
+    const t = await setup();
+    await t.review("h1", found("a"));
+    for (const name of ["b", "c", "d"]) {
+      await t.review(`c-${name}`, found(name), { source: "internal-unpushed" });
+    }
+    assert.equal(await t.may("fix", "c-d"), "park no-progress-findings-not-decreasing");
   });
 
   /** Finding `a` at four heads, with a fix round after each of the first three; what the governor says then. */
@@ -313,6 +355,47 @@ describe("storeGovernor", () => {
       ["run.notice"],
     );
     assert.equal(notices[0]?.payload["reason"], "no-progress-repeated-finding");
+  });
+
+  it("counts what a second round at the same head was judged", async () => {
+    // A record of shadow mode counts while the repository is in that mode, and never once it is live.
+    for (const [second, shadow, now] of [
+      [null, false, false],
+      ["deferred", false, false],
+      ["deferred", true, false],
+      ["deferred", true, true],
+    ] as const) {
+      const s = await setup({ isShadow: () => now });
+      for (const head of ["h1", "h2", "h3"]) {
+        await s.review(head, found("a"));
+        await s.fix(head);
+        await s.answered(head, "infra-error");
+        if (second === null) continue;
+        await s.fix(head);
+        await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
+          claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: second }],
+          ...(shadow ? { shadow } : {}),
+        });
+      }
+      await s.review("h4", found("a"));
+      const counted = second !== null && shadow === now;
+      const reason = counted ? "repeated-finding" : "findings-not-decreasing";
+      assert.equal(await s.may("fix", "h4"), `park no-progress-${reason}`);
+    }
+  });
+
+  it("counts the round after one that a crash left without a record", async () => {
+    const s = await setup();
+    for (const head of ["h1", "h2", "h3"]) {
+      await s.review(head, found("a"));
+      await s.fix(head);
+      await s.fix(head);
+      await s.effects.record(THREAD, "fix-claims", `${head}:2`, {
+        claims: [{ fingerprint: { ...print("a") }, claimed: null, judged: "deferred" }],
+      });
+    }
+    await s.review("h4", found("a"));
+    assert.equal(await s.may("fix", "h4"), "park no-progress-repeated-finding");
   });
 
   it("a row nobody can read counts for nothing", async () => {

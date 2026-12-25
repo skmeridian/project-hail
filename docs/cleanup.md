@@ -83,9 +83,19 @@ Two limits: a budget for everything under the managed directories together, and 
 
 ## Database retention
 
-`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effect and audit rows, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effect and audit rows, commits of shadow mode, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
 
 Deleting old deliveries also forgets their ids. Keep the delivery limit at least as long as your code host may redeliver a webhook.
+
+## Commits of shadow mode
+
+In shadow mode a fix is not pushed. The commit it would have pushed is kept in Postgres, in the table `shadow_commit`, so that a later step can look at it. **This is content of your repository in the database**, so treat database backups accordingly.
+
+- Only a commit that passed the secret scan and the push policy is stored, and only while the repository is in shadow mode. Once the repository is live, no stored commit is read.
+- A row holds a git bundle of what the code host does not have, at most 5 MiB. A larger fix is not stored, and the round ends in one notice.
+- The internal review and the next fix read the stored commit, see [coexistence.md](coexistence.md#the-loop-after-a-fix-in-shadow-mode). When the commit is gone or damaged, the review ends in one notice and the fix is not repeated.
+- Rows are removed after `retention.shadow_commits` (7 days unless you set it), and earlier when a newer fix builds on another head of the pull request. Removal by age is part of database retention, which no command runs yet.
+- When a commit is read, its checksum, its id, its parent and all its objects are checked. A damaged one is not used.
 
 ## Running it
 
@@ -108,3 +118,21 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 1. Add the kind to `RESOURCE_KINDS` in `src/core/resources.ts` and to the check constraint in a new migration.
 2. If it is not a path, supply a remover for it (`processRemover` in `src/core/processRemover.ts` is the one for processes, over the process host's inspect, find-by-marker and tree-kill operations). A remover must be idempotent and must verify the thing is really the one that was tracked: a process remover checks the process identity, not only the process id; a branch remover never deletes a branch that an open pull request targets, and declines when it cannot tell.
 3. Create it only through `registerResource` or `withResource`.
+
+## Patches of interrupted runs
+
+When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. Work the host refused is not stored. **Nothing hands a stored patch to a later run.** An operator can look at one:
+
+```bash
+hail patch list                        # newest first; --thread octo-org/widgets#7 for one pull request
+hail patch export <id> --dir ./review  # writes hail-patch-<id>.patch and applies nothing
+```
+
+Both read `HAIL_DATABASE_URL` and change nothing in the database. The export checks the stored digest, names the file after the id and never overwrites a file. It prints the commit the patch was made on; apply it there and nowhere else:
+
+```bash
+git switch --detach <commit>
+git apply --check hail-patch-<id>.patch && git apply hail-patch-<id>.patch
+```
+
+An agent wrote the patch and nobody has reviewed it. The export runs the secret scan of a push over the lines the patch adds and names what it finds, without the value; it writes the file all the same. It reads no configuration, so your allowances and your own `forbidden_files` do not count there, and a scan that finds nothing is no proof. Read it before you apply it, and again before you run anything in that checkout.

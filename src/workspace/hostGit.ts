@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
+import { isLeaseNotHeld } from "../core/types.js";
 import type { Logger } from "../core/types.js";
 import {
   assertWritable,
@@ -507,6 +508,7 @@ export class GitHost implements HostGit {
     const { signal } = check;
     const ready = await this.inspectPush(workspace, {
       ...{ host: check.host, remoteUrl: check.remoteUrl },
+      ...(check.commit === undefined ? {} : { commit: check.commit }),
       ...(check.baseTip === undefined ? {} : { baseTip: check.baseTip }),
       expected: check.expectedRemoteHead ?? workspace.headSha,
       ...(signal === undefined ? {} : { signal }),
@@ -522,6 +524,7 @@ export class GitHost implements HostGit {
       readonly host: CodeHost;
       readonly remoteUrl: string;
       readonly expected: string;
+      readonly commit?: string;
       readonly baseTip?: () => Promise<string>;
       readonly signal?: AbortSignal;
     },
@@ -573,6 +576,15 @@ export class GitHost implements HostGit {
         },
       ]);
     }
+    if (request.commit !== undefined && agent.sha !== request.commit) {
+      return refuse([
+        {
+          rule: "commit-changed",
+          action: "refuse",
+          detail: "the head is not the commit that was checked",
+        },
+      ]);
+    }
     const facts = await readPushFacts(git, {
       ...local,
       expectedBranch: workspace.branch,
@@ -581,6 +593,7 @@ export class GitHost implements HostGit {
       remoteHead: expected,
       newHead: agent.sha,
       isTest: pathMatcher(pushPolicy.testPaths),
+      support: pushPolicy.harnessPaths.length > 0,
       ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
     });
     if (facts.newHead === expected) return { kind: "nothing-to-push", head: expected };
@@ -611,6 +624,7 @@ export class GitHost implements HostGit {
     const expected = request.expectedRemoteHead ?? workspace.headSha;
     const facts = await this.inspectPush(workspace, {
       ...{ host, expected, remoteUrl: request.auth.url },
+      ...(request.commit === undefined ? {} : { commit: request.commit }),
       ...(request.baseTip === undefined ? {} : { baseTip: request.baseTip }),
       ...(signal === undefined ? {} : { signal }),
     });
@@ -655,7 +669,7 @@ export class GitHost implements HostGit {
       }
     } catch (error) {
       // A refusal was thrown before anything was sent: there is no outcome to look up.
-      if (error instanceof WriteRefusedError) throw error;
+      if (error instanceof WriteRefusedError || isLeaseNotHeld(error)) throw error;
       // A push that failed or was aborted after it was sent has an unknown
       // outcome. Read the remote, without the aborted signal; never guess.
       let after: string | null;

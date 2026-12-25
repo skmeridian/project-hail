@@ -151,7 +151,9 @@ describe("review stages", () => {
       assert.equal(check.ok, true, JSON.stringify(check.problems));
       // The fixture has one agent for both roles, which has a warning of its own.
       const own = check.warnings.filter((one) => !one.path.endsWith("distinct_from_fixer"));
-      return { warnings: own, notes: check.notes };
+      // So has its fixer without `checks.commands` and `checks.claim_tests`.
+      const notes = check.notes.filter((one) => !/\.checks\.\w+$/u.test(one.path));
+      return { warnings: own, notes };
     };
     const REVIEW = 'repos["octo-org/widgets"].review';
 
@@ -211,11 +213,11 @@ describe("review stages", () => {
       });
     });
 
-    it("prints notes after warnings, and a switched-off repository has neither", () => {
+    it("prints notes after warnings, and a switched-off repository has only the one about that", () => {
       const text = formatConfigCheck(checkConfig(withDefaults({ review: { external: "off" } })));
       assert.match(
         text,
-        /\nnotes \(1\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
+        /\nnotes \(3\):\n {2}- repos\["octo-org\/widgets"\]\.review\.external: is off/u,
       );
       const off = minimal({
         repos: {
@@ -227,7 +229,10 @@ describe("review stages", () => {
         },
       });
       const check = checkConfig(off);
-      assert.deepEqual([check.warnings, check.notes], [[], []]);
+      assert.deepEqual(check.warnings, []);
+      const [note, ...others] = check.notes;
+      assert.deepEqual([note?.path, others], ['repos["octo-org/widgets"].mode', []]);
+      assert.match(note?.message ?? "", /mode: shadow first.* then set off/u);
     });
   });
 

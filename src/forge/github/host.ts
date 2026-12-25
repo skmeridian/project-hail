@@ -1,11 +1,18 @@
 import type { Clock } from "../../core/types.js";
-import type { BranchSync, CodeHost, EditHistory, ForgeCapabilities } from "../types.js";
+import type {
+  BranchSync,
+  CiPipelines,
+  CodeHost,
+  EditHistory,
+  ForgeCapabilities,
+} from "../types.js";
 import type { HttpTransport, Identity, Labels, MergeQueue, RepoMeta } from "../types.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchSync } from "./branchSync.js";
 import { createChecks } from "./checks.js";
 import type { GitHubChecks } from "./checks.js";
+import { createCi } from "./ci.js";
 import { createCommentReads, createCommentWrites } from "./comments.js";
 import type { CommentReads, CommentWrites } from "./comments.js";
 import { createEditHistory } from "./editHistory.js";
@@ -85,7 +92,8 @@ export interface GitHubCodeHost extends CodeHost {
   readonly webhooks: WebhookSource;
   readonly labels: Labels;
   readonly branchSync: BranchSync;
-  readonly mergeQueue: MergeQueue;
+  readonly mergeQueue: Required<MergeQueue>;
+  readonly ci: CiPipelines;
   readonly editHistory: Required<EditHistory>;
 }
 
@@ -99,6 +107,7 @@ export function githubCapabilities(botAccount: "app" | "user" = "app"): ForgeCap
     mergeHeadGuard: "native",
     mergeQueue: true,
     checks: true,
+    requiredChecks: true,
     approvals: "commit-bound",
     webhookAuth: "hmac-sha256",
     editHistory: true,
@@ -181,6 +190,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     labels: { ...createLabelReads(api), ...createLabelWrites(api, pacer) },
     branchSync: createBranchSync(api, pullReads, pacer),
     mergeQueue: createMergeQueue(api, pacer),
+    ci: createCi(api),
     editHistory: createEditHistory(api),
   };
 }

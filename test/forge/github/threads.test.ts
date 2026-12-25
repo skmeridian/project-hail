@@ -81,6 +81,29 @@ describe("GitHub review threads", () => {
     ]);
   });
 
+  it("says who changed a comment last, also when that account is gone", async () => {
+    const { transport, host } = setup();
+    const changed = (lastEditedAt: string | null, editor: unknown) => ({
+      ...(comment("bob", "Text.") as object),
+      ...{ lastEditedAt, editor },
+    });
+    const at = "2026-01-03T00:00:00Z";
+    const carol = { __typename: "User", login: "carol", databaseId: 7 };
+    const comments = [changed(at, carol), changed(at, null), changed(null, null)];
+    transport.onGraphql("lastEditedAt editor {", () =>
+      threadsReply([thread("T1", page(comments))]),
+    );
+    const [only] = await host.threads.list(pr);
+    assert.deepEqual(
+      [only, ...(only?.replies ?? [])].map((text) => [text?.edited, text?.lastEditor?.id]),
+      [
+        [true, "7"],
+        [true, undefined],
+        [false, undefined],
+      ],
+    );
+  });
+
   it("reads a long thread's comments to the end", async () => {
     const { transport, host } = setup();
     transport
