@@ -1,7 +1,8 @@
 import { TransientError } from "../../core/types.js";
 import type { Clock, Logger, VerdictLog } from "../../core/types.js";
-import type { LimitGrant, LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
+import type { LoopQuestion, LoopVerdict, OptInStore } from "../handlers/deps.js";
 import type { StepLedger } from "../handlers/ports.js";
+import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
 import type { FindingFingerprint } from "../types.js";
 import { decideLoop } from "./governor.js";
 import {
@@ -17,29 +18,6 @@ import type { LoopState, LoopStep } from "./loopTypes.js";
 import type { SizeFacts } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
-/** What a grant was spent on. */
-export interface GrantUseRecord {
-  readonly limit: string;
-  /** In the unit of the limit; see `ExtendGrant.amount`. */
-  readonly amount: number;
-  /** Recorded reviews of the thread when it was spent. */
-  readonly historyLength: number;
-}
-
-/** A stored grant. `use` is null until the governor spends it. */
-export interface StoredGrant extends LimitGrant {
-  readonly grantedAt: Date;
-  readonly use: GrantUseRecord | null;
-}
-
-/** The limit grants as the governor needs them. */
-export interface LimitGrantLog {
-  /** Every grant of the thread, oldest first. */
-  list(threadKey: string): Promise<readonly StoredGrant[]>;
-  /** Records what a grant was spent on, only while it is unspent. @returns false when it was already spent or is unknown. */
-  use(threadKey: string, commentId: string, record: GrantUseRecord): Promise<boolean>;
-}
-
 /** The limits of the repository a thread belongs to. */
 export interface ThreadLimits {
   readonly limits: LoopLimitsConfig;
@@ -54,7 +32,7 @@ export interface StoreGovernorDeps {
   readonly verdicts: Pick<VerdictLog, "history">;
   readonly steps: Pick<StepLedger, "byHead">;
   readonly optIns: Pick<OptInStore, "get">;
-  readonly grants: LimitGrantLog;
+  readonly grants: Pick<LimitGrantLog, "list" | "use">;
   /** Per head, the findings the fixer claimed to have fixed in answer to the review of that head. */
   fixClaims(threadKey: string): Promise<Readonly<Record<string, readonly FindingFingerprint[]>>>;
   /** The measured change at the head, or null when it cannot be measured. */
@@ -73,7 +51,7 @@ function amountFor(
   return 1;
 }
 
-function toExtendGrant(grant: StoredGrant, use: GrantUseRecord, used: number, ttlMs: number) {
+function toExtendGrant(grant: StoredLimitGrant, use: GrantUseRecord, used: number, ttlMs: number) {
   return {
     id: grant.commentId,
     limit: use.limit as LimitId, // An unknown name matches no limit and so extends nothing.
@@ -94,7 +72,7 @@ function toExtendGrant(grant: StoredGrant, use: GrantUseRecord, used: number, tt
 export function decideWithGrants(
   state: Omit<LoopState, "grants">,
   limits: LoopLimitsConfig,
-  stored: readonly StoredGrant[],
+  stored: readonly StoredLimitGrant[],
 ): { readonly decision: LoopDecision; readonly uses: ReadonlyMap<string, GrantUseRecord> } {
   const ttl = limits.parkTimeoutMs;
   const grants: ExtendGrant[] = stored.flatMap((grant) =>

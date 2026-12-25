@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) acts on a pull request only when a human has opted that pull request in and its author is on the installation's trusted-author allowlist. This page describes how the opt-in is expressed on different code hosts and how Hail reads it.
 
-**Status: pre-alpha.** The decision logic in `src/pipeline/consent/` is implemented and tested. It is not yet wired into job handlers or the CLI, and the Postgres store for `command` consent is not written.
+**Status: pre-alpha.** The decision logic in `src/pipeline/consent/` is implemented and tested. It is not yet wired into job handlers or the CLI, though the Postgres store for `command` consent exists (`src/pipeline/stores`).
 
 ## The two checks
 

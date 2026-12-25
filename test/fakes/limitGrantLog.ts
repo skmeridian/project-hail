@@ -1,19 +1,19 @@
 import type {
   GrantUseRecord,
   LimitGrantLog,
-  StoredGrant,
-} from "../../src/pipeline/limits/storeGovernor.js";
+  StoredLimitGrant,
+} from "../../src/pipeline/stores/limitGrants.js";
 
-/** In-memory {@link LimitGrantLog}. `add` stands in for the `extend` command. */
-export class MemoryLimitGrantLog implements LimitGrantLog {
-  readonly rows: StoredGrant[] = [];
+/** The part of {@link LimitGrantLog} the governor uses, in memory. `add` stands in for the `extend` command. */
+export class MemoryLimitGrantLog implements Pick<LimitGrantLog, "list" | "use"> {
+  readonly rows: StoredLimitGrant[] = [];
 
   add(threadKey: string, commentId: string, head: string, grantedAt: Date): void {
     const grantedBy = { id: "1001", login: "alice" };
     this.rows.push({ threadKey, commentId, head, grantedBy, grantedAt, use: null });
   }
 
-  list(threadKey: string): Promise<readonly StoredGrant[]> {
+  list(threadKey: string): Promise<StoredLimitGrant[]> {
     return Promise.resolve(this.rows.filter((row) => row.threadKey === threadKey));
   }
 

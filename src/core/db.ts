@@ -100,6 +100,8 @@ export async function withDbRetry<T>(
  * implementation of this interface.
  */
 export interface Db extends Queryable {
+  /** The most connections it opens at once, where it knows. Work that holds one while using another needs two. */
+  readonly maxConnections?: number;
   /**
    * Runs `fn` in one transaction on one connection: commit when it resolves,
    * roll back when it throws. Nothing `fn` did is visible unless it committed.
@@ -159,6 +161,7 @@ class PoolDb implements Db {
   constructor(
     private readonly pool: pg.Pool,
     private readonly policy: DbRetryPolicy,
+    readonly maxConnections: number,
   ) {}
 
   async query<R extends object = Record<string, unknown>>(
@@ -205,9 +208,10 @@ class PoolDb implements Db {
  * a database outage cannot wedge a claim loop behind a hung socket.
  */
 export function connectDb(options: ConnectOptions): Db {
+  const maxConnections = options.maxConnections ?? 10;
   const config: pg.PoolConfig = {
     connectionString: options.connectionString,
-    max: options.maxConnections ?? 10,
+    max: maxConnections,
     connectionTimeoutMillis: options.connectTimeoutMs ?? 15_000,
     idleTimeoutMillis: options.idleTimeoutMs ?? 10_000,
   };
@@ -222,5 +226,5 @@ export function connectDb(options: ConnectOptions): Db {
   pool.on("error", (err) => {
     onIdleError?.(err);
   });
-  return new PoolDb(pool, { ...DEFAULT_DB_RETRY, ...options.retry });
+  return new PoolDb(pool, { ...DEFAULT_DB_RETRY, ...options.retry }, maxConnections);
 }

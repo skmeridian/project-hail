@@ -64,6 +64,19 @@ export function followUpJob(wait: Pick<WaitRecord, "threadKey" | "followUp">): N
   };
 }
 
+/**
+ * Why a wait may not be stored, or null. A wait that resumes on expiry (the
+ * default) must name the job it resumes; without one the thread would be left
+ * with no wait, no job and no notice when it runs out. A refusal is a
+ * programming error in the caller.
+ */
+export function waitRefusal(reason: string, options: WaitOptions): TypeError | null {
+  if ((options.onExpiry ?? "resume") !== "resume" || options.followUp !== undefined) return null;
+  return new TypeError(
+    `the wait ${JSON.stringify(reason)} resumes on expiry but names no follow-up job`,
+  );
+}
+
 /** Orders waits by expiry (soonest first), then by age and reason, so results are deterministic. */
 export function byExpiryThenAge(a: WaitRecord, b: WaitRecord): number {
   const expiry = (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity);
@@ -142,6 +155,8 @@ export class PgWaitStore implements WaitStore {
     expiresAt?: Date,
     options: WaitOptions = {},
   ): Promise<void> {
+    const refusal = waitRefusal(reason, options);
+    if (refusal !== null) throw refusal;
     await this.db.retry("replay-safe", () =>
       this.db.query(
         `INSERT INTO thread_wait (thread_key, head, reason, resume_on, expires_at, on_expiry, follow_up)
@@ -184,8 +199,9 @@ export class PgWaitStore implements WaitStore {
 
   /**
    * A wait with `onExpiry: "notice"` hands over to its notice job, enqueued
-   * in the transaction that removes it: a thread whose wait ran out is never
-   * left with no wait, no job and no notice.
+   * in the transaction that removes it, and so does a stored wait with no
+   * usable follow-up (written before {@link waitRefusal} existed): a
+   * thread whose wait ran out is never left with no wait, no job and no notice.
    */
   takeExpired(now: Date, limit: number): Promise<WaitRecord[]> {
     return this.take(
@@ -201,7 +217,7 @@ export class PgWaitStore implements WaitStore {
        RETURNING w.thread_key, w.head, w.reason, w.resume_on, w.created_at, w.expires_at,
                  w.on_expiry, w.follow_up`,
       [now, Math.max(0, Math.floor(limit))],
-      (wait) => (wait.onExpiry === "notice" ? this.expiryNotice(wait) : followUpJob(wait)),
+      (wait) => (wait.onExpiry === "notice" ? null : followUpJob(wait)) ?? this.expiryNotice(wait),
     );
   }
 

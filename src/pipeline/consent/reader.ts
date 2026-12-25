@@ -1,3 +1,4 @@
+import { TransientError } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
 import type { Comment, ConsentGrant, ConsentPolicy } from "../../forge/types.js";
 import type { PrRef, PullRequest, Target } from "../../forge/types.js";
@@ -160,6 +161,9 @@ export interface CommandRefreshDeps extends ConsentContext {
  * the final write, so if the read fails (the error is rethrown for the job's
  * retry policy) consent stays closed until a later refresh succeeds. Under
  * any other policy this does nothing.
+ *
+ * @throws {TransientError} when a newer refresh began meanwhile. Nothing was
+ * stored, and the job is retried on what the comments say then.
  */
 export async function refreshCommandConsent(
   deps: CommandRefreshDeps,
@@ -167,9 +171,11 @@ export async function refreshCommandConsent(
 ): Promise<CommandConsentRecord | null> {
   if (deps.policy.mode !== "command") return null;
   const threadKey = deps.threadKeyOf(pr);
-  await deps.store.markStale(threadKey);
+  const generation = await deps.store.markStale(threadKey);
   const comments = await deps.listComments({ kind: "pr", ...pr });
   const record = deriveCommandConsent(deps.policy, threadKey, comments, deps);
-  await deps.store.set(threadKey, record);
+  if (!(await deps.store.set(threadKey, record, generation))) {
+    throw new TransientError("a newer consent refresh began while this one ran");
+  }
   return record;
 }
