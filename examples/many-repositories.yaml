@@ -61,6 +61,12 @@ defaults:
   merge:
     # A person merges, unless a repository below says otherwise.
     mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # List every repository: an event for one that is missing here is dropped.

@@ -57,19 +57,30 @@ export const HEAD_NOT_SHOWN_EFFECT = "command.head-not-shown";
 /**
  * Whether a command that allows something for one commit (an approval, a
  * raised limit) counts for the current head. It does when it names that
- * commit, or when the head was already there when it was written. Otherwise
- * nothing is recorded and one answer says how to give it again.
+ * commit. Otherwise nothing is recorded, and one answer per comment holds the
+ * line that would count, with the head as it was read in this job.
+ *
+ * A raised limit may go without a commit, when the head was already there
+ * when the command was written. An approval may not: a branch can be moved
+ * away and forced back before Hail looks, and no time Hail knows shows that
+ * the person was looking at another commit.
  */
 export async function countsForHead(act: Act, name: "approve" | "extend"): Promise<boolean> {
   const { scope, comment, pr } = act;
   const tag = scope.settings.tags[name];
   const named = commitsNamed(comment.body, tag);
-  if (named.length > 0 ? namesHead(named, pr.headSha) : act.sawHead) return true;
-  const why =
-    named.length > 0
-      ? `it does not name the current commit with at least ${String(MIN_COMMIT_CHARS)} characters`
-      : "the pull request changed after it was written, or Hail cannot tell which commit it was about";
-  const sentence = `The command ${tagHint(tag)} was not counted: ${why}. Look at commit ${pr.headSha.slice(0, 12)} and, if it is right, give the command again with that commit after it.`;
+  if (named.length > 0 ? namesHead(named, pr.headSha) : name === "extend" && act.sawHead) {
+    return true;
+  }
+  let why = "an approval has to name the commit it is for";
+  if (named.length > 0) {
+    why = `it does not name the current commit with at least ${String(MIN_COMMIT_CHARS)} characters`;
+  } else if (name === "extend") {
+    why =
+      "the pull request changed after it was written, or Hail cannot tell which commit it was about";
+  }
+  const commit = pr.headSha.slice(0, 12);
+  const sentence = `The command ${tagHint(tag)} was not counted: ${why}. The pull request is at commit ${commit} now. Look at that commit first. If you agree with it, comment ${tagHint(`${tag} ${commit}`)}.`;
   await refuse(act, HEAD_NOT_SHOWN_EFFECT, comment.id, sentence);
   return false;
 }
