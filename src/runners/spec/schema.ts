@@ -59,6 +59,12 @@ const authModeSchema = z.strictObject({
   token_env: envName.optional(),
   /** Fixed child environment values in this mode. `{scratch}` and `{scratch:<path>}` expand. */
   set: z.record(envName, z.string()).default({}),
+  /**
+   * True when the CLI renews its sign-in in a file and a second run at the
+   * same moment can spoil it. Runs that share the sign-in then go one at a
+   * time, unless the operator says otherwise (`accounts.<name>.max_runs`).
+   */
+  renews_sign_in: z.boolean().default(false),
   /** Point `config_home_env` at a throwaway directory under the scratch directory. */
   isolate_config_home: z.boolean().default(false),
   /**
