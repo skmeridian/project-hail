@@ -188,13 +188,14 @@ describe("run.external-review handler", () => {
 
   it("stops with one notice instead of a fix round when the loop governor says stop", async () => {
     const s = scene();
-    s.h.governor = () => ({
-      action: "stop",
-      reason: "max-fix-rounds",
-      detail: "Three rounds ran.",
-    });
+    const asked: unknown[] = [];
+    s.h.governor = ({ step, planning }) => {
+      asked.push([step, planning]);
+      return { action: "stop", reason: "max-fix-rounds", detail: "Three rounds ran." };
+    };
     s.h.host.addThread(s.pr.ref, { author: HELPER });
     const { queued } = await s.run();
+    assert.deepEqual(asked, [["fix", true]], "the fix is only planned here");
     assert.deepEqual(kinds(queued), ["run.notice"]);
     assert.equal(queued[0]?.payload["reason"], "max-fix-rounds");
     assert.equal(queued[0]?.payload["notice"], "limit-reached", "a limit is never a failed fix");
@@ -474,6 +475,11 @@ describe("run.external-review handler", () => {
     const s = scene();
     const steps: string[] = [];
     s.h.governor = (question) => {
+      assert.equal(
+        question.planning,
+        undefined,
+        "the model is asked here, so the size must be known",
+      );
       steps.push(question.step);
       return steps.length > 1
         ? { action: "stop", reason: "external-limit", detail: "Too many requests." }
