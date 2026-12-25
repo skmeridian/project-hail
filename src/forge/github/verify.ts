@@ -299,7 +299,7 @@ export async function verifyGitHubReads(
       async () => {
         const { checks, headSha: head } = await host.checks.atPullRequestHead(pr);
         if (head !== headSha) throw new Error("the head changed during verification");
-        return `${count(checks, "results")}, ${String(checks.filter((c) => c.required === true).length)} required, ${String(checks.filter((c) => c.workflowOnBase === true).length)} from workflows on the base`;
+        return `${count(checks, "results")}, ${String(checks.filter((c) => c.required === true).length)} required, ${String(checks.filter((c) => c.workflowMatchesBase === true).length)} from workflows unchanged from the base`;
       },
     ],
     [

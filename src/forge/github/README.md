@@ -64,7 +64,7 @@ An event whose sender is one of the configured `selfAccountIds` or `selfLogins` 
 - Logins have one spelling: GraphQL reports an App account without the `[bot]` suffix that REST and webhooks use, so the mappers restore it.
 - Actors carry the stable account id as well as the login.
 - A comment's edit state is explicit: `edited` says whether it changed, `lastEditor` names who. An edit by an account that no longer exists is `edited: true` with no editor, and is never a command.
-- Checks are read at a full commit id, never at a branch name. Every result carries that commit and a stable `sourceId`, never a display name: `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for another App's check run, `user:<id>` for a commit status. At a pull request head each workflow check also says whether its workflow file exists on the base commit.
+- Checks are read at a full commit id, never at a branch name. Every result carries that commit and a stable `sourceId`, never a display name: `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for another App's check run, `user:<id>` for a commit status. A workflow check keeps its source id only when its workflow file is identical on the base commit; one whose workflow was added or edited since has none.
 - Mergeability keeps "still computing" as its own `unknown` state.
 
 ## Writes

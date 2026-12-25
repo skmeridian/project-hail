@@ -2,7 +2,7 @@ import { HostError, isHostError } from "../types.js";
 import type { PrRef, RepoRef, Sha } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { at, optInt, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
+import { at, optInt, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
 import { ACTOR_FIELDS, mapCheckRun, mapCommitStatus, mapRollupContext } from "./map.js";
 import type { WorkflowOrigin } from "./map.js";
 import { pullNode, pullVariables } from "./pulls.js";
@@ -13,13 +13,22 @@ const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /** The check read operations. */
 export interface GitHubChecks {
-  atCommit(repo: RepoRef, sha: Sha): Promise<GitHubCheckRun[]>;
+  /**
+   * The checks at a commit. `baseSha` is the commit a workflow file is
+   * compared with (a pull request's base); without it the default branch's
+   * head is used.
+   */
+  atCommit(
+    repo: RepoRef,
+    sha: Sha,
+    options?: { readonly baseSha?: Sha },
+  ): Promise<GitHubCheckRun[]>;
   /**
    * The checks at a pull request's current head, each marked with whether
    * branch protection requires it for this pull request, plus the head they
    * belong to. A caller that decided on another head must discard the answer.
-   * A check produced by a workflow also says whether that workflow file
-   * exists at the base commit (`workflowOnBase`).
+   * A check produced by a workflow also says whether that workflow file is
+   * identical at the base commit (`workflowMatchesBase`).
    */
   atPullRequestHead(pr: PrRef): Promise<{ headSha: Sha; checks: GitHubCheckRun[] }>;
 }
@@ -85,8 +94,15 @@ export function latestCheckRuns(
   return [...newest.values()].map((entry) => entry.item);
 }
 
-const OBJECT_QUERY = `query($owner: String!, $name: String!, $expression: String!) {
-  repository(owner: $owner, name: $name) { object(expression: $expression) { __typename } }
+const BLOBS_QUERY = `query($owner: String!, $name: String!, $head: String!, $base: String!) {
+  repository(owner: $owner, name: $name) {
+    head: object(expression: $head) { __typename oid }
+    base: object(expression: $base) { __typename oid }
+  }
+}`;
+
+const DEFAULT_HEAD_QUERY = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { defaultBranchRef { target { oid } } }
 }`;
 
 /**
@@ -140,18 +156,77 @@ export function createChecks(api: GitHubApi): GitHubChecks {
     return new Map([...found].map(([suite, entry]) => [suite, entry.origin]));
   }
 
-  /** True when a file exists at a commit. */
-  async function existsAt(repo: RepoRef, commit: Sha, path: string): Promise<boolean> {
+  /**
+   * True when the file at `path` is byte-for-byte the same at both commits
+   * (same blob id). False when it is missing on either side or differs.
+   */
+  async function sameFile(repo: RepoRef, head: Sha, base: Sha, path: string): Promise<boolean> {
     const data = await api.graphql(
-      OBJECT_QUERY,
-      { ...ownerAndName(repo), expression: `${commit}:${path}` },
+      BLOBS_QUERY,
+      { ...ownerAndName(repo), head: `${head}:${path}`, base: `${base}:${path}` },
       { repo },
     );
-    return at(data, "repository.object.__typename") === "Blob";
+    const oid = (side: string): string | undefined =>
+      at(data, `repository.${side}.__typename`) === "Blob"
+        ? optString(data, `repository.${side}.oid`, WHAT)
+        : undefined;
+    const atHead = oid("head");
+    return atHead !== undefined && atHead === oid("base");
+  }
+
+  /**
+   * Marks each workflow check with whether its workflow file at `head` is
+   * identical to the one at the base commit, and withholds the `sourceId` of
+   * one that is not. A pull request run uses the pull request's copy of the
+   * workflow, so a workflow that the pull request added or edited proves
+   * nothing: its result must not satisfy a requirement bound to a source.
+   * Without a base the default branch's head is used, which can only be
+   * stricter. A workflow from another repository never matches.
+   */
+  async function bindToBase(
+    repo: RepoRef,
+    head: Sha,
+    base: Sha | undefined,
+    checks: readonly GitHubCheckRun[],
+  ): Promise<GitHubCheckRun[]> {
+    if (!checks.some((check) => check.workflowPath !== undefined)) return [...checks];
+    let against = base;
+    if (against === undefined) {
+      const data = await api.graphql(DEFAULT_HEAD_QUERY, ownerAndName(repo), { repo });
+      against = optSha(data, "repository.defaultBranchRef.target.oid", WHAT);
+    }
+    const matches = new Map<string, boolean>();
+    const out: GitHubCheckRun[] = [];
+    for (const check of checks) {
+      const path = check.workflowPath;
+      if (path === undefined) {
+        out.push(check);
+        continue;
+      }
+      let same = matches.get(path);
+      if (same === undefined) {
+        same =
+          against !== undefined &&
+          !path.includes("@") &&
+          (await sameFile(repo, head, against, path));
+        matches.set(path, same);
+      }
+      const { sourceId, ...rest } = check;
+      out.push({
+        ...rest,
+        ...(same && sourceId !== undefined ? { sourceId } : {}),
+        workflowMatchesBase: same,
+      });
+    }
+    return out;
   }
 
   return {
-    async atCommit(repo: RepoRef, sha: Sha): Promise<GitHubCheckRun[]> {
+    async atCommit(
+      repo: RepoRef,
+      sha: Sha,
+      options: { readonly baseSha?: Sha } = {},
+    ): Promise<GitHubCheckRun[]> {
       const commit = sha.toLowerCase();
       if (!FULL_SHA.test(commit)) {
         throw new HostError("validation", "checks are read at a full commit id");
@@ -180,8 +255,17 @@ export function createChecks(api: GitHubApi): GitHubChecks {
       const workflows = await workflowsAt(repo, commit);
       const workflowOf = (run: unknown): WorkflowOrigin | undefined =>
         workflows.get(optInt(run, "check_suite.id", WHAT) ?? -1);
+      const baseSha = options.baseSha?.toLowerCase();
+      if (baseSha !== undefined && !FULL_SHA.test(baseSha)) {
+        throw new HostError("validation", "the base is a full commit id");
+      }
       return [
-        ...latestCheckRuns(runs, workflowOf).map((run) => mapCheckRun(run, workflowOf(run))),
+        ...(await bindToBase(
+          repo,
+          commit,
+          baseSha,
+          latestCheckRuns(runs, workflowOf).map((run) => mapCheckRun(run, workflowOf(run))),
+        )),
         ...current.map((status) => mapCommitStatus(status, commit)),
       ];
     },
@@ -236,22 +320,12 @@ export function createChecks(api: GitHubApi): GitHubChecks {
         const current = newest.get(key);
         if (current === undefined || order >= current.order) newest.set(key, { check, order });
       }
-      const onBase = new Map<string, boolean>();
-      const checks: GitHubCheckRun[] = [];
-      for (const { check } of newest.values()) {
-        const path = check.workflowPath;
-        // A workflow from another repository (`path@ref`) is not a file of this one.
-        if (path === undefined) {
-          checks.push(check);
-          continue;
-        }
-        let exists = onBase.get(path);
-        if (exists === undefined) {
-          exists = !path.includes("@") && (await existsAt(pr.repo, base, path));
-          onBase.set(path, exists);
-        }
-        checks.push({ ...check, workflowOnBase: exists });
-      }
+      const checks = await bindToBase(
+        pr.repo,
+        head,
+        base,
+        [...newest.values()].map((entry) => entry.check),
+      );
       return { headSha: head, checks };
     },
   };

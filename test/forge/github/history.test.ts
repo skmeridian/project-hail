@@ -180,7 +180,12 @@ describe("GitHub checks at a pull request head", () => {
   it("marks required checks and carries source and attempt", async () => {
     const { transport, host } = setup();
     transport.onGraphql("object(expression", () =>
-      data({ repository: { object: { __typename: "Blob" } } }),
+      data({
+        repository: {
+          head: { __typename: "Blob", oid: "2".repeat(40) },
+          base: { __typename: "Blob", oid: "2".repeat(40) },
+        },
+      }),
     );
     transport.onGraphql("statusCheckRollup", (variables) => {
       assert.equal(variables["number"], 7);
@@ -228,7 +233,7 @@ describe("GitHub checks at a pull request head", () => {
       ],
     );
     assert.equal(checks[0]?.sourceId, "app:11:workflow:.github/workflows/ci.yml");
-    assert.equal(checks[0]?.workflowOnBase, true);
+    assert.equal(checks[0]?.workflowMatchesBase, true);
     assert.equal(checks[0]?.source, "widget-ci");
   });
 

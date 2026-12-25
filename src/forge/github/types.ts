@@ -81,8 +81,9 @@ export interface GitHubPullRequest extends PullRequest {
  * `app:<id>:workflow:<path>` for a GitHub Actions check, `app:<id>` for a
  * check run of any other App and `user:<id>` for a commit status: stable
  * ids, never a display name, because anyone with status permission can reuse
- * a name. An Actions check whose workflow could not be read has no
- * `sourceId` at all, so it can never satisfy a bound requirement.
+ * a name. An Actions check whose workflow could not be read, or whose
+ * workflow file differs from the base commit's, has no `sourceId` at all,
+ * so it can never satisfy a bound requirement.
  */
 export interface GitHubCheckRun extends CheckRun {
   readonly headSha: Sha;
@@ -96,12 +97,14 @@ export interface GitHubCheckRun extends CheckRun {
    */
   readonly workflowPath?: string;
   /**
-   * Whether `workflowPath` exists at the pull request's base commit. False
-   * means the workflow was added by the pull request (or by another branch),
-   * so its result must not satisfy a required check. Set only by
-   * `atPullRequestHead`; undefined means "not determined", never "yes".
+   * Whether the workflow file at this commit is identical (same blob) to the
+   * one at the base commit. False means the workflow was added or edited on
+   * the way to this commit, for example by the pull request itself, whose
+   * own copy is what a pull request run executes; such a check carries no
+   * `sourceId` and must not satisfy a required check. Undefined means "not a
+   * workflow check" or "not determined", never "yes".
    */
-  readonly workflowOnBase?: boolean;
+  readonly workflowMatchesBase?: boolean;
 }
 
 /**
