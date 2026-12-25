@@ -15,6 +15,7 @@ import type {
 } from "./loopTypes.js";
 import { detectNoProgress } from "./progress.js";
 import { evaluateSizeLimits, SIZE_CEILING } from "./size.js";
+import type { UnmeasuredSize } from "./sizeTypes.js";
 
 const whole = (value: number): number =>
   Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
@@ -110,6 +111,30 @@ function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAct
 }
 
 /**
+ * The unmeasured changes that no later attempt can measure. Trying again
+ * would only delay the stop, and no extension could cover either:
+ *
+ * - the totals, as the forge states them, are past a hard ceiling;
+ * - the forge lists only part of the files. That is its answer for this
+ *   commit, not a failure that passes.
+ */
+function unmeasurable(size: UnmeasuredSize): Halt[] {
+  const totals = [
+    ["pr.max_changed_lines", size.totals.changedLines],
+    ["pr.max_files", size.totals.files],
+  ] as const;
+  const past = totals.flatMap(([limit, actual]): Halt[] => {
+    const max = SIZE_CEILING[limit];
+    if (actual === null || actual <= max) return [];
+    const finding = { limit, action: "stop", fixable: false, actual, max } as const;
+    return [{ limit, action: "stop", actual, max, atCeiling: true, finding, unmeasured: "total" }];
+  });
+  if (past.length > 0 || size.unmeasured !== "file-list-truncated") return past;
+  const [limit, max] = ["pr.max_files", SIZE_CEILING["pr.max_files"]] as const;
+  return [{ limit, action: "stop", actual: 0, max, atCeiling: true, unmeasured: "truncated" }];
+}
+
+/**
  * The loop governor: the one decision made before every review, fix and
  * external-review round. It combines the round counts of the step (at this
  * head and over the pull request's life), elapsed time, the size limits and
@@ -125,7 +150,8 @@ function actionOf(halt: Omit<Halt, "action">, configured: BoundAction): BoundAct
  * - A stop or park carries exactly one notice, about the first limit with
  *   action `stop`, or else the first with `park`, in a fixed order.
  * - A size finding never routes to a fixer: it stops, parks or warns.
- * - A change that could not be measured never continues.
+ * - A change that could not be measured never continues: it stops when no
+ *   later attempt could measure it, and is otherwise `unmeasured`.
  * - Grant units are used only by a `continue`; a stop or park uses none.
  * - An unreadable clock or count fails closed: it counts as past the ceiling, so the loop stops.
  * - Pure: same state and configuration, same decision.
@@ -165,7 +191,10 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
     },
   );
 
-  if (state.size !== null) {
+  const unmeasured = "unmeasured" in state.size ? state.size : null;
+  if ("unmeasured" in state.size) {
+    halts.push(...unmeasurable(state.size));
+  } else {
     for (const finding of evaluateSizeLimits(state.size, config.size).findings) {
       if (finding.action === "warn") {
         warnings.push({ key: `limit.${finding.limit}`, finding });
@@ -191,7 +220,9 @@ export function decideLoop(state: LoopState, config: LoopLimitsConfig): LoopDeci
   }
 
   const decisive = halts.find((halt) => halt.action === "stop") ?? halts[0];
-  if (decisive === undefined && state.size === null) return { kind: "unmeasured", warnings };
+  if (decisive === undefined && unmeasured !== null) {
+    return { kind: "unmeasured", reason: unmeasured.unmeasured, warnings };
+  }
   if (decisive === undefined) return { kind: "continue", warnings, consume: grants.uses() };
   return {
     kind: decisive.action,
