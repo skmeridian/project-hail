@@ -531,6 +531,22 @@ test("rules decide before the model is called", async (t) => {
   });
 });
 
+test("a second round at a head that did not move keeps a record of its own", async () => {
+  const w = await ready();
+  const head = w.head();
+  const deferral = { finding: "F1", kind: "deferred", note: "Larger change.", tracking: "#12" };
+  w.agents.script(...[1, 2].map(() => fixed({ dispositions: [deferral] })));
+  const judged: unknown[] = [];
+  for (const key of [head, `${head}:2`]) {
+    w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+    await run(w);
+    const row = await w.effects.get(THREAD, "fix-claims", key);
+    judged.push((row?.detail?.["claims"] as { judged: unknown }[] | undefined)?.[0]?.judged);
+  }
+  assert.equal(w.head(), head);
+  assert.deepEqual(judged, ["deferred", "deferred"]);
+});
+
 test("the record of a round names a finding the fixer left out, and no size finding", async () => {
   const w = await ready({
     findings: [

@@ -8,15 +8,22 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runtimeOf } from "../../src/cli/commands/worker.js";
+import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
+import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
 import { readMigrations } from "../../src/core/migrate.js";
+import { createProcessedEventStore } from "../../src/core/processedEventsPg.js";
+import { signGitHubBody } from "../../src/forge/github/signature.js";
+import { createWebhookHandler } from "../../src/webhook/handler.js";
 import { testContext } from "../cli/support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 import { pullJson } from "../forge/github/restFixtures.js";
+import { issueCommentBody } from "../forge/github/webhookFixtures.js";
 import { makeOrigin, makeTempRoot } from "../workspace/support/harness.js";
 import type { TempRoot } from "../workspace/support/harness.js";
 import { startFakeGitHub } from "./support/fakeGitHub.js";
@@ -27,6 +34,7 @@ const SLUG = "octo-org/widgets";
 const BRANCH = "feature/widget";
 const SOURCE = "const widget = 1;\nconst size = 2;\n";
 const CREDENTIAL = "invented-bot-credential-value";
+const WEBHOOK_SECRET = "invented-webhook-secret-value";
 const PAGE = { hasNextPage: false, endCursor: null };
 
 /** A comment as GraphQL returns it. */
@@ -169,7 +177,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       configFile,
       JSON.stringify({
         version: 1,
-        secrets: { bot: "env:HAIL_BOT_CREDENTIAL" },
+        secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_WEBHOOK_SECRET" },
         routing: { instance_id: "hail-e2e" },
         forges: {
           main: {
@@ -177,7 +185,7 @@ describe("hail worker with an agent, in shadow mode", () => {
             base_url: github.apiUrl,
             auth: { type: "token", token: "${secret:bot}" },
             bot_id: "4000",
-            webhook: { enabled: false },
+            webhook: { enabled: true, secret: "${secret:hook}" },
             polling: { enabled: true },
           },
         },
@@ -214,6 +222,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       env: {
         ...process.env,
         HAIL_BOT_CREDENTIAL: CREDENTIAL,
+        HAIL_WEBHOOK_SECRET: WEBHOOK_SECRET,
         HAIL_DATABASE_URL: testDatabaseUrl(),
       },
       files: nodeConfigFiles,
@@ -254,6 +263,55 @@ describe("hail worker with an agent, in shadow mode", () => {
     );
     assert.deepEqual(github.unknown, []);
     assert.ok(!text.includes(CREDENTIAL));
+  };
+  /** The code host reports the newest comment by webhook: signed, and taken in by the real handler. */
+  const deliverComment = async (): Promise<void> => {
+    const comment = comments.at(-1);
+    assert.ok(comment);
+    const { context } = contextOf();
+    const { config } = await loadConfig({
+      ...{ env: context.env, files: context.files, path: configFile },
+    });
+    const worker = await composeWorker(config, runtimeOf(context), {
+      ...{ mode: "once", capabilities: new Set(), warn: () => undefined },
+      ...{ configDir: root.dir, schema: scratch.schema },
+    });
+    try {
+      const handle = createWebhookHandler({
+        sourceFor: (forgeId) =>
+          worker.forges.ids().includes(forgeId) ? worker.forges.get(forgeId).webhooks : undefined,
+        store: worker.jobs,
+        processedEvents: createProcessedEventStore({
+          query: (text, values) => worker.db.query(text, values as string[] | undefined),
+        }),
+        ...{ log: worker.log, clock: systemClock, maxBodyBytes: 1_000_000 },
+      });
+      const { databaseId, body, author, createdAt, updatedAt } = comment;
+      const user = { login: author.login, id: author.databaseId, type: author.__typename };
+      const rawBody = new TextEncoder().encode(
+        JSON.stringify(
+          issueCommentBody("created", {
+            comment: {
+              ...{ id: databaseId, body, user },
+              ...{ created_at: createdAt, updated_at: updatedAt },
+            },
+            sender: user,
+          }),
+        ),
+      );
+      const response = await handle({
+        ...{ method: "POST", path: "/webhook/main", rawBody },
+        headers: {
+          "x-github-event": "issue_comment",
+          "x-github-delivery": `00000000-0000-4000-8000-000000000${String(databaseId)}`,
+          "x-hub-signature-256": signGitHubBody(rawBody, WEBHOOK_SECRET),
+          "content-type": "application/json",
+        },
+      });
+      assert.equal(response.status, 202, response.body);
+    } finally {
+      await worker.close();
+    }
   };
 
   it("refuses to start when an agent cannot be run, naming the agent", async () => {
@@ -727,6 +785,63 @@ describe("hail worker with an agent, in shadow mode", () => {
           says(HELPER, "Usage limit reached.");
         },
       );
+    });
+
+    /** The minutes until the look a comment has queued, and then that look is due. Null: none is queued. */
+    const lookIsDue = async (): Promise<number | null> => {
+      const { rows } = await scratch.db.query(
+        `SELECT round(extract(epoch FROM available_at - now()) / 60)::int AS minutes
+         FROM job WHERE state = 'queued' AND kind = 'run.external-review'`,
+      );
+      assert.ok(rows.length <= 1, "one look, however many comments");
+      await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+      const minutes = rows[0]?.["minutes"];
+      return typeof minutes === "number" ? minutes : null;
+    };
+    const waiting = ["review-pass", "external-waiting"];
+
+    it("takes an answer that comes as a comment while Hail waits, woken by the webhook", async () => {
+      await withReviewer(async () => {
+        let text = await drainAgent();
+        // The other bot asks. Its comment wakes Hail as well, which finds no answer and waits on.
+        asked();
+        await deliverComment();
+        text += await drainAgent();
+        assert.deepEqual(await steps(), waiting, "not at once");
+        assert.equal(await lookIsDue(), 2);
+        text += await drainAgent();
+        assert.deepEqual(await steps(), [...waiting, "external-waiting"], text);
+
+        says(HELPER, approval(head));
+        await deliverComment();
+        text += await drainAgent();
+        assert.equal(await lookIsDue(), 2);
+        text += await drainAgent();
+        assert.deepEqual(
+          await steps(),
+          [...waiting, "external-waiting", "external-approved", ...toTheMerge],
+          text,
+        );
+        assertNothingWritten(text);
+      });
+    });
+
+    it("takes an answer that comes as a comment while Hail waits, found by polling", async () => {
+      await withReviewer(async () => {
+        let text = await drainAgent();
+        asked();
+        says(HELPER, approval(head));
+        text += await drainAgent();
+        assert.deepEqual(await steps(), waiting, "nobody told Hail yet");
+        assert.equal(await lookIsDue(), null);
+
+        assert.equal((await hail("poll", "--once")).code, 0);
+        text += await drainAgent();
+        assert.equal(await lookIsDue(), 2);
+        text += await drainAgent();
+        assert.deepEqual(await steps(), [...waiting, "external-approved", ...toTheMerge], text);
+        assertNothingWritten(text);
+      });
     });
 
     it("an answer after the notice about the missing one still leads to merge-shadowed", async () => {
