@@ -58,6 +58,7 @@ export function toRetentionDays(config: HailConfig): RetentionDays {
     agentRun: days(retention.agent_runs),
     effect: days(retention.effects),
     audit: days(retention.audit),
+    shadowCommit: days(retention.shadow_commits),
   };
 }
 

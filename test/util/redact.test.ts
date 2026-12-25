@@ -130,3 +130,15 @@ describe("looksLikeSecret", () => {
     }
   });
 });
+
+describe("redact on hostile text", () => {
+  it("takes time in proportion to the length, not to its square", () => {
+    for (const unit of ["key", "a.", `-${["ey", "J"].join("")}aaaaaaaaa`]) {
+      const text = unit.repeat(Math.ceil(100_000 / unit.length));
+      const began = performance.now();
+      redact(text);
+      // Well under a second; without a bound on the repeats it is most of a minute.
+      assert.ok(performance.now() - began < 5_000, unit);
+    }
+  });
+});

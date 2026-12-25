@@ -21,7 +21,7 @@ import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
-import { holdsInForce } from "./holds.js";
+import { describeHolds, holdsInForce } from "./holds.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 
@@ -284,7 +284,11 @@ export async function readGateFacts(
           deps.facts.body(pull),
           holdsInForce(deps, scope, threadKey, pull),
         ]);
-        return { ...body, holds: [...holds.byCommand, ...holds.inBody] };
+        return {
+          ...body,
+          holds: [...holds.byCommand, ...holds.inBody].map(({ reason }) => reason),
+          holdPlaces: describeHolds(holds, scope.settings),
+        };
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
