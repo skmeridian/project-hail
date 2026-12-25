@@ -39,6 +39,7 @@ import { toTrustPolicy } from "./access.js";
 import { toAgentRepoSettings, toFixSettings, toResolverSettings } from "./agentSettings.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
+import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
 import { toPushPolicy } from "./pushPolicy.js";
@@ -54,6 +55,8 @@ export class AgentPortUnavailableError extends Error {
     this.name = "AgentPortUnavailableError";
   }
 }
+
+type SharedCache = NonNullable<MeasuringInput["shared"]>;
 
 /** What the composition root hands to {@link composeAgentStep}. Everything here exists already. */
 export interface AgentStepInput {
@@ -82,6 +85,8 @@ export interface AgentStepInput {
   readonly workRoot: string;
   /** Where only the host writes; outside `workRoot`. Must exist. */
   readonly hostRoot: string;
+  /** The object cache measuring uses too, with the lock other workers honour. Absent: every checkout is fetched from the remote. */
+  readonly shared?: SharedCache;
   /** Reads a bundled prompt template by file name. Default: the package's `prompts/` directory. */
   readonly readPrompt?: (file: string) => Promise<string>;
 }
@@ -261,7 +266,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     return settings;
   };
   // Settings that cannot be honoured stop the worker here, not the first fix job.
-  for (const repo of Object.values(config.repos)) fixSettingsOf(repo);
+  for (const repo of Object.values(config.repos)) {
+    fixSettingsOf(repo);
+    toResolverSettings(config, repo, resolver);
+  }
   const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
     const found = repoOf(repo);
     if (found === null) return undefined;
@@ -316,6 +324,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
     artifacts: createArtifactStore(db, { fence: input.fence }),
     maxPatchBytes: DEFAULT_MAX_PATCH_BYTES,
+    ...(input.shared === undefined
+      ? {}
+      : { shared: { ...input.shared, policy: { mode: "ephemeral" as const } } }),
     pushPolicyFor: (repo) => {
       const found = repoOf(repo);
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");

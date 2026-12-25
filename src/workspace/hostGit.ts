@@ -841,6 +841,7 @@ export class GitHost implements HostGit {
       remoteHead: expected,
       newHead: agent.sha,
       isTest: pathMatcher(pushPolicy.testPaths),
+      support: pushPolicy.harnessPaths.length > 0,
       ...(baseTip === undefined ? {} : { baseTip }),
       markerLines,
       ...(request.regenerated === undefined ? {} : { regenerated: request.regenerated }),

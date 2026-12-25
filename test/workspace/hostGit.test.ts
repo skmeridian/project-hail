@@ -687,14 +687,16 @@ describe("GitHost", () => {
         ["test-expectation-changed"],
       ],
       [{ "tools/run.mjs": "skip();\n" }, ["harness-changed"]],
-      [{ "src/stub.js": "changed\n" }, []],
+      // The test that imports it is not part of the change.
+      [{ "src/stub.js": "changed\n" }, ["test-helper-changed"]],
+      [{ "src/used.js": "changed\n" }, []],
       [
         {
           "src/stub.js": "changed\n",
           "src/used.js": "changed\n",
           "test/new.test.js": 'import "../src/stub.js";\nimport "../src/used.js";\n',
         },
-        ["harness-changed"],
+        ["test-helper-changed"],
       ],
     ];
     for (const [files, expected] of cases) {
