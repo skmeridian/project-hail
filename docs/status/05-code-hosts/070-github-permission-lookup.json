@@ -1,8 +1,12 @@
 {
   "item": "GitHub: permission lookup",
-  "level": "not-built",
-  "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["src/forge/github/README.md"],
-  "limits": "Absent. Roles that come from a forge permission level or team membership grant nothing on GitHub."
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "src/forge/github/permissions.ts",
+    "test/forge/github/permissions.test.ts",
+    "test/cli/compose/forgeRoles.test.ts"
+  ],
+  "limits": "Off by default (authz.forge_permission.enabled). Team membership is not read, so a team grants nothing on GitHub. The adapter was tested with invented answers only. The shape of the answer was checked by hand with three read-only requests (a stranger and an unknown login on a public repository, and a repository that cannot be seen); a private repository, custom roles and an app's installation token were not tried."
 }

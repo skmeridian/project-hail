@@ -218,7 +218,7 @@ Mapping to Hail's permission levels: `owner` and `admin` are `admin`, `write` is
 
 **Label consent.** The whole timeline is read (or the read fails with `truncated`), then the labels, so a label removed in between reads as absent. If the newest entry for the label is not an addition while the label is present, the read fails as `transient` and is repeated, not interpreted.
 
-The permission lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet).
+The permission lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup`.
 
 ### Webhook events: author id and edit version
 

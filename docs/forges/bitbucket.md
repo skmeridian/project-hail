@@ -156,7 +156,7 @@ Mapping to Hail's permission levels: `admin` is `admin`, `write` is `write`, `re
 
 The permission list is read whole (or the read fails with `truncated`) and the account is matched on its UUID only. No `q` filter is sent: the reference says the list can be filtered "by user" but gives no field path for it, and an unverified filter that matched nothing would read as "no access" for everyone. The cost is one or more list pages per lookup.
 
-The lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet). It needs a credential with administrator permission on the repository; without it the read fails with `forbidden` and no role is granted from the forge permission.
+The lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup`. It needs a credential with administrator permission on the repository; without it the read fails with `forbidden` and no role is granted from the forge permission.
 
 ### Webhook events: author id and edit version
 

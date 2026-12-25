@@ -54,7 +54,7 @@ export function fixTrust(
 ): (author: Actor | null) => Promise<TextTrust> {
   const { authz, externalReviewerIds } = scope.settings;
   const { sources, matrix } = authz;
-  const lookup = deps.permissions(scope.repo.forgeId);
+  const lookup = scope.permissions;
   const judge = async (author: Actor, id: string): Promise<TextTrust> => {
     if (idListed(id, sources.blocked)) return "outsider";
     if (idListed(id, externalReviewerIds)) return "trusted";
