@@ -264,7 +264,12 @@ describe("router", () => {
     };
     await harness.run(harness.jobFor("pr.opened", pr.ref));
     assert.deepEqual(asked, [
-      { threadKey: harness.threadKey(pr.ref), headSha: pr.headSha, step: "review" },
+      {
+        threadKey: harness.threadKey(pr.ref),
+        headSha: pr.headSha,
+        step: "review",
+        planning: true,
+      },
     ]);
   });
 

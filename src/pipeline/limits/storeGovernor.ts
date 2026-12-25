@@ -13,7 +13,7 @@ import type { FixAnswers } from "./loopFacts.js";
 import type { RoundCount } from "./loopFacts.js";
 import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loopTypes.js";
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
-import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP, updateRoundKey } from "./roundSteps.js";
+import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP } from "./roundSteps.js";
 import type { SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
@@ -42,7 +42,7 @@ export interface StoreGovernorDeps {
   /** When the thread's jobs were running: the time `max_elapsed` counts. */
   readonly workLog: WorkLog;
   readonly grants: Pick<LimitGrantLog, "list" | "use">;
-  /** The measured change at the head, or why there is none: see `measurePullRequest`. */
+  /** The measured change at the head, or why there is none: see `sizeReader`. */
   measure(question: LoopQuestion, limits: LoopLimitsConfig): Promise<SizeReading>;
   readonly clock: Clock;
   readonly log: Pick<Logger, "event">;
@@ -165,6 +165,20 @@ export function decideWithGrants(
 }
 
 /**
+ * The answer to every conflict resolution. Nothing bounds yet how often a
+ * model may resolve conflicts with one state of the base branch, so none
+ * starts. A question that does not say what kind of update it is about gets
+ * this answer too.
+ */
+const UNBOUNDED_CONFLICT: LoopVerdict = {
+  action: "stop",
+  reason: "conflict-resolution-unbounded",
+  detail:
+    "Hail does not resolve conflicts yet: there is no limit on repeated attempts, and nothing runs without one. " +
+    "Merge the base branch into this branch by hand, resolve the conflict and push.",
+};
+
+/**
  * The loop governor over the stores: builds the whole {@link LoopState} for
  * a question, decides, records the grants a `continue` used, and answers.
  *
@@ -186,7 +200,7 @@ export function storeGovernor(
 ): (question: LoopQuestion) => Promise<LoopVerdict> {
   return async (question) => {
     const { threadKey, headSha, step } = question;
-    const updateKey = step === "update" ? updateRoundKey(question) : "";
+    if (step === "update" && question.conflict !== false) return UNBOUNDED_CONFLICT;
     const { limits, blockingSeverities, stages, checksConfigured } = deps.limitsFor(threadKey);
     const [log, reviews, fixes, externals, updates, clean, unanswered, optIn, work, grants, size] =
       await Promise.all([
@@ -203,7 +217,7 @@ export function storeGovernor(
         deps.measure(question, limits),
       ]);
     if (optIn === null) throw new TransientError("no opt-in is recorded for the thread");
-    const resolved = roundCount(updates, updateKey);
+    const resolved = roundCount(updates, headSha);
     const rounds: Readonly<Record<LoopStep, RoundCount>> = {
       review: roundCount(reviews, headSha),
       fix: roundCount(fixes, headSha),

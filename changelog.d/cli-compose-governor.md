@@ -1,1 +1,1 @@
-Added: `composeLoopGovernor` builds the loop governor over the Postgres stores and measures each change in a checkout of the host's own. The worker does not use it yet.
+Added: `composeLoopGovernor` builds the loop governor over the Postgres stores and measures each change once, in a checkout of the host's own. A worker for short jobs composes it without git. The worker does not use it yet.

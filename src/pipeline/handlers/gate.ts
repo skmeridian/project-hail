@@ -12,7 +12,7 @@ import { recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { postOnce } from "./post.js";
-import { loopStepOf, stepJob } from "./stages.js";
+import { loopStepOf, stepJob, updateFacts } from "./stages.js";
 import { openStage, stopJob } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
@@ -196,7 +196,7 @@ interface ActOn {
   readonly canMerge: boolean;
   readonly retryTag: string;
   readonly stages: { readonly internal: string; readonly external: string };
-  /** Reads the tip of the base branch. Asked only before an update, whose limit is counted per tip. */
+  /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
 }
 
@@ -288,8 +288,9 @@ async function act(
         );
       }
       if (step !== null) {
-        const base = step === "update" ? { baseSha: await on.baseTip() } : {};
-        const loop = await deps.loopGovernor({ threadKey, headSha: head, step, ...base });
+        const base = step === "update" ? { baseSha: await on.baseTip(), ...updateFacts(to) } : {};
+        const planned = { threadKey, headSha: head, step, planning: true } as const;
+        const loop = await deps.loopGovernor({ ...planned, ...base });
         if (loop.action === "park" && loop.until > deps.clock.now()) {
           await park(loop.reason, loop.until);
           return done(`parked by the loop governor: ${loop.reason}`);

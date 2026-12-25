@@ -1,6 +1,6 @@
 import type { JobKind, NewJob } from "../../core/types.js";
 
-import type { LoopStep, StagePolicy } from "./deps.js";
+import type { LoopQuestion, LoopStep, StagePolicy } from "./deps.js";
 
 /** The job kinds a thread moves through after a change, in order. The gate is always last and always on. */
 export const STAGE_KINDS = ["run.internal-review", "run.external-review", "run.merge"] as const;
@@ -50,6 +50,14 @@ const LOOP_STEPS: Partial<Record<JobKind, LoopStep>> = {
   "run.update-branch": "update",
   "run.resolve-conflict": "update",
 };
+
+/**
+ * What the governor must know about an update besides its step: whether a
+ * model would resolve a conflict, or the host merges alone.
+ */
+export function updateFacts(kind: JobKind): Pick<LoopQuestion, "conflict"> {
+  return loopStepOf(kind) === "update" ? { conflict: kind === "run.resolve-conflict" } : {};
+}
 
 /**
  * The one adapter between job kinds and the loop governor's step names.

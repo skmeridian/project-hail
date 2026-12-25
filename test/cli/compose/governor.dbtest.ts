@@ -11,12 +11,15 @@ import { composeLoopGovernor } from "../../../src/cli/compose/governor.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { SqlParam } from "../../../src/core/db.js";
 import { PgEffectLedger } from "../../../src/core/effects.js";
+import { TransientError } from "../../../src/core/types.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
 import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { ForgeRegistry } from "../../../src/forge/types.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
+import type { Exec } from "../../../src/workspace/exec.js";
+import { NodeExec } from "../../../src/workspace/exec.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
@@ -57,7 +60,7 @@ describe("composeLoopGovernor", () => {
   /** A pull request that adds `lines` lines, opted in, with the governor composed over it. */
   const setup = async ({ lines = 5, checks = {} }: { lines?: number; checks?: Raw } = {}) => {
     const branch = `topic-${String((branchNo += 1))}`;
-    await origin.branch(branch, "main");
+    const baseTip = await origin.branch(branch, "main");
     const head = await origin.commit(branch, { [FILE]: "line\n".repeat(lines) }, "work");
     const w = world({ head: { branch, sha: head, cloneUrl: origin.url } });
     const base = minimal();
@@ -78,17 +81,38 @@ describe("composeLoopGovernor", () => {
         return { ...host, repo: { ...host.repo, prHeadRefspec: () => null } };
       },
     };
-    const ask = await composeLoopGovernor({
-      ...{ config, forges, db, stores, effects, ...roots },
+    // The fake code host has no commits of its own: its base branch is where the repository's is.
+    w.host.setBranch(w.pr.repo, "main", baseTip);
+    let processes = 0;
+    const real = new NodeExec();
+    const exec: Exec = {
+      run: (...call) => {
+        processes += 1;
+        return real.run(...call);
+      },
+    };
+    const common = {
+      config,
+      forges,
+      db,
+      stores,
+      effects,
+      clock: systemClock,
+      log: new MemoryLogger(),
+    };
+    /** A worker for short jobs: no git, no roots. */
+    const askShort = await composeLoopGovernor(common);
+    const measuring = {
+      ...roots,
+      exec,
       tracker: new PgResourceStore({
         query: (text, values) => db.query(text, values as readonly SqlParam[]),
       }),
-      clock: systemClock,
-      log: new MemoryLogger(),
       hostname: "host-a",
       hostEnv: process.env,
       identity: commitIdentity(config),
-    });
+    };
+    const ask = await composeLoopGovernor({ ...common, measuring });
     await stores.optIns.open(THREAD, new Date(Date.now() - 100 * HOUR).toISOString());
     const may = async (step: "review" | "fix" | "external"): Promise<string> => {
       const answer = await ask({ threadKey: THREAD, headSha: head, step });
@@ -110,7 +134,7 @@ describe("composeLoopGovernor", () => {
       const claims = [{ fingerprint: A, claimed: "fixed", judged }];
       await effects.record(THREAD, "fix-claims", headSha, { claims });
     };
-    return { ask, head, stores, may, lap };
+    return { ask, askShort, head, stores, may, lap, processes: () => processes };
   };
 
   it("measures the real change, lets a round start and leaves nothing behind", async () => {
@@ -124,6 +148,23 @@ describe("composeLoopGovernor", () => {
     const { rows } = await testDb.db.query("SELECT 1 FROM resource");
     assert.ok(rows.length > 0, "the checkout was registered");
     assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
+  });
+
+  it("a worker without git plans the step, and the job that calls the model refuses it", async () => {
+    const s = await setup({ lines: DEFAULT_LOOP_LIMITS.size.pr.maxChangedLines.max + 1 });
+    const review = { threadKey: THREAD, headSha: s.head, step: "review" } as const;
+    const planned = { ...review, planning: true } as const;
+    assert.equal((await s.askShort(planned)).action, "continue");
+    assert.equal((await s.ask(planned)).action, "continue");
+    assert.equal(s.processes(), 0, "planning starts no process, also where it could");
+    await assert.rejects(s.askShort(review), TransientError);
+
+    assert.equal(await s.may("review"), "stop limit-pr-max-changed-lines");
+    const measured = s.processes();
+    assert.ok(measured > 0);
+    assert.equal((await s.askShort(planned)).action, "stop", "the stored size answers from now on");
+    assert.equal(await s.may("fix"), "stop limit-pr-max-changed-lines");
+    assert.equal(s.processes(), measured, "measured once");
   });
 
   it("stops a change that is too large before any round", async () => {

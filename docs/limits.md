@@ -53,8 +53,7 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 | `external.max_rounds_per_pr`        | 8       | 30      | `park`         | External review rounds over the life of the pull request.                                                                                                                                                                                  | Finish by hand. Extend once.                                                                                                      |
 | `external.max_unanswered_per_head`  | 3       | 10      | `stop`         | Requests to external reviewers at one commit that ended without a verdict: a refusal, silence, or the reviewer's own allowance used up. They are not rounds.                                                                               | Check the reviewer. Push a commit. Extend once.                                                                                   |
 | `external.max_unanswered_per_pr`    | 12      | 40      | `park`         | The same over the life of the pull request, because every new commit starts the count above again.                                                                                                                                         | Check the reviewer. Extend once.                                                                                                  |
-| `update.max_rounds_per_base`        | 2       | 10      | `stop`         | Conflict resolutions by a model against one commit of the base branch. Not wired yet, see below.                                                                                                                                           | Resolve the conflict by hand. Extend once.                                                                                        |
-| `update.max_rounds_per_pr`          | 5       | 30      | `park`         | The same over the life of the pull request, plus the updates from the base branch that led to a new review. Other clean updates are not counted. Not wired yet, see below.                                                                 | Merge the pull request that keeps changing the same files first, or update by hand. Extend once. A merge queue avoids this limit. |
+| `update.max_rounds_per_pr`          | 5       | 30      | `park`         | Conflict resolutions by a model over the life of the pull request, plus the updates from the base branch that led to a new review. Other clean updates are not counted. Not wired yet, see below.                                          | Merge the pull request that keeps changing the same files first, or update by hand. Extend once. A merge queue avoids this limit. |
 | `max_elapsed`                       | 12h     | 30d     | `park`         | Running time only: the time in which its jobs were running since the loop started. Waiting and queueing are not counted (see below). `max` is a duration.                                                                                  | Check why it took so much work (repeated rounds, very long runs). Extend once.                                                    |
 | `no_progress.max_repeated_findings` | 3       | 5       | `park`         | Times one finding may come back after a fix round, however the fixer answered it: fixed, declined, deferred, or not at all. A fix the host could not test because of a passing fault is not counted. A plain number; `no_progress.action`. | Read the finding; fix or dismiss it by hand. Extend once for one more round.                                                      |
 | `no_progress.stalled_rounds`        | 3       | 10      | `park`         | Rounds in a row in which the number of findings did not go down, or in which the reviewer asked for changes without one finding of a severity in `review.blocking_severities`. A plain number.                                             | As above.                                                                                                                         |
@@ -86,7 +85,7 @@ Every run of an agent counts, whatever caused it and whatever became of its answ
 
 A pull request that stays open for long in a busy repository can reach `update.max_rounds_per_pr` through no fault of its own, so that limit parks and does not stop. A merge queue avoids it: the queue tests each pull request together with what merges before it, so the branch itself need not be updated again and again.
 
-> **Not wired yet.** No handler updates branches or resolves conflicts yet, so nothing is counted and neither `update` limit can apply today. The handler of `run.resolve-conflict` must spend `update-run` at the commit of the base branch it merges, and the handler of `run.update-branch` must record `update-clean` at the commit it makes. Both are placeholders.
+> **Not wired yet.** No handler updates branches or resolves conflicts yet, so nothing is counted and the `update` limit cannot apply today. The handler of `run.update-branch` must record `update-clean` at the commit it makes, and that of `run.resolve-conflict` must spend `update-run`. Until a limit exists on resolving conflicts with one state of the base branch again and again, the loop refuses every conflict resolution with the notice `conflict-resolution-unbounded`, which asks a person to merge the base branch by hand.
 
 ## Room for a fix
 
@@ -94,13 +93,17 @@ A fix that a size limit stops after its run has used its tokens for nothing. So 
 
 When there is room, the governor also says how many lines the fix may change: the smallest of `fix.max_changed_lines_per_round` and the room under those limits. A limit set to `warn` leaves room up to its ceiling. The fixer is told this number in its brief (`maxChangedLines`). The push does not refuse a larger fix by this number yet; the push policy has a size cap of its own.
 
-> The fixer is not told this number yet, and nothing compares its result with it before the push.
-
 ## What counts as working time
 
 `max_elapsed` adds up the time in which a job of the pull request was running since the pull request opted in: agent runs, and also the short jobs around them. Runs that fail and are retried count.
 
 Nothing else counts: not the time in the queue, behind a limit on parallel jobs or behind another pull request, and not the time in which the pull request waits for checks, a merge queue, a reviewer, a command or a person. So a pull request is never stopped because the host was busy or because a person took a week to answer.
+
+## When the size is measured
+
+Measuring needs a checkout, and planning the next step does not. So the size is measured by the job that runs a review or a fix, before it starts a model, and stored for that commit and that state of the base branch. The jobs that only plan use the stored size. When there is none yet they plan the step, and a change that is too large is refused by the job itself: no model has been called by then.
+
+A request to an external reviewer uses the size stored by the internal review of the same commit. If the internal review is switched off, a worker that has git and a workspace must handle `run.external-review`; elsewhere the request is retried and then ends with a failure notice.
 
 ## When a change cannot be measured
 
@@ -125,7 +128,7 @@ One command buys exactly this, and nothing more:
 | `review.max_rounds_*`, before a review                 | 1 internal review, counted at the limit that stopped it                                          | 10 reviews become 11                        |
 | `external.max_rounds_*`, before an external review     | 1 external review, counted at the limit that stopped it                                          | 8 become 9                                  |
 | `external.max_unanswered_*`                            | 1 more request, counted at the limit that stopped it                                             | 3 become 4, or 12 become 13                 |
-| `update.*`                                             | 1 more update or conflict resolution, counted at the limit that stopped it                       | 5 become 6                                  |
+| `update.max_rounds_per_pr`                             | 1 more update or conflict resolution, counted at the limit that stopped it                       | 5 become 6                                  |
 | a size limit                                           | the configured value of that one limit, added once                                               | 1000 lines become 2000; 60 files become 120 |
 | `max_elapsed`                                          | the configured time again, counted as working time from the moment of the command                | 12 more hours of work                       |
 | "not converging"                                       | 1 more lap, until the next review is recorded                                                    | 1 fix and its review                        |

@@ -186,7 +186,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     ]);
     /** Asks the governor for one more `step`: null, or the outcome that ends this job instead. */
     const govern = async (step: "fix" | "external"): Promise<StageOutcome | null> => {
-      const loop = await deps.loopGovernor({ threadKey, headSha: head, step });
+      // A fix is only planned here; its own job asks again. A request to a reviewer is made here.
+      const planning = step === "fix" ? ({ planning: true } as const) : {};
+      const loop = await deps.loopGovernor({ threadKey, headSha: head, step, ...planning });
       if (loop.action === "continue") return null;
       if (mode === "advisory") {
         const summary = `not asked again (${loop.reason}, advisory)`;
