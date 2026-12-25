@@ -1,0 +1,114 @@
+import type { CommandPolicy } from "../../authz/command.js";
+import { buildPermissionMatrix } from "../../authz/matrix.js";
+import type { CommandRateLimits } from "../../authz/rateLimit.js";
+import type { OutsidePrPolicy, RoleSources, TeamGrant } from "../../authz/types.js";
+import { accountOf } from "../../config/types.js";
+import type { AccountEntry, ForgeConfig, HailConfig, RepoConfig } from "../../config/types.js";
+import type { TrustPolicy } from "../../pipeline/trust.js";
+import { parseDuration } from "../../util/duration.js";
+
+/** Everything the authorization module needs for one repository. */
+export interface AuthzOptions {
+  readonly command: CommandPolicy;
+  readonly rateLimits: CommandRateLimits;
+  readonly outsidePrs: OutsidePrPolicy;
+  /** Whether a refused command gets one terse notice per account and pull request, or none. */
+  readonly denialNotice: "once" | "silent";
+}
+
+const GRANTABLE = ["contributor", "maintainer", "operator"] as const;
+const ids = (accounts: readonly AccountEntry[]): string[] => accounts.map((account) => account.id);
+
+function forgeOf(config: HailConfig, repo: RepoConfig): ForgeConfig {
+  const forge = config.forges[repo.forge];
+  if (forge === undefined) throw new Error(`repository ${repo.slug} names an unknown forge`);
+  return forge;
+}
+
+/**
+ * The account ids that are never a source of commands or trust on a forge:
+ * the bot's own account and every listed foreign bot. Ids only; a login is
+ * never turned into an id here or anywhere else.
+ */
+export function botAccounts(forge: ForgeConfig): AccountEntry[] {
+  const own: AccountEntry[] =
+    forge.bot_id === undefined
+      ? []
+      : [
+          forge.bot_login === undefined
+            ? { id: forge.bot_id }
+            : { id: forge.bot_id, login: forge.bot_login },
+        ];
+  return [...own, ...forge.foreign_bots.map(accountOf)];
+}
+
+/**
+ * Maps a repository's `authz` (with the `trust` shorthand already folded in)
+ * onto the authorization module's options. Pure.
+ *
+ * Invariants: role sources carry account ids exactly as the operator wrote
+ * them, never a login and never an id looked up from one; the matrix goes
+ * through `buildPermissionMatrix`, so a configuration that would open a
+ * guarded action is refused here too rather than trusted because the loader
+ * accepted it.
+ *
+ * @throws {Error} naming the problems when the permission matrix is not acceptable.
+ */
+export function toAuthzOptions(config: HailConfig, repo: RepoConfig): AuthzOptions {
+  const { authz } = repo;
+  const { matrix, problems } = buildPermissionMatrix(authz.permissions);
+  if (problems.length > 0) {
+    throw new Error(`authz.permissions of ${repo.slug}: ${problems.join("; ")}`);
+  }
+  const teams: TeamGrant[] = GRANTABLE.flatMap((role) =>
+    authz.roles[role].teams.map((team) => ({ team, role })),
+  );
+  const levels = authz.forge_permission;
+  const forgePermission: RoleSources["forgePermission"] = levels.enabled
+    ? {
+        admin: levels.admin,
+        maintain: levels.maintain,
+        write: levels.write,
+        triage: levels.triage,
+        read: levels.read,
+        none: "none",
+      }
+    : null;
+  const sources: RoleSources = {
+    users: {
+      contributor: ids(authz.roles.contributor.users),
+      maintainer: ids(authz.roles.maintainer.users),
+      operator: ids(authz.roles.operator.users),
+    },
+    blocked: ids(authz.blocked),
+    botIds: ids(botAccounts(forgeOf(config, repo))),
+    forgePermission,
+    teams,
+  };
+  const limit = (value: { readonly max: number; readonly window: string }) => ({
+    max: value.max,
+    windowMs: parseDuration(value.window),
+  });
+  return {
+    command: { sources, matrix, edited: authz.edited_commands },
+    rateLimits: {
+      perActor: limit(authz.rate_limits.per_actor),
+      perPr: limit(authz.rate_limits.per_pr),
+    },
+    outsidePrs: authz.fork_policy,
+    denialNotice: authz.denial_notice,
+  };
+}
+
+/**
+ * Maps a repository's maintainers and its forge's bot accounts onto the
+ * pipeline's trust policy. Every entry carries its id, so the pipeline
+ * matches by id and the login (empty when none was written) matches nothing.
+ */
+export function toTrustPolicy(config: HailConfig, repo: RepoConfig): TrustPolicy {
+  const ref = (account: AccountEntry) => ({ id: account.id, login: account.login ?? "" });
+  return {
+    trustedAuthors: repo.authz.roles.maintainer.users.map(ref),
+    selfAccounts: botAccounts(forgeOf(config, repo)).map(ref),
+  };
+}

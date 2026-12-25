@@ -17,6 +17,8 @@
 - **History only grows.** The host merges, never rebases, and pushes without any force flag. Before every push the diff policy runs (`evaluatePushPolicy`): the new head must descend from the head the run started on; changes to protected paths, deleted tests or removed test lines, added skip or only markers and early returns in tests, changed file modes, a lockfile change without a manifest change, secret-shaped added lines (binary files included) and oversized changes stop the push. A push is reported only after the remote was read back at the new head; a remote that moved is reported, never overwritten.
 - **Lockfiles are regenerated, never merged as text,** by a configured command run through an injected function.
 - **Interrupted work is preserved** as one patch that records its base commit and is applied only to that commit, and only when it applies completely.
+- **An approval is carried across a base merge only when that is provable** (`decideCarry`): every commit between the approved commit and the head is a two-parent merge with exactly one parent on the base, its tree equals a clean merge of its parents, the base's files and the pull request's files are disjoint, the chain is bounded, and it starts at a commit an external review approved, never at an internally approved or a carried one. The facts are read in the host's git directory with no working tree, so attributes in the pull request cannot run a merge driver or forge a clean merge.
+- **Shared dependency stores are bounded.** A package manager's store may be shared between ephemeral workspaces through `DependencyStore`; each store is a ledger resource with a time-to-live and a size limit, and is removed whole when over it.
 - **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits.
 
 | File           | What it provides                                                                                      |
@@ -37,6 +39,8 @@
 | `inspect.ts`   | Reads the policy's facts from git; scans added lines for secrets and disabled tests                   |
 | `capture.ts`   | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                         |
 | `glob.ts`      | Path patterns for policy rules                                                                        |
+| `carry.ts`     | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                   |
+| `store.ts`     | `DependencyStore`: bounded shared directories for package-manager stores                              |
 
 Layout under the work root:
 
@@ -46,6 +50,7 @@ Layout under the work root:
 <work root>/threads/<name>/   the agent's directory of a kept checkout (per-thread policy only)
 <host root>/threads/<name>/   the host's directory of the same kept checkout
 <host root>/cache/<name>.git  one bare mirror per repository
+<work root>/deps/<name>/      one bounded shared store per package manager
 ```
 
 Tests under `test/workspace` use real temporary git repositories and fail if a test leaves its temporary directory behind.
@@ -56,4 +61,4 @@ Tests under `test/workspace` use real temporary git repositories and fail if a t
 
 The agent's repository reads the host's objects through an alternates file, so the agent needs read access to `<host root>/**/git/objects`, never write access.
 
-Status: workspaces, the object cache, the git runner, host merges, guarded pushes and preserved-work capture are implemented. The approval-carry proof is not in the tree yet. The durable store behind `ArtifactWriter` belongs to the usage and budget module and is not implemented here.
+Status: workspaces, the object cache, the git runner, host merges, guarded pushes, preserved-work capture and the approval-carry proof are implemented. The durable store behind `ArtifactWriter` belongs to the usage and budget module and is not implemented here.
