@@ -16,6 +16,7 @@
 - **Arguments are arrays;** branch names, refs and commit ids are validated before any process starts.
 - **A push is a guarded write.** `push` takes the write-guarded `CodeHost` of the repository and sends through `sendWhenLive`: in `live` the push runs, in `shadow` every local check still runs but the remote is not contacted, `effect.would` is logged and the outcome is `shadowed`, and with writes `off` (or a host that was never wrapped by `guardWrites`) it throws `WriteRefusedError` before any work. It requires the credential the guard itself issued for the repository (`isIssuedPushCredential`): no credential, a fetch credential, a copy or a hand-made object, and shadow mode's stand-in are refused. A remote URL that carries credentials of its own is refused in every mode.
 - **History only grows.** The host merges, never rebases, and pushes without any force flag. Before every push the diff policy runs (`evaluatePushPolicy`): the new head must descend from the head the run started on; changes to protected paths, deleted tests or removed test lines, added skip or only markers and early returns in tests, changed file modes, a lockfile change without a manifest change, secret-shaped added lines (binary files included) and oversized changes stop the push. A push is reported only after the remote was read back at the new head; a remote that moved is reported, never overwritten.
+- **The base is merged as git objects,** not in the working tree. How files are merged is decided by the `.gitattributes` of the base branch, which the host writes into a directory of their own for the merge, never by those of the pull request. The working tree is moved to the result only when the merge will be committed; a file there that the merge changes and that holds uncommitted work stops the merge before anything is changed. A prediction and an approval carried over a merge use the same merge, so they agree with it.
 - **Lockfiles are regenerated, never merged as text,** by a configured command run through an injected function.
 - **Interrupted work is preserved** as one patch that records its base commit and is applied only to that commit, and only when it applies completely.
 - **An approval is carried across a base merge only when that is provable** (`decideCarry`): every commit between the approved commit and the head is a two-parent merge with exactly one parent on the base, its tree equals a clean merge of its parents, the base's files and the pull request's files are disjoint, the chain is bounded, and it starts at a commit an external review approved, never at an internally approved or a carried one. The facts are read in the host's git directory with no working tree, so attributes in the pull request cannot run a merge driver or forge a clean merge.
@@ -38,6 +39,7 @@
 | `quarantine.ts`       | `importAgentCommit`: copies the objects of an agent's commit and takes over only what the agent made                                                   |
 | `plainFile.ts`        | Reads files below a directory an agent can write, without following a link                                                                             |
 | `hostGit.ts`          | `GitHost`: adopting agent commits, base merge, merge prediction, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
+| `treeMerge.ts`        | `mergeTrees`: two commits merged without a working tree; moving the working tree to the result                                                         |
 | `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                                   |
 | `history.ts`          | `readHistory`: what each commit of a range adds, commit by commit, as text                                                                             |
 | `scanTrees.ts`        | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                                   |
@@ -66,6 +68,7 @@ Layout under the work root:
 <work root>/threads/<name>/   the agent's directory of a kept checkout (per-thread policy only)
 <host root>/threads/<name>/   the host's directory of the same kept checkout
 <host root>/cache/<name>.git  one bare mirror per repository
+<host root>/transcripts/<name>/ one directory of agent run logs per pull request
 <work root>/deps/<name>/      one bounded shared store per package manager
 ```
 
