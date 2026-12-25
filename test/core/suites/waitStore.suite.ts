@@ -66,13 +66,13 @@ export function waitStoreSuite(
         followUp: { kind: "run.merge", payload: {} },
       });
 
-      const resumed = await waits.resume(T1, "checks");
+      const resumed = await waits.resume(T1, "checks", "aaa");
       assert.deepEqual(
         resumed.map((wait) => wait.reason),
         ["checks-pending"],
       );
       assert.deepEqual(resumed[0]?.followUp, { kind: "run.merge", payload: { headSha: "aaa" } });
-      assert.deepEqual(await waits.resume(T1, "checks"), []);
+      assert.deepEqual(await waits.resume(T1, "checks", "aaa"), []);
       assert.equal((await waits.list(T1)).length, 1);
       assert.equal((await waits.list(T2)).length, 1);
 
@@ -97,10 +97,38 @@ export function waitStoreSuite(
       await waits.wait(T1, "aaa", "checks-pending", ["checks"], until, {
         followUp: { kind: "run.merge", payload: { headSha: "aaa" }, dedupeKey },
       });
-      await waits.resume(T1, "checks");
+      await waits.resume(T1, "checks", "aaa");
       const queued = await jobs.list({ states: ["queued"] });
       assert.equal(queued.length, 1);
       assert.deepEqual(queued[0]?.payload, { mode: "queue", headSha: "aaa" });
+    });
+
+    it("drops a wait decided on an old head instead of resuming it on the new one", async () => {
+      const { waits, jobs, now } = await make();
+      const until = new Date(now().getTime() + 600_000);
+      await waits.wait(T1, "aaa", "checks-pending", ["checks"], until, {
+        followUp: { kind: "run.merge", payload: { headSha: "aaa" } },
+      });
+      await waits.wait(T1, "bbb", "checks-pending", ["checks"], until, {
+        followUp: { kind: "run.merge", payload: { headSha: "bbb" }, dedupeKey: `${T1}:merge:bbb` },
+      });
+      await waits.wait(T1, "aaa", "human-ruling", ["ruling"], until);
+
+      const resumed = await waits.resume(T1, "checks", "bbb");
+      assert.deepEqual(
+        resumed.map((wait) => wait.head),
+        ["bbb"],
+      );
+      // The stale wait is gone too, and its follow-up was never enqueued.
+      assert.deepEqual(
+        (await waits.list(T1)).map((wait) => wait.reason),
+        ["human-ruling"],
+      );
+      const queued = await jobs.list({ states: ["queued"] });
+      assert.deepEqual(
+        queued.map((job) => job.payload),
+        [{ headSha: "bbb" }],
+      );
     });
 
     it("hands each wait to exactly one of several concurrent resumers", async () => {
@@ -111,7 +139,9 @@ export function waitStoreSuite(
           followUp: { kind: "run.internal-review", payload: {} },
         });
       }
-      const results = await Promise.all(Array.from({ length: 6 }, () => waits.resume(T1, "push")));
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => waits.resume(T1, "push", "aaa")),
+      );
       assert.deepEqual(
         results
           .flat()

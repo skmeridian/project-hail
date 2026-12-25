@@ -40,7 +40,7 @@ describe("normaliseCheck", () => {
   ];
   for (const [raw, state, detail] of cases) {
     it(`${JSON.stringify(raw)} is ${state}`, () => {
-      const result = normaliseCheck({ name: "build", ...raw }, HEAD);
+      const result = normaliseCheck({ name: "build", headSha: HEAD, ...raw }, HEAD);
       assert.equal(result.state, state);
       assert.equal(result.detail, detail);
       assert.equal(result.name, "build");
@@ -53,7 +53,9 @@ describe("normaliseCheck", () => {
         name: "build",
         status: "completed",
         conclusion: "success",
-        source: "ci",
+        headSha: HEAD,
+        source: "CI service",
+        sourceId: "ci",
         pipelineId: "77",
         runAttempt: 2,
         url: "https://ci.example.com/runs/77",
@@ -66,7 +68,8 @@ describe("normaliseCheck", () => {
     assert.deepEqual(result, {
       name: "build",
       state: "success",
-      source: "ci",
+      source: "CI service",
+      sourceId: "ci",
       pipelineId: "77",
       runAttempt: 2,
       url: "https://ci.example.com/runs/77",
@@ -82,9 +85,9 @@ describe("latestPerCheck", () => {
 
   it("keeps one result per name, sorted by name", () => {
     const result = latestPerCheck([
-      { name: "test", state: "success" },
-      { name: "build", state: "success" },
-      { name: "Build", state: "failure" },
+      { name: "test", sourceId: "ci", state: "success" },
+      { name: "build", sourceId: "ci", state: "success" },
+      { name: "Build", sourceId: "ci", state: "failure" },
     ]);
     assert.deepEqual(
       result.map((c) => [c.name, c.state]),
@@ -162,8 +165,8 @@ describe("latestPerCheck", () => {
   ];
   for (const [title, a, b, expected] of pairs) {
     it(`${title} (in either order)`, () => {
-      const one = { name: "build", ...a };
-      const two = { name: "build", ...b };
+      const one = { name: "build", sourceId: "ci", ...a };
+      const two = { name: "build", sourceId: "ci", ...b };
       assert.equal(latestPerCheck([one, two])[0]?.state, expected);
       assert.equal(latestPerCheck([two, one])[0]?.state, expected);
     });
@@ -177,8 +180,14 @@ describe("latestPerCheck", () => {
       ["success", "pending"],
     ];
     for (const [older, newer] of table) {
-      const one = { name: "build", state: older, runAttempt: 1, completedAt: late };
-      const two = { name: "build", state: newer, runAttempt: 2, completedAt: early };
+      const one = { name: "build", sourceId: "ci", state: older, runAttempt: 1, completedAt: late };
+      const two = {
+        name: "build",
+        sourceId: "ci",
+        state: newer,
+        runAttempt: 2,
+        completedAt: early,
+      };
       assert.equal(latestPerCheck([one, two])[0]?.state, newer);
       assert.equal(latestPerCheck([two, one])[0]?.state, newer);
     }
@@ -186,32 +195,72 @@ describe("latestPerCheck", () => {
 
   it("results from different sources never replace each other", () => {
     const result = latestPerCheck([
-      { name: "build", state: "failure", source: "ci", completedAt: early },
-      { name: "build", state: "success", source: "other-app", completedAt: late },
-      { name: "build", state: "success", completedAt: late },
+      { name: "build", state: "failure", sourceId: "ci", completedAt: early },
+      { name: "build", state: "success", sourceId: "other-app", completedAt: late },
     ]);
     assert.deepEqual(
-      result.map((c) => [c.source ?? null, c.state]),
+      result.map((c) => [c.sourceId ?? null, c.state]),
       [
-        [null, "success"],
         ["ci", "failure"],
         ["other-app", "success"],
       ],
     );
   });
 
+  it("never collapses results that name no producer into one", () => {
+    // Two systems, neither identified: a later success must not replace the failure.
+    const result = latestPerCheck([
+      { name: "build", state: "failure", completedAt: early },
+      { name: "build", state: "success", completedAt: late },
+      { name: "build", state: "success", runAttempt: 2 },
+    ]);
+    assert.deepEqual(result.map((c) => c.state).sort(), ["failure", "success", "success"]);
+  });
+
+  it("a result that names no commit is stale, whatever it says", () => {
+    for (const raw of [
+      { name: "build", status: "completed", conclusion: "success" },
+      { name: "build", status: "in_progress" },
+      { name: "build", status: "queued" },
+    ] as const) {
+      assert.deepEqual(normaliseCheck(raw, HEAD), {
+        name: "build",
+        state: "stale",
+        detail: "no-commit",
+      });
+    }
+  });
+
+  it("carries the producer id through", () => {
+    const raw = { name: "build", status: "queued", headSha: HEAD, sourceId: "app-1" } as const;
+    assert.equal(normaliseCheck(raw, HEAD).sourceId, "app-1");
+  });
+
   it("uses the start time as the waiting time when no creation time is known", () => {
-    const raw = { name: "build", status: "queued", startedAt: early } as const;
+    const raw = { name: "build", status: "queued", headSha: HEAD, startedAt: early } as const;
     assert.equal(normaliseCheck(raw, HEAD).since, early);
-    assert.equal(normaliseCheck({ name: "build", status: "queued" }, HEAD).since, undefined);
+    const bare = { name: "build", status: "queued", headSha: HEAD } as const;
+    assert.equal(normaliseCheck(bare, HEAD).since, undefined);
   });
 
   it("normaliseChecks combines both steps", () => {
     const result = normaliseChecks(
       [
-        { name: "build", status: "completed", conclusion: "success", headSha: OTHER_HEAD },
-        { name: "build", status: "completed", conclusion: "failure", headSha: HEAD },
-        { name: "lint", status: "queued" },
+        {
+          name: "build",
+          sourceId: "ci",
+          status: "completed",
+          conclusion: "success",
+          headSha: OTHER_HEAD,
+        },
+        {
+          name: "build",
+          sourceId: "ci",
+          status: "completed",
+          conclusion: "failure",
+          headSha: HEAD,
+        },
+        { name: "lint", sourceId: "ci", status: "queued", headSha: HEAD },
       ],
       HEAD,
     );

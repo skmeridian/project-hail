@@ -13,7 +13,12 @@ import {
   DEFAULT_MAX_ATTEMPTS,
   DEFAULT_MAX_REQUEUES,
 } from "../../src/core/storeTypes.js";
-import type { JobStoreExt, JobStoreOptions, RequeueResult } from "../../src/core/storeTypes.js";
+import type {
+  FailOptionsWithFollowUps,
+  JobStoreExt,
+  JobStoreOptions,
+  RequeueResult,
+} from "../../src/core/storeTypes.js";
 import { JOB_KINDS, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import type {
   ClaimOptions,
@@ -21,7 +26,6 @@ import type {
   Clock,
   Delivery,
   EnqueueResult,
-  FailOptions,
   IngestResult,
   Job,
   JobFilter,
@@ -55,6 +59,8 @@ interface Row {
  * the injected clock.
  */
 export class MemoryJobStore implements JobStoreExt {
+  readonly transactionalFollowUps = true as const;
+
   /** Recorded deliveries, in arrival order, for assertions. */
   readonly deliveries: Delivery[] = [];
   private readonly rows: Row[] = [];
@@ -202,12 +208,13 @@ export class MemoryJobStore implements JobStoreExt {
     return Promise.resolve(true);
   }
 
-  fail(lease: Lease, options: FailOptions): Promise<boolean> {
+  fail(lease: Lease, options: FailOptionsWithFollowUps): Promise<boolean> {
     const row = this.held(lease);
     if (row === undefined) return Promise.resolve(false);
     const error = clipError(options.error);
     if (!options.retry) {
       this.end(row, options.outcome ?? { kind: "failed", summary: error }, error);
+      for (const job of options.followUps ?? []) this.upsert(job, undefined);
       return Promise.resolve(true);
     }
     const delayMs = Math.max(0, options.delaySeconds ?? 0) * 1000;
@@ -260,19 +267,30 @@ export class MemoryJobStore implements JobStoreExt {
     return Promise.resolve(targets.length);
   }
 
-  reap(staleSeconds: number): Promise<ReapResult> {
-    const cutoff = this.clock.now().getTime() - Math.max(0, staleSeconds) * 1000;
+  reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult> {
+    const now = this.clock.now().getTime();
+    const staleBefore = now - Math.max(0, staleSeconds) * 1000;
+    const idleBefore = idleSeconds === undefined ? null : now - Math.max(0, idleSeconds) * 1000;
     return this.recover(
-      ({ job }) => job.heartbeatAt !== null && job.heartbeatAt.getTime() < cutoff,
-      "lease recovered: the holder stopped heartbeating",
+      ({ job }) => {
+        if (job.heartbeatAt !== null && job.heartbeatAt.getTime() < staleBefore) return true;
+        const last = job.lastActivityAt ?? job.claimedAt;
+        return idleBefore !== null && last !== null && last.getTime() < idleBefore;
+      },
+      idleSeconds === undefined
+        ? "lease recovered: the holder stopped heartbeating"
+        : "lease recovered: the holder stopped heartbeating or its work made no progress",
     );
   }
 
-  reapDeadHolders(workerIdPrefix: string, liveWorkerIds: readonly string[]): Promise<ReapResult> {
+  reapDeadHolders(
+    hostWorkerIds: readonly string[],
+    liveWorkerIds: readonly string[],
+  ): Promise<ReapResult> {
     return this.recover(
       ({ job }) =>
         job.claimedBy !== null &&
-        job.claimedBy.startsWith(workerIdPrefix) &&
+        hostWorkerIds.includes(job.claimedBy) &&
         !liveWorkerIds.includes(job.claimedBy),
       "lease recovered: the holding worker no longer exists",
     );

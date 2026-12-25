@@ -4,19 +4,20 @@ In-memory fakes for IO interfaces (code host, job store, clock, process spawner,
 
 A fake implements the same interface as the real adapter and stays deliberately simple; where behaviour matters (ordering, idempotency, failure modes) the fake models it and has its own tests.
 
-| File                          | Fakes                                                    | Notes                                                                                         |
-| ----------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `clock.ts`                    | `Clock`                                                  | Manual time; timers fire only on `advance`.                                                   |
-| `logger.ts`                   | `Logger`                                                 | Records events in memory; `child` shares the same log.                                        |
-| `commandConsentStore.ts`      | `CommandConsentStore`                                    | Stale-until-set behaviour; `failNext` rejects one call.                                       |
-| `memoryJobStore.ts`           | `JobStore`                                               | Same rules as the Postgres store; runs the same suite (`test/core/suites/jobStore.suite.ts`). |
-| `memoryThreadStore.ts`        | `ThreadStore`                                            | Runs the same suite as the Postgres store.                                                    |
-| `memoryEffectLedger.ts`       | `EffectLedger`                                           | Same states and lease fence as the Postgres ledger; runs the same suite.                      |
-| `memoryWaitStore.ts`          | `WaitStore`                                              | Expiry and follow-up hand-over as in Postgres; runs the same suite.                           |
-| `memoryRuntimeConfigStore.ts` | `RuntimeConfigStore`                                     | Keeps the audit trail in memory; runs the same suite.                                         |
-| `secrets.ts`                  | `SecretProvider`, `SecretFileReader`, `SecretExecRunner` | Scripted answers; also `inventedValue` for run-time test values.                              |
-| `secretFetch.ts`              | `SecretFetch`, `TokenSource`                             | A scripted HTTP boundary for the secret providers; an unexpected request fails the test.      |
+| File                     | Fakes                                                    | Notes                                                                                    |
+| ------------------------ | -------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `clock.ts`               | `Clock`                                                  | Manual time; timers fire only on `advance`.                                              |
+| `logger.ts`              | `Logger`                                                 | Records events in memory; `child` shares the same log.                                   |
+| `pollCursorStore.ts`     | `PollCursorStore`                                        | Real compare-and-set on the revision; cursors round-trip through JSON.                   |
+| `agentReviewLauncher.ts` | `AgentReviewLauncher`                                    | Records launches; one per `(reviewerId, head, attempt)`.                                 |
+| `commandConsentStore.ts` | `CommandConsentStore`                                    | Stale-until-set behaviour; `failNext` rejects one call.                                  |
+| `secrets.ts`             | `SecretProvider`, `SecretFileReader`, `SecretExecRunner` | Scripted answers; also `inventedValue` for run-time test values.                         |
+| `secretFetch.ts`         | `SecretFetch`, `TokenSource`                             | A scripted HTTP boundary for the secret providers; an unexpected request fails the test. |
 
 `fakeCodeHost.ts` is the fake `CodeHost` (its services live in `codeHost/`). Seed it with the `add…` and `set…` methods, run the code under test against the `CodeHost` members, then assert on `calls`, `writes()` or the `peek…` methods. `fail` and `rateLimit` make any operation, every read or every write fail. It passes the shared conformance suite in [`test/forge`](../forge/README.md), so what a test learns from it holds for a real adapter.
 
 Fakes for the stores and the process host are added by the modules that implement those interfaces.
+
+`memoryJobStore.ts` is the fake `JobStore`. It follows the same rules as the Postgres store and runs the same suite (`test/core/suites/jobStore.suite.ts`).
+
+The other core stores have fakes that run the same suites as their Postgres stores (`test/core/suites/`): `memoryThreadStore.ts` (`ThreadStore`), `memoryEffectLedger.ts` (`EffectLedger`, with the same states and lease fence), `memoryWaitStore.ts` (`WaitStore`, with expiry and follow-up hand-over), `memoryHoldStore.ts` (`HoldStore`), `memoryRuntimeConfigStore.ts` (`RuntimeConfigStore`, with its audit trail) and `memoryRetryBudget.ts` (retry budgets).

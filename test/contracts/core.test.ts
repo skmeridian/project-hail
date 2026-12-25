@@ -145,7 +145,7 @@ describe("core contracts", () => {
       ensure: never,
       beginCycle: () => Promise.resolve(1),
       setPhase: () => Promise.resolve(true),
-      setHead: () => Promise.resolve(),
+      setHead: () => Promise.resolve(true),
       list: () => Promise.resolve([]),
     };
     const effects: EffectStore = {

@@ -80,17 +80,34 @@ export interface VerdictLog extends VerdictStore {
 }
 
 /**
- * The number of fix rounds a thread has used, derived from its verdict log:
- * one per distinct head at which `source` recorded `changes`, ignoring carried
- * verdicts. Derived this way a run that failed, hung or was superseded is
- * never counted as a round, and a repeated job cannot count one twice.
+ * The number of fix rounds a thread has used, derived from its verdict log
+ * and its fixer runs: for every head at which `source` recorded an uncarried
+ * `changes` verdict, the number of fixer runs that handed back a result at
+ * that head, and at least one (the round the verdict itself opened).
+ *
+ * Counting distinct heads alone would let a fixer that never moves the head
+ * (nothing pushed, push refused) run for ever inside "one" round, so the
+ * runs at each head are what is counted. `fixerRunsByHead` holds only runs
+ * that handed back a result: a run that failed, hung or was superseded is
+ * never a round, and a repeated verdict record cannot count one twice.
+ * The argument is required: a caller that could omit it would silently fall
+ * back to counting heads. Pass `{}` only when no fixer has run yet.
  */
-export function fixRounds(history: readonly VerdictRecord[], source = "internal"): number {
+export function fixRounds(
+  history: readonly VerdictRecord[],
+  fixerRunsByHead: Readonly<Record<string, number>>,
+  source = "internal",
+): number {
   const heads = new Set<string>();
   for (const record of history) {
     if (record.source !== source || record.verdict !== "changes") continue;
     if (record.carriedFrom !== undefined) continue;
     heads.add(record.headSha);
   }
-  return heads.size;
+  let rounds = 0;
+  for (const head of heads) {
+    const runs = Object.hasOwn(fixerRunsByHead, head) ? (fixerRunsByHead[head] ?? 0) : 0;
+    rounds += Number.isFinite(runs) && runs > 1 ? Math.floor(runs) : 1;
+  }
+  return rounds;
 }

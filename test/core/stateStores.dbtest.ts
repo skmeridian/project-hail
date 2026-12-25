@@ -4,12 +4,14 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { PgEffectLedger } from "../../src/core/effects.js";
+import { PgHoldStore } from "../../src/core/holds.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { PgRetryBudgetStore } from "../../src/core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../src/core/runtimeConfig.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import { PgWaitStore } from "../../src/core/waits.js";
 import { effectLedgerSuite } from "./suites/effectLedger.suite.js";
+import { holdStoreSuite } from "./suites/holdStore.suite.js";
 import {
   retryBudgetSuite,
   runtimeConfigSuite,
@@ -35,7 +37,7 @@ after(async () => {
 async function reset(): Promise<void> {
   await testDb.db.query(
     `TRUNCATE job, delivery, thread, effect, thread_wait, runtime_config, runtime_config_audit,
-              retry_budget RESTART IDENTITY`,
+              retry_budget, hold RESTART IDENTITY`,
   );
 }
 
@@ -86,6 +88,79 @@ waitStoreSuite(
   WAIT_EXPIRY_SECONDS,
 );
 
+holdStoreSuite("PgHoldStore", async () => {
+  await reset();
+  return new PgHoldStore(testDb.db);
+});
+
+describe("PgHoldStore: stored text", () => {
+  it("bounds the reason it stores", async () => {
+    await reset();
+    const holds = new PgHoldStore(testDb.db);
+    const placed = await holds.place("octo-org/widgets#1", "h1", "x".repeat(5_000), {
+      id: "1001",
+      login: "alice",
+    });
+    assert.ok(placed.reason.length <= 1_000);
+  });
+});
+
+describe("PgThreadStore: a renamed repository", () => {
+  it("moves the thread's waits, holds, effects, budgets and queued jobs with it", async () => {
+    await reset();
+    const threads = new PgThreadStore(testDb.db);
+    const waits = new PgWaitStore(testDb.db);
+    const holds = new PgHoldStore(testDb.db);
+    const jobs = new PgJobStore(testDb.db);
+    const budget = new PgRetryBudgetStore(testDb.db);
+    const oldKey = "octo-org/widgets#7";
+    const newKey = "octo-org/gizmos#7";
+    await threads.ensure(oldKey, "octo-org/widgets", 7, "repo-42");
+    await waits.wait(oldKey, "aaa", "checks-pending", ["checks"]);
+    await holds.place(oldKey, "h1", "freeze", { id: "1001", login: "alice" });
+    await budget.spend({ threadKey: oldKey, head: "aaa", step: "run.fixer" }, "attempt");
+    await testDb.db.query(
+      `INSERT INTO effect (thread_key, kind, key, state) VALUES ($1, 'comment', 'k1', 'confirmed')`,
+      [oldKey],
+    );
+    const running = { kind: "run.fixer", threadKey: oldKey, payload: {} } as const;
+    await jobs.enqueue({ ...running, dedupeKey: `${oldKey}:run.fixer` });
+    const claimed = await jobs.claim({ workerId: "w" });
+    assert.ok(claimed);
+    await jobs.enqueue({ ...running, kind: "run.merge", dedupeKey: `${oldKey}:run.merge` });
+
+    await threads.ensure(newKey, "octo-org/gizmos", 7, "repo-42");
+
+    assert.equal((await waits.list(newKey)).length, 1);
+    assert.equal((await holds.active(newKey)).length, 1, "a rename must not lift a hold");
+    assert.deepEqual(await holds.active(oldKey), []);
+    assert.equal(
+      await budget.peek({ threadKey: newKey, head: "aaa", step: "run.fixer" }, "attempt"),
+      1,
+    );
+    const effects = await testDb.db.query(`SELECT 1 FROM effect WHERE thread_key = $1`, [newKey]);
+    assert.equal(effects.rowCount, 1);
+    assert.deepEqual(
+      (await jobs.list({ threadKey: newKey })).map((entry) => [entry.kind, entry.state]),
+      [["run.merge", "queued"]],
+    );
+    // The job that is running finishes under the key it was claimed with.
+    assert.equal(await jobs.finish(claimed.lease, { kind: "done", summary: "ok" }), true);
+  });
+
+  it("creates one thread when several workers first see a pull request at once", async () => {
+    await reset();
+    const threads = new PgThreadStore(testDb.db);
+    const seen = await Promise.all(
+      Array.from({ length: 8 }, (_, n) =>
+        threads.ensure(`octo-org/name-${String(n % 2)}#7`, "octo-org/widgets", 7, "repo-42"),
+      ),
+    );
+    assert.equal((await threads.list()).length, 1);
+    assert.ok(seen.every((thread) => thread.repoId === "repo-42"));
+  });
+});
+
 describe("PgWaitStore: atomic hand-over", () => {
   it("keeps the wait when its follow-up cannot be enqueued", async () => {
     await reset();
@@ -95,7 +170,7 @@ describe("PgWaitStore: atomic hand-over", () => {
     await waits.wait("", "aaa", "checks-pending", ["checks"], new Date(Date.now() - 1_000), {
       followUp: { kind: "run.merge", payload: {} },
     });
-    await assert.rejects(waits.resume("", "checks"), /threadKey/);
+    await assert.rejects(waits.resume("", "checks", "aaa"), /threadKey/);
     await assert.rejects(waits.takeExpired(new Date(), 10), /threadKey/);
     assert.equal((await waits.list("")).length, 1, "the wait must survive a failed hand-over");
   });

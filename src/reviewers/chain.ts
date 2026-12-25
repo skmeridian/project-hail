@@ -12,6 +12,27 @@ export interface MemberState {
 }
 
 /**
+ * Validates a chain's shape. Pure. @returns null when the chain is usable, or
+ * a host-written reason.
+ *
+ * Invariant: a `quorum` is a whole number with `1 <= quorum <= reviewers`. A
+ * quorum of zero would approve with no reviewer at all, and one above the
+ * chain length can never be met. Configuration loading calls this and
+ * refuses to start; {@link evaluateChain} calls it again and answers
+ * `stalled`, so a chain that slipped past loading still never approves.
+ */
+export function checkReviewerChain(chain: ReviewerChain): string | null {
+  const ids = chain.reviewers;
+  if (ids.length === 0) return "the reviewer chain has no reviewers";
+  if (new Set(ids).size !== ids.length) return "the reviewer chain lists a reviewer twice";
+  if (chain.mode !== "quorum") return null;
+  if (!Number.isInteger(chain.quorum) || chain.quorum < 1 || chain.quorum > ids.length) {
+    return `the reviewer chain needs a quorum between 1 and ${String(ids.length)}`;
+  }
+  return null;
+}
+
+/**
  * Combines the members' verdicts for `head` into one answer. Pure.
  *
  * - Any `changes` at head blocks approval, in every mode.
@@ -29,20 +50,12 @@ export function evaluateChain(
   members: readonly MemberState[],
   head: Sha,
 ): ChainVerdict {
+  const invalid = checkReviewerChain(chain);
+  if (invalid !== null) return { kind: "stalled", reason: invalid };
   const ids = chain.reviewers;
-  if (ids.length === 0) return { kind: "stalled", reason: "the reviewer chain has no reviewers" };
-  if (new Set(ids).size !== ids.length) {
-    return { kind: "stalled", reason: "the reviewer chain lists a reviewer twice" };
-  }
   let needed = 1;
   if (chain.mode === "all") needed = ids.length;
   else if (chain.mode === "quorum") needed = chain.quorum;
-  if (!Number.isInteger(needed) || needed < 1 || needed > ids.length) {
-    return {
-      kind: "stalled",
-      reason: `the reviewer chain needs a quorum between 1 and ${String(ids.length)}`,
-    };
-  }
 
   const byId = new Map(members.map((m) => [m.id, m]));
   const approvedBy: string[] = [];

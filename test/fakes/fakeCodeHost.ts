@@ -1,6 +1,7 @@
 import { RateLimited } from "../../src/forge/types.js";
 import type { Actor, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
-import type { Checks, CiPipelines, CodeHost, Comment, Comments } from "../../src/forge/types.js";
+import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
+import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
 import type { MergeQueue, MergeQueueEntry, Mergeability } from "../../src/forge/types.js";
@@ -16,7 +17,12 @@ import type {
 import type { Reviews, Sha, Target, WebhookHeaders, WebhookSource } from "../../src/forge/types.js";
 import { fakeBranchSync, fakeMergeQueue, fakePullRequests } from "./codeHost/prServices.js";
 import { fakeReviewThreads, fakeReviews } from "./codeHost/prServices.js";
-import { FAKE_WEBHOOK_HEADER, fakeChecks, fakeCiPipelines } from "./codeHost/repoServices.js";
+import {
+  FAKE_WEBHOOK_HEADER,
+  fakeChecks,
+  fakeCiPipelines,
+  fakeCiReruns,
+} from "./codeHost/repoServices.js";
 import { fakeComments, fakeEditHistory, fakeIdentity } from "./codeHost/repoServices.js";
 import { fakeIssues, fakeLabels, fakeRepoGraph } from "./codeHost/repoServices.js";
 import { fakeRepoMeta, fakeWebhookSource } from "./codeHost/repoServices.js";
@@ -33,7 +39,7 @@ export type { FailureMatch, FakeCall, FakeOp } from "./codeHost/world.js";
 
 /** The optional members of `CodeHost`. */
 export type OptionalService =
-  "labels" | "issues" | "branchSync" | "graph" | "ci" | "mergeQueue" | "editHistory";
+  "labels" | "issues" | "branchSync" | "graph" | "ci" | "ciReruns" | "mergeQueue" | "editHistory";
 
 /**
  * A complete in-memory {@link CodeHost}. Tests seed state with the `add…` and
@@ -63,6 +69,7 @@ export class FakeCodeHost implements CodeHost {
   readonly branchSync?: BranchSync;
   readonly graph?: RepoGraph;
   readonly ci?: CiPipelines;
+  readonly ciReruns?: CiReruns;
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
   private readonly world: World;
@@ -100,6 +107,7 @@ export class FakeCodeHost implements CodeHost {
     if (options.services?.issues !== false) this.issues = fakeIssues(world);
     if (options.services?.graph !== false) this.graph = fakeRepoGraph(world);
     if (options.services?.ci !== false) this.ci = fakeCiPipelines(world);
+    if (options.services?.ciReruns !== false) this.ciReruns = fakeCiReruns(world);
   }
 
   // ---- seeding (not recorded as calls) ----
@@ -143,13 +151,17 @@ export class FakeCodeHost implements CodeHost {
       headIsFork: seed.headIsFork ?? false,
       baseBranch,
       labels: [...(seed.labels ?? [])],
+      ...(seed.autoMerge === undefined ? {} : { autoMerge: seed.autoMerge }),
+      ...(seed.maintainerCanModify === undefined
+        ? {}
+        : { maintainerCanModify: seed.maintainerCanModify }),
       requestedReviewers: (seed.requestedReviewers ?? []).map((login) => ({ login })),
       updatedAt: at,
       ...(state === "merged" ? { mergedAt: at, mergeCommit: world.nextSha() } : {}),
       url: `${this.instance}/${repo.slug}/pulls/${String(number)}`,
     };
     repo.prs.set(number, { ...newPrRecord(pr, at), files: [...(seed.files ?? [])] });
-    return copy(pr);
+    return this.world.prView(this.world.pr(ref));
   }
 
   /** Adds an issue. */
@@ -179,9 +191,39 @@ export class FakeCodeHost implements CodeHost {
       author: asActor(author),
       body,
       createdAt: this.world.now(),
+      // Known unedited: a comment whose edit state is unknown is never a command.
+      edited: false,
+      ...(this.capabilities.editHistory ? { lastEditor: null } : {}),
     };
     this.world.commentsOf(target).push(comment);
     return copy(comment);
+  }
+
+  /**
+   * Changes a comment as an account would on the forge: a new body (recorded
+   * as an edit by `editor`, where the forge has edit history) or minimizing it.
+   * An edited or minimized comment must no longer count as a command.
+   */
+  editComment(
+    target: Target,
+    commentId: string,
+    change: { body?: string; editor?: string | Actor; minimized?: boolean },
+  ): Comment {
+    const list = this.world.commentsOf(target);
+    const index = list.findIndex((entry) => entry.id === commentId);
+    const current = list[index];
+    if (current === undefined) throw new Error(`no comment ${commentId} to edit`);
+    const edited = change.body !== undefined;
+    const next: Comment = {
+      ...current,
+      ...(edited ? { body: change.body, updatedAt: this.world.now(), edited: true } : {}),
+      ...(edited && this.capabilities.editHistory
+        ? { lastEditor: asActor(change.editor ?? current.author) }
+        : {}),
+      ...(change.minimized === undefined ? {} : { minimized: change.minimized }),
+    };
+    list[index] = next;
+    return copy(next);
   }
 
   /** Adds a submitted review. Without a `commit` it is bound to the current head. */
@@ -227,7 +269,8 @@ export class FakeCodeHost implements CodeHost {
   /** Sets or replaces one check result at a commit (latest per name wins, as on a forge). */
   setCheck(repo: RepoRef, sha: Sha, run: CheckRun): void {
     const checks = this.world.repo(repo).checks;
-    checks.set(sha, [...(checks.get(sha) ?? []).filter((entry) => entry.name !== run.name), run]);
+    const others = (checks.get(sha) ?? []).filter((entry) => entry.name !== run.name);
+    checks.set(sha, [...others, { headSha: sha, ...run }]);
   }
 
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */
@@ -241,7 +284,11 @@ export class FakeCodeHost implements CodeHost {
     return head;
   }
 
-  /** Changes pull request fields as a human would on the forge. A body or title change records `editor` as the last editor. */
+  /**
+   * Changes pull request fields as a human would on the forge. A body or title
+   * change records `editor` as the last editor, and a label added here is
+   * recorded as applied by `editor` (the author when none is given).
+   */
   editPr(
     pr: PrRef,
     patch: Partial<
@@ -251,11 +298,22 @@ export class FakeCodeHost implements CodeHost {
   ): void {
     const record = this.world.pr(pr);
     const actor = editor === undefined ? record.pr.author : asActor(editor);
-    if (patch.body !== undefined) record.bodyEditor = actor;
+    if (patch.body !== undefined) {
+      record.bodyEditor = actor;
+      record.bodyEdited = true;
+    }
     if (patch.title !== undefined) record.titleEditor = actor;
     const at = this.world.now();
     for (const label of patch.labels ?? []) {
-      if (!record.labelAddedAt.has(label)) record.labelAddedAt.set(label, at);
+      if (record.labelAddedAt.has(label)) continue;
+      record.labelAddedAt.set(label, at);
+      record.labelAddedBy.set(label, editor === undefined ? record.pr.author : asActor(editor));
+    }
+    for (const label of record.labelAddedBy.keys()) {
+      if (patch.labels !== undefined && !patch.labels.includes(label)) {
+        record.labelAddedAt.delete(label);
+        record.labelAddedBy.delete(label);
+      }
     }
     record.pr = { ...record.pr, ...copy(patch), updatedAt: at };
   }
@@ -398,7 +456,7 @@ export class FakeCodeHost implements CodeHost {
 
   /** The pull request as it is now, without recording a call. */
   peekPr(pr: PrRef): PullRequest {
-    return copy(this.world.pr(pr).pr);
+    return this.world.prView(this.world.pr(pr));
   }
 
   /** The comments on a target as they are now, without recording a call. */

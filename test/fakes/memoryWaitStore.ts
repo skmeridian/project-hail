@@ -53,11 +53,12 @@ export class MemoryWaitStore implements WaitStore {
     return Promise.resolve();
   }
 
-  resume(threadKey: string, trigger: WaitTrigger): Promise<WaitRecord[]> {
-    return this.take(
+  async resume(threadKey: string, trigger: WaitTrigger, head: string): Promise<WaitRecord[]> {
+    const removed = await this.take(
       (wait) => wait.threadKey === threadKey && wait.resumeOn.includes(trigger),
-      () => true,
+      (wait) => wait.head === head,
     );
+    return removed.filter((wait) => wait.head === head);
   }
 
   list(threadKey: string): Promise<WaitRecord[]> {

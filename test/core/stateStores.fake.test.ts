@@ -1,11 +1,13 @@
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryEffectLedger } from "../fakes/memoryEffectLedger.js";
+import { MemoryHoldStore } from "../fakes/memoryHoldStore.js";
 import { MemoryJobStore } from "../fakes/memoryJobStore.js";
 import { MemoryRetryBudget } from "../fakes/memoryRetryBudget.js";
 import { MemoryRuntimeConfigStore } from "../fakes/memoryRuntimeConfigStore.js";
 import { MemoryThreadStore } from "../fakes/memoryThreadStore.js";
 import { MemoryWaitStore } from "../fakes/memoryWaitStore.js";
 import { effectLedgerSuite } from "./suites/effectLedger.suite.js";
+import { holdStoreSuite } from "./suites/holdStore.suite.js";
 import {
   retryBudgetSuite,
   runtimeConfigSuite,
@@ -23,6 +25,8 @@ threadStoreSuite("MemoryThreadStore", () =>
 runtimeConfigSuite("MemoryRuntimeConfigStore", () =>
   Promise.resolve(new MemoryRuntimeConfigStore(new FakeClock())),
 );
+
+holdStoreSuite("MemoryHoldStore", () => Promise.resolve(new MemoryHoldStore()));
 
 retryBudgetSuite("MemoryRetryBudget", () => Promise.resolve(new MemoryRetryBudget()));
 

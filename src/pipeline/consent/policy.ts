@@ -35,6 +35,15 @@ function tagProblem(name: string, tag: string): string | null {
 }
 
 /**
+ * What the assembled code host offers beyond its capability flags. Composition
+ * code fills it in from the `CodeHost` it built (`labelAppliedBy` is
+ * `host.editHistory?.labelAppliedBy !== undefined`); a field left out is not checked.
+ */
+export interface ConsentServices {
+  readonly labelAppliedBy?: boolean;
+}
+
+/**
  * Checks a consent policy against what the forge can do. Returns the
  * problems as plain sentences; an empty list means the policy is usable.
  * Called at startup so that a policy the forge cannot support is refused
@@ -43,11 +52,17 @@ function tagProblem(name: string, tag: string): string | null {
 export function checkConsentPolicy(
   policy: ConsentPolicy,
   capabilities: ForgeCapabilities,
+  services: ConsentServices = {},
 ): readonly string[] {
   const problems: string[] = [];
   switch (policy.mode) {
     case "label":
       if (!capabilities.labels) problems.push("label consent needs pull request labels");
+      if (services.labelAppliedBy === false) {
+        problems.push(
+          "label consent needs the code host to say who applied a label; this one cannot, so a label would never count as consent",
+        );
+      }
       if (policy.label.trim() === "") problems.push("consent.label is empty");
       break;
     case "reviewer":

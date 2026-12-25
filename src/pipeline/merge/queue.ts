@@ -5,6 +5,12 @@ import type { MergeConfig, QueueFailure } from "./types.js";
 export interface TrackedQueueEntry {
   readonly head: string;
   readonly enqueuedAt: Date;
+  /**
+   * How many observations in a row found no queue entry while the pull
+   * request was still open at this head. Stored with the tracked entry and
+   * reset to 0 by any observation that finds the entry. Absent means 0.
+   */
+  readonly absentObservations?: number;
 }
 
 /** A fresh look at the pull request and its queue entry. */
@@ -16,6 +22,16 @@ export interface QueueObservation {
       "queued" | "awaiting_checks" | "mergeable" | "unmergeable" | "locked" | "unknown";
     readonly headSha: string;
   } | null>;
+  /**
+   * The pull request read AGAIN, after the queue entry was read. Needed only
+   * when `entry` is null: a queue removes the entry at the moment it merges,
+   * so "open" read before and "no entry" read after is what a successful
+   * merge looks like too. Without this re-read a missing entry decides nothing.
+   */
+  readonly prAfter?: Readable<{
+    readonly state: "open" | "closed" | "merged";
+    readonly headSha: string;
+  }>;
 }
 
 /**
@@ -28,7 +44,9 @@ export interface QueueObservation {
  * - `stuck`: queued for too long. Post one notice and keep tracking.
  * - `superseded`: the head moved; this entry no longer matters.
  * - `closed`: the pull request was closed without merging.
- * - `unknown`: a read failed; look again later. Never a reason to enqueue again.
+ * - `unknown`: a read failed, or the entry is missing and that is not yet
+ *   established; look again later. Never a reason to enqueue again. With
+ *   `absentObservations`, store that count on the tracked entry.
  */
 export type QueueStep =
   | { readonly kind: "waiting" }
@@ -37,7 +55,10 @@ export type QueueStep =
   | { readonly kind: "stuck"; readonly reason: "queue-stuck" }
   | { readonly kind: "superseded"; readonly dequeue: boolean }
   | { readonly kind: "closed" }
-  | { readonly kind: "unknown" };
+  | { readonly kind: "unknown"; readonly absentObservations?: number };
+
+/** Observations in a row without a queue entry that make an eviction. */
+export const ABSENT_OBSERVATIONS_TO_EVICT = 2;
 
 /**
  * The next step for a tracked merge-queue entry.
@@ -48,6 +69,10 @@ export type QueueStep =
  *   not fed back to it in a loop; only a new head or a person clears it.
  * - An entry older than `queueStuckAfterMs` is reported, not waited on forever.
  * - An unreadable observation changes nothing.
+ * - A missing queue entry is "unknown" first, never an eviction by itself:
+ *   the pull request is read again (it may just have merged, been closed or
+ *   moved), and only a second observation in a row, on a later look, that
+ *   still finds it open at the tracked head with no entry records a failure.
  */
 export function nextQueueStep(
   tracked: TrackedQueueEntry,
@@ -63,6 +88,17 @@ export function nextQueueStep(
   const entry = seen.entry.value;
   if (pr.headSha !== tracked.head) return { kind: "superseded", dequeue: entry !== null };
   if (entry === null) {
+    const after = seen.prAfter;
+    if (after === undefined || !after.ok) return { kind: "unknown" };
+    if (after.value.state === "merged") {
+      return { kind: "merged", atTrackedHead: after.value.headSha === tracked.head };
+    }
+    if (after.value.state === "closed") return { kind: "closed" };
+    if (after.value.headSha !== tracked.head) return { kind: "superseded", dequeue: false };
+    const before = tracked.absentObservations ?? 0;
+    const absent = (Number.isSafeInteger(before) && before > 0 ? before : 0) + 1;
+    if (absent < ABSENT_OBSERVATIONS_TO_EVICT)
+      return { kind: "unknown", absentObservations: absent };
     return {
       kind: "evicted",
       failure: { head: tracked.head, reason: "queue-evicted" },

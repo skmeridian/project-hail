@@ -106,3 +106,14 @@ export function optSha(value: unknown, path: string, what: string): string | und
   if (found === undefined || found === null) return undefined;
   return reqSha(value, path, what);
 }
+
+/**
+ * Returns the object without the members whose value is `undefined`, so an
+ * optional field is absent rather than present-and-undefined (the compiler
+ * runs with `exactOptionalPropertyTypes`).
+ */
+export function withoutUndefined<T extends object>(fields: {
+  [K in keyof T]: T[K] | undefined;
+}): T {
+  return Object.fromEntries(Object.entries(fields).filter((entry) => entry[1] !== undefined)) as T;
+}

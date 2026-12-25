@@ -5,7 +5,31 @@
  */
 import type { JanitorAction, JanitorInput, JanitorWarning, ReleaseReason } from "./janitorTypes.js";
 import type { OwnerRef, ResourceRecord } from "./resources.js";
-import { HOSTLESS_KINDS, LEASED_OWNER_KINDS, ownerKey } from "./resources.js";
+import { HOSTLESS_KINDS, LEASED_OWNER_KINDS, ownerKey, PATH_KINDS } from "./resources.js";
+
+/** True for a resource that runs, and can therefore write files: a process or a container. */
+export function isRunningKind(row: Pick<ResourceRecord, "kind">): boolean {
+  return row.kind === "process" || row.kind === "container";
+}
+
+/**
+ * Could the running resource `runner` be writing to the path resource
+ * `target`? Yes when they are on the same host and belong together: the same
+ * owner, the runner's owner holding the path, or either one depending on the
+ * other. Deleting under a live writer is how a removal gets steered outside
+ * its root, so the answer errs towards yes.
+ */
+export function mayWriteTo(runner: ResourceRecord, target: ResourceRecord): boolean {
+  if (!isRunningKind(runner) || !PATH_KINDS.has(target.kind)) return false;
+  if (runner.host !== target.host) return false;
+  const owner = ownerKey(runner.owner);
+  return (
+    owner === ownerKey(target.owner) ||
+    (target.holder !== null && owner === ownerKey(target.holder)) ||
+    runner.dependsOn === target.id ||
+    target.dependsOn === runner.id
+  );
+}
 
 /** Working state of one planning pass. */
 export class Planning {
@@ -54,10 +78,24 @@ export class Planning {
     return (this.dependents.get(row.id) ?? []).every((dependent) => this.leaving(dependent.id));
   }
 
+  /**
+   * True when a process or container that could be writing to this path is
+   * not being stopped in this pass. Such a path must wait: the writer goes
+   * first, always.
+   */
+  writerStaying(row: ResourceRecord): boolean {
+    if (!PATH_KINDS.has(row.kind)) return false;
+    return this.local.some((other) => mayWriteTo(other, row) && !this.leaving(other.id));
+  }
+
   /** A row this host may evict for policy reasons (age, size, pressure). */
   evictable(row: ResourceRecord): boolean {
     return (
-      row.state === "active" && !this.leaving(row.id) && !this.inUse(row) && this.unneeded(row)
+      row.state === "active" &&
+      !this.leaving(row.id) &&
+      !this.inUse(row) &&
+      this.unneeded(row) &&
+      !this.writerStaying(row)
     );
   }
 

@@ -1,0 +1,460 @@
+import { spawn as nodeSpawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import type { ChildProcess } from "node:child_process";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+
+import type { Clock, TimerHandle } from "../../core/types.js";
+import type { KillReason, ProcessExit, ProcessHost, SpawnSpec, SpawnedProcess } from "../types.js";
+import { resolveCommand } from "./command.js";
+import type { CommandFs } from "./command.js";
+import { LineSplitter } from "./lineSplitter.js";
+import { DescendantLog, createCwdReader, isInsideDir, sweepCandidates } from "./strays.js";
+import type { CwdReader } from "./strays.js";
+import { createTreeKiller, nodeExec } from "./tree.js";
+import type { ProcessRow, TreeKiller } from "./tree.js";
+import { jobUnavailableLine, wrapInWindowsJob } from "./windowsJob.js";
+import type { JobMode } from "./windowsJob.js";
+
+/** The part of the clock the process host uses: "now" and one-shot timers. */
+export type ProcessClock = Pick<Clock, "now" | "setTimer">;
+
+/** Options of {@link createNodeProcessHost}. Every field has a real default. */
+export interface NodeProcessHostOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly clock?: ProcessClock;
+  readonly killer?: TreeKiller;
+  readonly commandFs?: CommandFs;
+  /**
+   * How long to wait for the output pipes to close after the process exited.
+   * A stray descendant can hold them open; the host then stops waiting.
+   */
+  readonly exitCloseGraceMs?: number;
+  /**
+   * How often to look at the process table while a child runs, to remember
+   * descendants before they can detach. Zero turns the periodic look off (the
+   * looks before a kill and after the exit still happen).
+   */
+  readonly trackIntervalMs?: number;
+  /**
+   * Work roots whose sub-directories each belong to one job. When a child's
+   * working directory lies strictly inside one of them, every process that
+   * started during the run and still has its working directory there is
+   * removed when the run ends. Never list a directory that other programs use.
+   */
+  readonly sweepCwdUnder?: readonly string[];
+  readonly cwdReader?: CwdReader;
+  /**
+   * Windows only: how children are tied to a job object that kills all its
+   * members when the run ends.
+   * - `required` (the default): a child whose job object cannot be created is
+   *   NOT started; the run ends with a launch error. Use this for agent work.
+   * - `best-effort`: the child runs anyway and `onJobUnavailable` is called.
+   * - `off`: no launcher at all; descendants that detach can survive.
+   */
+  readonly windowsJob?: JobMode | "off";
+  /** Called when the job object could not be created (the child was refused or, in `best-effort` mode, ran without one). */
+  readonly onJobUnavailable?: () => void;
+  /** Replaces the launcher script. For tests of the refusal path only. */
+  readonly windowsJobScript?: string;
+  /**
+   * The longest a stop waits for a look at the process table before it kills,
+   * in milliseconds. The look is what lets a detached descendant be found
+   * after its parents are gone, but it must never hold a kill back for long.
+   * Zero kills at once. Default: 2000, and zero on Windows, where the job
+   * object removes descendants and listing processes is slow.
+   */
+  readonly lookBeforeKillMs?: number;
+  /** The host's own environment, for locating Windows itself. Default: `process.env`. */
+  readonly hostEnv?: Readonly<Record<string, string | undefined>>;
+}
+
+/** A {@link ProcessHost} that can also account for what it still has running. */
+export interface NodeProcessHost extends ProcessHost {
+  /** Root pids of children that have not finished yet. Empty means this host left nothing running. */
+  activePids(): readonly number[];
+  /** Kills every tree this host started and waits for them; for shutdown. */
+  killAll(): Promise<void>;
+}
+
+type StopReason = Exclude<KillReason, "none">;
+
+const realClock: ProcessClock = {
+  now: () => new Date(),
+  setTimer: (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    return { cancel: () => clearTimeout(timer) };
+  },
+};
+
+const realFs: CommandFs = {
+  isFile: (file) => {
+    try {
+      return statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  },
+  readText: (file) => {
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return null;
+    }
+  },
+};
+
+/** Keeps an exit code in the signed 32-bit range (Windows reports some as unsigned), so it fits an integer column. */
+function normaliseExitCode(code: number | null): number | null {
+  return code !== null && code > 0x7fff_ffff ? code - 0x1_0000_0000 : code;
+}
+
+/** The path with symbolic links resolved, so it compares equal to what the system reports. */
+function realPath(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return dir;
+  }
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The launch error of a child that was not started because Windows would not give it a job object. */
+export const JOB_REFUSED_ERROR =
+  "the Windows job object could not be created; the command was not started";
+
+/** A process that never ran: nothing to listen to, nothing to kill. */
+function neverStarted(exit: Partial<ProcessExit>): SpawnedProcess {
+  const result: ProcessExit = {
+    exitCode: null,
+    durationMs: 0,
+    timedOut: false,
+    idleKilled: false,
+    postFinalKilled: false,
+    aborted: false,
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    killReason: exit.aborted === true ? "aborted" : "none",
+    ...exit,
+  };
+  return {
+    pid: undefined,
+    onStdoutLine: () => undefined,
+    onStderrLine: () => undefined,
+    markFinal: () => undefined,
+    kill: () => Promise.resolve(),
+    exited: Promise.resolve(result),
+  };
+}
+
+/**
+ * The real process boundary, on `node:child_process`.
+ *
+ * Invariants it protects:
+ * - No shell command line is built from caller text; arguments stay an array.
+ * - The child gets exactly `spec.env`; nothing is inherited from the host.
+ * - Every way of stopping (wall clock, idle, silence after the final answer,
+ *   abort, an explicit `kill`) removes the whole tree, not one process, and
+ *   exactly one reason is recorded.
+ * - Nothing a run started outlives it: the rest of the process group is
+ *   removed when the root exits, descendants are remembered while their
+ *   parent chain is intact and removed even after they detached, and inside
+ *   a per-job work root anything still working in the job's directory goes.
+ * - `exited` always resolves, even when a stray holds the output pipes open.
+ */
+export function createNodeProcessHost(options: NodeProcessHostOptions = {}): NodeProcessHost {
+  const platform = options.platform ?? process.platform;
+  const clock = options.clock ?? realClock;
+  const killer = options.killer ?? createTreeKiller({ platform });
+  const commandFs = options.commandFs ?? realFs;
+  const exitCloseGraceMs = options.exitCloseGraceMs ?? 5_000;
+  const trackIntervalMs = options.trackIntervalMs ?? (platform === "win32" ? 30_000 : 10_000);
+  // Null on Windows: there is no sweep by working directory there.
+  const cwdReader = options.cwdReader ?? createCwdReader(platform, nodeExec);
+  const sweepRoots = (options.sweepCwdUnder ?? []).map(realPath);
+  const jobMode: JobMode | "off" =
+    platform === "win32" ? (options.windowsJob ?? "required") : "off";
+  const useJob = jobMode !== "off";
+  const lookBeforeKillMs = options.lookBeforeKillMs ?? (platform === "win32" ? 0 : 2_000);
+  const hostEnv = options.hostEnv ?? process.env;
+
+  /** Processes started during the run whose working directory is still inside the job's own. */
+  async function cwdStrays(
+    rows: readonly ProcessRow[],
+    cwd: string,
+    startedAt: number,
+  ): Promise<number[]> {
+    const jobDir = realPath(cwd);
+    const perJob = sweepRoots.some(
+      (root) => isInsideDir(root, jobDir, platform) && !isInsideDir(jobDir, root, platform),
+    );
+    if (!perJob || cwdReader === null) return [];
+    const found = await cwdReader(sweepCandidates(rows, startedAt, process.pid));
+    return [...found].filter(([, dir]) => isInsideDir(jobDir, dir, platform)).map(([pid]) => pid);
+  }
+  const active = new Map<number, SpawnedProcess>();
+
+  function spawn(spec: SpawnSpec): SpawnedProcess {
+    if (spec.signal?.aborted === true) return neverStarted({ aborted: true });
+    const resolved = resolveCommand(
+      { command: spec.command, args: spec.args, cwd: spec.cwd, env: spec.env, platform },
+      commandFs,
+    );
+    if (!resolved.ok) return neverStarted({ launchError: resolved.error });
+    const jobNonce = randomUUID();
+    const jobNotice = jobUnavailableLine(jobNonce);
+    let start = {
+      file: resolved.file,
+      args: resolved.args,
+      verbatim: resolved.verbatim,
+      env: spec.env,
+    };
+    if (useJob) {
+      // The launcher would hide a missing command behind its own exit code; report it as a launch error here.
+      const known = resolved.via !== "direct" || commandFs.isFile(resolved.file);
+      if (!known) return neverStarted({ launchError: `spawn ${spec.command} ENOENT` });
+      start = wrapInWindowsJob(start, hostEnv, {
+        nonce: jobNonce,
+        mode: jobMode,
+        ...(options.windowsJobScript === undefined ? {} : { script: options.windowsJobScript }),
+      });
+    }
+
+    const startedAt = clock.now().getTime();
+    let child: ChildProcess;
+    try {
+      child = nodeSpawn(start.file, [...start.args], {
+        cwd: spec.cwd,
+        env: { ...start.env },
+        stdio: ["pipe", "pipe", "pipe"],
+        // POSIX: the child leads its own process group, which is what a tree kill signals.
+        detached: platform !== "win32",
+        windowsHide: true,
+        windowsVerbatimArguments: start.verbatim,
+      });
+    } catch (error) {
+      return neverStarted({ launchError: describe(error) });
+    }
+
+    const limits = spec.limits ?? {};
+    const stdoutListeners: ((line: string) => void)[] = [];
+    const stderrListeners: ((line: string) => void)[] = [];
+    const deliver = (listeners: ((line: string) => void)[], line: string): void => {
+      for (const listener of listeners) {
+        try {
+          listener(line);
+        } catch {
+          // A listener's failure must not take the host down; the listener owns its errors.
+        }
+      }
+    };
+    const stdoutLines = new LineSplitter((line) => deliver(stdoutListeners, line));
+    const stderrLines = new LineSplitter((line) => {
+      // The launcher's own notice is the host's business, not the child's output. It carries
+      // this run's nonce, which the child never sees, so a child cannot fake it.
+      if (!useJob || line !== jobNotice) {
+        deliver(stderrListeners, line);
+        return;
+      }
+      if (jobMode === "required") launchError = JOB_REFUSED_ERROR;
+      options.onJobUnavailable?.();
+    });
+
+    let reason: StopReason | null = null;
+    let exitSeen = false;
+    let settled = false;
+    let exitCode: number | null = null;
+    let launchError: string | undefined;
+    let stdoutBytes = 0;
+    let stdoutTruncated = false;
+    let stderrBytes = 0;
+    let stderrTruncated = false;
+    let lastOutputAt = startedAt;
+    let finalArmed = false;
+    let killing: Promise<unknown> | null = null;
+    const timers = new Set<TimerHandle>();
+    let resolveExited: (exit: ProcessExit) => void = () => undefined;
+    const exited = new Promise<ProcessExit>((resolve) => {
+      resolveExited = resolve;
+    });
+
+    const later = (fn: () => void, ms: number): void => {
+      const handle = clock.setTimer(() => {
+        timers.delete(handle);
+        fn();
+      }, ms);
+      timers.add(handle);
+    };
+
+    const descendants = child.pid === undefined ? null : new DescendantLog(child.pid, startedAt);
+    const look = async (): Promise<ProcessRow[] | null> => {
+      const rows = await killer.list().catch(() => null);
+      if (rows !== null) descendants?.observe(rows);
+      return rows;
+    };
+
+    const stop = (why: StopReason): void => {
+      const pid = child.pid;
+      if (exitSeen || settled || pid === undefined) return;
+      reason ??= why;
+      // A look first helps: once the tree is signalled, a detached descendant has no parent left
+      // to betray it. But the kill never waits for it beyond the bound, and not at all at zero.
+      const looked =
+        lookBeforeKillMs <= 0
+          ? Promise.resolve()
+          : Promise.race([
+              look().then(() => undefined),
+              new Promise<void>((resolve) => later(resolve, lookBeforeKillMs)),
+            ]);
+      killing ??= looked.then(() => killer.killTree(pid)).catch(() => false);
+    };
+
+    const track = (): void => {
+      if (exitSeen || settled || killing !== null) return;
+      void look().then(() => later(track, trackIntervalMs));
+    };
+
+    /** Fires `why` once the child has been silent for `ms`, measured from `since()`. */
+    const watchSilence = (ms: number, since: () => number, why: StopReason): void => {
+      const check = (): void => {
+        const quiet = clock.now().getTime() - since();
+        if (quiet >= ms) stop(why);
+        else later(check, ms - quiet);
+      };
+      later(check, ms);
+    };
+
+    const onAbort = (): void => stop("aborted");
+
+    const settle = (): void => {
+      if (settled) return;
+      settled = true;
+      for (const handle of timers) handle.cancel();
+      timers.clear();
+      spec.signal?.removeEventListener("abort", onAbort);
+      if (!stdoutTruncated) stdoutLines.flush();
+      if (!stderrTruncated) stderrLines.flush();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      if (child.pid !== undefined) active.delete(child.pid);
+      resolveExited({
+        // A refused launch ran nothing; the launcher's own exit code is not the command's.
+        exitCode: launchError === JOB_REFUSED_ERROR ? null : exitCode,
+        durationMs: clock.now().getTime() - startedAt,
+        timedOut: reason === "timeout",
+        idleKilled: reason === "idle",
+        postFinalKilled: reason === "post-final",
+        aborted: reason === "aborted",
+        stdoutTruncated,
+        stderrTruncated,
+        killReason: reason ?? "none",
+        ...(launchError === undefined ? {} : { launchError }),
+      });
+    };
+
+    child.on("error", (error) => {
+      // Before a pid exists this is a failed launch; afterwards the exit event still follows.
+      if (child.pid !== undefined) return;
+      launchError = describe(error);
+      settle();
+    });
+
+    // Settling needs both: the leftovers are gone, and the pipes closed (or the grace ran out).
+    let cleaned = false;
+    let closed = false;
+    child.on("exit", (code) => {
+      exitSeen = true;
+      exitCode = normaliseExitCode(code);
+      const pid = child.pid;
+      const cleanup = async (): Promise<void> => {
+        if (killing !== null) await killing;
+        if (pid === undefined) return;
+        await killer.killGroup(pid);
+        const rows = await look();
+        if (rows === null || descendants === null) return;
+        const strays = new Set(descendants.survivors(rows));
+        for (const stray of await cwdStrays(rows, spec.cwd, startedAt)) strays.add(stray);
+        await killer.killPids([...strays]);
+      };
+      void cleanup()
+        .catch(() => undefined)
+        .then(() => {
+          cleaned = true;
+          // A stray that survived everything can hold the pipes open; it must not block the run.
+          if (closed) settle();
+          else later(settle, exitCloseGraceMs);
+        });
+    });
+    child.on("close", () => {
+      closed = true;
+      if (cleaned) settle();
+    });
+
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      lastOutputAt = clock.now().getTime();
+      if (settled || stdoutTruncated) return;
+      stdoutBytes += Buffer.byteLength(chunk, "utf8");
+      if (limits.maxStdoutBytes !== undefined && stdoutBytes > limits.maxStdoutBytes) {
+        stdoutTruncated = true;
+        return;
+      }
+      stdoutLines.push(chunk);
+    });
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      lastOutputAt = clock.now().getTime();
+      if (settled || stderrTruncated) return;
+      stderrBytes += Buffer.byteLength(chunk, "utf8");
+      if (limits.maxStderrBytes !== undefined && stderrBytes > limits.maxStderrBytes) {
+        stderrTruncated = true;
+        return;
+      }
+      stderrLines.push(chunk);
+    });
+
+    // A child that exits without reading its input must not crash the host with a broken pipe.
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(spec.stdin ?? "");
+
+    if (child.pid !== undefined) {
+      if (limits.wallClockMs !== undefined) later(() => stop("timeout"), limits.wallClockMs);
+      if (limits.idleMs !== undefined) {
+        watchSilence(limits.idleMs, () => lastOutputAt, "idle");
+      }
+      if (trackIntervalMs > 0) later(track, trackIntervalMs);
+      spec.signal?.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const handle: SpawnedProcess = {
+      pid: child.pid,
+      onStdoutLine: (listener) => void stdoutListeners.push(listener),
+      onStderrLine: (listener) => void stderrListeners.push(listener),
+      markFinal: () => {
+        if (finalArmed || limits.postFinalMs === undefined) return;
+        finalArmed = true;
+        const armedAt = clock.now().getTime();
+        watchSilence(limits.postFinalMs, () => Math.max(lastOutputAt, armedAt), "post-final");
+      },
+      kill: async () => {
+        stop("aborted");
+        await exited;
+      },
+      exited,
+    };
+    if (child.pid !== undefined) active.set(child.pid, handle);
+    return handle;
+  }
+
+  return {
+    spawn,
+    killTree: (pid) => killer.killTree(pid),
+    isAlive: (pid) => killer.isAlive(pid),
+    activePids: () => [...active.keys()],
+    killAll: async () => {
+      await Promise.all([...active.values()].map((child) => child.kill()));
+    },
+  };
+}

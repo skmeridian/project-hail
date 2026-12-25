@@ -142,12 +142,16 @@ export class PgWaitStore implements WaitStore {
    * were enqueued with the removal. The replay returns no records, which the
    * caller must read as "nothing left to resume here".
    */
-  resume(threadKey: string, trigger: WaitTrigger): Promise<WaitRecord[]> {
-    return this.take(
+  async resume(threadKey: string, trigger: WaitTrigger, head: string): Promise<WaitRecord[]> {
+    // Every wait that listens for the trigger is removed, but only those
+    // decided on the current head hand over and are returned: a decision
+    // parked at an old commit must never resume against a new one.
+    const removed = await this.take(
       `DELETE FROM thread_wait WHERE thread_key = $1 AND $2 = ANY(resume_on) RETURNING ${COLUMNS}`,
       [threadKey, trigger],
-      () => true,
+      (wait) => wait.head === head,
     );
+    return removed.filter((wait) => wait.head === head);
   }
 
   /** A wait with `onExpiry: "notice"` is returned without a job: the caller posts the notice. */

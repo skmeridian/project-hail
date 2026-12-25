@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { HostError, RateLimited } from "../../../src/forge/types.js";
-import type { Comment, ConsentPolicy, PullRequest } from "../../../src/forge/types.js";
+import type { Comment, ConsentGrant, ConsentPolicy } from "../../../src/forge/types.js";
+import type { PullRequest } from "../../../src/forge/types.js";
 import { createConsentReader, refreshCommandConsent } from "../../../src/pipeline/consent/index.js";
 import { withConsent } from "../../../src/pipeline/consent/index.js";
 import { MemoryCommandConsentStore } from "../../fakes/commandConsentStore.js";
-import { THREAD, comment, ctx, pull, ref } from "./support.js";
+import { THREAD, comment, ctx, grantBy, pull, ref } from "./support.js";
 
 const label: ConsentPolicy = { mode: "label", label: "bot" };
 const command: ConsentPolicy = { mode: "command", on: "bot:on", off: "bot:off" };
@@ -23,17 +24,31 @@ function forge(initial: PullRequest | Error) {
   return { state, getPr };
 }
 
-function reader(policy: ConsentPolicy, initial: PullRequest | Error) {
+type GrantAnswer = ConsentGrant | null | Error;
+
+/** By default the forge says alice applied the label. */
+function reader(
+  policy: ConsentPolicy,
+  initial: PullRequest | Error,
+  grant: GrantAnswer = grantBy("alice"),
+) {
   const { state, getPr } = forge(initial);
   const store = new MemoryCommandConsentStore();
+  const grants = { current: grant, reads: 0 };
   const read = createConsentReader({
     ...ctx,
     policy,
     getPr,
     threadKeyOf: () => THREAD,
     commandStore: store,
+    labelAppliedBy: () => {
+      grants.reads += 1;
+      return grants.current instanceof Error
+        ? Promise.reject(grants.current)
+        : Promise.resolve(grants.current);
+    },
   });
-  return { state, store, read };
+  return { state, store, read, grants };
 }
 
 const onRecord = {
@@ -111,6 +126,68 @@ describe("createConsentReader", () => {
       threadKeyOf: () => THREAD,
     });
     assert.equal((await noStore(ref)).granted, false);
+  });
+});
+
+describe("createConsentReader, label mode", () => {
+  const labelled = pull({ labels: ["bot"] });
+
+  it("asks the forge who applied the label, every time, and only when it is there", async () => {
+    const { state, read, grants } = reader(label, labelled);
+    assert.equal((await read(ref)).granted, true);
+    assert.equal((await read(ref)).granted, true);
+    assert.equal(grants.reads, 2);
+    state.current = pull({ labels: [] });
+    assert.equal((await read(ref)).reason, "not-opted-in");
+    state.current = pull({ labels: ["bot"], author: { login: "mallory" } });
+    assert.equal((await read(ref)).reason, "author-untrusted");
+    assert.equal(grants.reads, 2);
+  });
+
+  it("does not count a label applied by someone who may not opt in", async () => {
+    for (const grant of [grantBy("mallory"), grantBy("hail-bot[bot]"), null]) {
+      const decision = await reader(label, labelled, grant).read(ref);
+      assert.equal(decision.granted, false);
+      assert.equal(decision.reason, "granter-untrusted");
+    }
+  });
+
+  it("sees a grant withdrawn between two reads", async () => {
+    const { read, grants } = reader(label, labelled);
+    assert.equal((await read(ref)).granted, true);
+    // The label was removed and put back by someone else.
+    grants.current = grantBy("mallory");
+    assert.equal((await read(ref)).granted, false);
+  });
+
+  it("fails closed when the grant cannot be read", async () => {
+    for (const failure of [
+      new HostError("truncated", "too many events"),
+      new HostError("transient", "bad gateway", 502),
+      new Error("socket hang up"),
+    ]) {
+      const decision = await reader(label, labelled, failure).read(ref);
+      assert.equal(decision.granted, false);
+      assert.equal(decision.reason, "unreadable");
+      assert.equal(decision.authorTrusted, true);
+    }
+    const resetAt = new Date("2026-01-01T01:00:00Z");
+    const limited = await reader(
+      label,
+      labelled,
+      new RateLimited("slow down", "primary", resetAt),
+    ).read(ref);
+    assert.equal(limited.granted, false);
+    assert.equal(limited.reason, "rate-limited");
+    assert.equal(limited.retryAt, resetAt);
+  });
+
+  it("grants nothing on a forge that cannot say who applied a label", async () => {
+    const { getPr } = forge(labelled);
+    const read = createConsentReader({ ...ctx, policy: label, getPr, threadKeyOf: () => THREAD });
+    const decision = await read(ref);
+    assert.equal(decision.granted, false);
+    assert.equal(decision.reason, "unreadable");
   });
 });
 

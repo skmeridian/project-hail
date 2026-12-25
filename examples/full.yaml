@@ -116,7 +116,9 @@ jobs:
 
 defaults:
   trust:
-    maintainers: [alice, bob]
+    maintainers:
+      - { id: "1001", login: alice }
+      - { id: "1002", login: bob }
     body_trust: last-editor
 
   consent:

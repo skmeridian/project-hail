@@ -81,31 +81,83 @@ export const envName = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/u, "must be the name of an environment variable");
 
-const SECRET_REF_RE = /^(?:\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|file:.+)$/u;
+const SECRET_REF_RE =
+  /^(?:\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{secret:[A-Za-z][A-Za-z0-9_.-]{0,63}\}|file:.+)$/u;
 
 /**
- * A reference to a secret: `${env:NAME}` or `file:<path>`. A secret is never
- * written into configuration itself, so a config file can be committed,
- * logged and attached to a bug report.
+ * A reference to a secret: `${secret:NAME}` (an entry of the `secrets:`
+ * section, the preferred form), `${env:NAME}` or `file:<path>`. A secret is
+ * never written into configuration itself, so a config file can be
+ * committed, logged and attached to a bug report.
  */
 export const secretRef = z
   .string()
-  .regex(SECRET_REF_RE, "must be a secret reference: ${env:NAME} or file:<path>");
+  .regex(SECRET_REF_RE, "must be a secret reference: ${secret:NAME}, ${env:NAME} or file:<path>");
 
 /** Where a secret reference points. */
 export type SecretRef =
+  | { readonly source: "secret"; readonly name: string }
   | { readonly source: "env"; readonly name: string }
   | { readonly source: "file"; readonly path: string };
 
 /**
  * Splits a secret reference into its source and target, or returns `null`
- * for anything else. It only parses: reading the variable or the file is the
- * caller's job, at the moment the secret is needed.
+ * for anything else. It only parses: resolving the declared secret, or
+ * reading the variable or the file, is the caller's job at the moment the
+ * secret is needed.
  */
 export function parseSecretRef(value: string): SecretRef | null {
   if (!SECRET_REF_RE.test(value)) return null;
   if (value.startsWith("file:")) return { source: "file", path: value.slice("file:".length) };
+  if (value.startsWith("${secret:")) {
+    return { source: "secret", name: value.slice("${secret:".length, -1) };
+  }
   return { source: "env", name: value.slice("${env:".length, -1) };
+}
+
+const ACCOUNT_ID_RE =
+  /^(?:[0-9]{1,20}|\{?[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?)$/u;
+const ACCOUNT_ID_HELP =
+  "must be the account's stable id as a quoted string (digits or a UUID), not a login: a login can be renamed or registered again by someone else. Find the id with the forge's user API or in the sender of a webhook delivery; see docs/authorization.md";
+
+/** The forge's immutable id of an account: digits, or a UUID with or without braces. */
+export const accountId = z.string(ACCOUNT_ID_HELP).regex(ACCOUNT_ID_RE, ACCOUNT_ID_HELP);
+
+/**
+ * An account that holds trust: its stable id, or `{ id, login }`. The id is
+ * what every decision compares. The login is for people reading the file and
+ * the logs; it grants nothing, is never resolved to an id, and a login alone
+ * is refused.
+ */
+export const account = z.union(
+  [accountId, z.strictObject({ id: accountId, login: text.optional() })],
+  {
+    error: ACCOUNT_ID_HELP,
+  },
+);
+
+/** An account entry after resolution: always an id, with the login when one was written. */
+export interface AccountEntry {
+  readonly id: string;
+  readonly login?: string;
+}
+
+/** An account entry as written: the id, or the id with an optional login. */
+export type AccountInput = string | { readonly id: string; readonly login?: string | undefined };
+
+/** Normalises an account entry as written into `{ id, login? }`. The login is carried, never interpreted. */
+export function accountOf(entry: AccountInput): AccountEntry {
+  if (typeof entry === "string") return { id: entry };
+  return entry.login === undefined ? { id: entry.id } : { id: entry.id, login: entry.login };
+}
+
+/** Merges account lists, keeping the first entry per id. Ids compare exactly. */
+export function uniqueAccounts(...lists: readonly (readonly AccountInput[])[]): AccountEntry[] {
+  const byId = new Map<string, AccountEntry>();
+  for (const entry of lists.flat().map(accountOf)) {
+    if (!byId.has(entry.id)) byId.set(entry.id, entry);
+  }
+  return [...byId.values()];
 }
 
 /** A path or name pattern (glob). Matching is done by the module that uses it. */

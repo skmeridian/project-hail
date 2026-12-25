@@ -20,3 +20,4 @@ The runner is `migrate` in [`src/core/migrate.ts`](../src/core/migrate.ts).
 | `003_effect.sql`         | `effect`: the effect ledger (`reserved`, `attempted`, `confirmed`)                                                                                                  |
 | `004_thread_wait.sql`    | `thread_wait`: parked threads with their expiry, expiry action and follow-up job                                                                                    |
 | `005_runtime_config.sql` | `runtime_config` and its audit trail `runtime_config_audit`                                                                                                         |
+| `006_hold.sql`           | `hold`: durable merge holds with who placed and who lifted them                                                                                                     |

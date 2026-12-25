@@ -462,6 +462,44 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.equal(await store.claim({ workerId: "w" }), null);
     });
 
+    it("enqueues the notice job together with a terminal failure, and only then", async () => {
+      const { store } = await make();
+      assert.equal(store.transactionalFollowUps, true);
+      const noticeFor = (thread: string): NewJob => job(thread, "comment", { notice: true }, "n");
+      for (const thread of [T1, T2, T3]) await store.enqueue(job(thread, "run.fixer"));
+      const failed = await mustClaim(store);
+      const retried = await mustClaim(store);
+      const lost = await mustClaim(store);
+      await store.supersede(lost.lease.jobId, "head-moved");
+
+      assert.equal(
+        await store.fail(failed.lease, {
+          error: "broken",
+          retry: false,
+          followUps: [noticeFor(T1)],
+        }),
+        true,
+      );
+      assert.equal(
+        await store.fail(retried.lease, {
+          error: "later",
+          retry: true,
+          followUps: [noticeFor(T2)],
+        }),
+        true,
+      );
+      assert.equal(
+        await store.fail(lost.lease, { error: "late", retry: false, followUps: [noticeFor(T3)] }),
+        false,
+      );
+      const notices = await store.list({ kinds: ["comment"] });
+      assert.deepEqual(
+        notices.map((entry) => [entry.threadKey, entry.state, entry.payload]),
+        [[T1, "queued", { notice: true }]],
+      );
+      assert.equal((await store.get(failed.lease.jobId))?.state, "failed");
+    });
+
     it("re-queues without spending the attempt, and stops after the bound", async () => {
       const harness = await make({ maxRequeues: 2 });
       const { store } = harness;
@@ -676,17 +714,41 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.equal((await mustClaim(store)).job.id, twin.jobId);
     });
 
-    it("reaps only one host's dead workers", async () => {
+    it("reaps only this host's dead workers, by exact id and never by prefix", async () => {
       const { store } = await make();
       for (const thread of [T1, T2, T3]) await store.enqueue(job(thread, "run.fixer"));
-      const dead = await mustClaim(store, "host-a:100");
-      const live = await mustClaim(store, "host-a:200");
-      const other = await mustClaim(store, "host-b:100");
-      const result = await store.reapDeadHolders("host-a:", ["host-a:200"]);
+      await store.enqueue(job("octo-org/widgets#4", "run.fixer"));
+      const dead = await mustClaim(store, "web-1:100");
+      const live = await mustClaim(store, "web-1:200");
+      const other = await mustClaim(store, "web-2:100");
+      // Shares a prefix with the dead worker's id, but is another host's worker.
+      const lookalike = await mustClaim(store, "web-1:1000");
+      assert.deepEqual(await store.reapDeadHolders([], []), { requeued: [], superseded: [] });
+      const result = await store.reapDeadHolders(["web-1:100", "web-1:200"], ["web-1:200"]);
       assert.deepEqual(result, { requeued: [dead.lease.jobId], superseded: [] });
       assert.equal(await store.heartbeat(dead.lease), false);
       assert.equal(await store.heartbeat(live.lease), true);
       assert.equal(await store.heartbeat(other.lease), true);
+      assert.equal(await store.heartbeat(lookalike.lease), true);
+    });
+
+    it("reaps on either test: a stale heartbeat, or work that went idle", async () => {
+      const harness = await make();
+      const { store } = harness;
+      await store.enqueue(job(T1, "run.fixer"));
+      await store.enqueue(job(T2, "run.fixer"));
+      const hung = await mustClaim(store);
+      const busy = await mustClaim(store);
+      await harness.age(1_000);
+      // Both workers still heartbeat; only one job's work reports activity.
+      assert.equal(await store.heartbeat(hung.lease), true);
+      assert.equal(await store.heartbeat(busy.lease, harness.now()), true);
+      assert.deepEqual(await store.reap(300), { requeued: [], superseded: [] });
+      assert.deepEqual(await store.reap(300, 900), {
+        requeued: [hung.lease.jobId],
+        superseded: [],
+      });
+      assert.equal(await store.heartbeat(busy.lease), true);
     });
 
     it("reaps a job whose work went silent even though its worker still heartbeats", async () => {

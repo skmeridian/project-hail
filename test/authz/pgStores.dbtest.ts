@@ -8,15 +8,17 @@ import { after, before, describe, it } from "node:test";
 
 import pg from "pg";
 
-import { PgAuditStore, PgCounterStore } from "../../src/authz/pgStores.js";
-import type { Queryable } from "../../src/authz/pgStores.js";
+import { PgAuditStore, PgCommandSpendStore } from "../../src/authz/pgStores.js";
+import type { TransactionalDb } from "../../src/authz/pgStores.js";
 
 const SCHEMA = `hail_authz_test_${String(process.pid)}`;
-const MIGRATION = join("migrations", "130_audit.sql");
+const MIGRATIONS = ["130_audit.sql", "131_authz_account_ids.sql"].map((name) =>
+  join("migrations", name),
+);
 
 describe("authz Postgres stores", () => {
   let pool: pg.Pool;
-  let db: Queryable;
+  let db: TransactionalDb;
 
   before(async () => {
     const connectionString = process.env["HAIL_TEST_DATABASE_URL"];
@@ -24,10 +26,31 @@ describe("authz Postgres stores", () => {
     // A private schema, so this file never touches another suite's tables.
     pool = new pg.Pool({ connectionString, max: 8, options: `-c search_path=${SCHEMA}` });
     await pool.query(`CREATE SCHEMA ${SCHEMA}`);
-    const sql = await readFile(MIGRATION, "utf8");
-    await pool.query(sql);
-    await pool.query(sql); // re-runnable
-    db = { query: (text, values) => pool.query(text, [...values]) };
+    // Twice over: every migration is re-runnable.
+    for (const file of [...MIGRATIONS, ...MIGRATIONS]) {
+      await pool.query(await readFile(file, "utf8"));
+    }
+    const dropped = await pool.query<{ t: string | null }>(
+      "SELECT to_regclass('authz_counter')::text AS t",
+    );
+    assert.equal(dropped.rows[0]?.t, null);
+    db = {
+      query: (text, values) => pool.query(text, [...values]),
+      transaction: async (fn) => {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const result = await fn({ query: (text, values) => client.query(text, [...values]) });
+          await client.query("COMMIT");
+          return result;
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        } finally {
+          client.release();
+        }
+      },
+    };
   });
 
   after(async () => {
@@ -39,6 +62,7 @@ describe("authz Postgres stores", () => {
     const audit = new PgAuditStore(db);
     await audit.append({
       actor: "mallory",
+      actorId: "u-666",
       actorKind: "forge",
       role: "none",
       action: "command.fix",
@@ -75,6 +99,8 @@ describe("authz Postgres stores", () => {
     assert.deepEqual(denied[0]?.repo, { forgeId: "main", slug: "octo-org/widgets" });
     assert.equal(denied[0]?.pr, 7);
     assert.equal(denied[0]?.reason, "role-too-low");
+    assert.equal(denied[0]?.actorId, "u-666");
+    assert.equal(all[0]?.actorId, null);
     assert.equal((await audit.list({ threadKey: "octo-org/widgets#7" })).length, 1);
     assert.equal((await audit.list({ actor: "dana", limit: 1 })).length, 1);
     assert.equal((await audit.list({ actor: "nobody" })).length, 0);
@@ -113,28 +139,88 @@ describe("authz Postgres stores", () => {
     }
   });
 
-  it("counts atomically under concurrent increments", async () => {
-    const counters = new PgCounterStore(db);
-    const start = new Date("2026-01-01T00:00:00.000Z");
-    const end = new Date("2026-01-01T01:00:00.000Z");
-    const counts = await Promise.all(
-      Array.from({ length: 40 }, () => counters.increment("actor:main:alice", start, end)),
-    );
-    assert.deepEqual(
-      [...counts].sort((a, b) => a - b),
-      Array.from({ length: 40 }, (_, i) => i + 1),
-    );
-    // Another key and another window count separately.
-    assert.equal(await counters.increment("actor:main:bob", start, end), 1);
-    assert.equal(await counters.increment("actor:main:alice", end, new Date(end.getTime() + 1)), 1);
+  const LIMITS = {
+    perActor: { max: 5, windowMs: 3_600_000 },
+    perPr: { max: 8, windowMs: 3_600_000 },
+  };
+  const at = new Date("2026-01-01T00:30:00.000Z");
+  const spendOf = (comment: string, actor = "main\nu-101", pr = "main\nocto-org/widgets#7") => ({
+    spendId: `${pr}\n${comment}\ncommand.fix`,
+    actorKey: actor,
+    prKey: pr,
+    at,
+    limits: LIMITS,
   });
 
-  it("prunes expired counters only", async () => {
-    const counters = new PgCounterStore(db);
-    assert.equal(await counters.prune(new Date("2026-01-01T00:30:00.000Z"), 100), 0);
-    assert.equal(await counters.prune(new Date("2026-01-01T01:00:00.500Z"), 1), 1);
-    assert.equal(await counters.prune(new Date("2026-01-01T02:00:00.000Z"), 100), 2);
-    const left = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM authz_counter");
-    assert.equal(left.rows[0]?.n, 0);
+  it("never overshoots a limit under concurrent spends", async () => {
+    const spends = new PgCommandSpendStore(db);
+    // 20 different comments by one account at once: exactly 5 may pass.
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => spends.spend(spendOf(`c-${String(i)}`))),
+    );
+    assert.equal(results.filter((r) => r.allowed).length, 5);
+    assert.ok(results.every((r) => r.allowed || r.scope === "actor"));
+
+    // 20 different accounts on one pull request at once: the PR has 3 slots left.
+    const others = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        spends.spend(spendOf(`d-${String(i)}`, `main\nu-2${String(i).padStart(2, "0")}`)),
+      ),
+    );
+    assert.equal(others.filter((r) => r.allowed).length, 3);
+    const rows = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM authz_command_spend",
+    );
+    assert.equal(rows.rows[0]?.n, 8);
+  });
+
+  it("does not spend twice for the same comment, even concurrently", async () => {
+    const spends = new PgCommandSpendStore(db);
+    const pr = "main\nocto-org/widgets#9";
+    const results = await Promise.all(
+      Array.from({ length: 12 }, () => spends.spend(spendOf("same", "main\nu-300", pr))),
+    );
+    assert.ok(results.every((r) => r.allowed));
+    assert.equal(results.filter((r) => r.allowed && !r.replay).length, 1);
+    const rows = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM authz_command_spend WHERE pr_key = $1",
+      [pr],
+    );
+    assert.equal(rows.rows[0]?.n, 1);
+  });
+
+  it("charges nothing for a refused spend and slides the window", async () => {
+    const spends = new PgCommandSpendStore(db);
+    // Pull request #7 is full; a refused account keeps all its own slots.
+    const refused = await spends.spend(spendOf("e-1", "main\nu-400"));
+    assert.deepEqual(refused, {
+      allowed: false,
+      reason: "rate-limited",
+      scope: "pr",
+      retryAt: new Date("2026-01-01T01:30:00.000Z"),
+    });
+    const mine = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM authz_command_spend WHERE actor_key = $1",
+      ["main\nu-400"],
+    );
+    assert.equal(mine.rows[0]?.n, 0);
+    // Just inside one window later it is still full; just past it, a slot is free.
+    const later = (ms: number) => ({
+      ...spendOf(`f-${String(ms)}`, "main\nu-400"),
+      at: new Date(at.getTime() + ms),
+    });
+    assert.equal((await spends.spend(later(3_600_000 - 1))).allowed, false);
+    assert.deepEqual(await spends.spend(later(3_600_000)), { allowed: true, replay: false });
+  });
+
+  it("prunes old spend records only", async () => {
+    const spends = new PgCommandSpendStore(db);
+    assert.equal(await spends.prune(at, 100), 0);
+    assert.equal(await spends.prune(new Date(at.getTime() + 1), 2), 2);
+    assert.equal(await spends.prune(new Date(at.getTime() + 1), 100), 7);
+    const left = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM authz_command_spend",
+    );
+    assert.equal(left.rows[0]?.n, 1);
   });
 });

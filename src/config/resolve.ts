@@ -1,11 +1,14 @@
 import type { z } from "zod";
 import { checkInstallation, settleDefaultForge } from "./checks/installation.js";
 import { checkRepo } from "./checks/repo.js";
+import { checkSecrets } from "./checks/secrets.js";
 import { IssueList } from "./issues.js";
 import { deepFreeze, hasPath, isPlainObject, mergeOverrides } from "./merge.js";
+import { DEFAULT_PERMISSIONS } from "./schema/access.js";
+import { uniqueAccounts } from "./schema/primitives.js";
 import { repoSettings } from "./schema/root.js";
 import type { root } from "./schema/root.js";
-import type { HailConfig, RepoConfig } from "./types.js";
+import type { AuthzConfig, HailConfig, RepoConfig } from "./types.js";
 
 type Root = z.output<typeof root>;
 
@@ -13,7 +16,7 @@ type Root = z.output<typeof root>;
 const REPLACE_WHOLE: ReadonlySet<string> = new Set(["consent"]);
 
 /** Keys of a repository entry that are not settings. */
-const ENTRY_ONLY = new Set(["forge", "enabled"]);
+const ENTRY_ONLY = new Set(["forge", "enabled", "mode"]);
 
 /**
  * Builds each repository's resolved view and checks the rules that span
@@ -36,6 +39,8 @@ export function resolveConfig(
   checkInstallation(parsed, issues);
 
   const rawRoot = isPlainObject(raw) ? raw : {};
+  checkSecrets(rawRoot, issues);
+  const owned = parsed.routing.owned_repos?.map((slug) => slug.toLowerCase());
   const rawDefaults = rawRoot["defaults"] ?? {};
   const rawRepos = isPlainObject(rawRoot["repos"]) ? rawRoot["repos"] : {};
   const repos: Record<string, RepoConfig> = {};
@@ -75,18 +80,28 @@ export function resolveConfig(
     }
     const settings = layered.data;
     checkRepo(settings, parsed, forge, report);
-    const maintainers = settings.trust.maintainers;
-    if (forgeId === null || maintainers === undefined) continue;
+    if (!entry.enabled && entry.mode !== undefined && entry.mode !== "off") {
+      issues.add(["repos", slug, "mode"], "contradicts enabled: false; set only mode");
+    }
+    if (forgeId === null) continue;
+    const mode = entry.mode ?? (entry.enabled ? "live" : "off");
+    const authz = resolveAuthz(settings);
     repos[slug] = {
       ...settings,
       slug,
       forge: forgeId,
-      enabled: entry.enabled,
+      enabled: mode !== "off",
+      mode,
+      owned: owned === undefined || owned.includes(slug.toLowerCase()),
       trust: {
-        maintainers,
-        command_authors: settings.trust.command_authors ?? maintainers,
+        maintainers: authz.roles.maintainer.users,
+        command_authors:
+          settings.trust.command_authors === undefined
+            ? authz.roles.maintainer.users
+            : uniqueAccounts(settings.trust.command_authors),
         body_trust: settings.trust.body_trust,
       },
+      authz,
     };
   }
 
@@ -95,11 +110,57 @@ export function resolveConfig(
   return { config: deepFreeze({ ...installation, default_forge: defaultForge, repos }) };
 }
 
+/**
+ * Folds the `trust` shorthand into roles and fills in the permission matrix.
+ * `trust.maintainers` are maintainers. `trust.command_authors`, when set, are
+ * contributors who may issue the review and fix commands; nothing else is
+ * lowered, and an explicit `authz.permissions` entry always wins.
+ */
+function resolveAuthz(settings: z.output<typeof repoSettings>): AuthzConfig {
+  const { trust, authz } = settings;
+  const authors = trust.command_authors;
+  const lowered =
+    authors === undefined
+      ? {}
+      : ({ "command.review": "contributor", "command.fix": "contributor" } as const);
+  return {
+    ...authz,
+    roles: {
+      ...authz.roles,
+      contributor: {
+        ...authz.roles.contributor,
+        users: uniqueAccounts(authz.roles.contributor.users, authors ?? []),
+      },
+      operator: {
+        ...authz.roles.operator,
+        users: uniqueAccounts(authz.roles.operator.users),
+      },
+      maintainer: {
+        ...authz.roles.maintainer,
+        users: uniqueAccounts(trust.maintainers ?? [], authz.roles.maintainer.users),
+      },
+    },
+    blocked: uniqueAccounts(authz.blocked),
+    permissions: { ...DEFAULT_PERMISSIONS, ...lowered, ...authz.permissions },
+  };
+}
+
 function omit<T extends object, K extends keyof T>(value: T, keys: readonly K[]): Omit<T, K> {
   const dropped: readonly PropertyKey[] = keys;
   return Object.fromEntries(
     Object.entries(value).filter(([key]) => !dropped.includes(key)),
   ) as Omit<T, K>;
+}
+
+/**
+ * What to do with an event for a repository: `live` (act), `shadow` (decide
+ * and log, write nothing) or `drop`. An event is dropped before any work when
+ * the repository is not listed, is not one this instance owns
+ * (`routing.owned_repos`), or is off. Slugs match as in {@link configFor}.
+ */
+export function routeRepo(config: HailConfig, slug: string): "live" | "shadow" | "drop" {
+  const repo = configFor(config, slug);
+  return repo === undefined || !repo.owned || repo.mode === "off" ? "drop" : repo.mode;
 }
 
 /**

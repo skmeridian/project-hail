@@ -10,7 +10,7 @@
 - No provider-specific type leaks through the interface.
 - An in-memory fake of the interface lives under `test/fakes`.
 
-Status: the contracts (`types.ts`, see [docs/architecture.md](../../docs/architecture.md)) and the shared HTTP layer below exist. Adapters live in subdirectories and state their own status.
+Status: the contracts (`types.ts`, see [docs/architecture.md](../../docs/architecture.md)) and the shared HTTP layer below exist. Adapters live in subdirectories and state their own status: GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud assemble a `CodeHost` (all experimental); GitHub has webhooks and authentication only. The in-memory fake and the conformance suite are under `test/`.
 
 ## Shared HTTP layer
 
@@ -23,6 +23,6 @@ Every adapter talks to its forge through these, so the rules are enforced once:
 | `rateBudget.ts`    | `RatePolicy` (how a forge states its budget and its limits; `headerRatePolicy` covers header-based forges) and `RateBudgetTracker`, which stops requests locally while a limit is in force.                                                                                                                            |
 | `etagCache.ts`     | Conditional `GET` storage. An entry is used only after the forge answered 304 for it.                                                                                                                                                                                                                                  |
 | `writeThrottle.ts` | `withWriteThrottle` sends each identity's writes one at a time with a minimum pause.                                                                                                                                                                                                                                   |
-| `github/auth.ts`   | GitHub credentials: the app JWT, installation tokens (cached, refreshed before expiry, limited to one repository by default) and the operator token.                                                                                                                                                                   |
+| `github/auth.ts`   | GitHub credentials: the app JWT, installation tokens (cached, refreshed before expiry, limited to one repository and to the permissions of its use) and the operator token.                                                                                                                                            |
 
 A typical composition is `withWriteThrottle(new FetchTransport({ tokens, budget, etagCache, … }), …)`. Tests use a scripted `fetch` (`test/forge/stubFetch.ts`); nothing in the tests opens a socket.

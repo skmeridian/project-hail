@@ -260,10 +260,119 @@ describe("planJanitor: dependencies", () => {
     assert.deepEqual(plan.actions, []);
   });
 
+  it("stops every process before any path, whatever the dependency depths", () => {
+    const cache = row({ id: "1", kind: "cache", owner: thread(), expiresAt: ago(1) });
+    // Depth 1: by depth alone this workspace would be removed first.
+    const workspace = row({ id: "2", owner: job("41"), dependsOn: "1" });
+    const agent = row({ id: "3", kind: "process", locator: "4242", owner: job("41") });
+    const sidecar = row({ id: "4", kind: "container", locator: "c1", owner: job("41") });
+    const plan = planJanitor(input({ resources: [cache, workspace, agent, sidecar] }));
+    assert.deepEqual(releases(plan), ["3:owner-gone", "4:owner-gone", "2:owner-gone", "1:expired"]);
+  });
+
+  it("stops a process first even when a path claims to depend on it", () => {
+    const agent = row({ id: "1", kind: "process", locator: "4242", owner: job("41") });
+    const scratch = row({ id: "2", kind: "tempdir", owner: job("41"), dependsOn: "1" });
+    const plan = planJanitor(input({ resources: [agent, scratch] }));
+    assert.deepEqual(releases(plan), ["1:owner-gone", "2:owner-gone"]);
+  });
+
   it("survives a dependency cycle in bad data", () => {
     const a = row({ id: "1", owner: thread(), expiresAt: ago(1), dependsOn: "2" });
     const b = row({ id: "2", owner: thread(), expiresAt: ago(1), dependsOn: "1" });
     assert.equal(releases(planJanitor(input({ resources: [a, b] }))).length, 2);
+  });
+});
+
+describe("planJanitor: a path and the process that may be writing to it", () => {
+  it("keeps an expired path while a process of the same owner is not being stopped", () => {
+    const workspace = row({ id: "1", owner: thread(), expiresAt: ago(1) });
+    const agent = row({ id: "2", kind: "process", locator: "4242", owner: thread() });
+    const plan = planJanitor(input({ resources: [workspace, agent] }));
+    assert.deepEqual(plan.actions, []);
+    assert.deepEqual(warningCodes(plan), ["writer-alive"]);
+  });
+
+  it("keeps the path while the removal of its process is still backing off", () => {
+    const workspace = row({ id: "1", owner: job("41") });
+    const stuck = row({
+      id: "2",
+      kind: "process",
+      locator: "4242",
+      owner: job("41"),
+      state: "releasing",
+      attempts: 3,
+      updatedAt: ago(MINUTE),
+    });
+    const plan = planJanitor(input({ resources: [workspace, stuck] }));
+    assert.deepEqual(plan.actions, []);
+    assert.deepEqual(warningCodes(plan), ["writer-alive"]);
+  });
+
+  it("keeps a path its holder's process could write to, and one a process depends on", () => {
+    const kept = row({ id: "1", owner: thread(), holder: job("42"), expiresAt: ago(1) });
+    const holderProcess = row({ id: "2", kind: "process", locator: "1", owner: job("42") });
+    const scratch = row({ id: "3", kind: "tempdir", owner: thread("octo-org/widgets#8") });
+    const user = row({
+      id: "4",
+      kind: "process",
+      locator: "2",
+      owner: { kind: "host", id: "worker-a" },
+      dependsOn: "3",
+    });
+    const resources = [kept, holderProcess, { ...scratch, expiresAt: ago(1) }, user];
+    // The holder's lease has ended and its process row is young: not selected yet.
+    const young = resources.map((r) => (r.id === "2" ? { ...r, createdAt: ago(MINUTE) } : r));
+    const plan = planJanitor(input({ resources: young }));
+    assert.deepEqual(plan.actions, []);
+  });
+
+  it("does not hold a path back for a process of another owner or another host", () => {
+    const workspace = row({ id: "1", owner: thread(), expiresAt: ago(1) });
+    const stranger = row({
+      id: "2",
+      kind: "process",
+      locator: "1",
+      owner: thread("octo-org/widgets#8"),
+    });
+    const elsewhere = row({
+      id: "3",
+      kind: "process",
+      locator: "2",
+      owner: thread(),
+      host: "worker-b",
+    });
+    const plan = planJanitor(
+      input({
+        resources: [workspace, stranger, elsewhere],
+        hosts: [{ host: "worker-b", lastSeenAt: ago(MINUTE), diskBlocked: null }],
+      }),
+    );
+    assert.deepEqual(releases(plan), ["1:expired"]);
+  });
+
+  it("does not evict under disk pressure a path whose process stays", () => {
+    const busy = row({ id: "1", kind: "cache", owner: thread(), lastUsedAt: ago(DAY) });
+    const writer = row({ id: "2", kind: "process", locator: "1", owner: thread() });
+    const idle = row({
+      id: "3",
+      kind: "cache",
+      owner: thread("octo-org/widgets#8"),
+      lastUsedAt: ago(HOUR),
+    });
+    const measured = new Map([
+      ["1", { exists: true, bytes: 600 * MB, newestMtimeMs: 0, complete: true }],
+      ["3", { exists: true, bytes: 600 * MB, newestMtimeMs: 0, complete: true }],
+    ]);
+    const plan = planJanitor(
+      input({
+        resources: [busy, writer, idle],
+        measured,
+        roots: [listing("work", [], { totalBytes: 1200 * MB })],
+        policy: policy({ disk: { maxBytes: 1000 * MB, minFreeBytes: null } }),
+      }),
+    );
+    assert.deepEqual(releases(plan), ["3:disk-pressure"]);
   });
 });
 

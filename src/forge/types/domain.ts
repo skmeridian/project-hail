@@ -13,7 +13,40 @@ export type ForgeKind = "github" | "gitlab" | "azure-devops" | "bitbucket" | "gi
 export interface RepoRef {
   /** The key of the forge instance in configuration (`forges.<forgeId>`). */
   readonly forgeId: string;
+  /**
+   * In the forge's canonical spelling: adapters fold case with
+   * `foldRepoSlug` under their forge's {@link slugCaseOf} rule before a slug
+   * enters a key, so `Octo-Org/Widgets` and `octo-org/widgets` are one thread.
+   */
   readonly slug: string;
+  /**
+   * The forge's immutable repository id, where it has one. A slug changes on
+   * rename or transfer; this does not. Adapters set it whenever the forge
+   * reports it (in API reads and in webhook events), and the thread store
+   * uses it so a rename re-keys a thread instead of forking it. Opaque.
+   */
+  readonly id?: string;
+}
+
+/**
+ * How each forge compares repository paths. On an `insensitive` forge two
+ * spellings that differ only in case name the same repository, so slugs are
+ * folded to lower case before they become part of a thread key. Every forge
+ * Hail knows today is case-insensitive (the experimental adapters state this
+ * from vendor documentation, not from a live instance); a forge kind added later must be
+ * listed here before it compiles.
+ */
+export const SLUG_CASE: Readonly<Record<ForgeKind, "insensitive" | "sensitive">> = {
+  github: "insensitive",
+  gitlab: "insensitive",
+  "azure-devops": "insensitive",
+  bitbucket: "insensitive",
+  gitea: "insensitive",
+};
+
+/** The case rule for repository slugs on a forge of this kind. */
+export function slugCaseOf(kind: ForgeKind): "insensitive" | "sensitive" {
+  return SLUG_CASE[kind];
 }
 
 /** A pull request (merge request). `number` is the user-visible number. */
@@ -47,8 +80,24 @@ export type ForgeIdentity = "bot" | "operator";
 /** An account on the forge. */
 export interface Actor {
   readonly login: string;
+  /**
+   * The forge's stable account id. Unlike the login it survives a rename and
+   * is never reused, so a decision that must outlive a rename (who applied
+   * the consent label, "is this the bot's own account") compares this.
+   * Undefined: the adapter did not read one.
+   */
+  readonly id?: string;
   /** True when the forge marks the account as a bot, app or service account. Undefined: the forge does not say. */
   readonly isBot?: boolean;
+}
+
+/**
+ * True when two actors are the same account: by stable id when both carry
+ * one, otherwise by login. Never true on a login match that the ids contradict.
+ */
+export function sameAccount(a: Actor, b: Actor): boolean {
+  if (a.id !== undefined && b.id !== undefined) return a.id === b.id;
+  return a.login === b.login;
 }
 
 /** Pull request lifecycle state. */
@@ -157,9 +206,19 @@ export interface Comment {
   readonly createdAt: IsoTime;
   readonly updatedAt?: IsoTime;
   /**
-   * Who last edited the comment; null when it was never edited. Undefined:
-   * the forge does not report it, and an edited comment (`updatedAt` differs
-   * from `createdAt`) is then not a command. See {@link commandAuthors}.
+   * Whether the text was changed after it was posted. This is the edit state;
+   * `lastEditor` only names who. Undefined: the forge does not report it, and
+   * the state is then inferred from the timestamps (`updatedAt` equal to
+   * `createdAt` means unedited). With neither, the state is unknown and the
+   * comment is never a command.
+   */
+  readonly edited?: boolean;
+  /**
+   * The account that last edited the comment, when the forge names one. Null
+   * or undefined: no editor is named. That alone NEVER means "not edited": an
+   * edit by an account that has since been deleted has no named editor
+   * either. An edited comment without a named editor is not a command. See
+   * {@link commandAuthors}.
    */
   readonly lastEditor?: Actor | null;
   /** Hidden or collapsed on the forge (spam, outdated, resolved). A minimized comment is never a command. */
@@ -169,20 +228,30 @@ export interface Comment {
 /**
  * The accounts that must ALL be trusted for a comment to count as a command:
  * its author and, when it was edited, its last editor. Returns null when the
- * comment cannot be a command at all (minimized, or edited by an editor the
- * forge does not name). Fail closed: a trusted author's comment edited by
- * anyone else is data, not instruction.
+ * comment cannot be a command at all: it is minimized, it was edited and the
+ * forge names no editor (the editor's account was deleted, or the forge does
+ * not report editors), or the forge reports neither `edited` nor `updatedAt`
+ * so nobody can tell whether it was edited.
+ *
+ * Fail closed: the edit state comes from `edited` when the forge reports it
+ * and from the timestamps otherwise, never from the absence of an editor. A
+ * trusted author's comment edited by anyone else, or by nobody the forge can
+ * name, is data, not instruction.
  */
 export function commandAuthors(comment: Comment): readonly Actor[] | null {
   if (comment.minimized === true) return null;
-  if (comment.lastEditor === null) return [comment.author];
-  if (comment.lastEditor !== undefined) {
-    return comment.lastEditor.login === comment.author.login
-      ? [comment.author]
-      : [comment.author, comment.lastEditor];
+  const editor = comment.lastEditor;
+  if (editor !== undefined && editor !== null) {
+    return sameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
   }
-  const edited = comment.updatedAt !== undefined && comment.updatedAt !== comment.createdAt;
-  return edited ? null : [comment.author];
+  // No editor is named. Only a comment KNOWN to be unedited can be a command:
+  // the forge says so, or it reports both timestamps and they agree. When it
+  // reports neither, the edit state is unknown and unknown is not "unedited".
+  const unedited =
+    comment.edited === undefined
+      ? comment.updatedAt !== undefined && comment.updatedAt === comment.createdAt
+      : !comment.edited;
+  return unedited ? [comment.author] : null;
 }
 
 /** A submitted review. */
@@ -271,14 +340,18 @@ export interface CheckRun {
 
 /**
  * Reduces check results to the ones that count: for each `(sourceId, name)`
- * only the newest attempt, and only results for `head`. Results that do not
- * state their commit are kept (the caller asked the forge for `head`). Pure.
+ * only the newest attempt, and only results that state they are for `head`.
+ * A result that does not name its commit is NOT current: asking the forge
+ * "for `head`" proves nothing about what an adapter, a cache or a reused
+ * status actually returned, and a verdict binds to one commit. The key is
+ * the stable producer identity `sourceId`, never the display `source`, which
+ * anyone posting a status can choose. Pure.
  */
 export function currentChecks(checks: readonly CheckRun[], head: Sha): CheckRun[] {
   const newest = new Map<string, CheckRun>();
   for (const check of checks) {
-    if (check.headSha !== undefined && check.headSha !== head) continue;
-    const key = `${check.sourceId ?? ""}\u0000${check.name}`;
+    if (check.headSha === undefined || check.headSha !== head) continue;
+    const key = JSON.stringify([check.sourceId ?? null, check.name]);
     const seen = newest.get(key);
     if (seen === undefined || isNewerCheck(check, seen)) newest.set(key, check);
   }

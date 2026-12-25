@@ -1,5 +1,14 @@
 import { z } from "zod";
-import { count, duration, httpUrl, positiveInt, secretRef, text } from "./primitives.js";
+import {
+  account,
+  accountId,
+  count,
+  duration,
+  httpUrl,
+  positiveInt,
+  secretRef,
+  text,
+} from "./primitives.js";
 
 /** The code-host products a forge entry may name. Mirrors `ForgeKind` in the forge contract. */
 export const FORGE_KINDS = ["github", "gitlab", "azure-devops", "bitbucket", "gitea"] as const;
@@ -68,13 +77,16 @@ export const forge = z.strictObject({
   auth: forgeAuth,
   /** The bot account's login, needed to recognise its own activity and for `reviewer` consent. */
   bot_login: text.optional(),
+  /** The bot account's stable id. Authorization recognises the bot by this, never by `bot_login`. */
+  bot_id: accountId.optional(),
   /** A human account's token, used only where a forge or an external reviewer ignores bot accounts. */
   operator_token: secretRef.optional(),
   /**
-   * Other automation accounts on this forge. Like the bot's own, their
-   * comments never count as commands and their writes never start work.
+   * Accounts of other bots on this forge (a co-tenant bot, a dependency
+   * updater). Their writes never start work, their comments are never
+   * commands, and nothing they post is trusted.
    */
-  automation_logins: z.array(text).default([]),
+  foreign_bots: z.array(account).default([]),
   webhook,
   polling,
   pacing,

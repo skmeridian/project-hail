@@ -10,6 +10,11 @@ CREATE TABLE thread (
   cycle      integer     NOT NULL DEFAULT 0 CHECK (cycle >= 0),
   phase      text        NOT NULL DEFAULT 'idle',
   head_sha   text,
+  -- Identity that survives a rename: the forge instance (the part of the key
+  -- after '@', empty for the default forge) and the forge's immutable
+  -- repository id, where the adapter reports one.
+  forge      text        NOT NULL DEFAULT '',
+  repo_id    text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -17,3 +22,6 @@ CREATE TABLE thread (
 -- Listing threads, most recently updated first, optionally for one repository.
 CREATE INDEX thread_updated_at ON thread (updated_at DESC);
 CREATE INDEX thread_repo_updated_at ON thread (repo, updated_at DESC);
+
+-- One thread per pull request of one repository, whatever the repository is called today.
+CREATE UNIQUE INDEX thread_identity ON thread (forge, repo_id, pr) WHERE repo_id IS NOT NULL;

@@ -9,7 +9,9 @@
 - State transitions are pure functions (`state + event -> state + effects`); SQL and clocks sit behind interfaces.
 - Anything touching claim or lease SQL has an integration test against real Postgres (`*.dbtest.ts`).
 
-Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)). Implemented so far:
+Status: the contracts for every store are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)). Implemented and tested as libraries: error classification and retry decisions (`retry.ts`, `retryBudget.ts`), the handler registry, the resource ledger with its Postgres store (`resources*.ts`, `resourceTracking.ts`), the janitor (`janitor*.ts`, `processRemover.ts`, `retention.ts`), the usage ledger and breaker stores (`usage*.ts`, `breaker*.ts`), preserved-work artifacts, self-event filtering, thread coverage checks and logging. Not in the tree yet: the verdict and agent run stores and the worker loop. Typed configuration lives in `src/config`, not here.
+
+The core store on Postgres, so far:
 
 | File                                      | What it provides                                                                                                                          |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -20,6 +22,7 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 | `threads.ts`                              | `PgThreadStore`: per-pull-request state; a hand-back advances the cycle exactly once per head                                             |
 | `effects.ts`                              | `PgEffectLedger` and `runOnce`: an outward write happens at most once; an attempted effect is settled by its probe, never re-sent blindly |
 | `waits.ts`                                | `PgWaitStore`: parked threads; every wait expires, and a resume or expiry enqueues the follow-up job in the same transaction              |
+| `holds.ts`                                | `PgHoldStore`: merge holds that live in the database, not in the pull request text                                                        |
 | `runtimeConfig.ts`                        | `PgRuntimeConfigStore`: operator settings with an audit trail                                                                             |
 | `retryBudgetStore.ts`                     | `PgRetryBudgetStore`: counters per thread, head and step                                                                                  |
 

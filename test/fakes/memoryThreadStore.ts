@@ -1,3 +1,4 @@
+import { forgeOf } from "../../src/core/threads.js";
 import type { ThreadStoreExt } from "../../src/core/threads.js";
 import type { Clock, PhaseGuard, Thread, ThreadFilter, ThreadPhase } from "../../src/core/types.js";
 
@@ -12,9 +13,33 @@ export class MemoryThreadStore implements ThreadStoreExt {
     return Promise.resolve(this.threads.get(threadKey) ?? null);
   }
 
-  ensure(threadKey: string, repo: string, pr: number): Promise<Thread> {
+  /** Called with the old and the new key when a thread is re-keyed, so other fakes can follow. */
+  onRekey: (from: string, to: string) => void = () => undefined;
+
+  ensure(threadKey: string, repo: string, pr: number, repoId?: string): Promise<Thread> {
     const existing = this.threads.get(threadKey);
-    if (existing !== undefined) return Promise.resolve(existing);
+    const forge = forgeOf(threadKey);
+    const sameIdentity = (thread: Thread): boolean =>
+      repoId !== undefined &&
+      thread.repoId === repoId &&
+      thread.pr === pr &&
+      forgeOf(thread.threadKey) === forge;
+    if (existing !== undefined) {
+      const taken = [...this.threads.values()].some(sameIdentity);
+      if (repoId === undefined || existing.repoId != null || existing.pr !== pr || taken) {
+        return Promise.resolve(existing);
+      }
+      const learned = { ...existing, repoId };
+      this.threads.set(threadKey, learned);
+      return Promise.resolve(learned);
+    }
+    const renamed = [...this.threads.values()].find(sameIdentity);
+    if (renamed !== undefined) {
+      this.threads.delete(renamed.threadKey);
+      this.write({ ...renamed, threadKey, repo });
+      this.onRekey(renamed.threadKey, threadKey);
+      return Promise.resolve(this.threads.get(threadKey) ?? renamed);
+    }
     const created: Thread = {
       threadKey,
       repo,
@@ -22,6 +47,7 @@ export class MemoryThreadStore implements ThreadStoreExt {
       cycle: 0,
       phase: "idle",
       headSha: null,
+      repoId: repoId ?? null,
       updatedAt: this.stamp(),
     };
     this.threads.set(threadKey, created);
@@ -53,10 +79,11 @@ export class MemoryThreadStore implements ThreadStoreExt {
     return Promise.resolve(true);
   }
 
-  setHead(threadKey: string, headSha: string): Promise<void> {
+  setHead(threadKey: string, headSha: string, expectedPrevious: string | null): Promise<boolean> {
     const thread = this.threads.get(threadKey);
-    if (thread !== undefined) this.write({ ...thread, headSha });
-    return Promise.resolve();
+    if (thread === undefined || thread.headSha !== expectedPrevious) return Promise.resolve(false);
+    this.write({ ...thread, headSha });
+    return Promise.resolve(true);
   }
 
   list(filter: ThreadFilter = {}): Promise<Thread[]> {

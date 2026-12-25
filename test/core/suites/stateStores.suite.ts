@@ -27,6 +27,7 @@ export function threadStoreSuite(name: string, make: () => Promise<ThreadStoreEx
           cycle: 0,
           phase: "idle",
           headSha: null,
+          repoId: null,
           updatedAt: null,
         },
       );
@@ -76,13 +77,59 @@ export function threadStoreSuite(name: string, make: () => Promise<ThreadStoreEx
       assert.equal((await store.get(T1))?.cycle, 0);
     });
 
+    it("moves the head only from the head the caller read", async () => {
+      const store = await make();
+      await store.ensure(T1, "octo-org/widgets", 1);
+      assert.equal(await store.setHead("octo-org/widgets#404", "aaa", null), false);
+      assert.equal(await store.setHead(T1, "aaa", "zzz"), false);
+      assert.equal(await store.setHead(T1, "aaa", null), true);
+      // Two workers read "aaa"; only the first write from it applies.
+      assert.equal(await store.setHead(T1, "bbb", "aaa"), true);
+      assert.equal(await store.setHead(T1, "ccc", "aaa"), false);
+      // A late writer cannot move the record backwards.
+      assert.equal(await store.setHead(T1, "aaa", null), false);
+      assert.equal((await store.get(T1))?.headSha, "bbb");
+    });
+
+    it("recognises a renamed repository by its id and keeps one thread", async () => {
+      const store = await make();
+      const before = await store.ensure("octo-org/widgets#7", "octo-org/widgets", 7, "repo-42");
+      assert.equal(before.repoId, "repo-42");
+      assert.equal(await store.beginCycle("octo-org/widgets#7", 0), 1);
+      assert.equal(await store.setHead("octo-org/widgets#7", "aaa", null), true);
+
+      const after = await store.ensure("octo-org/gizmos#7", "octo-org/gizmos", 7, "repo-42");
+      assert.equal(after.threadKey, "octo-org/gizmos#7");
+      assert.equal(after.repo, "octo-org/gizmos");
+      assert.equal(after.cycle, 1);
+      assert.equal(after.headSha, "aaa");
+      assert.equal(await store.get("octo-org/widgets#7"), null);
+      assert.equal((await store.list()).length, 1);
+
+      // Another pull request, another repository id and another forge are other threads.
+      await store.ensure("octo-org/gizmos#8", "octo-org/gizmos", 8, "repo-42");
+      await store.ensure("octo-org/other#7", "octo-org/other", 7, "repo-43");
+      await store.ensure("octo-org/gizmos#7@forge-b", "octo-org/gizmos", 7, "repo-42");
+      assert.equal((await store.list()).length, 4);
+      assert.equal((await store.get("octo-org/gizmos#7"))?.cycle, 1);
+    });
+
+    it("lets a thread created without a repository id learn it later", async () => {
+      const store = await make();
+      await store.ensure(T1, "octo-org/widgets", 1);
+      assert.equal((await store.ensure(T1, "octo-org/widgets", 1, "repo-42")).repoId, "repo-42");
+      const renamed = await store.ensure("octo-org/gizmos#1", "octo-org/gizmos", 1, "repo-42");
+      assert.equal(renamed.threadKey, "octo-org/gizmos#1");
+      assert.equal(await store.get(T1), null);
+    });
+
     it("sets the phase only while the guard matches", async () => {
       const store = await make();
       await store.ensure(T1, "octo-org/widgets", 1);
       assert.equal(await store.setPhase("octo-org/widgets#404", "fixing"), false);
       assert.equal(await store.setPhase(T1, "fixing"), true);
       assert.equal(await store.setPhase(T1, "blocked", { headSha: "aaa" }), false);
-      await store.setHead(T1, "aaa");
+      assert.equal(await store.setHead(T1, "aaa", null), true);
       assert.equal(await store.setPhase(T1, "internal-review", { cycle: 0, headSha: "aaa" }), true);
       assert.equal(await store.setPhase(T1, "done", { cycle: 1 }), false);
       assert.equal(await store.setPhase(T1, "done", { cycle: 0, headSha: "bbb" }), false);

@@ -138,6 +138,49 @@ export function splitGitHubSlug(slug: string): { owner: string; name: string } {
   return { owner, name };
 }
 
+/** What an installation token will be used for. Each use gets its own token with its own permissions. */
+export type GitHubTokenUse = "read" | "write" | "git-fetch" | "git-push";
+
+/** The `permissions` object of a token request: permission name to access level. */
+export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
+
+/**
+ * The least each use needs, requested explicitly so a token never carries
+ * everything the app was granted:
+ *
+ * - `read`: reading pull requests, comments, reviews, files, checks and statuses.
+ * - `write`: the host's API writes. Comments and labels (`issues`), reviews
+ *   and pull request edits (`pull_requests`), merging and deleting a branch
+ *   (`contents`), publishing Hail's own status (`statuses`).
+ * - `git-fetch`: cloning and fetching.
+ * - `git-push`: pushing a branch. `workflows` is deliberately absent, so a
+ *   pushed commit cannot change CI workflow files.
+ *
+ * GitHub refuses a request for a permission the app was not granted, so the
+ * app must hold at least these; narrow or widen a use with the `permissions`
+ * option.
+ */
+export const GITHUB_TOKEN_PERMISSIONS: Readonly<Record<GitHubTokenUse, GitHubTokenPermissions>> = {
+  read: {
+    metadata: "read",
+    contents: "read",
+    pull_requests: "read",
+    issues: "read",
+    checks: "read",
+    statuses: "read",
+  },
+  write: {
+    metadata: "read",
+    contents: "write",
+    pull_requests: "write",
+    issues: "write",
+    checks: "read",
+    statuses: "write",
+  },
+  "git-fetch": { metadata: "read", contents: "read" },
+  "git-push": { metadata: "read", contents: "write" },
+};
+
 /** Options for {@link GitHubAppTokens}. */
 export interface GitHubAppTokensOptions {
   /** A transport that authenticates as the app (its token provider is an {@link AppJwtProvider}). */
@@ -159,6 +202,10 @@ export interface GitHubAppTokensOptions {
    * wider reach if a token leaks.
    */
   readonly scope?: "repository" | "installation";
+  /** The use `token()` serves when no view was chosen with `forUse`. Default `write`. */
+  readonly defaultUse?: GitHubTokenUse;
+  /** Replaces the permission set of a use, for an app that is granted less or needs more. */
+  readonly permissions?: Partial<Record<GitHubTokenUse, GitHubTokenPermissions>>;
   readonly log?: Logger;
 }
 
@@ -180,7 +227,9 @@ function field(json: unknown, name: string): unknown {
  *   repository (`GET /repos/{owner}/{repo}/installation`) and a token is
  *   created for it (`POST /app/installations/{id}/access_tokens`). Tokens
  *   live one hour; they are cached and replaced before they expire, and
- *   concurrent callers share one creation request.
+ *   concurrent callers share one creation request. Each token is limited to
+ *   one repository and to the permissions of its use
+ *   ({@link GITHUB_TOKEN_PERMISSIONS}).
  * - `operator`: the configured personal access token of a human account.
  *
  * A missing credential is an error naming the setting, never a silent
@@ -190,42 +239,93 @@ export class GitHubAppTokens implements TokenProvider {
   private readonly installations = new Map<string, Promise<string>>();
   private readonly tokens = new Map<string, CachedToken>();
   private readonly pending = new Map<string, Promise<CachedToken>>();
+  private readonly generations = new Map<string, number>();
 
   constructor(private readonly options: GitHubAppTokensOptions) {}
 
-  async token(request: { repo?: RepoRef; identity?: ForgeIdentity }): Promise<AccessToken> {
-    if (request.identity === "operator") return this.operator();
-    if (request.repo === undefined) {
-      throw new HostError("validation", "an installation token is always for a repository");
-    }
-    const key = request.repo.slug.toLowerCase();
-    const margin = (this.options.marginSeconds ?? 300) * 1000;
-    const cached = this.tokens.get(key);
-    if (cached !== undefined) {
-      if (cached.expiresAt.getTime() - margin > this.options.clock.now().getTime()) {
-        return cached.token;
-      }
-      this.tokens.delete(key);
-    }
-    let pending = this.pending.get(key);
-    if (pending === undefined) {
-      pending = this.create(request.repo).finally(() => this.pending.delete(key));
-      this.pending.set(key, pending);
-    }
-    const created = await pending;
-    // Not cached when the forge issued something already inside the margin.
-    if (created.expiresAt.getTime() - margin > this.options.clock.now().getTime()) {
-      this.tokens.set(key, created);
-    }
-    return created.token;
+  /** A token for the configured default use (`write` unless set otherwise). */
+  token(request: { repo?: RepoRef; identity?: ForgeIdentity }): Promise<AccessToken> {
+    return this.tokenFor(this.options.defaultUse ?? "write", request);
   }
 
+  /**
+   * A view of this provider whose bot tokens carry only the permissions of
+   * one use. Give a transport that only reads the `read` view and the git
+   * credential helper the `git-fetch` or `git-push` view, so a token that
+   * leaks from one place cannot do another place's work.
+   */
+  forUse(use: GitHubTokenUse): TokenProvider {
+    return {
+      token: (request) => this.tokenFor(use, request),
+      invalidate: (request) => {
+        this.invalidate(request);
+      },
+    };
+  }
+
+  /**
+   * Drops everything known about the repository's credentials. A token that
+   * is being created at this moment was asked for before the rejection, so
+   * its result is discarded too, never cached or handed out: the app may
+   * have been reinstalled, and the old installation's token is then dead.
+   */
   invalidate(request: { repo?: RepoRef; identity?: ForgeIdentity }): void {
     if (request.identity === "operator" || request.repo === undefined) return;
-    const key = request.repo.slug.toLowerCase();
-    this.tokens.delete(key);
-    // The app may have been reinstalled, which changes the installation id.
-    this.installations.delete(key);
+    const slug = request.repo.slug.toLowerCase();
+    this.generations.set(slug, this.generation(slug) + 1);
+    for (const use of Object.keys(GITHUB_TOKEN_PERMISSIONS)) {
+      this.tokens.delete(`${slug}\n${use}`);
+      this.pending.delete(`${slug}\n${use}`);
+    }
+    this.installations.delete(slug);
+  }
+
+  private generation(slug: string): number {
+    return this.generations.get(slug) ?? 0;
+  }
+
+  private async tokenFor(
+    use: GitHubTokenUse,
+    request: { repo?: RepoRef; identity?: ForgeIdentity },
+  ): Promise<AccessToken> {
+    if (request.identity === "operator") return this.operator();
+    const repo = request.repo;
+    if (repo === undefined) {
+      throw new HostError("validation", "an installation token is always for a repository");
+    }
+    const slug = repo.slug.toLowerCase();
+    const key = `${slug}\n${use}`;
+    const margin = (this.options.marginSeconds ?? 300) * 1000;
+    const fresh = (entry: CachedToken): boolean =>
+      entry.expiresAt.getTime() - margin > this.options.clock.now().getTime();
+    const cached = this.tokens.get(key);
+    if (cached !== undefined) {
+      if (fresh(cached)) return cached.token;
+      this.tokens.delete(key);
+    }
+    for (let round = 0; round < 3; round += 1) {
+      const generation = this.generation(slug);
+      let pending = this.pending.get(key);
+      if (pending === undefined) {
+        const mine = this.create(repo, use);
+        const forget = (): void => {
+          if (this.pending.get(key) === mine) this.pending.delete(key);
+        };
+        mine.then(forget, forget);
+        this.pending.set(key, mine);
+        pending = mine;
+      }
+      const created = await pending;
+      // Invalidated while it was being created: the result is unusable. Ask again.
+      if (this.generation(slug) !== generation) continue;
+      // Not cached when the forge issued something already inside the margin.
+      if (fresh(created)) this.tokens.set(key, created);
+      return created.token;
+    }
+    throw new HostError(
+      "transient",
+      "the installation token was invalidated repeatedly while it was being created",
+    );
   }
 
   private operator(): AccessToken {
@@ -266,13 +366,16 @@ export class GitHubAppTokens implements TokenProvider {
     return lookup;
   }
 
-  private async create(repo: RepoRef): Promise<CachedToken> {
+  private async create(repo: RepoRef, use: GitHubTokenUse): Promise<CachedToken> {
     const installation = await this.installationId(repo);
     const { name } = splitGitHubSlug(repo.slug);
     const response = await this.options.app.request({
       method: "POST",
       path: `/app/installations/${installation}/access_tokens`,
-      ...(this.options.scope === "installation" ? {} : { body: { repositories: [name] } }),
+      body: {
+        ...(this.options.scope === "installation" ? {} : { repositories: [name] }),
+        permissions: this.options.permissions?.[use] ?? GITHUB_TOKEN_PERMISSIONS[use],
+      },
     });
     const value = field(response.json, "token");
     const expires = field(response.json, "expires_at");
@@ -285,6 +388,7 @@ export class GitHubAppTokens implements TokenProvider {
     }
     this.options.log?.event("forge.auth.token-created", {
       repo: repo.slug,
+      use,
       installation,
       expiresAt,
     });
